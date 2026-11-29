@@ -25,15 +25,6 @@ export function selectedFormatTemplate(context: SourceFormatContext): Material |
     : recommendFormatTemplate(candidates, context.sources ?? []);
 }
 
-/** Show the actual current format choice beside the submit action. */
-export function formatTemplateStartSummary(context: SourceFormatContext): string {
-  if (context.inheritedFromResult) return '本轮沿用所选成果格式；历史募集书仅补充内容。';
-  const selected = selectedFormatTemplate(context);
-  if (!selected) return '';
-  const choice = context.template ? '已选择' : '默认勾选';
-  return `沿用此稿格式（${choice}）：${selected.filename}。${selected.media_type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? '符合直接编辑条件时，将在该 Word 原稿上更新。' : 'PDF 原稿将重建为可编辑 Word。'}`;
-}
-
 export function formatTemplatePin(material: Material): FormatTemplatePin {
   return { material_id: material.material_id, material_version: material.material_version, sha256: material.sha256 };
 }

@@ -47,8 +47,7 @@ test('one Word source is automatically displayed without an extra save or execut
   await open(page, s);
   await expect(choice(page, historicalId)).toBeChecked();
   await expect(choice(page, historicalId).locator('..')).toContainText('自动选择');
-  await expect(page.locator('#execution-format-summary')).toContainText('默认勾选');
-  await expect(page.locator('#execution-format-summary')).toContainText('将在该 Word 原稿上更新');
+  await expect(page.locator('#execution-format-summary')).toHaveCount(0);
   expect(s.patches).toEqual([]); expectNoExecution(s);
 });
 
