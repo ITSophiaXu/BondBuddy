@@ -10,16 +10,14 @@ x-cos: &cos
   COS_SECRET_ID: ${COS_SECRET_ID:?set COS_SECRET_ID}
   COS_SECRET_KEY: ${COS_SECRET_KEY:?set COS_SECRET_KEY}
 services:
-  # Enable only when T1 selects self-hosted PostgreSQL. Otherwise set DATABASE_URL
-  # to the managed PostgreSQL 16 endpoint and omit --profile selfhost-db.
+  # The sole business database runs on A; B connects through A's private IP.
   postgres:
     image: postgres:16-bookworm
-    profiles: [selfhost-db]
     restart: unless-stopped
     environment:
       POSTGRES_DB: bondbuddy
       POSTGRES_USER: bondbuddy
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set for selfhost-db}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set database password}
     volumes: [pgdata:/var/lib/postgresql/data]
     ports: ['${BB_DB_BIND_IP:?set A private IP}:5432:5432']
     networks: [backend]
@@ -45,6 +43,8 @@ services:
       - uploadspool:/var/lib/bondbuddy/upload-spool
       - ${BB_PAYMENT_SECRETS_DIR:?set private payment secrets directory}:/run/bondbuddy-payments:ro
       - ${BB_FILE_TEMPLATE_HOST_DIR:?set private template directory}:/opt/bondbuddy/private-file-templates:ro
+    depends_on:
+      postgres: {condition: service_healthy}
     read_only: true
     networks: [backend]
     tmpfs: [/tmp]
@@ -70,6 +70,8 @@ services:
       BB_UPLOAD_CONFIRMATION_ENABLED: '0'
       BB_PLATFORM_PROBE_ENABLED: '0'
     volumes: [parsestaging:/var/lib/bondbuddy/parse-staging]
+    depends_on:
+      postgres: {condition: service_healthy}
     read_only: true
     networks: [backend]
     tmpfs: [/tmp]
@@ -87,6 +89,8 @@ services:
       BB_BLOB_BACKUP_ENABLED: '0'
       BB_LOG_SINK_FILE: /var/lib/bb-logs/observability.ndjson
     volumes: [logsink:/var/lib/bb-logs]
+    depends_on:
+      postgres: {condition: service_healthy}
     read_only: true
     networks: [backend]
     tmpfs: [/tmp]
@@ -115,6 +119,8 @@ services:
       <<: *cos
       DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
       BB_DB_BACKUP_PREFIX: database/daily
+    depends_on:
+      postgres: {condition: service_healthy}
     read_only: true
     networks: [backend]
     tmpfs: [/tmp]
