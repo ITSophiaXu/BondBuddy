@@ -988,7 +988,7 @@ function updateMaterialWorkspace(projectId: string) {
     const context = sourceFormatContext(projectId), selected = context ? selectedFormatTemplate(context) : null;
     list.querySelectorAll<HTMLInputElement>('[data-format-template]').forEach(control => {
       const row = control.closest<HTMLElement>('[data-source-material]');
-      control.checked = Boolean(context?.template && selected && row?.dataset.sourceMaterial === selected.material_id &&
+      control.checked = Boolean(selected && row?.dataset.sourceMaterial === selected.material_id &&
         Number(row.dataset.sourceMaterialVersion) === selected.material_version && row.dataset.sourceSha256 === selected.sha256);
       const material = context?.materials.find(m => m.material_id === row?.dataset.sourceMaterial &&
         m.material_version === Number(row.dataset.sourceMaterialVersion) && m.sha256 === row.dataset.sourceSha256);
@@ -998,7 +998,7 @@ function updateMaterialWorkspace(projectId: string) {
       const description = control.closest('.source-format-choice')?.querySelector('small');
       if (description) description.textContent = material && context ? formatTemplateDescription(material, context) : '材料准确版本尚未确认，请刷新已保存材料后再试。';
       const label = control.parentElement?.querySelector('span');
-      if (label) label.textContent = '沿用此稿格式';
+      if (label) label.textContent = `沿用此稿格式${control.checked && !context?.template ? '（自动选择）' : ''}`;
     });
   }
   if (isCurrentProjectWorkspace(projectId)) {

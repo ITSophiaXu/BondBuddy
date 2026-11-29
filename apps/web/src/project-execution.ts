@@ -19,7 +19,7 @@ import { authoringStatus, authoringEventLabel, authoringCreditReceipt, retainAut
 import { taskProgress } from './task-progress';
 import { rechargeHref, withProjectContext } from './project-navigation';
 import { readContinuationBasis, renderContinuationSummary, type ContinuationBasis, type ContinuationChoice } from './authoring-continuation';
-import { syncFormatTemplateMode } from './source-format-template';
+import { formatTemplateStartSummary, syncFormatTemplateMode } from './source-format-template';
 import {isCnyPrice,displayPrice,confirmCnyTask,readCommerce,scopePending,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel} from './commerce';
 
 type Input = Dto<'InputRevisionResponse'>;
@@ -226,7 +226,7 @@ export class ProjectExecution {
   mount(host: HTMLElement, actions: HTMLElement) {
     this.host = host; this.actions = actions;
     host.innerHTML = '<p id="execution-read-message" class="muted" role="status" hidden></p><details id="previous-execution" class="previous-execution" open><summary id="previous-execution-summary" hidden><span>上一轮任务与成果</span><small data-previous-execution-state></small></summary><section class="panel execution-panel" id="run-panel" hidden><div id="execution-progress" aria-live="polite"></div></section><div id="execution-delivery" class="embedded-artifact"></div></details>';
-    actions.innerHTML = `<div id="execution-preflight" hidden></div><section id="execution-first-draft" class="fixed-quote" aria-labelledby="first-draft-title" hidden><h3 id="first-draft-title">确认按首稿编制</h3><p>以下历史募集书未包含在本次材料中。按首稿执行将根据当前材料编制新稿。</p><ul id="first-draft-exclusions"></ul><button class="btn primary" type="button" id="confirm-first-draft">按首稿执行</button></section><p id="execution-message" role="status"></p><p id="start-disabled-reason" role="status"></p><div class="execution-submit-row"><div class="start-buttons"><button class="text-button" type="button" id="refresh-execution" hidden>重新读取</button><button class="text-button" type="button" id="recheck-input" hidden>重新检查处理条件</button><button class="text-button" type="button" id="complete-source-information" aria-describedby="start-disabled-reason" hidden>补齐这份原稿信息</button><button class="btn primary" type="button" id="execute-input" aria-describedby="start-disabled-reason execution-message execution-credit-hint">开始更新 ${icon('arrow')}</button></div></div>`;
+    actions.innerHTML = `<div id="execution-preflight" hidden></div><section id="execution-first-draft" class="fixed-quote" aria-labelledby="first-draft-title" hidden><h3 id="first-draft-title">确认按首稿编制</h3><p>以下历史募集书未包含在本次材料中。按首稿执行将根据当前材料编制新稿。</p><ul id="first-draft-exclusions"></ul><button class="btn primary" type="button" id="confirm-first-draft">按首稿执行</button></section><p id="execution-message" role="status"></p><p id="start-disabled-reason" role="status"></p><div class="execution-submit-row"><p id="execution-format-summary" role="status" hidden></p><div class="start-buttons"><button class="text-button" type="button" id="refresh-execution" hidden>重新读取</button><button class="text-button" type="button" id="recheck-input" hidden>重新检查处理条件</button><button class="text-button" type="button" id="complete-source-information" aria-describedby="start-disabled-reason" hidden>补齐这份原稿信息</button><button class="btn primary" type="button" id="execute-input" aria-describedby="start-disabled-reason execution-message execution-credit-hint execution-format-summary">开始更新 ${icon('arrow')}</button></div></div>`;
     this.button('execute-input').addEventListener('click', () => { void this.start(); });
     this.button('confirm-first-draft').addEventListener('click', () => { void this.confirmFirstDraft(); });
     this.button('complete-source-information').addEventListener('click', () => { this.focusMissingSourceInformation(); });
@@ -472,6 +472,15 @@ export class ProjectExecution {
       : this.materialsEditable && this.materialBlock() ? '请先处理材料状态'
       : this.awaitingCredits ? '继续更新'
       : this.nextRequested ? '生成新版' : '开始更新';
+    const formatSummary=this.node('#execution-format-summary');
+    const adopted=this.readAdoptedVersion?.();
+    const formatChoiceSummary=formatTemplateStartSummary({materials:this.eligibleMaterials(),sources:this.draft.fields.update_details.source_prospectuses,
+      template:this.draft.fields.update_details.format_template,
+      adoptedSource:adopted?.origin==='upload'&&adopted.material_id&&adopted.material_version
+        ? {material_id:adopted.material_id,material_version:adopted.material_version,sha256:adopted.sha256}:null,
+      inheritedFromResult:this.inheritsResultFormat});
+    formatSummary.hidden=Boolean(activeRun||this.run&&!this.nextRequested||!formatChoiceSummary);
+    formatSummary.textContent=formatChoiceSummary;
     let quoteHost=this.actions.querySelector<HTMLElement>('#fixed-quote');
     if(!quoteHost){quoteHost=document.createElement('div');quoteHost.id='fixed-quote';quoteHost.setAttribute('aria-live','polite');this.actions.prepend(quoteHost);}
     const q=this.quote;

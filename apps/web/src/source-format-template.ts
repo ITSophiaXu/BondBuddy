@@ -25,6 +25,15 @@ export function selectedFormatTemplate(context: SourceFormatContext): Material |
     : recommendFormatTemplate(candidates, context.sources ?? []);
 }
 
+/** Show the actual current format choice beside the submit action. */
+export function formatTemplateStartSummary(context: SourceFormatContext): string {
+  if (context.inheritedFromResult) return '本轮沿用所选成果格式；历史募集书仅补充内容。';
+  const selected = selectedFormatTemplate(context);
+  if (!selected) return '';
+  const choice = context.template ? '已选择' : '默认勾选';
+  return `沿用此稿格式（${choice}）：${selected.filename}。${selected.media_type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? '符合直接编辑条件时，将在该 Word 原稿上更新。' : 'PDF 原稿将重建为可编辑 Word。'}`;
+}
+
 export function formatTemplatePin(material: Material): FormatTemplatePin {
   return { material_id: material.material_id, material_version: material.material_version, sha256: material.sha256 };
 }
@@ -36,17 +45,14 @@ export function formatTemplateLocked(material: Material, context: SourceFormatCo
 
 export function formatTemplateDescription(material: Material, context: SourceFormatContext): string {
   if (context.adoptedSource && !sameFormatTemplate(material, context.adoptedSource)) return '参考稿用于补充内容，本轮沿用已采用稿格式。';
-  const detail = material.media_type === 'application/pdf' ? 'PDF 原稿将重建为可编辑 Word，版式可能有所变化。' : '沿用本稿的字体、段落和表格格式，按本期要求更新内容。';
-  return !context.template && sameFormatTemplate(material, selectedFormatTemplate(context))
-    ? detail + ' 当前仅为自动推荐；请点击选择，才会视为明确指定。' : detail;
+  return material.media_type === 'application/pdf' ? 'PDF 原稿将重建为可编辑 Word，版式可能有所变化。' : '沿用本稿的字体、段落和表格格式，按本期要求更新内容。';
 }
 
 export function formatTemplateChoice(material: Material, context: SourceFormatContext): string {
   if (!['historical', 'reference'].includes(material.role)) return '';
   const selected = sameFormatTemplate(material, selectedFormatTemplate(context));
-  const explicit = selected && !!context.template;
   const locked = formatTemplateLocked(material, context);
-  return `<div class="source-format-choice"${context.inheritedFromResult ? ' hidden' : ''}><label><input type="radio" name="${esc(context.group ?? 'source-format-template')}" data-format-template="${esc(material.material_id)}" value="${esc(material.material_id)}" aria-label="沿用${esc(material.filename)}格式"${explicit ? ' checked' : ''}${locked ? ' data-format-template-locked' : ''}${locked || context.inheritedFromResult ? ' disabled' : ''}><span>沿用此稿格式</span></label><small>${formatTemplateDescription(material, context)}</small></div>`;
+  return `<div class="source-format-choice"${context.inheritedFromResult ? ' hidden' : ''}><label><input type="radio" name="${esc(context.group ?? 'source-format-template')}" data-format-template="${esc(material.material_id)}" value="${esc(material.material_id)}" aria-label="沿用${esc(material.filename)}格式"${selected ? ' checked' : ''}${locked ? ' data-format-template-locked' : ''}${locked || context.inheritedFromResult ? ' disabled' : ''}><span>沿用此稿格式${selected && !context.template ? '（自动选择）' : ''}</span></label><small>${formatTemplateDescription(material, context)}</small></div>`;
 }
 
 export function formatTemplateNotice(context: SourceFormatContext): string {
@@ -58,7 +64,7 @@ export function formatTemplateNotice(context: SourceFormatContext): string {
     ? '<span class="source-format-warning" role="status">已采用原稿的准确材料版本尚未确认，请刷新已保存材料后再试。</span>'
     : context.template && !selected
     ? `<span class="source-format-warning" role="status">原格式模板已更换或移除，请重新选择。</span><button type="button" class="text-button" data-format-template-auto${context.disabled ? ' disabled' : ''}>重新自动选择</button>`
-    : selected ? `${context.template ? '格式模板' : '自动采用格式（尚未明确选择）'}：${esc(selected.filename)}${context.template ? `<button type="button" class="text-button" data-format-template-auto${context.disabled ? ' disabled' : ''}>恢复自动选择</button>` : ''}` : '';
+    : selected ? `${context.template ? '格式模板' : '自动采用格式'}：${esc(selected.filename)}${context.template ? `<button type="button" class="text-button" data-format-template-auto${context.disabled ? ' disabled' : ''}>恢复自动选择</button>` : ''}` : '';
   return `<div class="source-format-notice"><p data-format-template-result${context.inheritedFromResult ? '' : ' hidden'}>沿用所选成果格式，参考原稿仅用于补充内容。</p><p data-format-template-details${context.inheritedFromResult ? ' hidden' : ''}>${description}</p></div>`;
 }
 

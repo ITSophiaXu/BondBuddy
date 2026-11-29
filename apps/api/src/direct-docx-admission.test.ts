@@ -13,7 +13,7 @@ const candidate=(value=authoring())=>({kind:'update',market:'sse' as const,offer
   issuerName:'任丘市建设投资集团有限公司',authoring:value,
   materials:[{...pin,role:'historical',media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}] as (SourceMaterialPin&{media_type:string})[]});
 
-test('direct edit requires explicit same issuer editable DOCX and a valid target',()=>{
+test('direct edit accepts the default or explicit same issuer editable DOCX and a valid target',()=>{
   assert.equal(directDocxEligible(candidate()),true);
   const selectedInWeb=authoring();selectedInWeb.source_prospectuses=[{...source,issuer_name:null}] as UnifiedAuthoringInput['source_prospectuses'];
   assert.equal(directDocxEligible(candidate(selectedInWeb)),true);
@@ -21,7 +21,10 @@ test('direct edit requires explicit same issuer editable DOCX and a valid target
   assert.equal(directDocxEligible({...candidate(),market:'nafmii'}),false);
   assert.equal(directDocxEligible({...candidate(),materials:[{...candidate().materials[0],media_type:'application/pdf'}]}),false);
   const automatic=authoring();automatic.format_policy={version:'source-format-v1',mode:'preserve_docx',selection:'automatic',template:{kind:'material',...pin}};
-  assert.equal(directDocxEligible(candidate(automatic)),false);
+  assert.equal(directDocxEligible(candidate(automatic)),true);
+  enableDirectDocx(automatic);
+  assert.equal(automatic.format_policy?.version,'direct-docx-v1');
+  assert.match(JSON.stringify(automatic.format_policy),/"selection":"automatic"/);
 });
 
 test('opt-in is closed by default and creates a new immutable policy value',()=>{

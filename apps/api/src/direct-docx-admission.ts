@@ -32,7 +32,7 @@ export function directDocxEligible(input:{kind:string;market:Market|null;offerin
   const {authoring}=input,policy=authoring.format_policy;
   if(input.kind!=='update'||!input.market||!input.offering||!isMarketOffering(input.market,input.offering)||!input.issuerName ||
       authoring.previous_output || policy?.version!=='source-format-v1'||policy.mode!=='preserve_docx'||
-      policy.selection!=='explicit'||policy.template?.kind!=='material')return false;
+      (policy.selection!=='explicit'&&policy.selection!=='automatic')||policy.template?.kind!=='material')return false;
   const source=authoring.source_prospectuses.find(item=>sameFormatTemplate(item,policy.template));
   const material=input.materials.find(item=>sameFormatTemplate(item,policy.template));
   return !!source && !!material && material.media_type===DOCX && source.relation==='same_issuer' &&
@@ -41,8 +41,8 @@ export function directDocxEligible(input:{kind:string;market:Market|null;offerin
 
 export function enableDirectDocx(authoring:UnifiedAuthoringInput):void {
   const policy=authoring.format_policy;
-  if(!policy||policy.version!=='source-format-v1'||policy.mode!=='preserve_docx'||policy.selection!=='explicit'||policy.template?.kind!=='material')
-    throw new Error('Direct DOCX requires an explicit locked material');
-  authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:'explicit',template:policy.template};
+  if(!policy||policy.version!=='source-format-v1'||policy.mode!=='preserve_docx'||(policy.selection!=='explicit'&&policy.selection!=='automatic')||policy.template?.kind!=='material')
+    throw new Error('Direct DOCX requires a locked material');
+  authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:policy.selection,template:policy.template};
   authoring.direct_rule_list_version=RULE_LIST_VERSION;
 }

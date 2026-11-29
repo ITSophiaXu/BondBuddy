@@ -92,7 +92,7 @@ const formatArtifact = Type.Object({ kind: Type.Literal('artifact'), artifact_id
   run_id: Type.String({ minLength: 1, maxLength: 128 }), input_revision: Type.Integer({ minimum: 1 }) }, { additionalProperties: false });
 export const SourceFormatPolicySchema = Type.Union([
   Type.Object({ version: Type.Literal('direct-docx-v1'), mode: Type.Literal('preserve_docx'), template: formatMaterial,
-    selection: Type.Literal('explicit') }, { additionalProperties: false }),
+    selection: Type.Union([Type.Literal('automatic'), Type.Literal('explicit')]) }, { additionalProperties: false }),
   Type.Object({ version: Type.Literal('source-format-v1'), mode: Type.Union([Type.Literal('preserve_docx'), Type.Literal('reconstruct_pdf')]),
     template: formatMaterial, selection: Type.Union([Type.Literal('explicit'), Type.Literal('automatic'), Type.Literal('review_source')]) }, { additionalProperties: false }),
   Type.Object({ version: Type.Literal('source-format-v1'), mode: Type.Literal('preserve_docx'), template: formatArtifact,

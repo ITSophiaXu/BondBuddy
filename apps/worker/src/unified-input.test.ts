@@ -36,6 +36,11 @@ test('direct DOCX v2 requires pinned knowledge while v1 snapshots remain readabl
   const run={input_hash:hash,owner_user_id:'owner',project_id:'project'} as RunRow;
   const pool={query:async()=>({rows:[{...pin,media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}]})} as unknown as Pool;
   assert.equal(await unifiedInputGate(pool,run,input),null);
+  const automatic=structuredClone(m);
+  automatic.update_details.format_template=null;
+  automatic.authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:'automatic',template};
+  const automaticHash=inputManifestHash(automatic);
+  assert.equal(await unifiedInputGate(pool,{...run,input_hash:automaticHash},{...input,manifest:automatic,input_hash:automaticHash}),null);
   const missing=structuredClone(m);missing.authoring.knowledge=[];
   const missingHash=inputManifestHash(missing);
   assert.deepEqual(await unifiedInputGate(pool,{...run,input_hash:missingHash},{...input,manifest:missing,input_hash:missingHash}),{kind:'fail',code:'INPUT_REVISION_CONFLICT'});
