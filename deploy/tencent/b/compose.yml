@@ -1,0 +1,36 @@
+name: bondbuddy-tencent-b
+x-log: &log
+  driver: json-file
+  options: {max-size: 50m, max-file: '5'}
+services:
+  run-worker:
+    image: bondbuddy-t2-worker:${BB_IMAGE_TAG:?set immutable image tag}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set A private IP or managed PostgreSQL URL}
+      BB_STORAGE_PROVIDER: cos
+      COS_BUCKET: ${COS_BUCKET:?set COS_BUCKET}
+      COS_REGION: ${COS_REGION:?set COS_REGION}
+      COS_ENDPOINT: ${COS_ENDPOINT:?set COS_ENDPOINT}
+      COS_SECRET_ID: ${COS_SECRET_ID:?set COS_SECRET_ID}
+      COS_SECRET_KEY: ${COS_SECRET_KEY:?set COS_SECRET_KEY}
+      BB_WORKER_JOB_KINDS: run
+      BB_WORKER_RUN_KINDS: update
+      BB_WORKER_GROUP: authoring
+      BB_WORKER_HOST_ID: ${BB_WORKER_HOST_ID:?set verified B host identity}
+      BB_WORKER_CONCURRENCY: '5'
+      BB_WORKER_INTERACTIVE_SLOTS: '0'
+      BB_WORKER_PARSE_SLOTS: '0'
+      BB_WORKER_LEASE_SECONDS: '120'
+      BB_UPLOAD_CONFIRMATION_ENABLED: '0'
+      BB_PARSE_STAGING_DIR: /var/lib/bondbuddy/parse-staging
+    volumes:
+      - parsestaging:/var/lib/bondbuddy/parse-staging
+      - ${BB_COPILOT_OAUTH_HOST_FILE:-/dev/null}:/run/secrets/bb-copilot-oauth:ro
+    read_only: true
+    tmpfs: [/tmp]
+    stop_grace_period: 30s
+    logging: *log
+volumes:
+  parsestaging:

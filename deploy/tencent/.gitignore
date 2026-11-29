@@ -1,0 +1,6 @@
+a/.env
+b/.env
+**/certs/
+**/secrets/
+!a/.env.example
+!b/.env.example

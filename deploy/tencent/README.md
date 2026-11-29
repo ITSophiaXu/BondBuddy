@@ -1,0 +1,22 @@
+# T2 Tencent deployment layout
+
+This is a development configuration for the proposed two-server deployment. It does not deploy production. Build both hosts from the same reviewed commit and use an immutable `BB_IMAGE_TAG` equal to that commit SHA.
+
+| Host | Capacity in proposal | Services | Public ports |
+| --- | --- | --- | --- |
+| A, existing Tencent server | 2 vCPU | HTTPS Nginx and static web, API, parse-worker, ops-scheduler, daily database backup; PostgreSQL 16 only if T1 selects self-hosting | 80, 443 |
+| B, new Tencent server | 4 vCPU | run-worker, update jobs only, concurrency 5 | None |
+
+The root `Dockerfile` belongs to the old Cowork service. `build.sh` uses the existing `deploy/m1/Dockerfile` targets as the pinned dependency build and wraps them with the new T2 Dockerfiles. The worker target supplies Node 22, Python 3.11, LibreOffice, Simplified Chinese Tesseract, and integrity-pinned Codex CLI 0.167.0. The web target builds the current frontend and the T2 wrapper installs HTTPS Nginx configuration. Never substitute a mutable image tag in a release.
+
+## T1 inputs and private files
+
+Copy each host's `.env.example` to `.env` and merge all existing private business, payment, auth, model, and parsing values from the approved environment. The examples are deliberately incomplete. T1 must provide the server private IPs, database choice, COS bucket and restricted credentials, certificate files, verified domain, and model concurrency setting. Both hosts must reach the same PostgreSQL 16 database and COS bucket. Do not commit populated `.env`, keys, certificates, or customer data. Restrict PostgreSQL 5432 on A to B's private IP; restrict SSH 22 to operator IPs. The Compose binding for 5432 uses A's private IP, never `0.0.0.0`.
+
+For managed PostgreSQL, point both `DATABASE_URL` values to the managed endpoint and omit `--profile selfhost-db`. For self-hosted PostgreSQL, set A's URL host to `postgres`, B's URL host to A's private IP, and enable `--profile selfhost-db` on A. The backup service uses `pg_dump` against either choice, uploads to `database/daily/` in COS, and deletes backups older than 14 days. The COS identity needs only the target bucket's object operations; T1 must verify the official CAM action mapping and a real API call before granting it. Configure the `logs/` COS lifecycle separately: low-frequency storage after 30 days, deletion after 180 days.
+
+## Build and start in an isolated test environment
+
+On a clean checkout of the fixed commit, run `BB_IMAGE_TAG=<commit> sh deploy/tencent/build.sh` and transfer/load the built images on both hosts. On A, use `docker compose --env-file deploy/tencent/a/.env -f deploy/tencent/a/compose.yml --profile selfhost-db up -d postgres` only for self-hosted database. Run `node db/migrate.mjs` in the API image against the selected database once, with the fixed release's migration set and a tested backup. Then use `docker compose --env-file deploy/tencent/a/.env -f deploy/tencent/a/compose.yml up -d` on A and the matching `b/compose.yml` on B. Include `--profile selfhost-db` for A whenever self-hosted PostgreSQL is selected. Verify `/healthz` over HTTPS, API health, worker registration, COS read/write, and backup object creation. Restore a backup into a separate test PostgreSQL 16 instance and verify it before production use.
+
+The planned T3 COS adapter, T4 queue simplification and lease changes, T5 log cleanup, and T7 local end-to-end tests are required before this configuration can meet the proposal's acceptance criteria. The current source still uses Azure Blob directly in places; these files alone cannot make COS storage functional. Do not use this PR to switch production traffic. The dedicated release chat handles any deployment after integrated testing and user acceptance.
