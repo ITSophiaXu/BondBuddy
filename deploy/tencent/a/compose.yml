@@ -36,6 +36,8 @@ services:
       BB_DIRECT_BLOB_UPLOADS: '0'
       BB_RUN_RUNTIME_ENABLED: '1'
       BB_READY_WORKER_GROUPS: authoring,general,review,parse
+      BB_DIRECT_DOCX_ENABLED: ${BB_DIRECT_DOCX_ENABLED:-0}
+      BB_DIRECT_DOCX_WORKER_GROUP: authoring
       BB_ALLOWED_ORIGIN: ${BB_PUBLIC_ORIGIN:?set public HTTPS origin}
       BB_UPLOAD_SPOOL_DIR: /var/lib/bondbuddy/upload-spool
       BB_TRUSTED_PROXY_CIDR: ${BB_WEB_CIDR:?set Docker web IP CIDR}

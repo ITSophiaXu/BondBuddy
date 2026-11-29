@@ -25,26 +25,28 @@ x-worker-service: &worker-service
   stop_grace_period: 30s
   logging: *log
 services:
-  # Reserve five update slots on B. Other run kinds cannot claim these slots.
+  # PR #1770: reserve five direct DOCX slots; ordinary update jobs are separate.
   run-worker:
     <<: *worker-service
     environment:
       <<: *worker-env
-      BB_WORKER_RUN_KINDS: update
+      BB_WORKER_RUN_KINDS: update_direct
       BB_WORKER_GROUP: authoring
       BB_WORKER_CONCURRENCY: '5'
+      BB_WORKER_DIRECT_UPDATE_SLOTS: '5'
       BB_WORKER_INTERACTIVE_SLOTS: '0'
     volumes:
       - runstaging:/var/lib/bondbuddy/parse-staging
       - ${BB_COPILOT_OAUTH_HOST_FILE:-/dev/null}:/run/secrets/bb-copilot-oauth:ro
-  # Keep existing generation and QA tasks claimable without using update slots.
+  # Preserve ordinary update, generation, and QA jobs during the direct pilot.
   general-worker:
     <<: *worker-service
     environment:
       <<: *worker-env
-      BB_WORKER_RUN_KINDS: generation,qa
+      BB_WORKER_RUN_KINDS: update,generation,qa
       BB_WORKER_GROUP: general
       BB_WORKER_CONCURRENCY: '1'
+      BB_WORKER_DIRECT_UPDATE_SLOTS: '0'
       BB_WORKER_INTERACTIVE_SLOTS: '0'
     volumes:
       - generalstaging:/var/lib/bondbuddy/parse-staging
@@ -56,6 +58,7 @@ services:
       BB_WORKER_RUN_KINDS: review
       BB_WORKER_GROUP: review
       BB_WORKER_CONCURRENCY: '1'
+      BB_WORKER_DIRECT_UPDATE_SLOTS: '0'
       BB_WORKER_INTERACTIVE_SLOTS: '0'
     volumes:
       - reviewstaging:/var/lib/bondbuddy/parse-staging
