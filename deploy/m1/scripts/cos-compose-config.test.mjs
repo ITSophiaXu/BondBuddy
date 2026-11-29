@@ -46,9 +46,14 @@ test('COS configuration reaches every runtime without requiring Azure credential
   assert.equal(main.services.ops.environment.BB_COS_BACKUP_SECRET_ID, 'synthetic-backup-id');
 });
 
-test('Azure remains the default provider in existing Compose configurations', () => {
-  const main = config('compose.main.yaml', { BB_STORAGE_PROVIDER: '', AZURE_STORAGE_CONNECTION_STRING: 'synthetic-azure' });
-  const execution = config('compose.execution.yaml', { BB_STORAGE_PROVIDER: '', AZURE_STORAGE_CONNECTION_STRING: 'synthetic-azure' });
+test('Compose refuses to choose a storage provider implicitly', () => {
+  assert.throws(() => config('compose.main.yaml', { BB_STORAGE_PROVIDER: '' }));
+  assert.throws(() => config('compose.execution.yaml', { BB_STORAGE_PROVIDER: '' }));
+});
+
+test('Azure remains available only when explicitly selected for rollback', () => {
+  const main = config('compose.main.yaml', { BB_STORAGE_PROVIDER: 'azure', AZURE_STORAGE_CONNECTION_STRING: 'synthetic-azure' });
+  const execution = config('compose.execution.yaml', { BB_STORAGE_PROVIDER: 'azure', AZURE_STORAGE_CONNECTION_STRING: 'synthetic-azure' });
   for (const service of [main.services.api, main.services.ops, main.services['worker-parse'],
     execution.services.worker, execution.services['worker-review'], execution.services['worker-parse']]) {
     assert.equal(service.environment.BB_STORAGE_PROVIDER, 'azure');

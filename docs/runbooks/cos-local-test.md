@@ -46,7 +46,7 @@ node scripts/cos-local-preview.mjs
 
 ## 停止与边界
 
-在运行预览的终端按 `Ctrl+C`，再执行 `docker rm -f bb-cos-local`。端口、桶名或数据库名不符合脚本的隔离约束时，预览会拒绝启动。该流程验证 COS 模式的本地上传、读取、隔离与 worker 合成解析切片；真实 Python/模型生成、版本化桶、生产 Azure 历史对象迁移及线上切换仍需分别验收。
+在运行预览的终端按 `Ctrl+C`，再执行 `docker rm -f bb-cos-local`。端口、桶名或数据库名不符合脚本的隔离约束时，预览会拒绝启动。上述预览流程本身只验证 COS 模式的上传、读取、隔离与 worker 合成解析切片。2026-11-29 已在含 PR #1770 的独立组合分支完成真实模型和 COS 的完整任务技术链路，结果见 [无迁移切换交接](cos-cutover-no-migration.md)；本批不迁移生产 Azure 历史对象。
 
 ## 完整生成任务的 COS 对账
 

@@ -5,10 +5,8 @@ import { open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
-import { BlobServiceClient } from '@azure/storage-blob';
 import { Pool } from 'pg';
 import type { LogRecord } from './log-ops.js';
-import { storageProviderFromEnv } from './storage-provider.js';
 import { archiveStoreFromEnv, type ArchiveStore } from './log-archive-store.js';
 
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -138,9 +136,10 @@ async function archive(pool: Pool, store: ArchiveStore, sink: string, segment: S
   }
   fault('after_blob_upload');
   // Test only: mutate the remote object to exercise an actual readback mismatch.
-  if (process.env.NODE_ENV === 'test' && process.env.BB_LOG_ARCHIVE_TEST_FAULT === 'hash_mismatch' && storageProviderFromEnv() === 'azure')
-    await BlobServiceClient.fromConnectionString(process.env.AZURE_STORAGE_CONNECTION_STRING!).getContainerClient(process.env.BB_LOG_ARCHIVE_CONTAINER || 'bondbuddy-private')
-      .getBlockBlobClient(objectKey).uploadData(Buffer.from('synthetic-corrupt-archive'));
+  if (process.env.NODE_ENV === 'test' && process.env.BB_LOG_ARCHIVE_TEST_FAULT === 'hash_mismatch') {
+    if (!store.corruptForTest) throw new Error('Archive corruption fault is unavailable for this store');
+    await store.corruptForTest(objectKey);
+  }
   await blobDigest(store, objectKey, segment.bytes, segment.sha256);
   fault('after_blob_readback');
   fault('before_receipt');

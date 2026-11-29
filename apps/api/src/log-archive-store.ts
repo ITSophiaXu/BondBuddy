@@ -11,6 +11,8 @@ export type ArchiveStore = {
   uploadStreamIfAbsent(key: string, body: Readable, length: number, sha256: string, segmentId: string): Promise<void>;
   uploadDataIfAbsent(key: string, body: Buffer, sha256: string, segmentId: string): Promise<void>;
   remove(key: string): Promise<void>;
+  /** Existing Azure regression fault; never called outside NODE_ENV=test. */
+  corruptForTest?(key: string): Promise<void>;
 };
 
 function missing(error: unknown) {
@@ -51,6 +53,7 @@ export function archiveStoreFromEnv(env: NodeJS.ProcessEnv = process.env, cosCli
           blobHTTPHeaders: { blobContentType: 'application/x-ndjson' }, metadata: { sha256, segmentid: segmentId } });
       },
       async remove(key) { await container.getBlobClient(key).deleteIfExists({ deleteSnapshots: 'include' }); },
+      async corruptForTest(key) { await container.getBlockBlobClient(key).uploadData(Buffer.from('synthetic-corrupt-archive')); },
     };
   }
   const id = env.BB_COS_SECRET_ID, secret = env.BB_COS_SECRET_KEY;

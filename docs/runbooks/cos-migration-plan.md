@@ -1,5 +1,7 @@
 # BondBuddy Azure Blob → 腾讯云 COS 迁移实施方案（草案）
 
+> 历史方案：本文件记录原先包含历史对象复制的计划和开发测试证据。用户于 2026-11-29 决定本批 COS 切换**不迁移历史 Azure 对象**，旧任务引用的 Azure 文件允许暂时无法访问。本批发布以 [COS 切换发布交接（不迁移历史 Azure 对象）](cos-cutover-no-migration.md) 为准；下文复制步骤和复制门槛不适用于本批，不得据此阻断本批开发交付。
+
 ## 2026-11-28 真实 COS 测试
 
 已使用用户在本机提供的测试子用户 CSV 临时加载 `SecretId`/`SecretKey`，未输出、复制到仓库或提交凭据。北京应用测试桶的 `HeadBucket`、`GetBucketVersioning`、`GET Bucket Object versions`、`GetBucketACL`、`GetBucket`、`PutObject`、`GetObject`（含 Range）和 `DeleteObject` 已经实际调用成功；ACL 为 `private`，版本控制未启用。普通 `If-None-Match: *` PUT 会覆盖对象；改用腾讯云官方的 `x-cos-forbid-overwrite: true` 后，第二次同名 PUT 返回 `FileAlreadyExists`，原内容保留。过期 ETag 的 `If-Match` DELETE 返回 412，表明当前桶的条件删除可用。随机探针对象均已删除，并用对象及版本列表确认无残留。依据：[PUT Object 请求头](https://cloud.tencent.com/document/product/436/7749)、[COS API 授权策略使用指引](https://cloud.tencent.com/document/product/436/31923)。防覆盖请求头在启用或暂停版本控制的桶上不作为保障，本分支的仅创建写入因此要求对应桶从未启用版本控制。
