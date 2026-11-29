@@ -6,7 +6,7 @@ export type UnifiedAuthoringInput = {
   /** Absent on existing input revisions: those runs retain their original authoring path. */
   format_policy?: SourceFormatPolicy;
   /** Present only for direct DOCX editing; selected and pinned by the API. */
-  direct_rule_list_version?: 'direct-docx-rules-v1';
+  direct_rule_list_version?: 'direct-docx-rules-v1' | 'direct-docx-rules-v2';
   /** Server-checked absence/exclusion decision, immutable with this input. */
   none_baseline?: import('./none-baseline.js').NoneBaselineSnapshot;
   edit_baseline?: {market:typeof MARKETS[number];offering:typeof OFFERINGS[number];reporting_periods:TargetReportingPeriod[]};

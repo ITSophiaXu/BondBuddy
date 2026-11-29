@@ -1,6 +1,7 @@
 import {MARKET_LABELS,OFFERING_LABELS,isMarketOffering,type Market,type Offering} from '@bondbuddy/contracts';
 
-export const DIRECT_DOCX_RULE_LIST_VERSION='direct-docx-rules-v1';
+export const DIRECT_DOCX_RULE_LIST_VERSION='direct-docx-rules-v2';
+export const DIRECT_DOCX_LEGACY_RULE_LIST_VERSION='direct-docx-rules-v1';
 
 const marketRules:Record<Market,string>={
   sse:'上交所公司债：沿用本次历史稿的章节和已适用的披露口径；逐项核对本期发行条款、募集资金用途、重大事项、偿债安排和风险提示。',
@@ -19,9 +20,17 @@ const offeringRules:Record<Offering,string>={
 };
 
 /** Fixed trusted text: the model never chooses its own market or offering. */
-export function directDocxRuleList(market:Market|null,offering:Offering|null):string|null {
+export function directDocxRuleList(market:Market|null,offering:Offering|null,
+  version:string=DIRECT_DOCX_RULE_LIST_VERSION):string|null {
   if(!market||!offering||!isMarketOffering(market,offering))return null;
-  return `规则清单 ${DIRECT_DOCX_RULE_LIST_VERSION}｜${MARKET_LABELS[market]}｜${OFFERING_LABELS[offering]}\n`+
+  if(version!==DIRECT_DOCX_RULE_LIST_VERSION&&version!==DIRECT_DOCX_LEGACY_RULE_LIST_VERSION)return null;
+  const base=`规则清单 ${version}｜${MARKET_LABELS[market]}｜${OFFERING_LABELS[offering]}\n`+
     `${marketRules[market]}\n${offeringRules[offering]}\n`+
-    '逐项落实用户本次明确要求，保留其原意和范围。财务期间、单位、合并及母公司口径分开核对；没有可靠材料的事实标注待人工确认。只在有证据时更新数字，不猜测监管适用性。';
+    (version===DIRECT_DOCX_LEGACY_RULE_LIST_VERSION
+      ? '逐项落实用户本次明确要求，保留其原意和范围。财务期间、单位、合并及母公司口径分开核对；没有可靠材料的事实标注待人工确认。只在有证据时更新数字，不猜测监管适用性。'
+      : '逐项落实用户本次明确要求，保留其原意和范围。财务期间、单位、合并及母公司口径分开核对；没有可靠材料的事实在对应位置用原生 Word 批注说明。只在有证据时更新数字，不猜测监管适用性。');
+  return version===DIRECT_DOCX_LEGACY_RULE_LIST_VERSION?base:base+
+    '\n逐一阅读输入中锁定的对应市场、发行方式知识文件；这些文件是编制参考，不代表合规已获批准。' +
+    '对无法由本次材料核实的历史非财务描述，保留原稿有效内容，并在相关位置添加原生 Word 批注说明具体待核事项；未知的本期条款或机构保留必要待填位置并附批注。' +
+    '不要将笼统的“本节待核查”“待确认”“前稿不代表本期有效”等编制过程提示成批写进募集说明书正文、标题、风险因素或声明。';
 }
