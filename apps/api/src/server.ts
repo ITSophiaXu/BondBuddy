@@ -81,7 +81,7 @@ import { isTestIssuerCandidate, loadTestIssuerCandidate, testIssuerCandidateMatc
 import { classifyPreflightReadiness } from './preflight-readiness.js';
 import { assertAuditPdfQuality } from './audit-pdf-quality.js';
 import { isUnifiedInput, lockUnifiedAuthoring, assertAuthoringSourceInformation, assertAuthoringSourceRequired, assertOwnedFormatTemplate, inheritPreviousOutputFormat, lockProspectusEditBase } from './unified-authoring.js';
-import {directDocxEligible,directDocxFlagged,directDocxWorkerAvailable,enableDirectDocx} from './direct-docx-admission.js';
+import {directDocxEligible,directDocxWorkerAvailable,enableDirectDocx} from './direct-docx-admission.js';
 import { lockTestRuleApplicabilityRef } from './test-rule-applicability-pin.js';
 import { installIssuerAnnualProfileReviewRoutes } from './issuer-annual-profile-reviews.js';
 import { runEventPayloadDto } from './run-event-dto.js';
@@ -909,14 +909,14 @@ export function createServer(settings: Settings = {}) {
           sourceKey(previous.manifest.materials as typeof resolved) === sourceKey(resolved);
         if(b.edit_base && !continuesPrevious)throw conflict('INPUT_REVISION_CONFLICT','所选成果与本次来源材料或发行人不一致，请恢复对应依据后重新开始。');
         // A continuation inherits its verified clean artifact. An unrelated draft
-        // template choice cannot block or replace that already selected baseline.
+        // The adopted manuscript controls the format; legacy draft choices cannot replace it.
         // An adopted upload is the editing manuscript, even when an auxiliary
         // reference wins the older DOCX/relationship/order recommendation.
         const adoptedSource = !continuesPrevious && currentProspectus?.material_id
           ? { material_id: currentProspectus.material_id, material_version: currentProspectus.material_version!, sha256: currentProspectus.sha256 }
           : undefined;
         const authoring: import('@bondbuddy/contracts').UnifiedAuthoringInput = await lockUnifiedAuthoring(
-          continuesPrevious ? {...p,update_details:{...p.update_details,format_template:null}} : p, formatMaterials, currentMessageSet, adoptedSource);
+          p, formatMaterials, currentMessageSet, adoptedSource);
         if (continuesPrevious) {
           authoring.previous_output = { artifact_id:previous.id,version:previous.version,sha256:String(previous.sha256).trim(),run_id:previous.run_id,input_revision:previous.input_revision };
           if(b.edit_base)authoring.edit_baseline = {market:previous.manifest.market,offering:previous.manifest.offering,
@@ -927,9 +927,12 @@ export function createServer(settings: Settings = {}) {
         if(b.edit_base&&!authoring.previous_output)throw conflict('INPUT_REVISION_CONFLICT','所选版本的发行人或来源与当前材料不同，请核对后再修改。');
         if (['update','generation'].includes(p.kind)) assertAuthoringSourceRequired(resolved, authoring.previous_output);
         inheritPreviousOutputFormat(authoring);
-        if(directDocxFlagged(process.env,user,id) && directDocxEligible({kind:p.kind,market:p.market,offering:p.offering,
-          issuerName:p.issuer_name,authoring,materials:formatMaterials}) && await directDocxWorkerAvailable(client,process.env))
+        if(directDocxEligible({kind:p.kind,market:p.market,offering:p.offering,
+          issuerName:p.issuer_name,authoring,materials:formatMaterials})) {
+          if(!await directDocxWorkerAvailable(client,process.env))
+            throw new Problem(503,'CAPABILITY_NOT_READY','直接编辑 worker 暂不可用，请稍后重试。');
           enableDirectDocx(authoring);
+        }
         try {
           const snapshot=await lockNoneBaseline(client,{owner:user,projectId:id},p.kind,resolved,authoring,b.first_draft_confirmation,new Date().toISOString());
           if(snapshot)authoring.none_baseline=snapshot;

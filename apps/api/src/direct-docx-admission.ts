@@ -5,16 +5,6 @@ const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
 const RULE_LIST_VERSION='direct-docx-rules-v2' as const;
 const groupPattern=/^[a-z][a-z0-9-]{0,31}$/;
 
-function includesId(raw:string|undefined,id:string):boolean {
-  return !!raw?.split(',').some(value=>value.trim()===id);
-}
-
-/** This is an opt-in pilot; absent or invalid configuration is always off. */
-export function directDocxFlagged(env:NodeJS.ProcessEnv,userId:string,projectId:string):boolean {
-  return env.BB_DIRECT_DOCX_ENABLED==='1' &&
-    (includesId(env.BB_DIRECT_DOCX_ALLOW_USERS,userId)||includesId(env.BB_DIRECT_DOCX_ALLOW_PROJECTS,projectId));
-}
-
 export async function directDocxWorkerAvailable(db:PoolClient,env:NodeJS.ProcessEnv):Promise<boolean> {
   const group=env.BB_DIRECT_DOCX_WORKER_GROUP;
   if(!group||!groupPattern.test(group))return false;
@@ -35,8 +25,8 @@ export function directDocxEligible(input:{kind:string;market:Market|null;offerin
       (policy.selection!=='explicit'&&policy.selection!=='automatic')||policy.template?.kind!=='material')return false;
   const source=authoring.source_prospectuses.find(item=>sameFormatTemplate(item,policy.template));
   const material=input.materials.find(item=>sameFormatTemplate(item,policy.template));
-  return !!source && !!material && material.media_type===DOCX && source.relation==='same_issuer' &&
-    (!source.issuer_name?.trim() || source.issuer_name.trim()===input.issuerName.trim());
+  return !!source && !!material && material.media_type===DOCX &&
+    ['same_issuer','parent','subsidiary'].includes(source.relation ?? '');
 }
 
 export function enableDirectDocx(authoring:UnifiedAuthoringInput):void {

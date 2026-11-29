@@ -19,7 +19,6 @@ import { authoringStatus, authoringEventLabel, authoringCreditReceipt, retainAut
 import { taskProgress } from './task-progress';
 import { rechargeHref, withProjectContext } from './project-navigation';
 import { readContinuationBasis, renderContinuationSummary, type ContinuationBasis, type ContinuationChoice } from './authoring-continuation';
-import { syncFormatTemplateMode } from './source-format-template';
 import {isCnyPrice,displayPrice,confirmCnyTask,readCommerce,scopePending,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel} from './commerce';
 
 type Input = Dto<'InputRevisionResponse'>;
@@ -419,7 +418,6 @@ export class ProjectExecution {
   }
   private render() {
     if (!this.active) return;
-    syncFormatTemplateMode(document.querySelector('#material-partitions') ?? this.host, this.inheritsResultFormat);
     const activeRun = this.run && !['succeeded','test_completed','failed','cancelled','rejected'].includes(this.run.state);
     const materialsLocked = Boolean(this.pendingExecution || this.run && !this.nextRequested);
     this.onMaterialsEditable?.(this.materialsEditable&&!this.hasUnconfirmedRequest);

@@ -111,7 +111,7 @@ export function recommendFormatTemplate<T extends SourceMaterialPin & { media_ty
   const candidates = materials.filter(m => ['historical', 'reference'].includes(m.role) &&
     ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/pdf'].includes(m.media_type ?? ''));
   const rank = (m: T) => (m.media_type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? 0 : 2) +
-    (sources.some(s => sameFormatTemplate(s, m) && s.relation === 'same_issuer') ? 0 : 1);
+    (sources.some(s => sameFormatTemplate(s, m) && ['same_issuer','parent','subsidiary'].includes(s.relation ?? '')) ? 0 : 1);
   return candidates.reduce<T | null>((best, m) => !best || rank(m) < rank(best) ? m : best, null);
 }
 /** Draft fields stay nullable while editing. New authoring submissions require a declaration for every selected source. */

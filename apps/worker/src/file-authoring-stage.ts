@@ -81,8 +81,9 @@ function qualityContext(input:UnifiedInput,source:ReturnType<typeof editingSourc
   const latest=(periods:typeof targetPeriods)=>periods.map(p=>p.end).sort().at(-1);
   return {target:{issuer_name:input.manifest.issuer_name,market:input.manifest.market,offering:input.manifest.offering,details:input.manifest.update_details},
     source_reporting_periods:sourcePeriods,
-    update_required:!authoring.previous_output && !authoring.review_result && info?.relation==='same_issuer'
-      && !!latest(sourcePeriods) && !!latest(targetPeriods) && latest(sourcePeriods)!==latest(targetPeriods)};
+    update_required:!authoring.previous_output && !authoring.review_result &&
+      (info?.relation==='parent'||info?.relation==='subsidiary'||
+        info?.relation==='same_issuer' && !!latest(sourcePeriods) && !!latest(targetPeriods) && latest(sourcePeriods)!==latest(targetPeriods))};
 }
 
 async function checkedFile(root:string,name:string,max=MAX){

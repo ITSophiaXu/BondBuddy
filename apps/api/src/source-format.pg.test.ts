@@ -55,11 +55,11 @@ test('format template selection is owner-scoped, exact, PATCH-compatible and imm
       const lock = (materials = refs) => send('POST', `/api/v1/projects/${p.project_id}/input-revisions`,
         { draft_revision: revision, material_versions: materials, requirement_message_ids: [] });
       const deselected = await lock([refs[0]]);
-      assert.equal(deselected.statusCode, 409, deselected.body);
+      assert.equal(deselected.statusCode, 201, deselected.body);
       const locked = await lock(); assert.equal(locked.statusCode, 201, locked.body);
       const before = (await pool.query('SELECT input_hash,manifest FROM bb_input_revisions WHERE project_id=$1 AND revision=$2',
         [p.project_id, locked.json().input_revision])).rows[0];
-      assert.deepEqual(before.manifest.authoring.format_policy.template, { kind: 'material', ...second });
+      assert.deepEqual(before.manifest.authoring.format_policy.template, { kind: 'material', ...first }, 'legacy draft choice is ignored');
 
       saved = await send('PATCH', `/api/v1/projects/${p.project_id}`, { update_details: { ...details, format_template: null } }, revision);
       assert.equal(saved.statusCode, 200, saved.body); revision = saved.json().draft_revision;
