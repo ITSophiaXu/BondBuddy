@@ -532,6 +532,10 @@ async function renderRoute() {
     const project = await api.project(decodeURIComponent(match[1]));
     if (token !== epoch) return;
     const projectQuery = new URLSearchParams(match[2]);
+    if (project.kind === 'qa') {
+      location.hash = 'qa?project=' + encodeURIComponent(project.project_id);
+      return;
+    }
     if (project.kind === 'review') {
       if (projectQuery.get('step') === 'details') { renderReviewProjectDetails(project, projectQuery); return; }
       reviewWorkspace = new ReviewWorkspace(api, identity!, project.project_id, shell, () => token === epoch,undefined,undefined,new URLSearchParams(),hash=>{if(token===epoch)currentRoute=hash;});
