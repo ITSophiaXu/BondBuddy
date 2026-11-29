@@ -47,3 +47,15 @@ node scripts/cos-local-preview.mjs
 ## 停止与边界
 
 在运行预览的终端按 `Ctrl+C`，再执行 `docker rm -f bb-cos-local`。端口、桶名或数据库名不符合脚本的隔离约束时，预览会拒绝启动。该流程验证 COS 模式的本地上传、读取、隔离与 worker 合成解析切片；真实 Python/模型生成、版本化桶、生产 Azure 历史对象迁移及线上切换仍需分别验收。
+
+## 完整生成任务的 COS 对账
+
+上述预览只启动 `parse` worker，API 未开启 `BB_RUN_RUNTIME_ENABLED`，所以页面会显示执行能力未就绪。做真实募集书 E2E 时，先在**同一个隔离数据库和 COS 测试桶**启动已通过真实模型/文件沙箱探针的 Linux `update` worker，确认心跳与 `BB_WORKER_RUN_KINDS=update`，再以 `BB_RUN_RUNTIME_ENABLED=1` 重启本地 API。不能只打开 API 开关而没有 worker；也不要启用付费模式却不配置价格。
+
+任务成功后，在上述同一套私密环境变量下运行只读对账：
+
+```powershell
+node scripts/cos-verify-local-run.mjs <run-id>
+```
+
+脚本只允许本地 `bb_cos_it` 数据库、北京 COS 测试桶和明确的 `BB_COS_LIVE_TEST_ACK=isolated-test-bucket`。它按任务锁定的材料版本逐一读回 COS 对象并核对 SHA-256，再核对两份可交付 Word 的质量状态、读回证据、字节数和哈希。此项证明存储与交付一致性；Word 内容质量及用户在网页下载的实际体验仍须另行验收。
