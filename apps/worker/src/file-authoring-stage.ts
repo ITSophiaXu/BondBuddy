@@ -17,7 +17,7 @@ import { buildFileAuthoringInstructions, FILE_AUTHORING_HOST_RENDER_HANDOFF, FIL
 import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, recoverFileAuthoringInput, restoreFileAuthoringWork, saveFileAuthoringRecovery,
   recordFileAuthoringCaptureFailure, fileAuthoringUsesSmallBatches, FILE_AUTHORING_RECOVERY_PROMPT } from './file-authoring-recovery.js';
 import { deliverWithSizeRepair, readAuthoringFile, type SizeRepair } from './file-authoring-repair.js';
-import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION} from './direct-docx-rules.js';
+import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION} from './direct-docx-rules.js';
 import {acceptAndRenderDirectDocx} from './direct-docx-delivery.js';
 import {verifyDirectFinancial} from './direct-financial-check.js';
 
@@ -104,10 +104,10 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     const input=await withPerformanceSpan('authoring.input.load',{repair_round:0},()=>(options.load??loadUnifiedInput)(ctx,{originalFiles:true}));
     const source=editingSource(input);
     const direct=input.manifest.authoring.format_policy?.version==='direct-docx-v1';
-    if(direct && (source?.mediaType!==DOCX||input.manifest.authoring.direct_rule_list_version!==DIRECT_DOCX_RULE_LIST_VERSION))
+    if(direct && (source?.mediaType!==DOCX||![DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION].includes(input.manifest.authoring.direct_rule_list_version??'')))
       return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
     const controlled=input.manifest.authoring.format_policy?.version==='source-format-v1' && source?.mediaType===DOCX;
-    const selectedRules=direct?directDocxRuleList(input.manifest.market,input.manifest.offering):null;
+    const selectedRules=direct?directDocxRuleList(input.manifest.market,input.manifest.offering,input.manifest.authoring.direct_rule_list_version):null;
     if(direct&&!selectedRules)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
     const taskInstructions=direct?Buffer.from((await readFile(join(helpers,'direct-task.md'),'utf8'))+'\n\n'+selectedRules):await readFile(join(helpers,'task.md'));
     const fixedEditInstructions=controlled?await readFile(join(helpers,'fixed-edit.md')):undefined;
@@ -261,7 +261,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         ...(options.repair?{quality_repair_round:options.repair.round,previous_quality_report:options.repair.reportRef}:{}),
         ...(options.directRepair?{financial_repair_round:1,previous_financial_report:options.directRepair.feedback}:{}),
         ...(controlled?{format_policy:input.manifest.authoring.format_policy,format_execution:'controlled-docx-v1',format_state:'operations_ready'}:{}),
-        ...(direct?{format_policy:input.manifest.authoring.format_policy,format_execution:'direct-docx-v1',rule_list_version:DIRECT_DOCX_RULE_LIST_VERSION,instruction_bytes:taskInstructions.length}:{}),
+        ...(direct?{format_policy:input.manifest.authoring.format_policy,format_execution:'direct-docx-v1',rule_list_version:input.manifest.authoring.direct_rule_list_version,instruction_bytes:taskInstructions.length}:{}),
         baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
         source_sha256:source?.pin.sha256??null,effective_baseline_sha256:files['baseline.docx']?.sha256??null,
         authoring_summary:direct?directAuthoringSummary(delivery):delivery?[delivery.slice(0,12000)]:[],

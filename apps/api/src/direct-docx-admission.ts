@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { isMarketOffering, sameFormatTemplate, type Market, type Offering, type SourceMaterialPin, type UnifiedAuthoringInput } from '@bondbuddy/contracts';
 
 const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const RULE_LIST_VERSION='direct-docx-rules-v1' as const;
+const RULE_LIST_VERSION='direct-docx-rules-v2' as const;
 const groupPattern=/^[a-z][a-z0-9-]{0,31}$/;
 
 function includesId(raw:string|undefined,id:string):boolean {
@@ -45,5 +45,4 @@ export function enableDirectDocx(authoring:UnifiedAuthoringInput):void {
     throw new Error('Direct DOCX requires an explicit locked material');
   authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:'explicit',template:policy.template};
   authoring.direct_rule_list_version=RULE_LIST_VERSION;
-  authoring.knowledge=[];
 }

@@ -28,9 +28,11 @@ test('opt-in is closed by default and creates a new immutable policy value',()=>
   assert.equal(directDocxFlagged({},'user-1','project-1'),false);
   assert.equal(directDocxFlagged({BB_DIRECT_DOCX_ENABLED:'1',BB_DIRECT_DOCX_ALLOW_USERS:'other'},'user-1','project-1'),false);
   assert.equal(directDocxFlagged({BB_DIRECT_DOCX_ENABLED:'1',BB_DIRECT_DOCX_ALLOW_USERS:'user-1'},'user-1','project-1'),true);
-  const input=authoring();enableDirectDocx(input);
+  const input=authoring();input.knowledge=[{path:'knowledge/exchange-bonds/drafts/sse-private/README.md',markdown:'合成私募知识',sha256:sha}];
+  enableDirectDocx(input);
   assert.equal(input.format_policy?.version,'direct-docx-v1');
-  assert.equal(input.direct_rule_list_version,'direct-docx-rules-v1');
+  assert.equal(input.direct_rule_list_version,'direct-docx-rules-v2');
+  assert.equal(input.knowledge.length,1);
   assert.equal(directDocxEligible(candidate(input)),false);
 });
 
