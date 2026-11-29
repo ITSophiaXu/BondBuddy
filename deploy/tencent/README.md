@@ -4,14 +4,16 @@ This is a development configuration for the proposed two-server deployment. It d
 
 | Host | Capacity in proposal | Services | Public ports |
 | --- | --- | --- | --- |
-| A, existing Tencent server | 2 vCPU | HTTPS Nginx and static web, API, parse-worker, ops-scheduler, self-hosted PostgreSQL 16, daily database backup | 80, 443; private-IP 5432 for B only |
-| B, new Tencent server | 4 vCPU | run-worker, update jobs only, concurrency 5 | None |
+| A, existing Tencent server | User reports upgraded to 4 vCPU, 4 GiB RAM, 60 GiB SSD, 500 GiB/month transfer; verify live instance before deployment | HTTPS Nginx and static web, API, parse-worker, ops-scheduler, self-hosted PostgreSQL 16, daily database backup | 80, 443; private-IP 5432 for B only |
+| B, new Tencent server | 4 vCPU in proposal; verify RAM and disk | update worker (5 slots), general worker for generation/QA (1 slot), review worker (1 slot) | None |
 
 The root `Dockerfile` belongs to the old Cowork service. `build.sh` uses the existing `deploy/m1/Dockerfile` targets as the pinned dependency build and wraps them with the new T2 Dockerfiles. The worker target supplies Node 22, Python 3.11, LibreOffice, Simplified Chinese Tesseract, and integrity-pinned Codex CLI 0.167.0. The web target builds the current frontend and the T2 wrapper installs HTTPS Nginx configuration. Never substitute a mutable image tag in a release.
 
 ## T1 inputs and private files
 
 Copy each host's `.env.example` to `.env` and merge all existing private business, payment, auth, model, and parsing values from the approved environment. The examples are deliberately incomplete. T1 must provide the server private IPs, COS bucket and restricted credentials, certificate files, verified domain, and model concurrency setting. A hosts the sole PostgreSQL 16 business database; B reaches it through A's private IP. Both hosts must reach the same COS bucket. Do not commit populated `.env`, keys, certificates, or customer data. Restrict PostgreSQL 5432 on A to B's private IP; restrict SSH 22 to operator IPs. The Compose binding for 5432 uses A's private IP, never `0.0.0.0`.
+
+All current run kinds remain claimable: `update` by the dedicated five-slot worker, `generation` and `qa` by a one-slot general worker, and `review` by a separate one-slot review worker. Parsing remains on A. The API and scheduler require heartbeats from all four groups. This reserves update slots but permits up to seven concurrent run jobs on B; T7 must measure B's real memory/CPU headroom and lower or relocate general/review capacity if needed. The five-update latency target under mixed load is not established by this configuration alone.
 
 Set A's `DATABASE_URL` host to `postgres` and B's to A's private IP. The backup service uses `pg_dump` against A's database, uploads to `database/daily/` in COS, and deletes backups older than 14 days. The COS identity needs only the target bucket's object operations; T1 must verify the official CAM action mapping and a real API call before granting it. Configure the `logs/` COS lifecycle separately: low-frequency storage after 30 days, deletion after 180 days.
 

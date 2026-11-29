@@ -35,6 +35,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
       BB_DIRECT_BLOB_UPLOADS: '0'
       BB_RUN_RUNTIME_ENABLED: '1'
+      BB_READY_WORKER_GROUPS: authoring,general,review,parse
       BB_ALLOWED_ORIGIN: ${BB_PUBLIC_ORIGIN:?set public HTTPS origin}
       BB_UPLOAD_SPOOL_DIR: /var/lib/bondbuddy/upload-spool
       BB_TRUSTED_PROXY_CIDR: ${BB_WEB_CIDR:?set Docker web IP CIDR}
@@ -86,6 +87,7 @@ services:
       <<: *cos
       DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
       BB_LOG_ARCHIVE_ENABLED: '0'
+      BB_READY_WORKER_GROUPS: authoring,general,review,parse
       BB_BLOB_BACKUP_ENABLED: '0'
       BB_LOG_SINK_FILE: /var/lib/bb-logs/observability.ndjson
     volumes: [logsink:/var/lib/bb-logs]
