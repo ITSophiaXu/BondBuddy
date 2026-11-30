@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 import json
 
-from scripts.eval.core.draft_core import disclosure_context, disclosure_table_titles
+from scripts.eval.core.draft_core import CLAUSE_BOUNDARY, disclosure_context, disclosure_table_titles
 from . import align, numbers, periods
 from .config import PENDING_MARKERS
 
@@ -128,13 +128,23 @@ class _MetricLookup:
                 if not any(d["period"] == period or d["period"] is None for d in dates):
                     continue
                 mentions = align._narrative_mentions(sentence, self.names)
+                begin = paragraph.get("cell_offset", 0) + offset
+                bound_subjects = set()
+                if located and len(mentions) > 1 and align._SERIES.search(sentence):
+                    # Several named accounts may precede a single list of amounts.
+                    # A located value can occur after a sibling account in that list.
+                    for token in align._narrative_tokens(sentence, self.options["glossary_terms"], self.names):
+                        if token["period"] == period and (begin + token["start"], begin + token["end"]) in located:
+                            bound_subjects.add(token["mention_start"])
                 for i, mention in enumerate(mentions):
                     first, last, label, _ = mention
-                    if label not in self.aliases:
+                    if label not in self.aliases or first in bound_subjects:
                         continue
                     stop = mentions[i + 1][0] if i + 1 < len(mentions) else len(sentence)
-                    begin = paragraph.get("cell_offset", 0) + offset
                     if any(begin + last <= start < begin + stop for start, _ in located):
+                        continue
+                    clause = CLAUSE_BOUNDARY.split(sentence[last:stop], maxsplit=1)[0]
+                    if align._share_of_account(sentence, mention, last + len(clause), self.names):
                         continue
                     owner = (align._narrative_scope(sentence, mention, last)
                              or align._block_scope("", paragraph.get("scope_context", paragraph["section"]))

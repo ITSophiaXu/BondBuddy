@@ -628,11 +628,11 @@ def issuer_disclosure(position, entities, scope=None):
                                   for sentence, prefix, local in contexts)
 
 
-def collect_positions(old_doc, gold_doc, metric, before, target, finder, entities=None, titles=None):
+def collect_positions(old_doc, gold_doc, metric, before, target, finder, entities=None, titles=None, *, metrics=()):
     args = {"labels": metric_labels(metric), "scope": metric["scope"], "unit": metric.get("unit")}
     titles = titles if titles is not None else {id(d): disclosure_table_titles(d) for d in (old_doc, gold_doc) if d}
     def find(doc, when, arguments):
-        candidates = finder(doc, **arguments, period=when, glossary_terms=document_terms(doc))
+        candidates = finder(doc, **arguments, period=when, glossary_terms=document_terms(doc), metrics=metrics)
         accepted = []
         for candidate in candidates:
             candidate = disclosure_context(candidate, titles.get(id(doc), {}), metric["scope"])
@@ -847,7 +847,8 @@ def build_draft(case, index, old_doc, gold_doc, finder, manifest_entities=None, 
                             "glossary_terms": document_terms(gold_doc or {})}, "metrics": []}
     titles = {id(d): disclosure_table_titles(d) for d in (old_doc, gold_doc) if d}
     for metric in metrics:
-        positions, displays = collect_positions(old_doc, gold_doc, metric, historical, target, finder, document["entities"], titles)
+        positions, displays = collect_positions(old_doc, gold_doc, metric, historical, target, finder,
+                                               document["entities"], titles, metrics=metrics)
         entity_names = [document["entities"]["issuer"], *document["entities"]["issuer_aliases"]]
         row = build_metric(index, old_doc, gold_doc, metric, positions, displays, entity_names, case.get("pending_policy", "other"))
         document["metrics"].append(row)
