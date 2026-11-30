@@ -18,7 +18,7 @@ ROOT = EVAL_DIR.parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-EXTRACTOR_VERSION = "eval-expect-1"
+EXTRACTOR_VERSION = "eval-expect-2"
 DIMENSIONS = {"number": "N", "text": "T", "structure": "S", "format": "F"}
 NUMERIC = {"table_cell", "narrative_number"}
 PRESERVE_STRUCTURE = {"heading", "toc_entry", "table_shape", "formula_note"}
@@ -121,6 +121,17 @@ def deviation(observation, reason, identifier=None):
     }
 
 
+def reference_gap(kind, value):
+    if kind == "period_expr" and "unresolved_period" in value:
+        return "reference_period_unresolved"
+    if kind in NUMERIC:
+        if value.get("blank"):
+            return "reference_amount_blank"
+        if "unsupported" in value:
+            return "reference_amount_unsupported"
+    return None
+
+
 def project_observations(observations, *, cutoff, has_gold, source_index, format_equal):
     items, deviations = [], []
     occurrences = Counter()
@@ -143,6 +154,9 @@ def project_observations(observations, *, cutoff, has_gold, source_index, format
         if expect not in {"retain", "delete"}:
             source = obs.get("reference") if adjacent_format else obs.get("new")
             item["new"] = present(source)
+            gap = reference_gap(kind, item["new"])
+            if gap:
+                deviations.append(deviation(obs, gap, identifier))
         if dimension == "number":
             item["history"] = historical_number(obs, cutoff)
         if kind in NUMERIC and expect in {"change", "insert"}:

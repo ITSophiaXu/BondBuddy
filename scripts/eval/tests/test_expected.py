@@ -46,6 +46,28 @@ def build(observations, *, archive=False, aligned=9, total=10, index=None, **opt
 
 
 class ProjectionTest(unittest.TestCase):
+    def test_reference_gaps_stay_in_the_ruler_and_bind_the_original_observations(self):
+        base_period = {"period": {"end": "1999-12-31"}}
+        base_amount = {"value": "2.30", "unit": "CNY_10K"}
+        observations = [
+            observation("number", "period_expr", "changed", old=base_period, new={"unresolved_period": "该期间"}),
+            observation("number", "table_cell", "changed", old=base_amount, new={"blank": True}),
+            observation("number", "narrative_number", "added", new={"unsupported": "（8.7）万元"}),
+            observation("number", "period_expr", "unchanged", old={"unresolved_period": "该期间"},
+                        new={"unresolved_period": "该期间"}),
+            observation("number", "table_cell", "added", new={"value": "0", "unit": "CNY_10K"}),
+        ]
+        document, evidence = build(observations)
+        self.assertEqual(len(document["items"]), len(observations))
+        self.assertEqual([r["reason"] for r in evidence], [
+            "reference_period_unresolved", "reference_amount_blank", "reference_amount_unsupported"])
+        for item, original, note in zip(document["items"], observations, evidence):
+            self.assertEqual(note["id"], item["id"])
+            self.assertEqual((note["old_locator"], note["gold_locator"]),
+                             (original["old_locator"], original["new_locator"]))
+            self.assertEqual(note["gold"], original["new"])
+        self.assertEqual(document["items"][3]["expect"], "retain")
+
     def test_existing_number_display_uses_its_own_historical_precision(self):
         old = {"decimal_places":2}
         obs = observation("format","number_display","changed",old=old,new={"decimal_places":0})
@@ -226,7 +248,7 @@ class PublicationTest(unittest.TestCase):
         after = json.loads(self.index.read_bytes())
         self.assertEqual(after["core_metrics"], core)
         self.assertEqual(after["expected_changes"]["frozen_at"], receipts[0]["frozen_at"])
-        new_version = self.save("freeze", {**self.expected, "extractor_version": "eval-expect-2"})
+        new_version = self.save("freeze", {**self.expected, "extractor_version": self.expected["extractor_version"] + "-next"})
         self.assertEqual(self.resolve(new_version).name, "expected-v2.json")
         self.assertEqual(orphan.read_bytes(), original)
         self.assertNotIn("仅存私有", self.index.read_text(encoding="utf-8"))
