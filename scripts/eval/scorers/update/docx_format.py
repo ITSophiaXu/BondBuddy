@@ -9,23 +9,10 @@ import re
 import unicodedata
 
 from python.bondbuddy_file_authoring.word_patch import leaves, q, xml
+from .config import COLUMN_SHARE_POINTS, FONT_ALIASES, LENGTH_TOLERANCE_TWIP, TABLE_WIDTH_PERCENT
 from .numbers import parse_number
 
 
-FONT_ALIASES = {
-    name.casefold(): canonical
-    for canonical, names in (
-        ("SimSun", ("宋体", "SimSun")),
-        ("SimHei", ("黑体", "SimHei")),
-        ("FangSong", ("仿宋", "FangSong", "仿宋_GB2312")),
-        ("KaiTi", ("楷体", "KaiTi", "楷体_GB2312")),
-        ("Microsoft YaHei", ("微软雅黑", "Microsoft YaHei")),
-    )
-    for name in names
-}
-LENGTH_TOLERANCE_TWIP = 20
-TABLE_WIDTH_PERCENT = 1
-COLUMN_SHARE_POINTS = 2
 DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 RELATIONSHIP = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"

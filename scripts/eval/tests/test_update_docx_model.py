@@ -7,6 +7,7 @@ from lxml import etree
 
 from scripts.eval.fixtures.synthetic import make_fixture as fixture
 from scripts.eval.scorers.update.docx_model import read_docx
+from scripts.eval.scorers.update import align
 
 
 W = fixture.W
@@ -49,6 +50,52 @@ class DocumentModelTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_period_group_keeps_currency_and_share_subcolumns_separate(self):
+        def model(headers, units, suffix):
+            doc, body = document()
+            fixture.paragraph(body, "第一节 财务信息", "Heading1")
+            fixture.paragraph(body, "合并负债构成")
+            fixture.paragraph(body, "单位：" + units)
+            table = word("tbl", body)
+            grid = word("tblGrid", table)
+            for width in (3200, 1700, 1700):
+                word("gridCol", grid, w=width)
+            top = word("tr", table)
+            cell(top, "项目", vmerge="restart")
+            cell(top, "2026年6月末", span=2)
+            sub = word("tr", table)
+            cell(sub, "", vmerge="")
+            data = word("tr", table)
+            cell(data, "递延收益")
+            for label, value in headers:
+                cell(sub, label)
+                cell(data, value)
+            return read_docx(write_document(self.root / (suffix + ".docx"), doc))
+
+        period = {"end": "2026-06-30"}
+        args = {"labels": ["递延收益"], "period": period, "scope": "consolidated"}
+        for i, (amount, share, units, expected_unit) in enumerate((
+                ("金额（万元）", "占比（%）", "万元、%", "CNY_10K"),
+                ("金额", "占比", "万元、%", "CNY_10K"),
+                ("金额", "占比", "亿元、万元、%", None))):
+            with self.subTest(units=units, header=amount):
+                headers = [(amount, "11.00"), (share, "2.50")]
+                left = model(headers, units, "left" + str(i))
+                right = model(list(reversed(headers)), units, "right" + str(i))
+                hits = align.find_metric_positions(left, **args)
+                self.assertEqual([(h["number"]["raw"], h["number"].get("unit")) for h in hits],
+                                 [("11.00", expected_unit)])
+                explicit = align.find_metric_positions(left, unit="CNY", **args)
+                self.assertEqual([h["number"].get("unit") for h in explicit], [expected_unit])
+                self.assertEqual([h["number"]["raw"] for h in align.find_metric_positions(left, unit="PERCENT", **args)],
+                                 ["2.50"])
+                replay = align.find_metric_positions(right, anchor=hits[0]["anchor"], **args)
+                self.assertEqual([h["number"]["raw"] for h in replay], ["11.00"])
+                rows = align.compare_documents(left, right, target={"stock": period["end"]})["observations"]
+                numbers = [r for r in rows if r["kind"] == "table_cell" and r["anchor"]["row_label"] == "递延收益"]
+                self.assertEqual([(r["new"]["value"], r["new"].get("unit"), r["actual"]) for r in numbers],
+                                 [("11.00", expected_unit, "unchanged"), ("2.50", "PERCENT", "unchanged")])
 
     def test_canonical_pair_has_stable_locations_and_logical_period_columns(self):
         files = fixture.make_fixture(self.root)

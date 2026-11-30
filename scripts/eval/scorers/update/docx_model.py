@@ -10,6 +10,7 @@ import unicodedata
 from zipfile import ZipFile
 
 from .docx_format import FormatResolver
+from .numbers import column_measure
 from .periods import parse_period, scan_periods
 
 PRODUCT_PYTHON = str(Path(__file__).resolve().parents[4] / "python")
@@ -42,13 +43,17 @@ def _compact(text):
     return SEPARATOR.sub("", unicodedata.normalize("NFKC", text))
 
 
-def _unit(text):
-    """Return a single explicit display unit. Leave unknown or mixed units open."""
+def _units(text):
     found = set()
     for token in re.findall(r"亿元|万元|人民币元|(?<![美欧港日澳加])元|[%％]|倍", _compact(text)):
         found.add({"亿元": "CNY_100M", "万元": "CNY_10K", "人民币元": "CNY", "元": "CNY",
                    "%": "PERCENT", "倍": "TIMES"}[token])
-    return next(iter(found)) if len(found) == 1 else None
+    return found
+
+
+def _unit(text):
+    units = _units(text)
+    return next(iter(units)) if len(units) == 1 else None
 
 
 def _flag(element):
@@ -316,7 +321,10 @@ class _Reader:
                          "marked_header": _flag(row_node.find(q("trPr") + "/" + q("tblHeader")))})
             grid.append(logical)
             previous_merges = next_merges
-        unit = _unit(caption) or context_unit
+        declared_units = _units(caption)
+        if not declared_units and context_unit:
+            declared_units = {context_unit}
+        unit = next(iter(declared_units)) if len(declared_units) == 1 else None
         glossary = any("释义" in label for label in [caption, *block["section"]])
         prefix = True
         for index, row in enumerate(rows):
@@ -351,8 +359,13 @@ class _Reader:
                     width_twip = cell_widths.pop()
             header = " / ".join(parts)
             column_unit = _unit(header)
+            measure = column_measure(header)
+            if measure and not column_unit:
+                candidates = {u for u in declared_units if (u.startswith("CNY") if measure == "amount" else u == "PERCENT")}
+                if len(candidates) == 1:
+                    column_unit = candidates.pop()
             columns.append({"index": col, "header": header, "header_parts": parts, "period": None,
-                            "width_twip": width_twip, "unit": column_unit,
+                            "width_twip": width_twip, "unit": column_unit, "measure": measure,
                             "format": self.fmt.column(width_twip, data)})
         for row in rows:
             row_unit = _unit(row["label"])
@@ -404,8 +417,9 @@ class _Reader:
                 self.append_section(elem, part, story, section)
                 continue
             if elem.tag == q("tbl"):
-                title = preceding if re.fullmatch(r"(?:[（(])?(?:(?:金额|货币)?单位[:：]?)?(?:人民币)?[亿万]?元[)）]?[。.]?",
-                                                   _compact(previous)) and preceding else previous
+                unit_note = re.fullmatch(r"\(?(?:(?:金额|货币)?单位:?)?(?:人民币)?[亿万]?元"
+                                         r"(?:[、,/和及](?:人民币)?(?:[亿万]?元|%|倍))*\)?[。.]?", _compact(previous))
+                title = preceding if unit_note and preceding else previous
                 self.append_table(elem, part, story, section, previous, context_unit, section_format, title)
                 continue
             text = paragraph_text(elem)

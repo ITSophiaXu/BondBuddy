@@ -53,3 +53,17 @@ npm run eval:expect -- --case upd-synthetic-001 --freeze
 目标稿新增或改动的期间若缺少可解析的定义，或目标金额为空白、写法无法解析，清单保留该项。偏离明细按项目 ID 记录两稿位置及观察到的原值，供复核参照缺口。
 
 低于 90% 段落对齐率时，操作员可先核对应改清单及偏离明细。经确认后，以 `--freeze --accept-low-alignment --reason "<本案具体理由>"` 保存带说明的版本。
+
+## 单文稿评分
+
+在设置好私有目录和案例索引后，用同一条命令分别评标准稿、基础稿或其他待核文稿。
+
+```sh
+npm run eval:score -- --case upd-synthetic-001 --docx /private/example/gold.docx --label gold
+```
+
+成绩单写入私有 `scores/debug/<case_id>/<label>/scorecard.json`。其中的 `changes_ref` 和 `core_verdicts_ref` 指向本次逐项结果。同目录的 `evidence.json` 保留各维度的分母、逐节对齐、未解析表述、全文扫描和门槛依据。重复使用标签时，成绩单原子指向一套完整明细。
+
+评分已封存的运行可使用 `--run <id>`。提供 `--case <id>` 或 `--split holdout` 可选择相应运行分区。评分前核对每份成果的 SHA-256。私有 `ignore/<case_id>.jsonl` 中的勘误和逐项人工决定在每次评分时重放。
+
+页数使用本案绑定稿件 SHA-256 的 LibreOffice 回执，缺少有效回执时调用本机 Writer 与 Poppler。Windows 可将 `BB_EVAL_RENDER_WSL` 设置为已安装这两个工具的 WSL 发行版。`npm run test:eval` 用虚构文稿实际另存并核对逐页像素与格式评分。
