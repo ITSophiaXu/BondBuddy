@@ -9,3 +9,19 @@
 私有评测目录须位于本机受限、加密、非云同步存储。`materials/` 按原件哈希寻址，`cases/` 隔离各案的标准稿，`expect/`、`core/`、`scores/`、`reports/` 存放私有结果。原件角色按案例登记。独立案例可以引用相同的原件。仓库中的案例索引只存匿名标识、哈希、标签和私有引用。仓库测试只使用虚构材料。
 
 后续本地环境使用 Copilot，线上环境使用 DeepSeek；通道差异对回归判断的影响属于待实测的假设。质量回归逐项与同环境冻结成绩比较，性能基线与质量基线分别建立和审批。本期仅进行离线文稿比较。
+
+## 案例登记
+
+设置绝对路径 `BB_EVAL_HOME`。通过 `BB_EVAL_CASES_DIR` 或 `--case-dir` 指定本批案例的索引目录。每个案例有独立 ID、来源角色、目标期间及结果目录。
+
+```sh
+npm run eval:intake -- --case-id upd-synthetic-001 --split dev \
+  --historical /private/example/historical.docx --gold /private/example/gold.docx \
+  --financial /private/example/financial.xlsx --requirements /private/example/requirements.txt \
+  --authorization /private/example/authorization.md --provided-by local-operator \
+  --market sse --offering private --pending-policy other \
+  --source-cutoff 2025-12-31 --target-cutoff 2026-06-30
+npm run eval:list
+```
+
+`--financial`、`--interim`、`--notes`、`--audit` 各自可重复。跨品种更新同时给 `--relation cross_product`、`--source-market` 和 `--source-offering`。归档样本可用 `--from-sample rq-202509 --sample-root <授权批次私有目录>`，登记会核对原件哈希。提供的模型厂商范围记录在 `--allowed-providers` 中；纯本地比较可留空。
