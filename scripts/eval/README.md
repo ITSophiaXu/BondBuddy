@@ -69,3 +69,5 @@ npm run eval:score -- --case upd-synthetic-001 --docx /private/example/gold.docx
 评分已封存的运行可使用 `--run <id>`。提供 `--case <id>` 或 `--split holdout` 可选择相应运行分区。评分前核对每份成果的 SHA-256。私有 `ignore/<case_id>.jsonl` 中的勘误和逐项人工决定在每次评分时重放。
 
 页数使用本案绑定稿件 SHA-256 的 LibreOffice 回执，缺少有效回执时调用本机 Writer 与 Poppler。Windows 可将 `BB_EVAL_RENDER_WSL` 设置为已安装这两个工具的 WSL 发行版。`npm run test:eval` 用虚构文稿实际另存并核对逐页像素与格式评分。
+
+若私有临时目录无法由 WSL 的 Writer 读取，可将 `BB_EVAL_SYNTHETIC_TMP` 指向 WSL 可读的本地临时目录，供上述合成测试使用。真实案例的临时文件继续使用受控评测目录。

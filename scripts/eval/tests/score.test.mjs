@@ -68,6 +68,12 @@ before(async () => {
 after(async () => { if (area) await rm(area, { recursive: true, force: true }); });
 
 test('a frozen synthetic ruler scores gold and the historical manuscript through the debug CLI', async () => {
+  const descriptor = await json(join(registry, id + '.json'));
+  const ruler = await json(resolvePrivate(descriptor.expected_changes.ref, home));
+  const metrics = await json(resolvePrivate(descriptor.core_metrics.ref, home));
+  const items = new Map(ruler.items.map(item => [item.id, item]));
+  const positions = metrics.metrics.flatMap(metric => metric.positions.map(p => [metric.key, p.pos_id]));
+  assert.ok(items.size > 200 && metrics.metrics.length === 27 && positions.length >= 27);
   for (const [label, path] of [['gold', gold], ['base', base]]) {
     const first = score(path, label);
     const cardPath = resolvePrivate(first.scorecard_ref, home);
@@ -80,10 +86,13 @@ test('a frozen synthetic ruler scores gold and the historical manuscript through
     assert.equal(card.core_metrics_sha256, coreSha);
     assert.equal(card.hard_gates.dual_docx_consistency, 'n/a');
     assert.equal(card.hard_gates.no_open_major_findings, 'pending_human');
-    assert.ok(changes.length > 200 && core.length >= 27);
+    assert.deepEqual(changes.map(r => r.id).sort(), [...items.keys()].sort());
+    assert.deepEqual(core.map(r => JSON.stringify([r.key, r.pos_id])).sort(), positions.map(p => JSON.stringify(p)).sort());
     for (const row of changes) {
-      const state = row.strength === 'soft' ? (label === 'gold' ? 'covered' : 'not_covered') :
-        row.expect === 'retain' ? 'retained' : label === 'gold' ? 'changed_ok' : 'missed';
+      const item = items.get(row.id);
+      assert.deepEqual([row.strength, row.expect, row.dimension, row.kind], [item.strength, item.expect, item.dimension, item.kind]);
+      const state = item.strength === 'soft' ? (label === 'gold' ? 'covered' : 'not_covered') :
+        item.expect === 'retain' ? 'retained' : label === 'gold' ? 'changed_ok' : 'missed';
       assert.equal(row.state, state, JSON.stringify([row.id, row.kind]));
     }
     if (label === 'gold') {

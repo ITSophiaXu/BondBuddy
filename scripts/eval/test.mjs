@@ -18,6 +18,10 @@ function discover(dir) {
 discover(directory);
 const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' };
 delete env.BB_EVAL_HOME;
+delete env.BB_EVAL_CASES_DIR;
+if (env.BB_EVAL_SYNTHETIC_TMP) {
+  for (const key of ['TEMP', 'TMP', 'TMPDIR']) env[key] = env.BB_EVAL_SYNTHETIC_TMP;
+}
 const python = env.BB_EVAL_PYTHON || env.BONDBUDDY_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 function run(bin, args) {
   const result = spawnSync(bin, args, {cwd: root, env, stdio: 'inherit'});

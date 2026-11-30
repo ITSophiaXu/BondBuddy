@@ -12,6 +12,7 @@ from scripts.eval.core.sources import build_source_index
 from scripts.eval.expect.build_expected import make_expected
 from scripts.eval.fixtures.synthetic import make_fixture as fixture
 from scripts.eval.scorers.update import align, changes, docx_format, docx_model
+from scripts.eval.scorers.update.score import _change_summary
 
 
 CASE = "upd-synthetic"
@@ -256,6 +257,8 @@ class SharedObservationStates(unittest.TestCase):
         x = evaluate([], [extra])[0]
         row = evaluate([], [extra], decisions=[decision(x["id"], sha, "equivalent")])[0]
         self.assertEqual((row["state"], row["raw_state"], row["ignored"]), ("ignored", "extra_addition", True))
+        counts, scores, _ = _change_summary([accepted, row])
+        self.assertEqual((counts["ignored"], counts["changed_ok"], scores["extra_addition_count"]), (2, 1, 0))
 
     def test_errata_change_effective_ruler_keep_line_and_revoke_or_exclude(self):
         numeric = item("amount", "number", "table_cell", "change", CELL, old=amount("2"), new=amount("5"),
