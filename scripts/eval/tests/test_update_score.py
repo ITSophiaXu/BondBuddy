@@ -1,12 +1,42 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
+from zlib import error as ZlibError
 
-from scripts.eval.scorers.update.score import _page_counts, _quality_summary, file_hash
+from scripts.eval.fixtures.synthetic.make_fixture import make_fixture
+from scripts.eval.scorers.update.score import _page_counts, _quality_summary, file_hash, score_document
 
 
 class QualitySummaryTest(unittest.TestCase):
+    def test_unreadable_output_member_fails_the_output_gate_and_keeps_a_scorecard(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = make_fixture(root)
+            base, output = files["historical.docx"], files["gold.docx"]
+            original_hash = file_hash(base)
+            expected = root / "expected.json"
+            expected.write_text(json.dumps({"case_id": "sample", "items": [], "target": {"stock": "2026-06-30"},
+                                            "sources": {"historical_sha256": original_hash}}), encoding="utf-8")
+            job = {"case": {"case_id": "sample", "pending_policy": "other"}, "base_path": base,
+                   "base_sha256": original_hash, "output_paths": {"clean": output}, "stage": root,
+                   "debug_id": "debug-synthetic", "scores_ref": "private://scores/debug/sample/invalid",
+                   "expected": {"path": expected, "sha256": file_hash(expected)}, "ignore_sha256": None}
+            real_read = ZipFile.read
+            def read(archive, member, *args, **kwargs):
+                if Path(archive.filename) == output and getattr(member, "filename", member) == "word/document.xml":
+                    raise ZlibError("synthetic decoder failure")
+                return real_read(archive, member, *args, **kwargs)
+            with patch.object(ZipFile, "read", read):
+                card = score_document(job, metrics=[], issuer_disclosure=None)["scorecard"]
+            self.assertEqual(card["verdict"], "fail")
+            self.assertEqual(card["hard_gates"]["required_outputs"], "fail")
+            self.assertEqual(card["hard_gates"]["structure_preserved"], "not_run")
+            evidence = json.loads((root / "evidence.json").read_bytes())
+            self.assertEqual(evidence["gate_codes"]["required_outputs"], ["GATE_REQUIRED_OUTPUTS_MISSING"])
+
     def test_only_a_case_bound_writer_receipt_satisfies_the_page_rule(self):
         with TemporaryDirectory() as tmp:
             src = Path(tmp) / "synthetic"

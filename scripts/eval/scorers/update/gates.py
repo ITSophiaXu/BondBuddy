@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unicodedata
 from zipfile import BadZipFile
+from zlib import error as ZlibError
 
 from lxml import etree
 
@@ -29,7 +30,7 @@ PASS = ("pass", ())
 PENDING = ("pending_human", ())
 NOT_RUN = ("not_run", ())
 NOT_APPLICABLE = ("n/a", ())
-PACKAGE_ERRORS = (OSError, ValueError, RuntimeError, BadZipFile, etree.XMLSyntaxError)
+PACKAGE_ERRORS = (OSError, ValueError, KeyError, RuntimeError, BadZipFile, ZlibError, etree.XMLSyntaxError)
 PAIR_FAILURES = {
     "WORD_CLEAN_HAS_REVISIONS", "WORD_ACCEPT_MISMATCH", "WORD_PAIR_RESOURCE_MISMATCH",
     "WORD_BASELINE_CHANGED", "WORD_BASELINE_ASSET_LOST", "WORD_BASELINE_COMMENT_CHANGED",
@@ -180,6 +181,7 @@ def _table_extent(table):
 def _layout(doc):
     # Ordinals distinguish identically titled chapters, including subsections.
     records, headings, tables, chapters = [], [], defaultdict(list), {}
+    paragraphs = defaultdict(list)
     seen = Counter()
     slot = top = 0
     latest = {}
@@ -201,29 +203,74 @@ def _layout(doc):
                 chapters[top] = True
             texts = ((cell["text"], cell["locator"]) for row in block["rows"] for cell in row["cells"])
         else:
+            if story == "body":
+                paragraphs[slot].append(block)
             if (top and (story == "body" or story.startswith("body/"))
                     and block.get("role") not in {"heading", "toc"} and block["text"].strip()):
                 chapters[top] = True
             texts = ((block["text"], block["locator"]),)
         records.extend((scope, text, loc) for text, loc in texts if text)
-    return {"headings": headings, "chapters": chapters, "tables": tables, "records": records}
+    return {"headings": headings, "chapters": chapters, "tables": tables, "records": records,
+            "paragraphs_by_section": paragraphs}
 
 
-def _section_slots(base_doc, output_doc, base, output, outline_status):
+def _section_slots(base, output, outline_status):
     slots = {0: 0}
-    if outline_status == "unchanged":
-        slots.update((i, i) for i in range(1, len(base["headings"]) + 1))
-        return slots
-    before_groups, after_groups = align._groups(base_doc), align._groups(output_doc)
-    pairs = align._sections(before_groups, after_groups)
-    before = {item["order"]: i for i, (item, _) in enumerate(base["headings"], 1)}
-    after = {item["order"]: i for i, (item, _) in enumerate(output["headings"], 1)}
-    for old, new in pairs.items():
-        if old[0] != "body" or not old[1]:
-            continue
-        left, right = before_groups[old]["paragraphs"], after_groups[new]["paragraphs"]
-        if left and right and left[0]["order"] in before and right[0]["order"] in after:
-            slots[before[left[0]["order"]]] = after[right[0]["order"]]
+    def children(headings):
+        result = defaultdict(list)
+        path = []
+        for i, (item, _) in enumerate(headings, 1):
+            level = item["level"]
+            while path and path[-1][0] >= level:
+                path.pop()
+            parent = path[-1][1] if path else 0
+            result[parent, level].append(i)
+            path.append((level, i))
+        return result
+
+    def numbers(headings, indexes):
+        result = defaultdict(list)
+        for i in indexes:
+            item = headings[i - 1][0]
+            number = source_outline.visible_number(item["text"])
+            if number:
+                result[number].append(i)
+        return result
+
+    def titles(headings, indexes):
+        labels = []
+        for i in indexes:
+            text = headings[i - 1][0]["text"]
+            number = source_outline.visible_number(text) or ""
+            labels.append(align._norm(text).removeprefix(align._norm(number)))
+        return labels
+
+    # Bind unique sibling numbers before using title similarity. A newly
+    # inserted chapter can have a title closer to the old one than its rewrite.
+    output_children = children(output["headings"])
+    for (parent, level), old_group in children(base["headings"]).items():
+        candidates = set(output_children.get((slots.get(parent), level), ()))
+        old_numbers = numbers(base["headings"], old_group)
+        new_numbers = numbers(output["headings"], candidates)
+        for key, old in old_numbers.items():
+            new = new_numbers.get(key, [])
+            if len(old) == len(new) == 1:
+                slots[old[0]] = new[0]
+                candidates.remove(new[0])
+        remaining_old = [i for i in old_group if i not in slots]
+        remaining_new = sorted(candidates)
+        labels_old = titles(base["headings"], remaining_old)
+        labels_new = titles(output["headings"], remaining_new)
+        pairs = align.sibling_pairs(labels_old, labels_new, (base["paragraphs_by_section"][i] for i in remaining_old),
+                                    (output["paragraphs_by_section"][j] for j in remaining_new))
+        for i, j in pairs.items():
+            if labels_old[i]:
+                slots[remaining_old[i]] = remaining_new[j]
+        if (outline_status == "unchanged" and len(old_group) == len(candidates) == 1
+                and old_group[0] not in slots):
+            # A sole child at the same outline slot may have a completely new
+            # title. A group of siblings needs its own number or title evidence.
+            slots[old_group[0]] = remaining_new[0]
     return slots
 
 
@@ -539,7 +586,7 @@ def evaluate_gates(case, core_table, base_doc, output_doc, core_result, *, base_
         if base_doc is not None:
             base = _layout(base_doc)
             outline = source_outline.compare_outlines(_outline(base_doc), _outline(output_doc), flexible_text=True)
-            slots = _section_slots(base_doc, output_doc, base, output, outline["status"])
+            slots = _section_slots(base, output, outline["status"])
             checks["structure_preserved"] = _structure(base, output, slots, outline, details)
             checks["size_floor"] = _size(base, output, rendered_pages, details)
             if frozen:

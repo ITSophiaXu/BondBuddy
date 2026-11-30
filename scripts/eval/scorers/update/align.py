@@ -708,24 +708,22 @@ def _groups(doc):
     return result
 
 
-def _sibling_pairs(a, b, left, right):
+def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
     """Resolve repeated sibling titles by distinct paragraphs within eligible sections."""
-    titles = lambda nodes: [re.sub(r"\d+", "#", _norm(node[1][-1][0])) for node in nodes]
-    before, after = titles(a), titles(b)
     duplicates = {t for seq in (before, after) for t, n in Counter(seq).items() if n > 1}
     if not duplicates:
         return _pairs(before, after, SECTION_THRESHOLD)
 
-    def witnesses(nodes, groups):
+    def witnesses(sections):
         owners = defaultdict(list)
-        for i, node in enumerate(nodes):
-            for block in groups[node]["paragraphs"]:
+        for i, paragraphs in enumerate(sections):
+            for block in paragraphs:
                 value = _norm(block["text"])
                 if block.get("role") not in {"heading", "toc"} and len(value) >= MIN_SENTENCE_CHARS:
                     owners[value].append(i)
         return {value: rows[0] for value, rows in owners.items() if len(rows) == 1}
 
-    old_texts, new_texts = witnesses(a, left), witnesses(b, right)
+    old_texts, new_texts = witnesses(before_paragraphs), witnesses(after_paragraphs)
     support = Counter((i, new_texts[text]) for text, i in old_texts.items() if text in new_texts)
     candidates = [(i, j) for (i, j), n in support.items() if n >= 2
                   and (before[i] in duplicates or after[j] in duplicates)
@@ -736,14 +734,17 @@ def _sibling_pairs(a, b, left, right):
     if not resolved:
         return _pairs(before, after, SECTION_THRESHOLD)
     used = set(resolved.values())
-    old_free = [i for i in range(len(a)) if i not in resolved]
-    new_free = [j for j in range(len(b)) if j not in used]
+    old_free = [i for i in range(len(before)) if i not in resolved]
+    new_free = [j for j in range(len(after)) if j not in used]
     rest = _pairs([before[i] for i in old_free], [after[j] for j in new_free], SECTION_THRESHOLD)
     resolved.update((old_free[i], new_free[j]) for i, j in rest.items())
     return resolved
 
 
 def _sections(left, right):
+    def titles(nodes):
+        return [re.sub(r"\d+", "#", _norm(node[1][-1][0])) for node in nodes]
+
     children = []
     for groups in (left, right):
         tree = defaultdict(list)
@@ -756,7 +757,9 @@ def _sections(left, right):
         if old not in matches:
             continue
         a, b = children[0][old], children[1][matches[old]]
-        for i, j in _sibling_pairs(a, b, left, right).items():
+        pairs = sibling_pairs(titles(a), titles(b), (left[n]["paragraphs"] for n in a),
+                              (right[n]["paragraphs"] for n in b))
+        for i, j in pairs.items():
             matches[a[i]] = b[j]
     return matches
 
