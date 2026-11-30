@@ -37,7 +37,6 @@ import './admin-dashboard.css';
 import { ApiClient, ApiError, errorReference, friendlyError, type Dto } from './api';
 import { UserFacingError } from './user-facing-error';
 import { sourceFields, readSourceFields, sourcePeriodSummary, sourceRequiredMessage, clearSourceSelections } from './source-prospectus.js';
-import { formatTemplateNotice, formatTemplatePin, formatTemplateLocked, formatTemplateDescription, selectedFormatTemplate, type SourceFormatContext } from './source-format-template.js';
 import { retainUpdateDetails } from './update-form.js';
 import { uploadErrorMessage, InvalidUploadFileError, uploadNeedsReplacement } from './upload-error';
 import { Draft } from './draft';
@@ -816,17 +815,6 @@ function confirmedMaterials(projectId: string) {
   return [...materials.values()].filter(m=>!prospectusPanel?.inactive.has(m.material_id));
 }
 
-function sourceFormatContext(projectId: string): SourceFormatContext | undefined {
-  if (!draft || !['update', 'generation'].includes(draft.project.kind)) return undefined;
-  const current = prospectusPanel?.selectedVersion;
-  const adoptedSource = current?.origin === 'upload'
-    ? { material_id: current.material_id!, material_version: current.material_version!, sha256: current.sha256 } : null;
-  return { materials: confirmedMaterials(projectId), sources: draft.fields.update_details.source_prospectuses,
-    template: draft.fields.update_details.format_template, adoptedSource,
-    inheritedFromResult: projectExecution?.inheritsResultFormat ?? current?.origin === 'generated',
-    group: `source-format-${projectId}` };
-}
-
 function isCurrentProjectWorkspace(projectId: string) {
   // Navigation context (from, step, run, handoff) does not change the project.
   // Keep the full route for navigation, but compare the path when accepting material updates.
@@ -879,7 +867,7 @@ function renderUploadRow(upload: LocalUpload) {
     ? `<button type="button" class="text-button" data-upload-action="remove" data-upload-key="${esc(upload.key)}">移除此行</button>`
     : '';
   const processing = upload.phase === 'persisted' && upload.material ? (materialProcessing?.render(upload.material) ?? '') : '';
-  return `<li class="material-file-row bb-upload-file" data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"><div class="material-file-main"><strong>${esc(upload.phase === 'persisted' && upload.material ? upload.material.filename : uploadName(upload))}</strong><span>${esc(roleLabel(upload.role))} · ${formatBytes(uploadSize(upload))}</span>${showProgress ? uploadProgressHtml(upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),uploadName(upload),{showMessage:false,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase)}) : ''}<p class="material-file-status${upload.phase === 'failed' ? ' material-file-error' : ''}" role="${upload.phase === 'failed' ? 'alert' : 'status'}">${esc(uploadStatus(upload))}</p>${processing}${upload.material ? sourceFields(upload.material, draft?.fields.update_details.source_prospectuses, draft ? sourceFormatContext(draft.project.project_id) : undefined, draft?.fields.update_details.reporting_cutoff ?? null) : ''}${upload.phase === 'persisted' && upload.material ? materialPeriodHintSlot(upload.material, draft?.fields.update_details.reporting_cutoff ?? null) : ''}</div>${controls || canRemove ? `<div class="material-file-actions">${controls}${canRemove}</div>` : ''}</li>`;
+  return `<li class="material-file-row bb-upload-file" data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"><div class="material-file-main"><strong>${esc(upload.phase === 'persisted' && upload.material ? upload.material.filename : uploadName(upload))}</strong><span>${esc(roleLabel(upload.role))} · ${formatBytes(uploadSize(upload))}</span>${showProgress ? uploadProgressHtml(upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),uploadName(upload),{showMessage:false,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase)}) : ''}<p class="material-file-status${upload.phase === 'failed' ? ' material-file-error' : ''}" role="${upload.phase === 'failed' ? 'alert' : 'status'}">${esc(uploadStatus(upload))}</p>${processing}${upload.material ? sourceFields(upload.material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null) : ''}${upload.phase === 'persisted' && upload.material ? materialPeriodHintSlot(upload.material, draft?.fields.update_details.reporting_cutoff ?? null) : ''}</div>${controls || canRemove ? `<div class="material-file-actions">${controls}${canRemove}</div>` : ''}</li>`;
 }
 
 function renderMaterialPartitions(projectId: string) {
@@ -905,7 +893,7 @@ function renderMaterialPartitions(projectId: string) {
     // Keep saved secondary-role files and source declarations accessible without
     // exposing duplicate upload pickers or empty subtype sections.
     const roles = partition.roles.filter(role => partition.primary.includes(role.code) || uploads.some(upload => upload.role === role.code) || materials.some(material => material.role === role.code));
-    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${index === 0 && sourceFormatContext(projectId) ? formatTemplateNotice(sourceFormatContext(projectId)!) : ''}${partition.optional ? `<p class="optional-material-help">按实际情况提供，未上传这些可选材料也可继续编制。</p><p class="optional-material-formats" id="material-formats-${index}">${OPTIONAL_MATERIAL_FORMATS}</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
+    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">按实际情况提供，未上传这些可选材料也可继续编制。</p><p class="optional-material-formats" id="material-formats-${index}">${OPTIONAL_MATERIAL_FORMATS}</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
     const role = {...rawRole,label:OPTIONAL_MATERIAL_GUIDANCE[rawRole.code]?.label ?? rawRole.label};
     const canAdd = partition.primary.includes(role.code);
     const roleUploads = uploads.filter(upload => upload.role === role.code);
@@ -914,7 +902,7 @@ function renderMaterialPartitions(projectId: string) {
     const accept = role.code === 'historical' || role.code === 'reference'
       ? '.docx'
       : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
-    const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, sourceFormatContext(projectId), draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${materialDeleteControl(material.material_id)}</div></li>`).join('');
+    const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${materialDeleteControl(material.material_id)}</div></li>`).join('');
     const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" ${partition.optional ? `aria-describedby="material-formats-${index}"` : ''} data-upload-role="${esc(role.code)}"/></label>` : '';
     return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
   }).join('')}</ul></section>`;
@@ -952,10 +940,6 @@ function updateMaterialWorkspace(projectId: string) {
       const partition = list.querySelectorAll('.material-partition')[index];
       if (!partition) return;
       partition.toggleAttribute('hidden', fresh.hasAttribute('hidden'));
-      const notice = fresh.querySelector(':scope > .source-format-notice'), previous = partition.querySelector(':scope > .source-format-notice');
-      if (!notice) previous?.remove();
-      else if (previous) previous.replaceWith(notice.cloneNode(true));
-      else partition.querySelector('h3')?.after(notice.cloneNode(true));
     });
     const groups = list.querySelectorAll('.material-role-list');
     template.content.querySelectorAll('.material-role-list').forEach((desired, index) => {
@@ -984,21 +968,6 @@ function updateMaterialWorkspace(projectId: string) {
         previous = role;
       }
       existing.forEach(role => role.remove());
-    });
-    const context = sourceFormatContext(projectId), selected = context ? selectedFormatTemplate(context) : null;
-    list.querySelectorAll<HTMLInputElement>('[data-format-template]').forEach(control => {
-      const row = control.closest<HTMLElement>('[data-source-material]');
-      control.checked = Boolean(selected && row?.dataset.sourceMaterial === selected.material_id &&
-        Number(row.dataset.sourceMaterialVersion) === selected.material_version && row.dataset.sourceSha256 === selected.sha256);
-      const material = context?.materials.find(m => m.material_id === row?.dataset.sourceMaterial &&
-        m.material_version === Number(row.dataset.sourceMaterialVersion) && m.sha256 === row.dataset.sourceSha256);
-      const locked = !material || !context || formatTemplateLocked(material, context);
-      control.toggleAttribute('data-format-template-locked', locked);
-      control.disabled = locked || Boolean(context?.inheritedFromResult);
-      const description = control.closest('.source-format-choice')?.querySelector('small');
-      if (description) description.textContent = material && context ? formatTemplateDescription(material, context) : '材料准确版本尚未确认，请刷新已保存材料后再试。';
-      const label = control.parentElement?.querySelector('span');
-      if (label) label.textContent = `沿用此稿格式${control.checked && !context?.template ? '（自动选择）' : ''}`;
     });
   }
   if (isCurrentProjectWorkspace(projectId)) {
@@ -1274,16 +1243,6 @@ function bindMaterialWorkspace(projectId: string) {
     const material = confirmedMaterials(projectId).find(m => m.material_id === source.dataset.sourceMaterial &&
       m.material_version === Number(source.dataset.sourceMaterialVersion) && m.sha256 === source.dataset.sourceSha256);
     if (!material) return;
-    if (target.matches('[data-format-template]')) {
-      const context = sourceFormatContext(projectId);
-      if (!(target instanceof HTMLInputElement) || !target.checked || target.disabled || !context || context.inheritedFromResult || formatTemplateLocked(material, context)) return;
-      const details = { ...draft.fields.update_details, format_template: formatTemplatePin(material) };
-      draft.edit({ update_details: details });
-      retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!, details);
-      updateMaterialWorkspace(projectId);
-      host.querySelector<HTMLInputElement>(`[data-format-template="${CSS.escape(material.material_id)}"]`)?.focus({ preventScroll: true });
-      return;
-    }
     if (!target.dataset.sourceField) return;
     const previous = draft.fields.update_details.source_prospectuses?.find(s => s.material_id === material.material_id && s.material_version === material.material_version && s.sha256 === material.sha256);
     const value = readSourceFields(source, material, previous, target.dataset.sourceField);
@@ -1321,16 +1280,6 @@ function bindMaterialWorkspace(projectId: string) {
     input.value = '';
   });
   host.addEventListener('click', event => {
-    const resetTemplate = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-format-template-auto]');
-    if (resetTemplate) {
-      if (!draft || resetTemplate.disabled || projectExecution?.inheritsResultFormat || projectExecution && !projectExecution.materialsEditable) return;
-      const details = { ...draft.fields.update_details, format_template: null };
-      draft.edit({ update_details: details });
-      retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!, details);
-      updateMaterialWorkspace(projectId);
-      host.querySelector<HTMLInputElement>('[data-format-template]:checked')?.focus({ preventScroll: true });
-      return;
-    }
     const retry = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-processing-retry]');
     if (retry) { materialProcessing?.refresh(retry.dataset.processingRetry, true); return; }
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-upload-action]');
