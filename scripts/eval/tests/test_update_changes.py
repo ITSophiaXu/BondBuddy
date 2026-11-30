@@ -7,8 +7,11 @@ from zipfile import ZipFile
 
 from lxml import etree
 
+from scripts.eval.core.draft_core import file_hash
+from scripts.eval.core.sources import build_source_index
+from scripts.eval.expect.build_expected import make_expected
 from scripts.eval.fixtures.synthetic import make_fixture as fixture
-from scripts.eval.scorers.update import align, changes, docx_model
+from scripts.eval.scorers.update import align, changes, docx_format, docx_model
 
 
 CASE = "upd-synthetic"
@@ -290,18 +293,71 @@ class DocumentObservationStates(unittest.TestCase):
         catalog = Path(__file__).resolve().parents[1] / "schemas" / "examples" / "metric-set-v1.json"
         cls.options = dict(target=TARGET, glossary_terms=cls.gold["glossary_terms"],
                            metrics=json.loads(catalog.read_text(encoding="utf-8"))["metrics"])
-        cls.reference = align.compare_documents(cls.old, cls.gold, **cls.options)["observations"]
+        comparison = align.compare_documents(cls.old, cls.gold, **cls.options)
+        cls.reference = comparison["observations"]
+        financial = cls.files["financial.xlsx"]
+        sources = {"historical_sha256": file_hash(cls.files["historical.docx"]),
+                   "gold_sha256": file_hash(cls.files["gold.docx"]), "financial_sha256": [file_hash(financial)]}
+        cls.frozen, _ = make_expected(CASE, sources, TARGET, comparison, freeze=True,
+                                      source_index=build_source_index([{"path": financial, "role": "financial"}], TARGET["stock"]),
+                                      format_equal=docx_format.equivalent)
 
-    def change_docx(self, replace):
+    def mutate_document_xml(self, mutate):
         with ZipFile(self.files["gold.docx"]) as original:
             parts = {name: original.read(name) for name in original.namelist()}
         tree = etree.fromstring(parts["word/document.xml"])
-        for node in tree.iter("{%s}t" % fixture.W):
-            node.text = replace(node.text or "")
+        mutate(tree)
         parts["word/document.xml"] = fixture.xml(tree)
         path = Path(self.area.name) / "perturbed.docx"
         path.write_bytes(fixture.package(parts))
         return align.compare_documents(self.old, docx_model.read_docx(path), **self.options)["observations"]
+
+    def change_docx(self, replace):
+        def mutate(tree):
+            for node in tree.iter("{%s}t" % fixture.W):
+                node.text = replace(node.text or "")
+        return self.mutate_document_xml(mutate)
+
+    def test_d2_26_28_frozen_paragraph_font_replacement_and_alias(self):
+        text = "发行人不存在对外担保。"
+        paragraph = next(p for p in self.gold["paragraphs"] if p["text"] == text)
+        source = next(r for r in self.reference if r["kind"] == "paragraph_format" and r["new_locator"] == paragraph["locator"])
+        target = next(i for i in self.frozen["items"] if i["kind"] == "paragraph_format" and i["anchor"] == source["anchor"])
+        self.assertEqual((target["expect"], target["strength"], target["old"]["font_east_asia"]), ("retain", "strict", "SimSun"))
+        with ZipFile(self.files["historical.docx"]) as original:
+            styles = etree.fromstring(original.read("word/styles.xml"))
+        self.assertEqual(styles.xpath('string(w:style[@w:styleId="Normal"]/w:rPr/w:rFonts/@w:eastAsia)',
+                                      namespaces={"w": fixture.W}), "宋体")
+        for font, displayed, state in (("黑体", "SimHei", "extra_change"), ("SimSun", "SimSun", "retained")):
+            with self.subTest(font=font):
+                def set_font(tree):
+                    runs = tree.xpath(".//w:r[w:t=$text]", namespaces={"w": fixture.W}, text=text)
+                    self.assertEqual(len(runs), 1)
+                    props = etree.Element(etree.QName(fixture.W, "rPr"))
+                    runs[0].insert(0, props)
+                    fixture.word("rFonts", props, eastAsia=font)
+                observations = self.mutate_document_xml(set_font)
+                scores = changes.evaluate_changes(self.frozen, {"observations": observations})
+                current = next(r for r in scores if r["id"] == target["id"])
+                self.assertEqual((current["state"], current["detail"]["new"]["font_east_asia"], current["locator"]),
+                                 (state, displayed, paragraph["locator"]))
+                bad_fonts = [r["id"] for r in scores if r["kind"] == "paragraph_format" and not r["good"]]
+                self.assertEqual(bad_fonts, [target["id"]] if state == "extra_change" else [])
+
+    def test_d2_30_frozen_formula_note_detects_a_changed_numerator(self):
+        before = fixture.FORMULAS[0]
+        after = before.replace("负债合计/", "流动负债合计/")
+        self.assertNotEqual(before, after)
+        label, expression = before.split("=", 1)
+        target = next(i for i in self.frozen["items"] if i["kind"] == "formula_note" and i["old"]["label"] == label)
+        self.assertEqual((target["expect"], target["strength"], target["old"]["expression"]), ("retain", "strict", expression))
+        observations = self.change_docx(lambda text: text.replace(before, after))
+        scores = changes.evaluate_changes(self.frozen, {"observations": observations})
+        notes = [r for r in scores if r["kind"] == "formula_note"]
+        self.assertEqual(len(notes), len(fixture.FORMULAS))
+        self.assertEqual([(r["id"], r["state"]) for r in notes if not r["good"]], [(target["id"], "extra_change")])
+        current = next(r for r in notes if r["id"] == target["id"])
+        self.assertEqual(current["detail"]["new"]["expression"], after.split("=", 1)[1])
 
     def test_docx_preserved_sentence_and_diff_highlight(self):
         text = "发行人不存在对外担保。"

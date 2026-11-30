@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -128,6 +128,49 @@ test('a sealed run refuses changed artifacts before scoring and preserves the pu
   await assert.rejects(() => scoreCase(opt), /RUN_OUTPUT_TAMPERED/u);
   assert.equal(sha256(await readFile(card)), hash);
   assert.equal((await json(card)).purpose, 'target');
+});
+
+test('D.2 #33 a gold erratum changes the scorecard ruler hash and the frozen position state on replay', async () => {
+  const descriptor = await json(join(registry, id + '.json'));
+  const frozenPath = resolvePrivate(descriptor.expected_changes.ref, home);
+  const frozen = await json(frozenPath);
+  const target = frozen.items.find(item => item.kind === 'period_expr' && item.strength === 'strict' &&
+    item.expect === 'change' && item.old?.period && item.new?.period);
+  assert.ok(target, 'the fixture must contain a strict period change');
+  async function replay() {
+    const receipt = score(base, 'erratum-replay');
+    const card = await json(resolvePrivate(receipt.scorecard_ref, home));
+    const rows = await lines(resolvePrivate(card.changes_ref, home));
+    const row = rows.find(item => item.id === target.id);
+    assert.ok(row);
+    return { hash: card.expected_sha256, state: row.state };
+  }
+  assert.deepEqual(await replay(), { hash: expectedSha, state: 'missed' });
+  const correctedHash = command(evalPython(), ['-B', '-c', [
+    'import hashlib, json, pathlib, sys',
+    'ruler = json.loads(pathlib.Path(sys.argv[1]).read_bytes())',
+    'item = next(row for row in ruler["items"] if row["id"] == sys.argv[2])',
+    'item["expect"] = "retain"',
+    'del item["new"]',
+    'ruler["counts"]["change"] -= 1',
+    'ruler["counts"]["retain"] += 1',
+    'canonical = json.dumps(ruler, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")',
+    'print(hashlib.sha256(canonical).hexdigest())',
+  ].join('\n'), frozenPath, target.id]).trim();
+  assert.notEqual(correctedHash, expectedSha);
+  const ignorePath = join(home, 'ignore', id + '.jsonl');
+  await mkdir(dirname(ignorePath), { recursive: true });
+  const common = { version: 'ignore-v1', case_id: id, item_id: target.id, output_form_sha256: null,
+    reviewer: 'fixture-reviewer', reviewed_at: '2000-01-01T00:00:00Z', compare_id: 'synthetic-erratum',
+    note: '合成期间项勘误回归' };
+  await appendFile(ignorePath, JSON.stringify({ ...common, decision: 'gold_erratum', corrected_expect: { expect: 'retain' } }) + '\n');
+  try {
+    assert.deepEqual(await replay(), { hash: correctedHash, state: 'retained' });
+    assert.equal(await hashFile(frozenPath), expectedSha);
+  } finally {
+    await appendFile(ignorePath, JSON.stringify({ ...common, decision: 'revoked' }) + '\n');
+  }
+  assert.deepEqual(await replay(), { hash: expectedSha, state: 'missed' });
 });
 
 test('parallel reruns retain a matching complete set of private details', async () => {

@@ -11,9 +11,6 @@ import tempfile
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from zipfile import BadZipFile
-
-from lxml import etree
 
 from . import align, changes, config, core, docx_model, gates
 
@@ -219,7 +216,7 @@ def score_document(job, *, metrics, issuer_disclosure):
     base = docx_model.read_docx(base_path)
     try:
         output = docx_model.read_docx(output_path)
-    except (BadZipFile, KeyError, ValueError, OSError, etree.XMLSyntaxError):
+    except gates.PACKAGE_ERRORS:
         output = None
     empty = {"paragraphs": [], "tables": [], "headings": [], "toc": [], "sections": [], "formula_notes": []}
     actual = output if output is not None else empty

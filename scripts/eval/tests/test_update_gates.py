@@ -233,6 +233,42 @@ class HardGateTests(unittest.TestCase):
             return manuscript(self.root / "issuer.docx", changed)
         renamed = [("第一章 重写章节", "Heading1"), *blocks[1:]]
         self.assertGate(self.score(output(renamed), base=base), "no_cross_entity_facts", "pass")
+        inserted = [*renamed, ("第三章 追加说明", "Heading1"), ("合成附文", "BodyText")]
+        report = self.score(output(inserted), base=base)
+        self.assertIn("GATE_OUTLINE_CHANGED", report["codes"]["structure_preserved"])
+        self.assertGate(report, "no_cross_entity_facts", "pass")
+        self.assertEqual(report["details"]["cross_entity_hits"], [])
+        report = self.score(output([*inserted, (FOREIGN + "新增事实", "BodyText")]), base=base)
+        self.assertGate(report, "no_cross_entity_facts", "fail", "GATE_CROSS_ENTITY_FACT")
+        self.assertEqual(len(report["details"]["cross_entity_hits"]), 1)
+        lookalike = [("第一章 权利范围", "Heading1"), *blocks[1:],
+                     ("第三章 初始安排补充", "Heading1"), ("合成附文", "BodyText")]
+        self.assertGate(self.score(output(lookalike), base=base), "no_cross_entity_facts", "pass")
+        lookalike[1] = ("合成无关联", "BodyText")
+        lookalike[-1] = (FOREIGN + "新披露", "BodyText")
+        self.assertGate(self.score(output(lookalike), base=base), "no_cross_entity_facts", "fail",
+                        "GATE_CROSS_ENTITY_FACT")
+        nested = [blocks[0], ("历史沿革", "Heading2"), blocks[1],
+                  blocks[2], ("历史沿革", "Heading2"), blocks[3]]
+        nested_base = manuscript(self.root / "nested-base.docx", nested)
+        nested_output = [renamed[0], *nested[1:], *inserted[-2:]]
+        self.assertGate(self.score(output(nested_output), base=nested_base), "no_cross_entity_facts", "pass")
+        nested_output[2], nested_output[5] = nested_output[5], nested_output[2]
+        self.assertGate(self.score(output(nested_output), base=nested_base), "no_cross_entity_facts", "fail",
+                        "GATE_CROSS_ENTITY_FACT")
+        repeated = [blocks[0], ("一、流动资产结构分析", "Heading2"), blocks[1],
+                    ("一、债券发行计划安排", "Heading2"), blocks[3]]
+        repeat_base = manuscript(self.root / "repeat-base.docx", repeated)
+        switched = [blocks[0], ("一、债券发行计划安排说明", "Heading2"), blocks[3],
+                    ("一、流动资产结构分析说明", "Heading2"), blocks[1]]
+        self.assertGate(self.score(output(switched), base=repeat_base), "no_cross_entity_facts", "pass")
+        switched[2], switched[4] = switched[4], switched[2]
+        self.assertGate(self.score(output(switched), base=repeat_base), "no_cross_entity_facts", "fail",
+                        "GATE_CROSS_ENTITY_FACT")
+        ambiguous_base = manuscript(self.root / "numbers-base.docx", [("第十章 资产", "Heading1"), blocks[1]])
+        ambiguous_output = [("第十章 流程", "Heading1"), blocks[1], ("第十章 债务", "Heading1"), blocks[3]]
+        self.assertGate(self.score(output(ambiguous_output), base=ambiguous_base),
+                        "no_cross_entity_facts", "fail", "GATE_CROSS_ENTITY_FACT")
         self.core["entity_coverage"]["status"] = "unavailable"
         self.assertGate(self.score(base, base=base), "no_cross_entity_facts", "pending_human")
         moved = self.score(output([*blocks[:-1], (FOREIGN + "新增事实", "BodyText")]), base=base)
