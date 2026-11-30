@@ -214,6 +214,73 @@ class MetricTest(unittest.TestCase):
                       "number": {"raw": "12.34亿元"}}
             self.assertTrue(core.issuer_disclosure(actual, identities))
 
+    def test_explicit_report_owner_in_preceding_table_title_and_in_the_metric_clause(self):
+        metric = CATALOG["consolidated.current_ratio"]
+        ids = {"issuer": "虚构发行人有限公司", "related_allowed": ["虚构增信有限公司"], "foreign_entities": []}
+        section = ["信用增进安排", "偿债能力"]
+        def table(num, order):
+            return {"story": "body", "order": order, "section": section, "title": "单位：万元、倍",
+                    "caption": "单位：万元、倍", "locator": {"part": "word/document.xml", "table": num}}
+        def paragraph(text, order):
+            return {"story": "body", "order": order, "section": section, "text": text, "role": "paragraph"}
+        doc = {"tables": [table(1, 3), table(2, 6), table(3, 9)], "paragraphs": [
+            paragraph("发行人合并报表偿债能力指标", 1), paragraph("单位：万元、倍", 2),
+            paragraph("最近两年及一期担保方偿债能力指标", 4), paragraph("单位：万元、倍", 5),
+            paragraph("虚构增信有限公司主要财务指标", 7), paragraph("单位：万元、倍", 8)]}
+        positions = [dict(sample(metric, numeric("2.12", "TIMES")), anchor={
+            "section": section, "table_caption": "单位：万元、倍", "table_ordinal": i, "row_label": "流动比率",
+            "column": {"period": {"end": TARGET}}}, locator=dict(t["locator"], row=1, cell=1))
+                     for i, t in enumerate(doc["tables"], 1)]
+        actual, historical = core.collect_positions(doc, doc, metric, PREVIOUS, TARGET, lambda *a, **k: positions, ids)
+        self.assertEqual([x["locator"]["table"] for x in actual], [1])
+        self.assertEqual([x["locator"]["table"] for x in historical], [1])
+        for owner in ("担保人", "担保方", "保证人", "增信机构", "虚构增信有限公司"):
+            item = {"kind": "narrative_number", "anchor": {"section": ["偿债能力"],
+                    "metric_label": "流动比率", "quote_hint": f"截至报告期末，{owner}的合并流动比率分别为1.12、1.78和2.12倍。"},
+                    "number": {"raw": "2.12倍"}}
+            with self.subTest(owner=owner):
+                self.assertFalse(core.issuer_disclosure(item, ids))
+        normal = {"anchor": {"section": ["虚构增信有限公司的增信措施"], "metric_label": "流动比率",
+                  "quote_hint": "担保方提供增信，发行人报告期末的实际流动比率为2.12倍。"}, "number": {"raw": "2.12倍"}}
+        self.assertTrue(core.issuer_disclosure(normal, ids))
+        normal_table = {"kind": "table_cell", "anchor": {"section": ["虚构增信有限公司的增信措施"],
+                        "row_label": "资产总计", "table_caption": "发行人合并资产负债表"}}
+        self.assertTrue(core.issuer_disclosure(normal_table, ids))
+
+    def test_fundraising_projections_are_linked_to_the_projected_value(self):
+        ids = {"issuer": "虚构发行人有限公司", "related_allowed": [], "foreign_entities": []}
+        for quote, raw, expected in (
+            ("按本次债券募集资金到账情景计算，发行人流动比率将由1.20倍增加至1.40倍。", "1.40倍", False),
+            ("以报告期末合并报表为基准计算，本次融资后发行人流动比率将由1.20倍增加至1.40倍。", "1.20倍", True),
+            ("假设本期融资分两阶段完成，预计流动比率将由1.20倍增加至1.40倍。", "1.20倍", False),
+            ("截至报告期末，发行人实际流动比率为1.20倍；假设本期融资完成，流动比率将升至1.40倍。", "1.20倍", True),
+            ("截至报告期末，发行人实际流动比率为1.20倍；假设本期融资完成，流动比率将升至1.40倍。", "1.40倍", False),
+            ("发行人实际流动比率由去年末1.20倍增加至本期末1.40倍。", "1.40倍", True),
+        ):
+            item = {"kind": "narrative_number", "anchor": {"section": ["偿债能力分析"], "metric_label": "流动比率",
+                    "quote_hint": quote}, "number": {"raw": raw}}
+            with self.subTest(quote=quote, raw=raw):
+                self.assertEqual(core.issuer_disclosure(item, ids), expected)
+        quote = "以本期末为计算基准，发行人流动比率将由1.20倍调整至1.20倍。"
+        for index, expected in ((quote.index("1.20倍"), True), (quote.rindex("1.20倍"), False)):
+            item = {"kind": "narrative_number", "anchor": {"metric_label": "流动比率", "quote_hint": quote},
+                    "number": {"raw": "1.20倍", "start": index, "end": index + 5}}
+            self.assertEqual(core.issuer_disclosure(item, ids), expected)
+
+    def test_parent_statement_scope_stops_at_a_new_general_financial_section(self):
+        metric = CATALOG["parent.total_assets"]
+        rows = [sample(metric, numeric("12.34", "CNY_10K")) for _ in range(3)]
+        for r, scope, caption in zip(rows, (
+            ["发行人主要财务信息", "母公司资产负债表"],
+            ["发行人主要财务信息", "母公司现金流量表", "主要财务数据及财务指标"],
+            ["母公司财务情况", "主要财务数据及财务指标"]),
+            ("母公司资产负债表", "主要财务数据及财务指标", "主要财务数据及财务指标")):
+            r["anchor"].update(section=scope, table_caption=caption)
+        actual, historical = core.collect_positions({"tables": []}, {"tables": []}, metric, PREVIOUS, TARGET,
+                                                    lambda *a, **k: rows, {})
+        self.assertEqual([p["anchor"]["section"] for p in actual], [rows[0]["anchor"]["section"], rows[2]["anchor"]["section"]])
+        self.assertEqual(len(historical), 2)
+
     def test_pending_marker_must_match_case_product(self):
         index = FixtureIndex([source("资产总计", 0), source("负债合计", 25, cell="C3")])
         for policy, correct in core.PENDING.items():
