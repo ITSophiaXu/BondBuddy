@@ -6,7 +6,7 @@ import {chromium,expect} from '@playwright/test';
 import {Pool} from 'pg';
 import {baseURL,databaseURL,instance,runtime} from './config.mjs';
 
-if(instance!=='direct-20261125')throw Error('Use only the isolated direct DOCX instance');
+if(!['direct-20261125','batch-20261130'].includes(instance))throw Error('Use only an isolated direct DOCX instance');
 const [runId,caseId]=process.argv.slice(2);
 if(!/^[0-9a-f-]{36}$/.test(runId??'')||!['rq-202506','rq-202509','zq-202312','qx-202606'].includes(caseId))
   throw Error('Usage: evaluate-direct-sample.mjs <run-id> <case-id>');

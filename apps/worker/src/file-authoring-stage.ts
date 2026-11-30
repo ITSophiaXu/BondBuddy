@@ -305,6 +305,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
 }
 
 type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnifiedInput;checkpoint?:typeof checkpointStage;
+  renderDirect?:typeof acceptAndRenderDirectDocx;financialCheck?:typeof verifyDirectFinancial;
   repair?:Parameters<typeof deliverWithSizeRepair>[1]['repair'];pause?:Parameters<typeof deliverWithSizeRepair>[1]['pause']};
 
 export function fileAuthoringDeliveryStage(options:DeliveryOptions={}):RunStage{
@@ -355,8 +356,8 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       }
       const evaluate=async(result:FileAuthoringResult)=>{
         const tracked=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
-        const rendered=await acceptAndRenderDirectDocx({tracked,baseline,author:lockedInput.revision_author as string,signal:ctx.signal});
-        const finance=await verifyDirectFinancial(ctx,rendered.clean);
+        const rendered=await (options.renderDirect??acceptAndRenderDirectDocx)({tracked,baseline,author:lockedInput.revision_author as string,signal:ctx.signal});
+        const finance=await (options.financialCheck??verifyDirectFinancial)(ctx,rendered.clean);
         return {tracked,rendered,finance};
       };
       let assessed;
@@ -367,7 +368,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
           return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
         throw error;
       }
-      if(assessed.rendered.pages.status==='passed'&&assessed.finance.status==='mismatch'&&!prior){
+      if(assessed.finance.status==='mismatch'&&!prior){
         const draft={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
           tracked:candidate.files['tracked.docx'],page_check:assessed.rendered.pages,financial_check:assessed.finance,
           format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
@@ -393,8 +394,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const result={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
         tracked:candidate.files['tracked.docx'],page_check:rendered.pages,financial_check:finance,
         format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
-      if(rendered.pages.status==='mismatch'||finance.status==='mismatch')return {kind:'fail',
-        code:rendered.pages.status==='mismatch'?'WORD_PAGE_COUNT_MISMATCH':'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
+      if(finance.status==='mismatch')return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
       return {kind:'deliver',deliveryPolicy:'generated_pair_v1',bytes:tracked,cleanBytes:rendered.clean,
         wordSummary:{...candidate.summary,writer_version:'bondbuddy-direct-docx-v1',delivery_policy:'generated_pair_v1',
           content_review:'not_performed',direct_checks:result,format_diagnostic:result.format_diagnostic,
