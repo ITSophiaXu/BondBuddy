@@ -39,6 +39,23 @@ test('unclassified decisions fail, explicit evidence gaps remain unresolved with
   assert.throws(() => freezeDocument(doc), /CORE_UNCONFIRMED_ROWS/u);
 });
 
+test('a frozen ruler accepts original and versioned entity evidence from dev and holdout', () => {
+  const doc = draft();
+  for (const prefix of ['', 'holdout/']) {
+    for (const file of ['entities.json', 'entities-v2.json', 'entities-v10.json']) {
+      doc.entity_coverage = {
+        status: 'verified', sha256: 'a'.repeat(64),
+        ref: `private://${prefix}source-evidence/${doc.case_id}/${file}`,
+      };
+      assert.deepEqual(freezeDocument(doc).entity_coverage, doc.entity_coverage);
+    }
+  }
+  for (const file of ['entities-v0.json', 'entities-v1.json', 'entities-v02.json', '../entities.json']) {
+    doc.entity_coverage.ref = `private://source-evidence/${doc.case_id}/${file}`;
+    assert.throws(() => freezeDocument(doc), /EVAL_SCHEMA_INVALID/u);
+  }
+});
+
 test('verified applicable rows require source, expected number, position and complete raw components', () => {
   for (const field of ['source', 'expected', 'positions']) {
     const doc = draft();
