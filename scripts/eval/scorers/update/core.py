@@ -53,11 +53,12 @@ class _DocumentIndex:
         self.tables = []
         for table in doc["tables"]:
             group = (table["story"], tuple(table["section"]), align._norm(table.get("title", table["caption"])))
-            labels = {align._label(r["label"]) for r in table["rows"] if not r["is_header"]}
+            labels = {align._account_label(r["label"]) for r in table["rows"] if not r["is_header"]}
             self.tables.append((table, group, labels))
 
     def relevant(self, aliases):
-        groups = {group for _, group, labels in self.tables if aliases & labels}
+        accounts = {align._account_label(alias) for alias in aliases}
+        groups = {group for _, group, labels in self.tables if accounts & labels}
         tables = [t for t, group, _ in self.tables if group in groups]
         paragraphs = [p for p, folded in self.paragraphs if any(label in folded for label in aliases)]
         cells = [p for p, folded in self.cells if any(label in folded for label in aliases)]

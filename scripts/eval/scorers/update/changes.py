@@ -112,7 +112,7 @@ def _insertion_gap(item):
     # Different divisions into new paragraphs at the same old boundary can still
     # cover a sentence. Match amounts only within the same metric and period.
     period = anchor.get("period") or {}
-    return (_section(anchor), anchor["after_old_paragraph"], kind, anchor.get("metric_label"),
+    return (_section(anchor), tuple(anchor.get("section_occurrences", ())), anchor["after_old_paragraph"], kind, anchor.get("metric_label"),
             period.get("start"), period.get("end"))
 
 

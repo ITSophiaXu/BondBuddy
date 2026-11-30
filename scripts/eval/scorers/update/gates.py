@@ -214,13 +214,16 @@ def _section_slots(base_doc, output_doc, base, output, outline_status):
     if outline_status == "unchanged":
         slots.update((i, i) for i in range(1, len(base["headings"]) + 1))
         return slots
-    pairs = align._sections(align._groups(base_doc), align._groups(output_doc))
-    after = {(tuple(item["section"]), occurrence): i
-             for i, (item, occurrence) in enumerate(output["headings"], 1)}
-    for i, (item, occurrence) in enumerate(base["headings"], 1):
-        key = pairs.get(("body", tuple(item["section"])))
-        if key and (key[1], occurrence) in after:
-            slots[i] = after[key[1], occurrence]
+    before_groups, after_groups = align._groups(base_doc), align._groups(output_doc)
+    pairs = align._sections(before_groups, after_groups)
+    before = {item["order"]: i for i, (item, _) in enumerate(base["headings"], 1)}
+    after = {item["order"]: i for i, (item, _) in enumerate(output["headings"], 1)}
+    for old, new in pairs.items():
+        if old[0] != "body" or not old[1]:
+            continue
+        left, right = before_groups[old]["paragraphs"], after_groups[new]["paragraphs"]
+        if left and right and left[0]["order"] in before and right[0]["order"] in after:
+            slots[before[left[0]["order"]]] = after[right[0]["order"]]
     return slots
 
 
