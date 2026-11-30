@@ -214,18 +214,71 @@ def _metric_unit(label, names):
     return None
 
 
-def _narrative_tokens(text, glossary, names, unit=None):
+def _narrative_mentions(sentence, names):
+    """Keep whole metric names and map normalized spelling back to the original offsets."""
+    if not names:
+        return []
+    folded = unicodedata.normalize("NFKC", sentence)
+    offsets = None
+    if len(folded) != len(sentence) or any(c.isspace() for c in folded):
+        chars, offsets = [], []
+        for i, original in enumerate(sentence):
+            part = _norm(original)
+            chars.append(part)
+            offsets.extend([i] * len(part))
+        folded = "".join(chars)
+    spans = set()
+    for label in names:
+        for match in re.finditer(re.escape(label), folded):
+            start, end = match.span()
+            # A caller may search only for 净利润. A qualified attribution is a
+            # distinct account even when the caller did not pass the full metric set.
+            if label == "净利润":
+                qualifier = re.search(r"(?:归属(?:于)?(?:母公司|上市公司)(?:所有者|股东)的?|归母)$", folded[:start])
+                if qualifier:
+                    start = qualifier.start()
+            full_label = folded[start:end]
+            if offsets is not None:
+                start, end = offsets[start], offsets[end - 1] + 1
+            spans.add((start, end, full_label))
+    mentions = []
+    previous_end = 0
+    for start, end, label in sorted(spans, key=lambda span: (span[0], -span[1])):
+        if start >= previous_end:
+            mentions.append((start, end, label, previous_end))
+            previous_end = end
+    return mentions
+
+
+def _narrative_scope(sentence, mention, number_start):
+    start, end, label, previous_end = mention
+    # Limit scope words to this metric's own clause. Terms inside the metric
+    # name (such as 母公司 in attributable profit) describe the account.
+    prefix = sentence[previous_end:start]
+    before_label = re.split(r"[,，、；;]", prefix)[-1]
+    after_label = re.split(r"[,，、；;]", sentence[end:number_start], maxsplit=1)[0]
+    qualified_label = re.match(r"^(?:合并|母公司|公司本部)", label)
+    context = before_label + (qualified_label[0] if qualified_label else "") + after_label
+    owners = re.findall(r"母公司|公司本部|合并", context)
+    if not owners and previous_end == 0:
+        # A leading scope declaration may be separated from the first account by a date.
+        owners = re.findall(r"(母公司|公司本部|合并)(?:口径|层面|报表)", prefix)
+    identified = {"consolidated" if word == "合并" else "parent" for word in owners}
+    if len(identified) > 1:
+        return "ambiguous"
+    return next(iter(identified), None)
+
+
+def _narrative_tokens(text, glossary, names, unit=None, *, section=()):
     """Bind reported values to explicit periods and metric labels in their own sentence."""
     result = []
+    section_owner = _block_scope("", section) or "consolidated"
     for offset, _, sentence in _sentences(text):
         date_spans = periods.scan_periods(sentence, glossary_terms=glossary)
         parsed = [n for n in numbers.scan_numbers(sentence, context="narrative")
                   if n["status"] in ("value", "marker", "unsupported")
                   and not any(p["start"] < n["end"] and n["start"] < p["end"] for p in date_spans)]
-        labels = []
-        for label in names:
-            for match in re.finditer(re.escape(label), unicodedata.normalize("NFKC", sentence)):
-                labels.append((match.start(), match.end(), label))
+        labels = _narrative_mentions(sentence, names)
         series = re.search(r"分别(?:为|是)|依次(?:为|是)", sentence)
         series_values = [n for n in parsed if series is not None and n["start"] >= series.end()]
         series_dates = [p for p in date_spans if series is not None and p["end"] <= series.start()]
@@ -233,9 +286,7 @@ def _narrative_tokens(text, glossary, names, unit=None):
         if series_values and len(series_values) == len(series_dates):
             bound_dates = {n["start"]: p for n, p in zip(series_values, series_dates)}
         for number in parsed:
-            # Prefer the nearest previous label. Longer labels win overlapping matches.
-            previous = [entry for entry in labels if entry[1] <= number["start"]]
-            matched = max(previous, key=lambda x: (x[1], -x[0])) if previous else None
+            matched = next((entry for entry in reversed(labels) if entry[1] <= number["start"]), None)
             label = matched[2] if matched else ""
             if matched:
                 # Another predicate in a later clause introduces its own subject.
@@ -254,7 +305,8 @@ def _narrative_tokens(text, glossary, names, unit=None):
             resolved = number
             if label and not number.get("unit"):
                 resolved = dict(number, unit=_metric_unit(label, names) or unit)
-            result.append({"number": resolved, "label": label,
+            owner = _narrative_scope(sentence, matched, number["start"]) if label else None
+            result.append({"number": resolved, "label": label, "scope": owner or section_owner,
                            "period": date.get("period") if date else None,
                            "start": offset + number["start"], "end": offset + number["end"],
                            "sentence": sentence})
@@ -278,9 +330,9 @@ def _narrative_pairs(before, after):
                 j = slots[key].popleft()
                 matches[i] = j
                 used.add(j)
-    consume(lambda r: (r["label"], _json(r["period"])) if r["period"] else None)
-    consume(lambda r: (r["label"], _json(_num_value(r["number"]))) if not r["period"] else None)
-    consume(lambda r: r["label"] if not r["period"] else None)
+    consume(lambda r: (r["scope"], r["label"], _json(r["period"])) if r["period"] else None)
+    consume(lambda r: (r["scope"], r["label"], _json(_num_value(r["number"]))) if not r["period"] else None)
+    consume(lambda r: (r["scope"], r["label"]) if not r["period"] else None)
     return matches
 
 
@@ -330,8 +382,8 @@ def _paragraph_items(old, new, anchor, glossary, names):
                            _period_value(a), _period_value(b),
                            _location(old, a["start"], a["end"]) if a else None,
                            _location(new, b["start"], b["end"]) if b else None)
-    a_num = _narrative_tokens(before, glossary, names)
-    b_num = _narrative_tokens(after, glossary, names)
+    a_num = _narrative_tokens(before, glossary, names, section=(old or {}).get("section", ()))
+    b_num = _narrative_tokens(after, glossary, names, section=(new or {}).get("section", ()))
     occurrences = defaultdict(int)
     for a, b in _steps(a_num, b_num, _narrative_pairs(a_num, b_num)):
         record = a or b
@@ -386,6 +438,14 @@ def _table_shape(table):
             "row_labels": [_label(r["label"]) for r in rows]}
 
 
+def table_shape_preserved(old, new):
+    """Keep every original row, including duplicate labels, in relative order."""
+    if not old or not new or not new["nonempty"]:
+        return False
+    available = iter(new["row_labels"])
+    return all(any(current == required for current in available) for required in old["row_labels"])
+
+
 def _value_cell(cell, column, table, row_label, names):
     if cell is None:
         return None
@@ -410,8 +470,9 @@ def _nearest_column(j, column_map, old_cols, new_cols):
 def _table_items(old, new, section, glossary, names):
     base_anchor = _table_anchor(old, new, section)
     old_loc, new_loc = _location(old), _location(new)
-    yield _observation("structure", "table_shape", base_anchor, _table_shape(old), _table_shape(new),
-                       old_loc, new_loc)
+    old_shape, new_shape = _table_shape(old), _table_shape(new)
+    yield _observation("structure", "table_shape", base_anchor, old_shape, new_shape, old_loc, new_loc,
+                       same=old_shape == new_shape or table_shape_preserved(old_shape, new_shape))
     left_columns = (old or {}).get("columns", [])
     right_columns = (new or {}).get("columns", [])
     old_column_anchors, new_column_anchors = _column_anchors(left_columns), _column_anchors(right_columns)
@@ -676,6 +737,29 @@ def _column_period_matches(column, period, table, glossary):
     return False
 
 
+def _core_axis_positions(items, targets, hint, axis, legacy_key, frozen_key):
+    """Keep the original multiplicity and one-based rank of a semantic row or period."""
+    count = len(targets)
+    if hint.get(axis + "_occurrences", count) != count:
+        return []
+    positions = [(i, item, count) for i, item in enumerate(targets, 1)]
+    wanted = hint.get(axis + "_occurrence")
+    if wanted is None:
+        return positions
+    if axis + "_occurrences" in hint:
+        return [position for position in positions if position[0] == wanted]
+    # Legacy ranks counted identical row labels or primary column keys, including
+    # columns whose secondary period might not satisfy the requested period.
+    seen = defaultdict(int)
+    allowed = set()
+    for item in items:
+        key = legacy_key(item)
+        seen[key] += 1
+        if seen[key] == wanted and (frozen_key is None or key == frozen_key):
+            allowed.add(id(item))
+    return [position for position in positions if id(position[1]) in allowed]
+
+
 def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, glossary_terms=None, unit=None, metrics=()):
     """Return every candidate with location evidence. Return tied candidates to the caller."""
     aliases = {_label(name) for name in labels if name}
@@ -709,25 +793,28 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
             elif "table_ordinal" in hint and table["ordinal"] != hint["table_ordinal"]:
                 # Older anchors carry no evidence that the caption was unique.
                 continue
-            columns = {c["index"]: c for c in table["columns"] if _column_period_matches(c, period, table, glossary)}
+            target_columns = [c for c in table["columns"] if _column_period_matches(c, period, table, glossary)]
+            ranked_columns = _core_axis_positions(
+                table["columns"], target_columns, hint, "column", _column_key,
+                _column_key(hint["column"]) if hint.get("column") else None)
+            columns = {c["index"]: (index, c, count) for index, c, count in ranked_columns}
             if not columns:
                 continue
-            anchors = _column_anchors(table["columns"])
-            occurrences = defaultdict(int)
-            for row in table["rows"]:
-                if row["is_header"] or _label(row["label"]) not in aliases:
-                    continue
-                label = _label(row["label"])
-                occurrences[label] += 1
+            body_rows = [r for r in table["rows"] if not r["is_header"]]
+            target_rows = [r for r in body_rows if _label(r["label"]) in aliases]
+            ranked_rows = _core_axis_positions(
+                body_rows, target_rows, hint, "row", lambda r: _label(r["label"]),
+                _label(hint["row_label"]) if hint.get("row_label") else None)
+            for row_index, row, row_count in ranked_rows:
                 for col_start, cell in _cells(row).items():
                     if col_start not in columns:
                         continue
-                    col = columns[col_start]
+                    col_index, col, col_count = columns[col_start]
                     pos = {**_table_anchor(table, None, table["section"]), "row_label": row["label"],
                            "table_occurrence": occurrence, "table_occurrences": len(members),
-                           **anchors[col_start]}
-                    if occurrences[label] > 1:
-                        pos["row_occurrence"] = occurrences[label]
+                           "row_occurrence": row_index, "row_occurrences": row_count,
+                           "column": _column_spec(col), "column_occurrence": col_index,
+                           "column_occurrences": col_count}
                     number = _value_cell(cell, col, table, row["label"], names)
                     results.append({"kind": "table_cell", "anchor": pos, "locator": _location(cell), "number": number})
     if not any(k in hint for k in ("table_caption", "table_ordinal", "row_label", "column")):
@@ -741,13 +828,12 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                 continue
             if hint.get("story", paragraph["story"]) != paragraph["story"]:
                 continue
-            owner = _block_scope(text, paragraph["section"])
-            if scope and ((owner and owner != scope) or (owner is None and scope == "parent")):
-                continue
-            hits = _narrative_tokens(text, glossary, names, unit=unit)
+            hits = _narrative_tokens(text, glossary, names, unit=unit, section=paragraph["section"])
             ordinal = 0
             for hit in hits:
                 if hit["label"] not in aliases or hit["period"] != period:
+                    continue
+                if scope and hit["scope"] != scope:
                     continue
                 ordinal += 1
                 pos = _anchor(paragraph["story"], paragraph["section"], old_paragraph=paragraph["ordinal"],
