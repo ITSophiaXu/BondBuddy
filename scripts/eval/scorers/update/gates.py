@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
 from lxml import etree
@@ -23,7 +23,7 @@ from lxml import etree
 from . import align, config, docx_model, periods
 from bondbuddy_file_authoring import check, quality, source_outline
 from bondbuddy_file_authoring.format_diff import canonical, strip_added_comment_markers
-from bondbuddy_file_authoring.word_patch import q, xml
+from bondbuddy_file_authoring.word_patch import paragraph_text, q, xml
 
 
 PASS = ("pass", ())
@@ -178,13 +178,35 @@ def _table_extent(table):
     return extent
 
 
-def _layout(doc):
+def _word_toc_entries(path):
+    """Map physical Word TOC paragraphs to whether they display an entry."""
+    with ZipFile(path) as book:
+        reader = docx_model._Reader(book)
+    root = reader.part("word/document.xml")
+    # The shared outline reader recognizes inherited TOC styles and fields
+    # spanning paragraphs. Use XML ordinals as identity: a static paragraph
+    # elsewhere can have exactly the same displayed text as a real entry.
+    outline = source_outline.outline_resolved(root, reader.styles, text_of=lambda p: str(reader.xml_indices[p]))
+    positions = {int(entry["text"]) for entry in outline["toc"]}
+    entries = {}
+    for paragraph in root.iter(q("p")):
+        position = reader.xml_indices[paragraph]
+        if position in positions:
+            label = docx_model.TOC_PAGE.sub("", paragraph_text(paragraph).strip()).strip()
+            entries[position] = bool(label)
+    return entries
+
+
+def _layout(doc, *, toc_entries=None):
     # Ordinals distinguish identically titled chapters, including subsections.
     records, headings, tables, chapters = [], [], defaultdict(list), {}
     paragraphs = defaultdict(list)
     seen = Counter()
     slot = top = 0
+    contents_path = None
     latest = {}
+    if toc_entries is None:
+        toc_entries = {p["locator"]["paragraph"]: True for p in doc["toc"] if p["story"] == "body"}
     for block in sorted([*doc["paragraphs"], *doc["tables"]], key=lambda b: b["order"]):
         story, path = block["story"], tuple(block["section"])
         if story == "body" and block.get("role") == "heading":
@@ -195,19 +217,24 @@ def _layout(doc):
             if block["level"] == 0:
                 top = slot
                 chapters[top] = False
+                contents_path = path if _compact(block["text"]) == "目录" else None
         attached = (slot if story == "body" else latest.get(path, 0))
         scope = (story, attached)
         if "rows" in block:
             tables[scope].append(block)
-            if top and (story == "body" or story.startswith("body/")) and _table_extent(block) > 0:
+            if top and contents_path is None and (story == "body" or story.startswith("body/")) and _table_extent(block) > 0:
                 chapters[top] = True
             texts = ((cell["text"], cell["locator"]) for row in block["rows"] for cell in row["cells"])
         else:
             if story == "body":
                 paragraphs[slot].append(block)
-            if (top and (story == "body" or story.startswith("body/"))
-                    and block.get("role") not in {"heading", "toc"} and block["text"].strip()):
-                chapters[top] = True
+            if top and (story == "body" or story.startswith("body/")):
+                word_entry = toc_entries.get(block["locator"]["paragraph"]) if story == "body" else None
+                if contents_path is not None:
+                    if slot == top and path == contents_path and word_entry is True:
+                        chapters[top] = True
+                elif word_entry is None and block.get("role") != "heading" and block["text"].strip():
+                    chapters[top] = True
             texts = ((block["text"], block["locator"]),)
         records.extend((scope, text, loc) for text, loc in texts if text)
     return {"headings": headings, "chapters": chapters, "tables": tables, "records": records,
@@ -596,14 +623,15 @@ def evaluate_gates(case, core_table, base_doc, output_doc, core_result, *, base_
         has_major = any(f["status"] == "open" and f["severity"] in {"major", "severe", "critical"} for f in findings)
         checks["no_open_major_findings"] = ("fail", ("GATE_OPEN_MAJOR_FINDING",)) if has_major else PASS
     if "clean" not in unavailable and output_doc is not None:
-        output = _layout(output_doc)
+        toc_entries = _word_toc_entries(output_path) if base_doc is not None else None
+        output = _layout(output_doc, toc_entries=toc_entries)
         checks["pending_policy"] = _pending_policy(case, output, details)
         frozen = core_table is not None and core_table.get("status") == "frozen"
         if frozen:
             checks["period_definitions"] = _periods(core_table, output_doc, details)
             checks["core_metrics_all"], checks["core_stale_scan"] = _core_gates(core_table, core_result, details)
         if base_doc is not None:
-            base = _layout(base_doc)
+            base = output if base_doc is output_doc else _layout(base_doc)
             outline = source_outline.compare_outlines(_outline(base_doc), _outline(output_doc), flexible_text=True)
             slots = _section_slots(base, output, outline["status"])
             checks["structure_preserved"] = _structure(base, output, slots, outline, details)
