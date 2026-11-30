@@ -16,6 +16,8 @@
   ],
   "scripts": {
     "test:eval": "node scripts/eval/test.mjs",
+    "eval:intake": "node scripts/eval/intake.mjs",
+    "eval:list": "node scripts/eval/list.mjs",
     "test:release": "node scripts/release-smoke/run.mjs",
     "test:release:unit": "node --test scripts/release-smoke/support.test.mjs",
     "billing:mock": "node scripts/billing-functional/start.mjs",
