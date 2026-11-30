@@ -1638,7 +1638,7 @@ export function createServer(settings: Settings = {}) {
     if(!blobs)throw unavailable();
     const bytes=await blobs.getIfExistsBounded(item.ref.key,100*1024*1024);
     if(!bytes||bytes.length!==item.ref.byte_size||digest(bytes)!==item.ref.sha256)throw new Problem(503,'DATA_UNAVAILABLE','工作稿暂不可读取');
-    const reason=(item.result.page_check as {status?:string}|undefined)?.status==='mismatch'?'页数超出阈值':'财务勾稽不一致';
+    const reason='财务勾稽不一致';
     await transaction(db(),client=>recordOperation(client,{owner:user,projectId:item.projectId,runId,requestId:request.id,traceId:runId,kind:'artifact_download',status:'submitted'}));
     return reply.header('content-type','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
       .header('cache-control','private, no-store').header('content-disposition',contentDisposition(`BondBuddy-募集书更新工作稿-${reason}.docx`)).send(bytes);
