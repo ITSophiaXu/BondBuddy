@@ -18,7 +18,7 @@ ROOT = EVAL_DIR.parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-EXTRACTOR_VERSION = "eval-expect-2"
+EXTRACTOR_VERSION = "eval-expect-3"
 DIMENSIONS = {"number": "N", "text": "T", "structure": "S", "format": "F"}
 NUMERIC = {"table_cell", "narrative_number"}
 PRESERVE_STRUCTURE = {"heading", "toc_entry", "table_shape", "formula_note"}
