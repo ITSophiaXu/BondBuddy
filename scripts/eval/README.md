@@ -39,6 +39,8 @@ npm run eval:core:freeze -- --case upd-synthetic-001 --sheet "$BB_EVAL_HOME/core
 
 主体核验可读取本案私有 `source-evidence/<case_id>/entities.json`。记录格式为 `eval-entity-evidence-v1`，包含案例 ID、基础稿和目标稿 SHA-256、发行人、别名、允许的关联方及待检测的外来主体名单。建尺会验证指纹并排除本案发行人和关联方。缺少名单时，核心表记录该项覆盖不足。
 
+更正名单时另存 `entities-v2.json`，继续修订可递增编号。新建核心表核验并绑定最新版本，既有冻结件仍指向当时使用的原文件和哈希。
+
 对单独登记的历史政策样本，将 `BB_EVAL_CASES_DIR` 指向归档索引，然后运行 `npm run eval:core:from-policy -- --case upd-rq-202509`。转换核对原政策的科目及位置，另列新指标。
 
 ## 应改清单

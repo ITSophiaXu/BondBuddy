@@ -398,7 +398,13 @@ def infer_entities(old, gold, manifest_entities=None):
 
 def entity_evidence(home, case, materials):
     prefix = "holdout/" if case["split"] == "holdout" else ""
-    ref = "private://" + prefix + "source-evidence/" + case["case_id"] + "/entities.json"
+    directory = "private://" + prefix + "source-evidence/" + case["case_id"]
+    versions = [(1, "entities.json")]
+    for candidate in private_path(home, directory).glob("entities-v*.json"):
+        match = re.fullmatch(r"entities-v([1-9][0-9]*)\.json", candidate.name)
+        if match and int(match[1]) >= 2:
+            versions.append((int(match[1]), candidate.name))
+    ref = directory + "/" + max(versions)[1]
     path = private_path(home, ref)
     if not path.exists():
         return {}, {"status": "unavailable", "reason": "缺少与本案原稿及标准稿指纹绑定的外部主体名单"}

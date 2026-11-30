@@ -53,6 +53,27 @@ def sample(metric, number, field="number"):
 
 
 class MetricTest(unittest.TestCase):
+    def test_corrected_entity_evidence_keeps_prior_frozen_provenance(self):
+        case = {"case_id": "upd-synthetic", "split": "dev", "gold": {"sha256": "b" * 64}}
+        materials = [{"role": "historical", "sha256": "a" * 64}]
+        original = {"version": "eval-entity-evidence-v1", "case_id": case["case_id"],
+                    "historical_sha256": "a" * 64, "gold_sha256": "b" * 64, "issuer": "合成甲方",
+                    "issuer_aliases": [], "related_allowed": [], "foreign_entities": ["合成乙方"]}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "source-evidence" / case["case_id"]
+            folder.mkdir(parents=True)
+            (folder / "entities.json").write_bytes(core.canonical(original))
+            _, before = core.entity_evidence(work, case, materials)
+            updated = dict(original, related_allowed=["合成乙方"], foreign_entities=[])
+            (folder / "entities-v2.json").write_bytes(core.canonical(updated))
+            found, after = core.entity_evidence(work, case, materials)
+            self.assertEqual(found["related_allowed"], ["合成乙方"])
+            self.assertTrue(after["ref"].endswith("/entities-v2.json"))
+            self.assertEqual(core.file_hash(core.private_path(work, before["ref"])), before["sha256"])
+            (folder / "entities-v10.json").write_bytes(core.canonical(dict(updated, gold_sha256="0" * 64)))
+            with self.assertRaisesRegex(ValueError, "CORE_ENTITY_EVIDENCE_INVALID"):
+                core.entity_evidence(work, case, materials)
+
     def test_dictionary_exactly_covers_policy_and_six_new_keys(self):
         old = core.read_json(ROOT / "scripts/prospectus-financial-policy.json")
         first = {b["scope"] + "." + b["metric"] for b in old["metrics"]}
