@@ -172,7 +172,8 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       originals.set('input.json',digest(await readFile(join(cwd,'input.json'))));
       await writeFile(join(cwd,'task.md'),taskInstructions,{mode:0o400});
       originals.set('task.md',digest(taskInstructions));
-      for(const name of ['read_material.py','word_patch.py','pdf_pages.py'])await copyFile(join(helpers,name),join(cwd,name));
+      for(const name of ['read_material.py','word_patch.py','pdf_pages.py',...(direct?['direct_batch.py']:[])])
+        await copyFile(join(helpers,name),join(cwd,name));
       if(controlled){
         await writeFile(join(cwd,'fixed-edit.md'),fixedEditInstructions!,{mode:0o400});
         originals.set('fixed-edit.md',digest(await checkedFile(cwd,'fixed-edit.md')));
