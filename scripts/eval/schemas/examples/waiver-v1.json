@@ -1,0 +1,8 @@
+{
+  "version": "waiver-v1",
+  "scope": {"case_id": "upd-synthetic-001", "metric": "exec_ms"},
+  "reason": "合成例外",
+  "owner": "fixture-operator",
+  "approved_by": "fixture-approver",
+  "expires_at": "2000-08-01T00:00:00Z"
+}

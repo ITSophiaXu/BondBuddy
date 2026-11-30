@@ -1,0 +1,416 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:core-metrics-v1",
+  "title": "core-metrics-v1",
+  "description": "私有指标值、公式、来源、目标期位置及核验依据。自动核验保留每行未决状态，历史人工确认记录可继续读取。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "core-metrics-v1"},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+    "metric_set": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "status": {"enum": ["draft", "frozen"]},
+    "verification_mode": {"enum": ["automated", "human"]},
+    "confirmed_by": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+    "confirmed_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+        },
+        {"type": "null"}
+      ]
+    },
+    "entities": {
+      "type": "object",
+      "properties": {
+        "issuer": {"type": "string"},
+        "issuer_aliases": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "related_allowed": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "foreign_entities": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      },
+      "required": ["issuer", "issuer_aliases", "related_allowed", "foreign_entities"],
+      "additionalProperties": false
+    },
+    "periods": {
+      "type": "object",
+      "properties": {
+        "stock_target": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+        "flow_target": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["start", "end"],
+          "additionalProperties": false
+        },
+        "glossary_terms": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+      },
+      "required": ["stock_target", "flow_target", "glossary_terms"],
+      "additionalProperties": false
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {"type": "string", "pattern": "^(consolidated|parent)\\.[a-z][a-z0-9_]*$"},
+          "applicability": {"enum": ["applicable", "not_derivable", "not_applicable", "unresolved"]},
+          "verification_status": {"enum": ["verified", "unresolved", "not_applicable"]},
+          "reason": {"type": "string", "minLength": 1},
+          "source": {"anyOf": [{"$ref": "#/$defs/source"}, {"type": "null"}]},
+          "source_grade": {"enum": ["A", "B", "C"]},
+          "formula": {
+            "type": "object",
+            "properties": {
+              "from": {"enum": ["historical_note", "default", "policy"]},
+              "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "expr": {"type": "string", "minLength": 1}
+            },
+            "required": ["from", "expr"],
+            "additionalProperties": true
+          },
+          "components": {"type": "object", "additionalProperties": {"$ref": "#/$defs/component"}},
+          "expected": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "value": {"type": "string", "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"},
+                  "unit": {"enum": ["CNY", "CNY_10K", "CNY_100M", "PERCENT", "TIMES"]},
+                  "decimal_places": {"type": "integer", "minimum": 0}
+                },
+                "required": ["value", "unit", "decimal_places"],
+                "additionalProperties": false
+              },
+              {"type": "null"}
+            ]
+          },
+          "expected_behavior": {"enum": ["pending_marker", "retain_old", "either"]},
+          "gold_check": {
+            "type": "object",
+            "properties": {
+              "result": {
+                "enum": ["agrees", "differs", "unlocated", "unavailable", "unresolved", "not_applicable"]
+              },
+              "decision": {"enum": ["source_wins", "not_derivable"]},
+              "reason": {"type": "string", "minLength": 1}
+            },
+            "required": ["result"],
+            "additionalProperties": true
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pos_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+                "kind": {"enum": ["table_cell", "narrative_number"]},
+                "anchor": {"$ref": "#/$defs/anchor"}
+              },
+              "required": ["pos_id", "kind", "anchor"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["key", "applicability", "positions"],
+        "additionalProperties": true,
+        "allOf": [
+          {
+            "if": {
+              "properties": {"verification_status": {"const": "unresolved"}},
+              "required": ["verification_status"],
+              "type": "object"
+            },
+            "then": {"required": ["reason"], "type": "object", "properties": {"reason": {}}}
+          },
+          {
+            "if": {
+              "properties": {"applicability": {"const": "unresolved"}},
+              "required": ["applicability"],
+              "type": "object"
+            },
+            "then": {
+              "required": ["verification_status", "reason"],
+              "properties": {"verification_status": {"const": "unresolved"}, "reason": {}},
+              "type": "object"
+            }
+          },
+          {
+            "if": {
+              "properties": {"verification_status": {"const": "not_applicable"}},
+              "required": ["verification_status"],
+              "type": "object"
+            },
+            "then": {"properties": {"applicability": {"const": "not_applicable"}}, "type": "object"}
+          }
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": ["version", "case_id", "metric_set", "status", "entities", "periods", "metrics"],
+  "additionalProperties": false,
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "section": {"type": "array", "items": {"type": "string"}},
+        "table_caption": {"type": "string"},
+        "table_ordinal": {"type": "integer", "minimum": 0},
+        "row_label": {"type": "string"},
+        "column": {
+          "type": "object",
+          "properties": {
+            "period": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+                    "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+                  },
+                  "required": ["end"],
+                  "additionalProperties": false
+                },
+                {"type": "null"}
+              ]
+            },
+            "header": {"type": "string"}
+          },
+          "required": [],
+          "additionalProperties": true
+        },
+        "old_paragraph": {"type": "integer", "minimum": 0},
+        "after_old_paragraph": {"type": "integer", "minimum": 0},
+        "metric_label": {"type": "string"},
+        "period": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["end"],
+          "additionalProperties": false
+        },
+        "ordinal": {"type": "integer", "minimum": 0},
+        "sentence_ordinal": {"type": "integer", "minimum": 0},
+        "heading_ordinal": {"type": "integer", "minimum": 0},
+        "quote_hint": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "material_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "locator": {"type": "string", "minLength": 1},
+        "value": {"type": "string", "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"},
+        "unit": {"enum": ["CNY", "CNY_10K", "CNY_100M", "PERCENT", "TIMES"]},
+        "grade": {"enum": ["A", "B", "C"]},
+        "page": {"type": "integer", "minimum": 1},
+        "sheet": {"type": "string", "minLength": 1},
+        "cell": {"type": "string", "minLength": 1},
+        "scope": {"enum": ["consolidated", "parent"]},
+        "period": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["end"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["material_sha256", "locator", "value", "unit"],
+      "additionalProperties": true
+    },
+    "component": {
+      "type": "object",
+      "properties": {
+        "material_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "locator": {"type": "string", "minLength": 1},
+        "value": {"type": "string", "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"},
+        "unit": {"enum": ["CNY", "CNY_10K", "CNY_100M", "PERCENT", "TIMES"]},
+        "grade": {"enum": ["A", "B", "C"]},
+        "page": {"type": "integer", "minimum": 1},
+        "sheet": {"type": "string", "minLength": 1},
+        "cell": {"type": "string", "minLength": 1},
+        "scope": {"enum": ["consolidated", "parent"]},
+        "period": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["end"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["locator", "value"],
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"metric_set": {"const": "core-27-v1"}},
+        "required": ["metric_set"],
+        "type": "object"
+      },
+      "then": {"properties": {"metrics": {"minItems": 27, "maxItems": 27, "type": "array"}}, "type": "object"}
+    },
+    {
+      "if": {
+        "properties": {"verification_mode": {"const": "automated"}},
+        "required": ["verification_mode"],
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "confirmed_by": {"type": "null"},
+          "confirmed_at": {"type": "null"},
+          "metrics": {
+            "items": {
+              "required": ["verification_status"],
+              "type": "object",
+              "properties": {"verification_status": {}}
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "if": {
+        "properties": {"verification_mode": {"const": "human"}},
+        "required": ["verification_mode"],
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "confirmed_by": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+              },
+              {"type": "null"}
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "frozen"}}, "required": ["status"], "type": "object"},
+      "then": {
+        "properties": {
+          "metrics": {
+            "items": {
+              "allOf": [
+                {
+                  "if": {
+                    "allOf": [
+                      {
+                        "properties": {"applicability": {"const": "applicable"}},
+                        "required": ["applicability"],
+                        "type": "object"
+                      },
+                      {
+                        "not": {
+                          "properties": {"verification_status": {"const": "unresolved"}},
+                          "required": ["verification_status"],
+                          "type": "object"
+                        }
+                      }
+                    ]
+                  },
+                  "then": {
+                    "required": ["expected"],
+                    "properties": {"expected": {"type": "object"}, "positions": {"minItems": 1, "type": "array"}},
+                    "anyOf": [
+                      {
+                        "required": ["source"],
+                        "properties": {"source": {"type": "object"}},
+                        "type": "object"
+                      },
+                      {
+                        "required": ["formula", "components"],
+                        "properties": {"components": {"minProperties": 1, "type": "object"}, "formula": {}},
+                        "type": "object"
+                      }
+                    ],
+                    "type": "object"
+                  }
+                },
+                {
+                  "if": {
+                    "allOf": [
+                      {
+                        "properties": {"applicability": {"const": "not_derivable"}},
+                        "required": ["applicability"],
+                        "type": "object"
+                      },
+                      {
+                        "not": {
+                          "properties": {"verification_status": {"const": "unresolved"}},
+                          "required": ["verification_status"],
+                          "type": "object"
+                        }
+                      }
+                    ]
+                  },
+                  "then": {
+                    "required": ["reason", "expected_behavior"],
+                    "properties": {
+                      "positions": {"minItems": 1, "type": "array"},
+                      "reason": {},
+                      "expected_behavior": {}
+                    },
+                    "type": "object"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {"applicability": {"const": "not_applicable"}},
+                    "required": ["applicability"],
+                    "type": "object"
+                  },
+                  "then": {
+                    "required": ["reason"],
+                    "properties": {"positions": {"maxItems": 0, "type": "array"}, "reason": {}},
+                    "type": "object"
+                  }
+                }
+              ]
+            },
+            "type": "array"
+          }
+        },
+        "anyOf": [
+          {
+            "properties": {"verification_mode": {"const": "automated"}},
+            "required": ["verification_mode"],
+            "type": "object"
+          },
+          {
+            "required": ["confirmed_by", "confirmed_at"],
+            "properties": {
+              "confirmed_by": {"type": "string", "minLength": 1},
+              "confirmed_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

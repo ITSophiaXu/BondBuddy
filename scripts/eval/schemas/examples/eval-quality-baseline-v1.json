@@ -1,0 +1,81 @@
+{
+  "version": "eval-quality-baseline-v1",
+  "baseline_id": "synthetic-baseline",
+  "status": "draft",
+  "family": "update",
+  "env_id": "local-copilot",
+  "arm": "bondbuddy",
+  "profile": "fixture",
+  "stack": "minio",
+  "env": {
+    "eval_host": "fixture-host",
+    "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "os": "synthetic",
+    "arch": "fixture",
+    "wsl_limits": null,
+    "cpu": "fixture",
+    "mem_gib": 1,
+    "docker_engine": null,
+    "worker_slots": 1
+  },
+  "versions": {
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd",
+    "eval_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "model_provider": null,
+    "model": null,
+    "codex_cli": null,
+    "model_config_version": null,
+    "reasoning_effort": null,
+    "ref_prompt_version": null,
+    "image_ids": {}
+  },
+  "suite_id": "synthetic-suite",
+  "run_ids": ["00000000-0000-4000-8000-000000000001"],
+  "approved_by": null,
+  "approved_at": null,
+  "supersedes": null,
+  "remeasured_from": null,
+  "rebuilt_from": null,
+  "kind": "quality",
+  "scorer_version": "eval-update-scorer-3",
+  "reviewed": null,
+  "cases": [
+    {
+      "case_id": "upd-synthetic-001",
+      "expected_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "core_metrics_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "ignore_list_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "items": [{"id": "N-abcdef01", "dimension": "number", "stability": "stable_good"}],
+      "dimensions": {
+        "number": {"stable_good": 1, "stable_bad": 0, "unstable": 0},
+        "text": {"stable_good": 0, "stable_bad": 0, "unstable": 0},
+        "structure": {"stable_good": 0, "stable_bad": 0, "unstable": 0},
+        "format": {"stable_good": 0, "stable_bad": 0, "unstable": 0}
+      },
+      "extra_additions": [],
+      "hard_gates": {
+        "required_outputs": "pass",
+        "dual_docx_consistency": "pass",
+        "structure_preserved": "pass",
+        "size_floor": "pass",
+        "period_definitions": "pass",
+        "core_metrics_all": "pass",
+        "no_cross_entity_facts": "pass",
+        "pending_policy": "pass",
+        "core_stale_scan": "pass",
+        "no_open_major_findings": "pending_human"
+      },
+      "core": {
+        "positions": 1,
+        "correct": 1,
+        "stale": 0,
+        "wrong": 0,
+        "pending_marked": 0,
+        "pending_expected_missing": 0,
+        "missing": 0,
+        "undecided": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "version": "eval-launch-v1",
+  "launch_id": "synthetic-launch",
+  "versions": {
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd",
+    "images": {
+      "api": {
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "arch": "fixture"
+      }
+    },
+    "model_config_version": "synthetic-config"
+  },
+  "version_source": "deploy_record",
+  "rc_suite_id": "synthetic-suite",
+  "receipt_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "online_url_ref": "private://launches/synthetic-launch/address",
+  "test_account_ref": "private://launches/synthetic-launch/accounts",
+  "tasks": [
+    {
+      "case_id": "upd-synthetic-001",
+      "run_id": "00000000-0000-4000-8000-000000000001",
+      "submitted_at": "2000-07-01T00:00:00Z",
+      "started_at": "2000-07-01T00:00:00Z",
+      "queue_ms": 0,
+      "e2e_ms": 0,
+      "exec_ms": 0,
+      "persist_delivery_ms": 0,
+      "scorecard_ref": "private://scores/00000000-0000-4000-8000-000000000001/scorecard.json"
+    }
+  ],
+  "checks": {
+    "O1": {"status": "pass", "codes": []},
+    "O2": {"status": "pass", "codes": []},
+    "O3": {"status": "pass", "codes": []},
+    "O4": {"status": "pass", "codes": []},
+    "O5": {"status": "not_run", "codes": []},
+    "O6": {"status": "pass", "codes": []}
+  },
+  "verdict": "go",
+  "approved_by": null,
+  "approved_at": null
+}

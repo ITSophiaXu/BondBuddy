@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:waiver-v1",
+  "title": "waiver-v1",
+  "description": "经批准且有期限的时间或 token 例外，只适用于指定案例和性能指标。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "waiver-v1"},
+    "scope": {
+      "type": "object",
+      "properties": {
+        "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+        "metric": {
+          "enum": [
+            "exec_ms",
+            "e2e_ms",
+            "queue_ms",
+            "persist_delivery_ms",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "retry_repair_tokens",
+            "tokens"
+          ]
+        }
+      },
+      "required": ["case_id", "metric"],
+      "additionalProperties": false
+    },
+    "reason": {"type": "string", "minLength": 1},
+    "owner": {"type": "string", "minLength": 1},
+    "approved_by": {"type": "string", "minLength": 1},
+    "expires_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+    }
+  },
+  "required": ["version", "scope", "reason", "owner", "approved_by", "expires_at"],
+  "additionalProperties": false
+}

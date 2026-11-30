@@ -1,0 +1,96 @@
+{
+  "version": "eval-run-v1",
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "suite_id": "synthetic-suite",
+  "arm": "bondbuddy",
+  "profile": "fixture",
+  "env_id": "local-copilot",
+  "stack": "minio",
+  "purpose": "debug",
+  "case_id": "upd-synthetic-001",
+  "repeat_no": 1,
+  "confirm_of": null,
+  "status": "completed",
+  "env": {
+    "eval_host": "fixture-host",
+    "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "os": "synthetic",
+    "arch": "fixture",
+    "wsl_limits": null,
+    "cpu": "fixture",
+    "mem_gib": 1,
+    "docker_engine": null,
+    "worker_slots": 1
+  },
+  "versions": {
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd",
+    "eval_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "model_provider": null,
+    "model": null,
+    "codex_cli": null,
+    "model_config_version": null,
+    "reasoning_effort": null,
+    "ref_prompt_version": null,
+    "image_ids": {}
+  },
+  "time": {
+    "submitted_at": "2000-07-01T00:00:00Z",
+    "accepted_at": "2000-07-01T00:00:00Z",
+    "delivered_at": "2000-07-01T00:00:00Z",
+    "e2e_source": "synthetic",
+    "e2e_ms": 0,
+    "submit_to_accept_ms": 0,
+    "queue_ms": 0,
+    "exec_ms": 0,
+    "persist_delivery_ms": 0,
+    "stages": {"materials": 0, "authoring": 0, "quality": 0, "repair": 0, "render_pack": 0, "other": 0},
+    "unmapped_stage_names": []
+  },
+  "tokens": {
+    "status": "unknown",
+    "input": null,
+    "cached_input": null,
+    "output": null,
+    "reasoning": null,
+    "total": null,
+    "calls": 0,
+    "retry_repair_tokens": null,
+    "usage_unknown_calls": 0
+  },
+  "cost": {"amount": null, "currency": "CNY", "pricing_version": null},
+  "outputs": {
+    "clean": {
+      "ref": "private://runs/00000000-0000-4000-8000-000000000001/clean.docx",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "tracked": {
+      "ref": "private://runs/00000000-0000-4000-8000-000000000001/tracked.docx",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "note": {
+      "ref": "private://runs/00000000-0000-4000-8000-000000000001/note.docx",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "outputs_seal": {
+    "sealed_at": "2000-07-01T00:00:00Z",
+    "files": {
+      "clean.docx": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "tracked.docx": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "note.docx": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "manual": null,
+  "leak_audit": null,
+  "first_pass": null,
+  "perf_validity": {
+    "status": "valid",
+    "validity_version": "eval-validity-1",
+    "checks": {"completed": true, "outputs_open": true, "outline_preserved": true, "size_floor": true},
+    "reasons": []
+  },
+  "human_interventions": 0,
+  "void": null,
+  "raw_refs": {"timeline": null, "spans": null, "events_jsonl": null}
+}

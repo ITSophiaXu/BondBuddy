@@ -1,0 +1,12 @@
+{
+  "version": "ignore-v1",
+  "case_id": "upd-synthetic-001",
+  "item_id": "N-abcdef01",
+  "output_form_sha256": null,
+  "decision": "gold_erratum",
+  "corrected_expect": {"expect": "change", "new": {"value": "2.00", "unit": "CNY"}},
+  "reviewer": "fixture-reviewer",
+  "reviewed_at": "2000-07-01T00:00:00Z",
+  "compare_id": "synthetic-comparison",
+  "note": "合成勘误示例"
+}

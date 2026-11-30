@@ -1,0 +1,237 @@
+{
+  "version": "core-metrics-v1",
+  "case_id": "upd-synthetic-001",
+  "metric_set": "core-27-v1",
+  "status": "frozen",
+  "verification_mode": "automated",
+  "entities": {"issuer": "合成主体", "issuer_aliases": [], "related_allowed": [], "foreign_entities": []},
+  "periods": {
+    "stock_target": "2000-06-30",
+    "flow_target": {"start": "2000-01-01", "end": "2000-06-30"},
+    "glossary_terms": {"最近一期末": "2000年6月末"}
+  },
+  "metrics": [
+    {
+      "key": "consolidated.total_assets",
+      "applicability": "applicable",
+      "verification_status": "verified",
+      "source": {
+        "material_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "locator": "合成表!B2",
+        "value": "2.00",
+        "unit": "CNY",
+        "grade": "A"
+      },
+      "expected": {"value": "2.00", "unit": "CNY", "decimal_places": 2},
+      "gold_check": {"result": "agrees"},
+      "positions": [
+        {
+          "pos_id": "C001",
+          "kind": "table_cell",
+          "anchor": {
+            "section": ["合成章节"],
+            "table_ordinal": 1,
+            "table_caption": "合成表",
+            "row_label": "合成科目",
+            "column": {"period": {"end": "2000-06-30"}, "header": "合成期间"}
+          }
+        }
+      ]
+    },
+    {
+      "key": "consolidated.total_liabilities",
+      "applicability": "unresolved",
+      "verification_status": "unresolved",
+      "reason": "合成报表缺少可区分两个候选值的表头",
+      "positions": []
+    },
+    {
+      "key": "consolidated.net_assets",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.net_profit",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.operating_cash_flow",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.nonoperating_expenses",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.total_assets",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.total_liabilities",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.net_assets",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.net_profit",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.operating_cash_flow",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.nonoperating_expenses",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.deferred_income",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.sales_expenses",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.administrative_expenses",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.finance_expenses",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.investment_income",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.profit_attributable_to_parent",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.bonds_payable",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "parent.bonds_payable",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.bonds_payable_noncurrent_liabilities_ratio",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.operating_revenue",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.debt_to_asset_ratio",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.current_ratio",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.quick_ratio",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.gross_margin",
+      "applicability": "not_applicable",
+      "verification_status": "not_applicable",
+      "reason": "合成样本的披露范围未包含此项",
+      "positions": []
+    },
+    {
+      "key": "consolidated.ebitda_interest_coverage",
+      "applicability": "not_derivable",
+      "verification_status": "verified",
+      "reason": "合成报表缺少折旧分项",
+      "expected_behavior": "pending_marker",
+      "positions": [
+        {
+          "pos_id": "C002",
+          "kind": "table_cell",
+          "anchor": {
+            "section": ["合成章节"],
+            "table_ordinal": 1,
+            "table_caption": "合成表",
+            "row_label": "合成条件指标",
+            "column": {"period": {"end": "2000-06-30"}, "header": "合成期间"}
+          }
+        }
+      ]
+    }
+  ]
+}

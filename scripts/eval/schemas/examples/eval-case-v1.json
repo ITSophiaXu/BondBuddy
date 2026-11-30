@@ -1,0 +1,80 @@
+{
+  "version": "eval-case-v1",
+  "case_id": "upd-synthetic-001",
+  "family": "update",
+  "operation": "full_update",
+  "split": "dev",
+  "resolved_profile_id": null,
+  "profile_tier": null,
+  "tags": {
+    "market": "sse",
+    "offering": "private",
+    "relation": "same_issuer",
+    "source_format": "docx",
+    "has_xlsx": true,
+    "scanned_pdf_pages": 0,
+    "source_pages": null
+  },
+  "materials_manifest": "private://manifests/upd-synthetic-001.json",
+  "materials": [
+    {
+      "role": "historical",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1024,
+      "ext": ".docx"
+    },
+    {
+      "role": "financial",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "bytes": 512,
+      "ext": ".xlsx"
+    }
+  ],
+  "inputs": {
+    "target": {"market": "sse", "offering": "private", "reporting_cutoff": "2000-06-30"},
+    "source_cutoff": "1999-12-31",
+    "requirements_ref": "private://cases/upd-synthetic-001/requirements.txt",
+    "requirements_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "pending_policy": "other",
+  "gold": {
+    "ref": "private://cases/upd-synthetic-001/gold/updated.docx",
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "canary_ref": "private://cases/upd-synthetic-001/gold/.canary"
+  },
+  "expected_changes": null,
+  "core_metrics": null,
+  "hard_gates": [
+    "required_outputs",
+    "dual_docx_consistency",
+    "structure_preserved",
+    "size_floor",
+    "period_definitions",
+    "core_metrics_all",
+    "no_cross_entity_facts",
+    "pending_policy",
+    "core_stale_scan",
+    "no_open_major_findings"
+  ],
+  "scores": [
+    "change_coverage",
+    "change_accuracy",
+    "retention_rate",
+    "soft_coverage",
+    "core_metric_accuracy",
+    "pending_mislabel_rate",
+    "pending_miss_rate",
+    "missed_count",
+    "extra_change_count",
+    "extra_addition_count",
+    "stale_count",
+    "history_altered_count",
+    "first_pass"
+  ],
+  "reference_policy": {"allowed_providers": []},
+  "provenance": {
+    "provided_by": "fixture-operator",
+    "authorization_ref": "private://cases/upd-synthetic-001/authorization.md",
+    "added_at": "2000-06-30"
+  }
+}
