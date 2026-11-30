@@ -25,3 +25,16 @@ npm run eval:list
 ```
 
 `--financial`、`--interim`、`--notes`、`--audit` 各自可重复。跨品种更新同时给 `--relation cross_product`、`--source-market` 和 `--source-offering`。归档样本可用 `--from-sample rq-202509 --sample-root <授权批次私有目录>`，登记会核对原件哈希。提供的模型厂商范围记录在 `--allowed-providers` 中；纯本地比较可留空。
+
+## 核心指标
+
+`BB_EVAL_HOME` 和 `BB_EVAL_CASES_DIR` 使用案例登记时的设置。在每个案例上分别运行以下命令。
+
+```sh
+npm run eval:core:draft -- --case upd-synthetic-001
+npm run eval:core:freeze -- --case upd-synthetic-001 --sheet "$BB_EVAL_HOME/core/upd-synthetic-001/core-review-v1.xlsx"
+```
+
+工作簿包含说明、主体与期间、指标、位置、公式五张表。每个财务值保留同期原件哈希、物理定位和显示单位，比例保留分项证据。可核实的值与目标稿逐处交叉检查，来源冲突、材料不足、目标未定位或不适用各带原因。冻结保存版本、SHA-256 和自动核验方式。修订已冻指标时，用 `--version` 起草新版本，再给冻结命令传入 `--change-note`。
+
+对单独登记的历史政策样本，将 `BB_EVAL_CASES_DIR` 指向归档索引，然后运行 `npm run eval:core:from-policy -- --case upd-rq-202509`。转换核对原政策的科目及位置，另列新指标。
