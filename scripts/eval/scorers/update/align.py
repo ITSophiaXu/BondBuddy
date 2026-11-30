@@ -595,12 +595,24 @@ def _table_items(old, new, section, glossary, names):
 
 def _groups(doc):
     result = {}
+    active = {}
+    occurrences = Counter()
     ordered = sorted([*doc["paragraphs"], *doc["tables"]], key=lambda block: block["order"])
     for block in ordered:
         story, section = block["story"], tuple(block["section"])
-        for depth in range(len(section) + 1):
-            result.setdefault((story, section[:depth]), {"paragraphs": [], "tables": []})
-        group = result[(story, section)]
+        previous = active.get(story, ())
+        depth = 0
+        prefix_limit = len(section) - int(block.get("role") == "heading")
+        while depth < min(len(previous), prefix_limit) and previous[depth][0] == section[depth]:
+            depth += 1
+        path = previous[:depth]
+        result.setdefault((story, ()), {"paragraphs": [], "tables": []})
+        for i in range(depth, len(section)):
+            occurrences[story, section[:i + 1]] += 1
+            path += ((section[i], occurrences[story, section[:i + 1]]),)
+            result[(story, path)] = {"paragraphs": [], "tables": []}
+        active[story] = path
+        group = result[(story, path)]
         if "rows" in block:
             group["tables"].append(block)
         elif block["text"].strip():
@@ -608,7 +620,43 @@ def _groups(doc):
     return result
 
 
+def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
+    """Resolve repeated sibling titles by distinct paragraphs within eligible sections."""
+    duplicates = {t for seq in (before, after) for t, n in Counter(seq).items() if n > 1}
+    if not duplicates:
+        return _pairs(before, after, SECTION_THRESHOLD)
+
+    def witnesses(sections):
+        owners = defaultdict(list)
+        for i, paragraphs in enumerate(sections):
+            for block in paragraphs:
+                value = _norm(block["text"])
+                if block.get("role") not in {"heading", "toc"} and len(value) >= MIN_SENTENCE_CHARS:
+                    owners[value].append(i)
+        return {value: rows[0] for value, rows in owners.items() if len(rows) == 1}
+
+    old_texts, new_texts = witnesses(before_paragraphs), witnesses(after_paragraphs)
+    support = Counter((i, new_texts[text]) for text, i in old_texts.items() if text in new_texts)
+    candidates = [(i, j) for (i, j), n in support.items() if n >= 2
+                  and (before[i] in duplicates or after[j] in duplicates)
+                  and SequenceMatcher(None, before[i], after[j], autojunk=False).ratio() >= SECTION_THRESHOLD]
+    by_old = Counter(i for i, _ in candidates)
+    by_new = Counter(j for _, j in candidates)
+    resolved = {i: j for i, j in candidates if by_old[i] == 1 and by_new[j] == 1}
+    if not resolved:
+        return _pairs(before, after, SECTION_THRESHOLD)
+    used = set(resolved.values())
+    old_free = [i for i in range(len(before)) if i not in resolved]
+    new_free = [j for j in range(len(after)) if j not in used]
+    rest = _pairs([before[i] for i in old_free], [after[j] for j in new_free], SECTION_THRESHOLD)
+    resolved.update((old_free[i], new_free[j]) for i, j in rest.items())
+    return resolved
+
+
 def _sections(left, right):
+    def titles(nodes):
+        return [re.sub(r"\d+", "#", _norm(node[1][-1][0])) for node in nodes]
+
     children = []
     for groups in (left, right):
         tree = defaultdict(list)
@@ -621,9 +669,9 @@ def _sections(left, right):
         if old not in matches:
             continue
         a, b = children[0][old], children[1][matches[old]]
-        def title(node):
-            return re.sub(r"\d+", "#", _norm(node[1][-1]))
-        for i, j in _pairs([title(n) for n in a], [title(n) for n in b], SECTION_THRESHOLD).items():
+        pairs = sibling_pairs(titles(a), titles(b), (left[n]["paragraphs"] for n in a),
+                              (right[n]["paragraphs"] for n in b))
+        for i, j in pairs.items():
             matches[a[i]] = b[j]
     return matches
 
@@ -720,14 +768,19 @@ def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
     groups = [(key, section_map.get(key)) for key in left] + [(None, key) for key in right if key not in used]
     for key, counterpart in groups:
         a, b = left.get(key, empty), right.get(counterpart, empty)
-        story, section = key or counterpart
+        story, path = key or counterpart
+        section = [title for title, _ in path]
+        occurrences = [number for _, number in path]
         matches = _paragraph_matches(a["paragraphs"], b["paragraphs"], glossary, names)
         aligned += len(matches)
         total += len(a["paragraphs"])
         if a["paragraphs"]:
-            by_section.append({"story": story, "section": list(section),
+            by_section.append({"story": story, "section": section, "section_occurrences": occurrences,
                                "historical_paragraphs": len(a["paragraphs"]), "aligned": len(matches)})
-        observations.extend(_section_observations(a, b, story, section, matches, glossary, names))
+        for observation in _section_observations(a, b, story, section, matches, glossary, names):
+            if any(n > 1 for n in occurrences) and "after_old_paragraph" in observation["anchor"]:
+                observation["anchor"]["section_occurrences"] = occurrences
+            observations.append(observation)
     observations.extend(_outline_items(base, other))
     return {"alignment": {"historical_paragraphs": total, "aligned": aligned, "rate": aligned / total if total else 0.0},
             "alignment_by_section": by_section, "observations": observations}
@@ -775,6 +828,19 @@ def _column_period_matches(column, period, table, glossary):
     return False
 
 
+_ACCOUNT_ENUM = r"(?:[一二三四五六七八九十百〇零]+|[0-9]+)"
+_ACCOUNT_PREFIX = re.compile(rf"^(?:(?:其中|加|减):|\({_ACCOUNT_ENUM}\)|{_ACCOUNT_ENUM}[、.)])+")
+_ACCOUNT_SIGN_NOTE = re.compile(
+    r"""\((?:净亏损|亏损总额|亏损|净损失|损失)(?:以|用)?[“‘"']?[-−—–][”’"']?号?(?:填列|填报|列示|表示)\)$"""
+)
+
+
+def _account_label(text):
+    """Remove row numbering and loss-sign instructions without changing the account itself."""
+    label = _ACCOUNT_PREFIX.sub("", _label(text))
+    return _ACCOUNT_SIGN_NOTE.sub("", label)
+
+
 def _core_metric_rows(rows, aliases, period_columns):
     """Distinguish a category label from the later total of its numbered component rows."""
     def numeric_period(row):
@@ -789,16 +855,17 @@ def _core_metric_rows(rows, aliases, period_columns):
     def has_data(row):
         return any(c["text"].strip() for c in row["cells"] if c["col_start"] > 0)
 
+    aliases = {_account_label(alias) for alias in aliases}
     selected = []
     for i, row in enumerate(rows):
-        label = _label(row["label"])
+        label = _account_label(row["label"])
         if label not in aliases:
             continue
         is_heading = False
         if not label.endswith(("合计", "总计", "小计")) and not has_data(row):
             detail = False
             for other in rows[i + 1:]:
-                name = _label(other["label"])
+                name = _account_label(other["label"])
                 if name in aliases:
                     is_heading = (name.endswith(("合计", "总计", "小计")) and numeric_period(other)
                                   and (heading_cue(row) or detail))

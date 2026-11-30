@@ -398,7 +398,13 @@ def infer_entities(old, gold, manifest_entities=None):
 
 def entity_evidence(home, case, materials):
     prefix = "holdout/" if case["split"] == "holdout" else ""
-    ref = "private://" + prefix + "source-evidence/" + case["case_id"] + "/entities.json"
+    directory = "private://" + prefix + "source-evidence/" + case["case_id"]
+    versions = [(1, "entities.json")]
+    for candidate in private_path(home, directory).glob("entities-v*.json"):
+        match = re.fullmatch(r"entities-v([1-9][0-9]*)\.json", candidate.name)
+        if match and int(match[1]) >= 2:
+            versions.append((int(match[1]), candidate.name))
+    ref = directory + "/" + max(versions)[1]
     path = private_path(home, ref)
     if not path.exists():
         return {}, {"status": "unavailable", "reason": "缺少与本案原稿及标准稿指纹绑定的外部主体名单"}
@@ -460,43 +466,179 @@ def pro_forma_context(text):
         r"假设(?:本次|本期|该笔|发行人|债券|交易|融资|情形|调整|发行)", value))
 
 
-def issuer_disclosure(position, entities):
+FINANCIAL_SUBJECTS = ("担保人", "担保方", "保证人", "担保机构", "信用增进机构", "增信机构",
+                      "被担保人", "控股股东", "参股公司", "子公司", "关联方")
+REPORT_TOPIC = r"偿债能力|偿债指标|财务|资产负债表|利润表|现金流量表|经营状况"
+PROJECTION_RESULT = r"(?:增加|增长|上升|提高|提升|升|增|降低|减少|下降|降|减|调整|变动)(?:至|到|为)|变为|达到"
+ISSUER_ROLE = re.compile(r"(发行人|本公司)(?:及其|与其|及|和|与)(?:所有|所属|下属|各)?子公司(?:的)?合并")
+
+
+def disclosure_table_titles(doc):
+    """Keep the adjoining substantive caption even when a unit paragraph intervenes."""
+    titles = {}
+    recent = []
+    previous_section = None
+    blocks = [(p.get("order", 0), False, p) for p in doc.get("paragraphs", []) if isinstance(p, dict)]
+    blocks += [(t.get("order", 0), True, t) for t in doc.get("tables", []) if isinstance(t, dict)]
+    for _, is_table, block in sorted(blocks, key=lambda b: b[0]):
+        section = (block.get("story"), tuple(block.get("section", [])))
+        if section != previous_section or block.get("role") == "heading":
+            recent.clear()
+        previous_section = section
+        if not is_table:
+            if block.get("role") != "heading" and block.get("text", "").strip():
+                recent.append(block)
+                recent = recent[-4:]
+            continue
+        locator = block.get("locator") or {}
+        if isinstance(locator, dict) and "table" in locator:
+            options = [(block.get("title", ""), locator), (block.get("caption", ""), locator),
+                       *((p["text"], p.get("locator", {})) for p in reversed(recent))]
+            for title, source in options:
+                clean = compact(title)
+                if 0 < len(clean) <= 150 and re.search(REPORT_TOPIC, clean) and not re.search(r"[。；;].+", clean):
+                    titles[(locator.get("part"), locator["table"])] = {"text": title, "locator": source}
+                    break
+        recent.clear()
+    return titles
+
+
+def disclosure_context(candidate, titles, scope):
+    """Bind the physical table's substantive title and the metric's reporting scope."""
+    location = candidate.get("locator") or {}
+    title = titles.get((location.get("part"), location.get("table"))) if isinstance(location, dict) else None
+    result = dict(candidate, metric_scope=scope)
+    if title and title["text"] != candidate["anchor"].get("table_caption"):
+        result["disclosure_title"] = title
+    return result
+
+
+def financial_owner(text, subjects, metric):
+    # A guarantor can appear in the issuer's narrative without owning the
+    # disclosed metric. Bind the party to the financial noun in the same clause.
+    text = ISSUER_ROLE.sub(r"\1合并", compact(text))
+    for subject in subjects:
+        if subject not in text:
+            continue
+        term = "(?:" + REPORT_TOPIC + ("|" + re.escape(metric) if metric else "") + ")"
+        attribution = (r"(?:的|其|合并(?:报表)?|本部|报表|口径|当前|实际|期末|报告期(?:内|末)?|"
+                       r"最近[一二三四五六七八九十两0-9年及期末度至]+|短期|长期|主要|基本|整体|各项)*")
+        if re.search(re.escape(subject) + attribution + term, text):
+            return True
+    return False
+
+
+CLAUSE_BOUNDARY = re.compile(r"(?<!\d)[,，]|[,，](?!\d)")
+
+
+def value_clauses(quote, record):
+    """Use the locator within the quoted sentence, including when both values are identical."""
+    raw = compact(record.get("raw"))
+    start, end = record.get("start"), record.get("end")
+    exact = (isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(quote)
+             and raw and compact(quote[start:end]) == raw)
+    segments = list(re.finditer(r"[^；;。！？!?]+", quote))
+    for segment in segments:
+        normalized = compact(segment[0])
+        if exact:
+            if not segment.start() <= start < end <= segment.end():
+                continue
+            offsets = [len(compact(quote[segment.start():start]))]
+        else:
+            offsets = [m.start() for m in re.finditer(re.escape(raw), normalized)] if raw else []
+        if not offsets and not raw:
+            yield normalized, None, normalized
+        for offset in offsets:
+            prefix, suffix = normalized[:offset], normalized[offset + len(raw):]
+            local = CLAUSE_BOUNDARY.split(prefix)[-1] + raw + CLAUSE_BOUNDARY.split(suffix, maxsplit=1)[0]
+            yield normalized, prefix, local
+
+
+def projected_value(sentence, prefix):
+    """A dated pre-issue base can be actual even in a sentence stating a future result."""
+    if prefix is None:
+        return pro_forma_context(sentence)
+    transition = re.search(r"(?:将|预计将?|预期将?)(?:由|从)", prefix)
+    if transition:
+        if re.search(PROJECTION_RESULT, prefix[transition.end():]):
+            return True
+        # A two-stage projection can also say 将由 X 增至 Y. Its first number
+        # needs an actual reporting date or stated financial-statement base.
+        if not re.search(r"\d", prefix[transition.end():]):
+            basis = prefix[:transition.start()]
+            dated = re.search(r"20\d{2}年(?:\d{1,2}月(?:\d{1,2}日|末)?)?|(?:报告|本|当|最近一)期末|截至.{0,18}末", basis)
+            reported = re.search(r"报表|实绩|实际披露|审计|基准|截至", basis)
+            return not (dated and reported)
+    if re.search(r"(?:将|预计将?|预期将?)(?:进一步)?(?:" + PROJECTION_RESULT + ")", prefix):
+        return True
+    latest = CLAUSE_BOUNDARY.split(prefix)[-1]
+    if re.search(r"实际|截至.{0,12}末|历史披露", latest) and not pro_forma_context(latest):
+        return False
+    return bool(pro_forma_context(prefix) or re.match(r"^(?:若|如果|假设)(?:本次|本期|该笔|发行人|债券|交易|融资)", prefix))
+
+
+def inherited_parent_statement_ended(sections, title):
+    """A report-specific heading cannot supply parent scope to a new general summary."""
+    parent = r"母公司|公司本部|本部口径"
+    if re.search(parent, title):
+        return False
+    last_parent = next((i for i in reversed(range(len(sections))) if re.search(parent, sections[i])), None)
+    if last_parent is None or not re.search(r"资产负债表|现金流量表|利润表|损益表", sections[last_parent]):
+        return False
+    summary = r"财务指标|财务数据|偿债指标|偿债能力分析|盈利能力分析"
+    if not any(re.search(summary, s) for s in [*sections[last_parent + 1:], title]):
+        return False
+    return not any(re.search(parent, s) and not re.search(r"资产负债表|现金流量表|利润表|损益表", s)
+                   for s in sections[:last_parent])
+
+
+def issuer_disclosure(position, entities, scope=None):
+    scope = scope or position.get("metric_scope")
     a = position["anchor"]
-    section = " / ".join(a.get("section", []))
-    caption, quote = a.get("table_caption", ""), a.get("quote_hint", "")
-    immediate = caption + " " + quote
-    context = compact(section + " / " + immediate)
-    entity_context = context
+    sections = a.get("section", [])
+    caption = a.get("table_caption", "")
+    title = position.get("disclosure_title", {}).get("text", "")
     header = a.get("column", {}).get("header", "")
-    if pro_forma_context(header):
-        return False
-    if quote:
-        # A later clause forecasting next year does not change this clause's actual result.
-        number = compact(position.get("number", {}).get("raw"))
-        clauses = [s for s in re.split(r"(?<!\d)[,，]|[,，](?!\d)|[；;。]", quote) if s]
-        local = [s for s in clauses if number and number in compact(s)]
-        if local:
-            entity_context = compact(section + " / " + " / ".join(local))
-        if ((local and all(pro_forma_context(s) for s in local)) or
-                (not local and pro_forma_context(quote)) or re.match(r"^(?:若|如果|假设)(?:本次|本期|该笔|发行人|债券|交易|融资)", compact(quote))):
-            return False
-    if not re.search(r"实际|实绩|历史财务", header or caption):
-        if pro_forma_context(caption) or any(pro_forma_context(s) for s in a.get("section", [])):
-            return False
-    if re.search(r"同行业比较|同行业对比|同业对比|"
-                 r"(?:子公司|担保人|担保方|被担保人|控股股东)(?:的)?(?:基本财务|主要财务|财务状况|财务数据|合并资产负债表|合并利润表)", context):
-        return False
-    own = {compact(v) for v in [entities.get("issuer"), *entities.get("issuer_aliases", [])] if v}
+    metric = compact(a.get("metric_label") or a.get("row_label"))
+    own = {compact(v) for v in [entities.get("issuer"), *entities.get("issuer_aliases", []), "发行人", "本公司"] if v}
     external = {compact(v) for v in [*entities.get("related_allowed", []), *entities.get("foreign_entities", [])]
                 if v and compact(v) not in own}
-    return not any(name in entity_context for name in external)
+    if scope == "parent" and position.get("kind") == "table_cell" and inherited_parent_statement_ended(sections, title or caption):
+        return False
+    if pro_forma_context(header):
+        return False
+    if not re.search(r"实际|实绩|历史财务", header or caption):
+        if any(pro_forma_context(s) for s in (title, caption, *sections)):
+            return False
+    foreign_subjects = (*FINANCIAL_SUBJECTS, *external)
+    issuer_subjects = own - {"公司", "集团", "企业"}
+    def outside(text):
+        return (financial_owner(text, foreign_subjects, metric) or any(name in compact(text) for name in external)
+                or bool(re.search(r"同行业比较|同行业对比|同业对比", text)))
+    if any(outside(s) for s in (title, caption)):
+        return False
+    outside_section = any(outside(s) for s in sections)
+    quote = a.get("quote_hint", "")
+    if not quote:
+        return not outside_section or any(financial_owner(s, issuer_subjects, metric) for s in (title, caption))
+    number = position.get("number") or position.get("gold_number") or position.get("old_number") or {}
+    contexts = list(value_clauses(quote, number))
+    return bool(contexts) and all(not projected_value(sentence, prefix) and not financial_owner(local, foreign_subjects, metric)
+                                  and (not outside_section or financial_owner(local, issuer_subjects, metric))
+                                  for sentence, prefix, local in contexts)
 
 
-def collect_positions(old_doc, gold_doc, metric, before, target, finder, entities=None):
+def collect_positions(old_doc, gold_doc, metric, before, target, finder, entities=None, titles=None):
     args = {"labels": metric_labels(metric), "scope": metric["scope"], "unit": metric.get("unit")}
+    titles = titles if titles is not None else {id(d): disclosure_table_titles(d) for d in (old_doc, gold_doc) if d}
     def find(doc, when, arguments):
         candidates = finder(doc, **arguments, period=when, glossary_terms=document_terms(doc))
-        return [p for p in candidates if issuer_disclosure(p, entities or {})]
+        accepted = []
+        for candidate in candidates:
+            candidate = disclosure_context(candidate, titles.get(id(doc), {}), metric["scope"])
+            if issuer_disclosure(candidate, entities or {}):
+                accepted.append(candidate)
+        return accepted
     old_period = metric_period(before, metric) if before else None
     current_period = metric_period(target, metric)
     old = find(old_doc, old_period, args) if old_period else []
@@ -703,8 +845,9 @@ def build_draft(case, index, old_doc, gold_doc, finder, manifest_entities=None, 
                 "entity_coverage": entity_coverage or {"status": "unavailable", "reason": "尚无本案独立主体名单"},
                 "periods": {"stock_target": target, "flow_target": {"start": target[:4] + "-01-01", "end": target},
                             "glossary_terms": document_terms(gold_doc or {})}, "metrics": []}
+    titles = {id(d): disclosure_table_titles(d) for d in (old_doc, gold_doc) if d}
     for metric in metrics:
-        positions, displays = collect_positions(old_doc, gold_doc, metric, historical, target, finder, document["entities"])
+        positions, displays = collect_positions(old_doc, gold_doc, metric, historical, target, finder, document["entities"], titles)
         entity_names = [document["entities"]["issuer"], *document["entities"]["issuer_aliases"]]
         row = build_metric(index, old_doc, gold_doc, metric, positions, displays, entity_names, case.get("pending_policy", "other"))
         document["metrics"].append(row)

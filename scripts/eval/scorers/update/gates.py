@@ -181,6 +181,7 @@ def _table_extent(table):
 def _layout(doc):
     # Ordinals distinguish identically titled chapters, including subsections.
     records, headings, tables, chapters = [], [], defaultdict(list), {}
+    paragraphs = defaultdict(list)
     seen = Counter()
     slot = top = 0
     latest = {}
@@ -202,12 +203,15 @@ def _layout(doc):
                 chapters[top] = True
             texts = ((cell["text"], cell["locator"]) for row in block["rows"] for cell in row["cells"])
         else:
+            if story == "body":
+                paragraphs[slot].append(block)
             if (top and (story == "body" or story.startswith("body/"))
                     and block.get("role") not in {"heading", "toc"} and block["text"].strip()):
                 chapters[top] = True
             texts = ((block["text"], block["locator"]),)
         records.extend((scope, text, loc) for text, loc in texts if text)
-    return {"headings": headings, "chapters": chapters, "tables": tables, "records": records}
+    return {"headings": headings, "chapters": chapters, "tables": tables, "records": records,
+            "paragraphs_by_section": paragraphs}
 
 
 def _section_slots(base, output, outline_status):
@@ -257,7 +261,9 @@ def _section_slots(base, output, outline_status):
         remaining_new = sorted(candidates)
         labels_old = titles(base["headings"], remaining_old)
         labels_new = titles(output["headings"], remaining_new)
-        for i, j in align._pairs(labels_old, labels_new, config.SECTION_THRESHOLD).items():
+        pairs = align.sibling_pairs(labels_old, labels_new, (base["paragraphs_by_section"][i] for i in remaining_old),
+                                    (output["paragraphs_by_section"][j] for j in remaining_new))
+        for i, j in pairs.items():
             if labels_old[i]:
                 slots[remaining_old[i]] = remaining_new[j]
         if (outline_status == "unchanged" and len(old_group) == len(candidates) == 1

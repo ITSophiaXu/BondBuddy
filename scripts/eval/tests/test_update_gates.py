@@ -279,6 +279,17 @@ class HardGateTests(unittest.TestCase):
         allowed = output([*blocks[:-1], (FOREIGN + "控股公司经营正常", "BodyText")])
         self.assertGate(self.score(allowed, base=base), "no_cross_entity_facts", "pass")
 
+    def test_repeated_sibling_titles_preserve_entity_attribution_after_sections_move(self):
+        headline = ("第一章 合成业务", "Heading1")
+        repeated = ("运营情况", "Heading2")
+        a = [("专用车辆的买入发票已经归档。", "BodyText"), ("交接单由本地人员按批登记。", "BodyText")]
+        b = [("仓储设施定期进行库位核查。", "BodyText"), ("货架上的物资按品类盘点。", "BodyText")]
+        disclosure = (FOREIGN + "已披露", "BodyText")
+        base = manuscript(self.root / "base.docx", [headline, repeated, *a, disclosure, repeated, *b])
+        for groups, state in (([*b, repeated, *a, disclosure], "pass"), ([*b, disclosure, repeated, *a], "fail")):
+            output = manuscript(self.root / "reordered.docx", [headline, repeated, *groups])
+            self.assertEqual(self.score(output, base=base)["hard_gates"]["no_cross_entity_facts"], state)
+
     def test_d2_25_footer_marker_is_a_policy_specific_failure(self):
         output = revise(self.canonical, self.root / "footer.docx",
                         lambda tree: setattr(next(tree.iter(Q("t"))), "text", "【待人工确认】"), "word/footer1.xml")

@@ -39,6 +39,8 @@ npm run eval:core:freeze -- --case upd-synthetic-001 --sheet "$BB_EVAL_HOME/core
 
 主体核验可读取本案私有 `source-evidence/<case_id>/entities.json`。记录格式为 `eval-entity-evidence-v1`，包含案例 ID、基础稿和目标稿 SHA-256、发行人、别名、允许的关联方及待检测的外来主体名单。建尺会验证指纹并排除本案发行人和关联方。缺少名单时，核心表记录该项覆盖不足。
 
+更正名单时另存 `entities-v2.json`，继续修订可递增编号。新建核心表核验并绑定最新版本，既有冻结件仍指向当时使用的原文件和哈希。
+
 对单独登记的历史政策样本，将 `BB_EVAL_CASES_DIR` 指向归档索引，然后运行 `npm run eval:core:from-policy -- --case upd-rq-202509`。转换核对原政策的科目及位置，另列新指标。
 
 ## 应改清单
@@ -49,6 +51,8 @@ npm run eval:expect -- --case upd-synthetic-001 --freeze
 ```
 
 草案按本案基础稿和目标稿生成，记录数字、文字、结构、格式四个维度。标准稿与原结构、原显示精度或相邻历史列要求冲突时，附带的私有偏离明细保留原始位置。草案与冻结版本均可在本地 `expect/<case_id>/` 查看。
+
+目标稿新增或改动的期间若缺少可解析的定义，或目标金额为空白、写法无法解析，清单保留该项。偏离明细按项目 ID 记录两稿位置及观察到的原值，供复核参照缺口。
 
 低于 90% 段落对齐率时，操作员可先核对应改清单及偏离明细。经确认后，以 `--freeze --accept-low-alignment --reason "<本案具体理由>"` 保存带说明的版本。
 

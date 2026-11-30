@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 import json
 
+from scripts.eval.core.draft_core import disclosure_context, disclosure_table_titles
 from . import align, numbers, periods
 from .config import PENDING_MARKERS
 
@@ -45,17 +46,19 @@ class _DocumentIndex:
     """Reduce repeated scans while keeping caption siblings for duplicate-table anchors."""
 
     def __init__(self, doc):
+        self.titles = disclosure_table_titles(doc)
         self.paragraphs = [(p, align._norm(p["text"])) for p in doc["paragraphs"]
                            if p.get("role") not in ("toc", "heading", "formula_note")]
         self.cells = [(p, align._norm(p["text"])) for p in align.cell_narratives(doc)]
         self.tables = []
         for table in doc["tables"]:
             group = (table["story"], tuple(table["section"]), align._norm(table.get("title", table["caption"])))
-            labels = {align._label(r["label"]) for r in table["rows"] if not r["is_header"]}
+            labels = {align._account_label(r["label"]) for r in table["rows"] if not r["is_header"]}
             self.tables.append((table, group, labels))
 
     def relevant(self, aliases):
-        groups = {group for _, group, labels in self.tables if aliases & labels}
+        accounts = {align._account_label(alias) for alias in aliases}
+        groups = {group for _, group, labels in self.tables if accounts & labels}
         tables = [t for t, group, _ in self.tables if group in groups]
         paragraphs = [p for p, folded in self.paragraphs if any(label in folded for label in aliases)]
         cells = [p for p, folded in self.cells if any(label in folded for label in aliases)]
@@ -75,9 +78,13 @@ class _MetricLookup:
         self.entities = entities
         self.cache = {}
 
+    def _is_issuer_disclosure(self, hit):
+        candidate = disclosure_context(hit, self.document.titles, self.options["scope"])
+        return self.issuer_disclosure(candidate, self.entities)
+
     def _find(self, doc, period, anchor=None):
         return align.find_metric_positions(doc, period=period, anchor=anchor, **self.options,
-                                           candidate_filter=lambda hit: self.issuer_disclosure(hit, self.entities))
+                                           candidate_filter=self._is_issuer_disclosure)
 
     def all(self, period):
         if not period:
@@ -146,10 +153,14 @@ class _MetricLookup:
                                            old_paragraph=paragraph["ordinal"], metric_label=label,
                                            quote_hint=sentence, period=period)
                     anchor.update(paragraph.get("cell_anchor", {}))
+                    spelling = sentence[last:stop].rstrip("。；;！？!?，, \t\r\n")
+                    form_start = last if spelling else first
+                    spelling = spelling or sentence[first:last]
+                    form_end = form_start + len(spelling)
                     hit = {"kind": "narrative_number", "anchor": anchor,
-                           "locator": align.narrative_locator(paragraph, offset + first, offset + stop),
-                           "number": {"status": "unsupported", "raw": sentence}}
-                    if self.issuer_disclosure(hit, self.entities):
+                           "locator": align.narrative_locator(paragraph, offset + form_start, offset + form_end),
+                           "number": {"status": "unsupported", "raw": spelling, "start": form_start, "end": form_end}}
+                    if self._is_issuer_disclosure(hit):
                         unresolved.append(hit)
         return hits, unresolved
 

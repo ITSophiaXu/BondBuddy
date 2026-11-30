@@ -244,7 +244,7 @@ class _Reader:
                 name = "word/theme/theme1.xml" if role == "theme" else f"word/{role}.xml"
                 self.parts.setdefault(name, self.parts[part])
         self.fmt = FormatResolver(self.parts)
-        self.styles = source_outline.style_map(self.parts)
+        self.styles = self.fmt.styles.get("paragraph", {})
         self.model = {key: [] for key in ("paragraphs", "tables", "sections", "headings", "toc", "formula_notes")}
         self.by_part = {}
         self.xml_indices = {}
