@@ -620,11 +620,11 @@ def _groups(doc):
     return result
 
 
-def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
+def repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs):
     """Resolve repeated sibling titles by distinct paragraphs within eligible sections."""
     duplicates = {t for seq in (before, after) for t, n in Counter(seq).items() if n > 1}
     if not duplicates:
-        return _pairs(before, after, SECTION_THRESHOLD)
+        return {}
 
     def witnesses(sections):
         owners = defaultdict(list)
@@ -642,7 +642,11 @@ def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
                   and SequenceMatcher(None, before[i], after[j], autojunk=False).ratio() >= SECTION_THRESHOLD]
     by_old = Counter(i for i, _ in candidates)
     by_new = Counter(j for _, j in candidates)
-    resolved = {i: j for i, j in candidates if by_old[i] == 1 and by_new[j] == 1}
+    return {i: j for i, j in candidates if by_old[i] == 1 and by_new[j] == 1}
+
+
+def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
+    resolved = repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs)
     if not resolved:
         return _pairs(before, after, SECTION_THRESHOLD)
     used = set(resolved.values())

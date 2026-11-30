@@ -290,6 +290,22 @@ class HardGateTests(unittest.TestCase):
             output = manuscript(self.root / "reordered.docx", [headline, repeated, *groups])
             self.assertEqual(self.score(output, base=base)["hard_gates"]["no_cross_entity_facts"], state)
 
+    def test_same_title_sections_can_be_renumbered_and_disclosures_cannot_locate_themselves(self):
+        headline = ("第一章 合成业务", "Heading1")
+        a = [("专用车辆的买入发票已经归档。", "BodyText"), ("交接单由本地人员按批登记。", "BodyText")]
+        b = [("仓储设施定期进行库位核查。", "BodyText"), ("货架上的物资按品类盘点。", "BodyText")]
+        disclosures = [(FOREIGN + "的合同由专门团队保管。", "BodyText"), (FOREIGN + "在此披露其主要安排。", "BodyText")]
+        for titles in (("运营情况", "运营情况"), ("一、运营情况", "二、运营情况")):
+            first, second = [(text, "Heading2") for text in titles]
+            base = manuscript(self.root / "base.docx", [headline, first, *a, *disclosures, second, *b])
+            for follows, expected in ((True, ("pass", 0)), (False, ("fail", 2))):
+                with self.subTest(titles=titles, disclosures_follow_original_section=follows):
+                    left, right = ([], disclosures) if follows else (disclosures, [])
+                    output = manuscript(self.root / "reordered.docx", [headline, first, *b, *left, second, *a, *right])
+                    result = self.score(output, base=base)
+                    self.assertEqual((result["hard_gates"]["no_cross_entity_facts"],
+                                      len(result["details"]["cross_entity_hits"])), expected)
+
     def test_d2_25_footer_marker_is_a_policy_specific_failure(self):
         output = revise(self.canonical, self.root / "footer.docx",
                         lambda tree: setattr(next(tree.iter(Q("t"))), "text", "【待人工确认】"), "word/footer1.xml")

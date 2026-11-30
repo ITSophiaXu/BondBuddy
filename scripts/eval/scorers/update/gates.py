@@ -214,7 +214,7 @@ def _layout(doc):
             "paragraphs_by_section": paragraphs}
 
 
-def _section_slots(base, output, outline_status):
+def _section_slots(base, output, outline_status, *, exclude_witness=None):
     slots = {0: 0}
     def children(headings):
         result = defaultdict(list)
@@ -245,25 +245,36 @@ def _section_slots(base, output, outline_status):
             labels.append(align._norm(text).removeprefix(align._norm(number)))
         return labels
 
-    # Bind unique sibling numbers before using title similarity. A newly
-    # inserted chapter can have a title closer to the old one than its rewrite.
+    def evidence(layout, indexes):
+        for i in indexes:
+            paragraphs = layout["paragraphs_by_section"][i]
+            yield (p for p in paragraphs if not exclude_witness or not exclude_witness(p["text"]))
+
+    # Independently identifiable same-title sections may be reordered and
+    # renumbered. Otherwise a unique visible number survives a title rewrite.
     output_children = children(output["headings"])
     for (parent, level), old_group in children(base["headings"]).items():
-        candidates = set(output_children.get((slots.get(parent), level), ()))
+        new_group = output_children.get((slots.get(parent), level), [])
+        labels_old, labels_new = titles(base["headings"], old_group), titles(output["headings"], new_group)
+        matches = align.repeated_sibling_evidence(labels_old, labels_new, evidence(base, old_group),
+                                                  evidence(output, new_group))
+        candidates = set(new_group)
+        for i, j in matches.items():
+            if labels_old[i]:
+                slots[old_group[i]] = new_group[j]
+                candidates.remove(new_group[j])
         old_numbers = numbers(base["headings"], old_group)
-        new_numbers = numbers(output["headings"], candidates)
+        new_numbers = numbers(output["headings"], new_group)
         for key, old in old_numbers.items():
             new = new_numbers.get(key, [])
-            if len(old) == len(new) == 1:
+            if len(old) == len(new) == 1 and old[0] not in slots and new[0] in candidates:
                 slots[old[0]] = new[0]
                 candidates.remove(new[0])
         remaining_old = [i for i in old_group if i not in slots]
         remaining_new = sorted(candidates)
         labels_old = titles(base["headings"], remaining_old)
         labels_new = titles(output["headings"], remaining_new)
-        pairs = align.sibling_pairs(labels_old, labels_new, (base["paragraphs_by_section"][i] for i in remaining_old),
-                                    (output["paragraphs_by_section"][j] for j in remaining_new))
-        for i, j in pairs.items():
+        for i, j in align._pairs(labels_old, labels_new, config.SECTION_THRESHOLD).items():
             if labels_old[i]:
                 slots[remaining_old[i]] = remaining_new[j]
         if (outline_status == "unchanged" and len(old_group) == len(candidates) == 1
@@ -486,7 +497,7 @@ def _review(review, output_path, details):
     return None
 
 
-def _entity_hits(entities, base, output, slots):
+def _entity_hits(entities, base, output, outline_status):
     allowed = {_compact(s) for s in [entities.get("issuer", ""), *entities.get("issuer_aliases", []),
                                       *entities.get("related_allowed", [])] if s}
     foreign = {_compact(s): i for i, s in enumerate(entities.get("foreign_entities", []))
@@ -501,28 +512,36 @@ def _entity_hits(entities, base, output, slots):
         right = r"(?![A-Za-z0-9])" if re.search("[A-Za-z0-9]$", name) else ""
         return left + re.escape(name) + right
     matcher = re.compile("|".join(pattern(n) for n in names if n))
-    def mentions(records, old):
+    matched_text = {}
+    def mentions(records):
         for (story, slot), text, loc in records:
-            if old:
-                if slot not in slots:
-                    continue
-                slot = slots[slot]
             origin = story.split("/", 1)[0]
             if slot and origin.startswith(("footnote:", "endnote:")):
                 origin = "body"
-            for match in matcher.finditer(_compact(text)):
-                index = foreign.get(match.group())
-                if index is not None:
-                    yield (origin, slot, index), loc
+            if text not in matched_text:
+                matched_text[text] = tuple(foreign[m.group()] for m in matcher.finditer(_compact(text))
+                                           if m.group() in foreign)
+            for index in matched_text[text]:
+                yield index, origin, slot, loc
 
-    previous = {key for key, _ in mentions(base["records"], True)}
-    return [{"entity_index": key[2], "locator": loc} for key, loc in mentions(output["records"], False)
-            if key not in previous]
+    historical = defaultdict(set)
+    for index, story, slot, _ in mentions(base["records"]):
+        historical[index].add((story, slot))
+    observed = list(mentions(output["records"]))
+    previous = set()
+    for index in sorted({i for i, _, _, _ in observed} & historical.keys()):
+        # A disclosure cannot prove its own section identity. Other names'
+        # independent facts and unchanged non-entity text are still available.
+        slots = _section_slots(base, output, outline_status,
+                               exclude_witness=lambda text: index in matched_text.get(text, ()))
+        previous.update((index, story, slots[slot]) for story, slot in historical[index] if slot in slots)
+    return [{"entity_index": i, "locator": loc} for i, story, slot, loc in observed
+            if (i, story, slot) not in previous]
 
 
-def _entities(core, base, output, slots, review, details):
+def _entities(core, base, output, outline_status, review, details):
     coverage = core.get("entity_coverage", {}).get("status", "unavailable")
-    hits = _entity_hits(core.get("entities", {}), base, output, slots)
+    hits = _entity_hits(core.get("entities", {}), base, output, outline_status)
     # A verified, open finding binds the human's confirmation to this artifact.
     unsupported = sum(f.get("kind") == "unsupported_number" and f["status"] == "open" for f in review or [])
     details.update(entity_coverage=coverage, cross_entity_hits=hits, confirmed_unsupported_numbers=unsupported)
@@ -590,7 +609,7 @@ def evaluate_gates(case, core_table, base_doc, output_doc, core_result, *, base_
             checks["structure_preserved"] = _structure(base, output, slots, outline, details)
             checks["size_floor"] = _size(base, output, rendered_pages, details)
             if frozen:
-                checks["no_cross_entity_facts"] = _entities(core_table, base, output, slots, findings, details)
+                checks["no_cross_entity_facts"] = _entities(core_table, base, output, outline["status"], findings, details)
     return {"hard_gates": {key: status for key, (status, _) in checks.items()},
             "codes": {key: list(codes) for key, (_, codes) in checks.items()}, "details": details}
 
