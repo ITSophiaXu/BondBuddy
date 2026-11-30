@@ -5,7 +5,7 @@ import {basename,join} from 'node:path';
 import {Pool} from 'pg';
 import {baseURL,databaseURL,instance,repo,runtime} from './config.mjs';
 
-if(instance!=='direct-20261125')throw Error('Use only the isolated direct DOCX instance');
+if(!['direct-20261125','batch-20261130'].includes(instance))throw Error('Use only an isolated direct DOCX instance');
 const caseId=process.env.BB_LOCAL_CASE??process.env.BB_LOCAL_RQ_CASE??'rq-202509';
 const existingProjectId=process.env.BB_LOCAL_PROJECT_ID??process.env.BB_LOCAL_RQ_PROJECT_ID??'';
 if(existingProjectId&&!/^[0-9a-f-]{36}$/.test(existingProjectId))throw Error('Invalid local project ID');

@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium,expect} from '@playwright/test';
 import {baseURL,instance,runtime} from './config.mjs';
 
-if(instance!=='direct-20261125')throw Error('Use only the isolated direct DOCX instance');
+if(!['direct-20261125','batch-20261130'].includes(instance))throw Error('Use only an isolated direct DOCX instance');
 const [action,...runIds]=process.argv.slice(2);
 if(!['pause','resume'].includes(action)||!runIds.length||!runIds.every(id=>/^[0-9a-f-]{36}$/.test(id)))
   throw Error('Usage: set-direct-queue.mjs pause|resume <run-id> ...');

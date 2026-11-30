@@ -15,6 +15,7 @@ import type { UnifiedInput } from './unified-input.js';
 import { unifiedInputGate } from './unified-input.js';
 import type { StageContext } from './run-pipeline.js';
 import { FILE_AUTHORING_HOST_RENDER_HANDOFF, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FILE_AUTHORING_OUTPUT_LIMIT_RETRY } from './file-authoring-instructions.js';
+import { DIRECT_DOCX_RULE_LIST_VERSION } from './direct-docx-rules.js';
 
 const python = !!(process.env.BONDBUDDY_TEST_PYTHON || process.env.BONDBUDDY_WORD_PYTHON);
 test('direct result keeps the model self-check but omits scratch clean-file claims',()=>{
@@ -46,6 +47,26 @@ function fixture(controlled = true, sourceText = '截至2024年净资产100万�
   const delivery=(options:Parameters<typeof fileAuthoringDeliveryStage>[0]={})=>fileAuthoringDeliveryStage({...options,checkpoint});
   return { source, input, objects, ctx, blobs, persisted, delivery };
 }
+
+test('direct Word delivery keeps a low page ratio as a warning when financial checks pass',async()=>{
+  const f=fixture();
+  const base=`owners/owner/projects/project/runs/run/file-authoring/`;
+  const locked=Buffer.from(JSON.stringify({input_hash:f.ctx.run.input_hash,baseline_sha256:digest(f.source),revision_author:'BondBuddy'}));
+  const refs=Object.fromEntries([['tracked.docx',f.source],['baseline.docx',f.source],['input.json',locked]].map(([name,bytes])=>{
+    const data=bytes as Buffer,key=`${base}${name}`;f.objects.set(key,data);
+    return [name,{key,sha256:digest(data),byte_size:data.length}];
+  }));
+  f.ctx.values.set('model_generation',{version:'codex-file-word-v1',input_hash:f.ctx.run.input_hash,files:refs,
+    summary:{format_execution:'direct-docx-v1',rule_list_version:DIRECT_DOCX_RULE_LIST_VERSION}});
+  let financialCalls=0;
+  const outcome=await f.delivery({renderDirect:async()=>({clean:f.source,pages:{version:'direct-docx-page-v1',status:'mismatch',
+    baseline_pages:300,result_pages:150,ratio:.5,minimum_ratio:.7,libreoffice_version:'synthetic'}}),
+    financialCheck:async()=>{financialCalls++;return {version:'direct-financial-v1',status:'passed',compared:1,issues:[],unchecked:[]};}}).run(f.ctx);
+  assert.equal(outcome.kind,'deliver',JSON.stringify(outcome));
+  if(outcome.kind!=='deliver')throw Error('expected delivery');
+  assert.equal(financialCalls,1);
+  assert.equal((outcome.wordSummary!.direct_checks as {page_check:{status:string}}).page_check.status,'mismatch');
+});
 
 test('real first, repair and recovery prompts retain full instructions within the byte budget', async () => {
   const task = await readFile(new URL('../../../python/bondbuddy_file_authoring/task.md', import.meta.url), 'utf8');
