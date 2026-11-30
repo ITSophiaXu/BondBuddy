@@ -36,6 +36,8 @@ def workbook(path, rows, *, title="合并资产负债表", hidden=False, units="
                 formula, stored = v
                 ET.SubElement(c,s+"f").text = formula
                 if stored is not None:
+                    if stored == "#REF!":
+                        c.set("t","e")
                     ET.SubElement(c,s+"v").text = stored
             elif r == 1 and i == 1:
                 c.set("t","s")
@@ -52,6 +54,55 @@ def workbook(path, rows, *, title="合并资产负债表", hidden=False, units="
                            ("xl/worksheets/report.xml",sheet),("xl/sharedStrings.xml",strings)):
             archive.writestr(name,ET.tostring(tree,encoding="utf-8"))
     return {"path":path, "role":"financial", "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def equity_workbook(path, *, balance_total=("#REF!","#REF!"), scope="合并", preparer="编制单位：合成甲公司",
+                    units="金额单位：人民币元", period="2033年1-9月", label="所有者权益合计", second_closing=False,
+                    caption="2033年1-9月", nested=False):
+    base=workbook(path,[["项目","2033年9月30日","2032年9月30日"],["资产总计",150,140],
+                        ["负债合计",50,60],["所有者权益合计",balance_total,80]])
+    with zipfile.ZipFile(path) as old:
+        parts={name:old.read(name) for name in old.namelist()}
+    s=sources.S
+    book=ET.fromstring(parts["xl/workbook.xml"])
+    ET.SubElement(book.find(s+"sheets"),s+"sheet",{"name":"权益表",sources.R+"id":"s2"})
+    rels=ET.fromstring(parts["xl/_rels/workbook.xml.rels"])
+    ET.SubElement(rels,"Relationship",Id="s2",Target="worksheets/equity.xml")
+    sheet=ET.Element(s+"worksheet")
+    data=ET.SubElement(sheet,s+"sheetData")
+    title=scope+"所有者权益变动表"
+    values={1:{"A":title,"G":title},3:{"A":preparer,"D":caption,"F":units,"G":preparer,"J":caption,"L":units},
+            4:{"A":"项目","B":period,"G":"项目","H":"上期金额"},
+            5:{"B":"归属于母公司所有者权益","E":"少数股东权益","F":label,
+               "H":"归属于母公司所有者权益","K":"少数股东权益","L":"所有者权益合计"},
+            6:{"B":"股本","C":"资本公积","D":"小计","H":"股本","J":"小计"},
+            8:{"A":"一、上年年末余额","D":1,"E":2,"F":3,"G":"一、上年年末余额","L":4},
+            12:{"A":"四、本期期末余额","D":80,"E":20,"F":100,"G":"四、本期期末余额","J":500,"K":400,"L":900}}
+    if second_closing:
+        values[13]={"A":"本年年末余额","D":81,"E":20,"F":101}
+    if nested:
+        values[5].pop("F")
+        values[6]["D"]="所有者权益合计"
+    for row_no,row_values in sorted(values.items()):
+        row=ET.SubElement(data,s+"row",r=str(row_no))
+        for col,value in row_values.items():
+            if value is None:
+                continue
+            c=ET.SubElement(row,s+"c",r=f"{col}{row_no}")
+            if isinstance(value,str):
+                c.set("t","inlineStr")
+                ET.SubElement(ET.SubElement(c,s+"is"),s+"t").text=value
+            else:
+                ET.SubElement(c,s+"v").text=str(value)
+    merges=ET.SubElement(sheet,s+"mergeCells")
+    for span in ("A1:F1","G1:L1","B4:F4","H4:L4","B5:D5","H5:J5","E5:E6","F5:F6","K5:K6","L5:L6"):
+        ET.SubElement(merges,s+"mergeCell",ref=span)
+    parts.update({"xl/workbook.xml":ET.tostring(book),"xl/_rels/workbook.xml.rels":ET.tostring(rels),
+                  "xl/worksheets/equity.xml":ET.tostring(sheet)})
+    with zipfile.ZipFile(path,"w") as archive:
+        for name,content in parts.items():
+            archive.writestr(name,content)
+    return {**base,"sha256":hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
 def receipt(directory, sha, *, cutoff="2033年3月31日", value="125.00"):
@@ -73,6 +124,40 @@ class FinancialSourceTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = Path(self.dir.name)
+
+    def test_equity_changes_current_panel_and_main_error(self):
+        m=equity_workbook(self.root/"current")
+        ix=sources.build_source_index([m],"2033-09-30")
+        hit,=ix.lookup("consolidated","net_assets",statement="balance_sheet")
+        self.assertEqual((hit["locator"],hit["value"],hit["statement"],hit["period"]),
+                         ("权益表!F12","100","equity_changes",{"end":"2033-09-30"}))
+        proof=hit["verification"]
+        self.assertEqual((proof["period_header"],proof["equity_header"],proof["closing_label"]),("B4","F5","A12"))
+        self.assertEqual([(i["cell"],i["excel_error"]) for i in proof["balance_sheet_errors"]],[("B6","#REF!")])
+        self.assertEqual({q["method"]:q["raw_equal"] for q in proof["independent_checks"]},
+                         {"assets_less_liabilities":True,"owners_plus_minority":True})
+        self.assertIsNone(ix.by_locator(m["sha256"],"权益表!L12"))
+        self.assertIsNone(ix.by_locator(m["sha256"],"权益表!F8"))
+
+    def test_equity_changes_scope_period_units_and_owner_subtotal(self):
+        for options in ({"scope":""},{"preparer":None},{"units":None},{"period":"上期金额"},{"nested":True},
+                        {"period":"本期金额","caption":None},
+                        {"period":"2032年1-9月"},{"units":"单位：万元、币种：美元"},{"label":"归属于母公司所有者权益合计"}):
+            with self.subTest(**options):
+                m=equity_workbook(self.root/"bad",**options)
+                self.assertEqual(sources.build_source_index([m],"2033-09-30").lookup("consolidated","net_assets"),[])
+        m=equity_workbook(self.root/"parent",scope="母公司",period="本期金额")
+        ix=sources.build_source_index([m],"2033-09-30")
+        self.assertEqual(ix.lookup("consolidated","net_assets"),[])
+        hit,=ix.lookup("parent","net_assets",statement="balance_sheet")
+        self.assertEqual((hit["value"],hit["scope"]),("100","parent"))
+
+    def test_equity_changes_conflicting_sources_and_ambiguous_closing_rows(self):
+        m=equity_workbook(self.root/"conflict",balance_total=99,second_closing=True)
+        ix=sources.build_source_index([m],"2033-09-30")
+        rows=ix.lookup("consolidated","net_assets",statement="资产负债表")
+        self.assertEqual({(r["locator"],r["value"],r["grade"]) for r in rows},
+                         {("样表!B6","99","B"),("权益表!F12","100","B"),("权益表!F13","101","B")})
 
     def test_fixture_both_scopes_all_dated_statements(self):
         generated = make_fixture(self.root / "fixture")

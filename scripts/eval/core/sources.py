@@ -253,11 +253,11 @@ class SourceIndex:
         name = metric.rsplit(".", 1)[-1]
         aliases = (aliases,) if isinstance(aliases, str) else aliases
         labels = {account(x) for x in (name, *LABELS.get(name, ()), *(aliases or ()))}
-        kind = statement_kind(statement)
+        kind = "equity_changes" if statement in ("equity_changes","所有者权益变动表","股东权益变动表") else statement_kind(statement)
         if statement and not kind and statement not in ("notes", "附注"):
             return []
         found = [s for lab in sorted(labels) for s in self._accounts.get((scope, lab), ())
-                 if not statement or s["statement"] == (kind or "notes")]
+                 if not statement or s["statement"] == (kind or "notes") or (kind and s.get("for_statement") == kind)]
         results = sorted(found, key=lambda x: (x["material_sha256"], x["locator"]))
         return [dict(s, grade="B" if len(results) > 1 else s["grade"]) for s in results]
 
@@ -297,7 +297,7 @@ def _rich_text(node, ns):
         x.text or "" for path in (S + "t", S + "r/" + S + "t") for x in node.findall(path))
 
 
-def _workbook(data):
+def _workbook(data, include_layout=False):
     with zipfile.ZipFile(io.BytesIO(data)) as book:
         root = ET.fromstring(book.read("xl/workbook.xml"))
         relations = {r.get("Id"): r.get("Target") for r in ET.fromstring(book.read("xl/_rels/workbook.xml.rels"))
@@ -326,7 +326,7 @@ def _workbook(data):
                 continue
             path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl",target))
             root_sheet = ET.fromstring(book.read(path))
-            rows, percentages = [], set()
+            rows, percentages, errors = [], set(), {}
             for row in root_sheet.findall(S+"sheetData/"+S+"row"):
                 cells = {}
                 for c in row.findall(S+"c"):
@@ -338,6 +338,8 @@ def _workbook(data):
                     raw = c.findtext(S+"v")
                     typ = c.get("t","n")
                     style = int(c.get("s") or "0")
+                    if typ == "e" and raw:
+                        errors[address] = raw
                     if typ == "s" and raw and raw.isdigit() and int(raw) < len(strings):
                         raw = strings[int(raw)]
                     elif typ == "inlineStr":
@@ -358,7 +360,16 @@ def _workbook(data):
                         cells[col] = raw
                 if cells:
                     rows.append((row_num,cells))
-            yield sheet.get("name"), rows, percentages
+            if include_layout:
+                spans = {}
+                for merge in root_sheet.findall(S+"mergeCells/"+S+"mergeCell"):
+                    bounds = re.fullmatch(r"([A-Z]+)(\d+):([A-Z]+)(\d+)",merge.get("ref",""))
+                    if bounds:
+                        col, row, end_col, _ = bounds.groups()
+                        spans[(int(row),col)] = _colnum(end_col)
+                yield sheet.get("name"), rows, percentages, spans, errors
+            else:
+                yield sheet.get("name"), rows, percentages
 
 
 def _colnum(code):
@@ -440,20 +451,169 @@ def _index_table(index, sha, meta, rows, percentages, extraction):
     return count
 
 
+EQUITY_TITLE = re.compile(r"(?:合并|母公司|公司本部|本部|单体|个别)?(?:所有者权益|股东权益)"
+                          r"(?:\(或(?:股东权益|所有者权益)\))?变动表(?:\(续\)|续)?")
+EQUITY_CLOSING = re.compile(r"(?:本年年末|本期期末|本年期末|本期末|本年末|期末)余额")
+EQUITY_TOTAL = {"所有者权益合计","股东权益合计","所有者权益总计","股东权益总计"}
+
+
+def _equity_error_rows(sha, meta, rows, error_cells, cutoff):
+    problems = []
+    if meta["statement"] != "balance_sheet" or not error_cells:
+        return problems
+    for row_no, row in rows:
+        if account(row.get(meta["label_col"])) not in EQUITY_TOTAL:
+            continue
+        for col, bound in meta["columns"].items():
+            address = f"{col}{row_no}"
+            if address in error_cells and bound == {"end": cutoff}:
+                problems.append({"material_sha256":sha, "locator":f"{meta['sheet']}!{address}", "cell":address,
+                                 "scope":meta["scope"], "entity":meta["entity"], "excel_error":error_cells[address]})
+    return problems
+
+
+def _amount_check(method, value, total, locators):
+    cent = Decimal("0.01")
+    return {"method":method, "source_locators":locators, "raw_equal":value == total,
+            "cny_cent_equal":value.quantize(cent,rounding=ROUND_HALF_UP) == total.quantize(cent,rounding=ROUND_HALF_UP)}
+
+
+def _equity_cross_checks(index, source, owners, minority, row):
+    checks = []
+    def comparable(metric):
+        hits = index.lookup(source["scope"],metric,statement="balance_sheet")
+        return [s for s in hits if s["material_sha256"]==source["material_sha256"] and
+                s["entity"]==source["entity"] and s["period"]==source["period"] and s["unit"] in MONEY]
+    with localcontext() as ctx:
+        ctx.prec = 100
+        scale = MONEY[source["unit"]]
+        value = Decimal(source["value"]).scaleb(scale)
+        assets, liabilities = comparable("total_assets"), comparable("total_liabilities")
+        if len(assets)==1 and len(liabilities)==1:
+            a,b = assets[0],liabilities[0]
+            calculated = Decimal(a["value"]).scaleb(MONEY[a["unit"]]) - Decimal(b["value"]).scaleb(MONEY[b["unit"]])
+            checks.append(_amount_check("assets_less_liabilities",value,calculated,[a["locator"],b["locator"]]))
+        if len(owners)==1 and len(minority)==1:
+            left,right = owners[0],minority[0]
+            a,b = number(row.get(left)),number(row.get(right))
+            if a is not None and b is not None:
+                calculated = (Decimal(a)+Decimal(b)).scaleb(scale)
+                cells = [f"{source['sheet']}!{col}{source['row']}" for col in (left,right)]
+                checks.append(_amount_check("owners_plus_minority",value,calculated,cells))
+    return checks
+
+
+def _equity_panel(index, sha, sheet, rows, spans, errors, title, label_col, last_col, head_index):
+    """Bind the time band above this total column to the closing row of this panel."""
+    first = _colnum(label_col)
+    def in_panel(col):
+        return first <= _colnum(col) <= last_col
+    upper = [(n,c,compact(t)) for n,row in rows[:head_index] for c,t in row.items() if in_panel(c)]
+    preparers = set()
+    for i,(_,_,v) in enumerate(upper):
+        if DECLARATION.match(v):
+            name = DECLARATION.sub("",v) or (upper[i+1][2] if i+1<len(upper) and upper[i+1][0]==upper[i][0] else "")
+            if name and not (monetary_unit([name]) or period(name) or DECLARATION.match(name)):
+                preparers.add(name)
+    heading = [v for _,_,v in upper]
+    unit, scope = monetary_unit(heading), scope_of(title)
+    if len(preparers)!=1 or not scope or unit not in MONEY:
+        return 0
+    entity, = preparers
+    caption_dates = {p["end"] for t in heading if (p:=period(t))}
+    if caption_dates and caption_dates!={index.cutoff}:
+        return 0
+    header_num, header = rows[head_index]
+    bands = [(col,compact(t)) for col,t in header.items() if in_panel(col) and _colnum(col)>first
+             and (period(t) or CURRENT.fullmatch(compact(t)) or OTHER.search(compact(t)))]
+    # Subheadings can span several rows. Once the first numbered balance
+    # row starts, the rest of the table is data.
+    subheaders = []
+    for rn,row in rows[head_index+1:]:
+        if compact(row.get(label_col)):
+            break
+        subheaders.extend((rn,col,account(v)) for col,v in row.items() if in_panel(col))
+    owners_group = [(rn,col) for rn,col,lab in subheaders if lab.startswith(("归属于母公司","归属母公司"))]
+    def in_owners_group(col):
+        return any(_colnum(start)<=_colnum(col)<=spans.get((rn,start),_colnum(start)) for rn,start in owners_group)
+    owners = [col for _,col,lab in subheaders if lab in ("小计","合计") and in_owners_group(col)]
+    minority = [col for _,col,lab in subheaders if lab in ("少数股东权益","少数股东权益合计")]
+    count = 0
+    for total_rn, total_col, total_label in subheaders:
+        if total_label not in EQUITY_TOTAL or in_owners_group(total_col):
+            continue
+        covering = [(col,t) for col,t in bands if _colnum(col)<=_colnum(total_col)<=
+                    spans.get((header_num,col),last_col if len(bands)==1 else _colnum(col))]
+        if len(covering)!=1:
+            continue
+        period_col, text = covering[0]
+        p = None if re.fullmatch(r"\d{4}年\d{1,2}[-—~至]\d{1,2}",text) else period(text)
+        if OTHER.search(text) or not (p and p["end"]==index.cutoff or
+                                      not p and CURRENT.fullmatch(text) and caption_dates=={index.cutoff}):
+            continue
+        for row_no,row in rows[head_index+1:]:
+            if not EQUITY_CLOSING.fullmatch(account(row.get(label_col))):
+                continue
+            val,current_unit = _cell_amount(row.get(total_col),unit)
+            if val is None or current_unit!=unit:
+                continue
+            address = f"{total_col}{row_no}"
+            source = {"material_sha256":sha, "locator":f"{sheet}!{address}", "sheet":sheet,"cell":address,"row":row_no,
+                      "scope":scope,"entity":entity,"value":val,"unit":unit,"statement":"equity_changes",
+                      "for_statement":"balance_sheet","label":total_label,"period":{"end":index.cutoff},"grade":"A","extraction":"xlsx"}
+            source["verification"] = {"method":"equity_closing_balance","period_header":f"{period_col}{header_num}",
+                      "equity_header":f"{total_col}{total_rn}","closing_label":f"{label_col}{row_no}",
+                      "balance_sheet_errors":[e for e in errors if e["scope"]==scope and e["entity"]==entity],
+                      "independent_checks":_equity_cross_checks(index,source,owners,minority,row)}
+            index.add(source)
+            count += 1
+    return count
+
+
+def _index_equity(index, sha, sheet, rows, spans, errors):
+    titles = [(rn,col,compact(text)) for rn,row in rows[:10] for col,text in row.items() if EQUITY_TITLE.fullmatch(compact(text))]
+    if not titles:
+        return 0
+    rightmost = max((_colnum(c) for _,row in rows for c in row),default=0)
+    for i,(rn,row) in enumerate(rows[:18]):
+        labels = sorted((c for c,v in row.items() if compact(v)=="项目"),key=_colnum)
+        if not labels:
+            continue
+        accepted = 0
+        for k,col in enumerate(labels):
+            matches = [(t,spans.get((title_row,left))) for title_row,left,t in titles if title_row<rn and
+                       _colnum(left)<=_colnum(col)<=spans.get((title_row,left),_colnum(left))]
+            if len(set(matches))==1:
+                right = _colnum(labels[k+1])-1 if k+1<len(labels) else rightmost
+                title,title_end = matches[0]
+                accepted += _equity_panel(index,sha,sheet,rows,spans,errors,title,col,min(right,title_end or right),i)
+        return accepted
+    return 0
+
+
 def _index_xlsx(index, sha, data):
-    sheets = [(rows,pct,_table_meta(name,rows)) for name,rows,pct in _workbook(data)]
-    consolidated = {(m["entity"],m["statement"]) for _,_,m in sheets if m["entity"] and m["scope"]=="consolidated"}
+    sheets = [(rows,pct,_table_meta(name,rows),spans,err) for name,rows,pct,spans,err in _workbook(data,include_layout=True)]
+    consolidated = {(m["entity"],m["statement"]) for _,_,m,_,_ in sheets if m["entity"] and m["scope"]=="consolidated"}
     accepted = tables = 0
-    for rows,pct,m in sheets:
+    errors = []
+    for rows,pct,m,_,cell_errors in sheets:
         if (m["scope"] is None and m["statement"] and m["title"] and m["entity"]
                 and (m["entity"],m["statement"]) in consolidated):
             # Some issuers print "资产负债表" for the stand-alone table. Require
             # the paired explicitly consolidated statement for the same preparer.
             m["scope"] = "parent"
         count = _index_table(index,sha,m,rows,pct,"xlsx")
+        errors.extend(_equity_error_rows(sha,m,rows,cell_errors,index.cutoff))
         accepted += count
         tables += bool(count)
-    return {"columns":tables,"accepted":accepted,"pages":0,"unresolved":int(accepted==0)}
+    for rows,_,m,spans,_ in sheets:
+        count = _index_equity(index,sha,m["sheet"],rows,spans,errors)
+        accepted += count
+        tables += bool(count)
+    summary = {"columns":tables,"accepted":accepted,"pages":0,"unresolved":int(accepted==0)}
+    if errors:
+        summary["equity_main_errors"] = errors
+    return summary
 
 
 def _column_name(position):
