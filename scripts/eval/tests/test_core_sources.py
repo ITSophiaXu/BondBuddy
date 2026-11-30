@@ -14,6 +14,7 @@ sys.path.insert(0,str(EVAL / "core"))
 sys.path.insert(0,str(EVAL / "fixtures" / "synthetic"))
 import sources
 from make_fixture import make_fixture, raw_amount
+from scripts.eval.core import draft_core
 
 
 def workbook(path, rows, *, title="合并资产负债表", hidden=False, units="金额单位：元"):
@@ -58,7 +59,7 @@ def workbook(path, rows, *, title="合并资产负债表", hidden=False, units="
 
 def equity_workbook(path, *, balance_total=("#REF!","#REF!"), scope="合并", preparer="编制单位：合成甲公司",
                     units="金额单位：人民币元", period="2033年1-9月", label="所有者权益合计", second_closing=False,
-                    caption="2033年1-9月", nested=False):
+                    caption="2033年1-9月", nested=False, closing=100, minority=20):
     base=workbook(path,[["项目","2033年9月30日","2032年9月30日"],["资产总计",150,140],
                         ["负债合计",50,60],["所有者权益合计",balance_total,80]])
     with zipfile.ZipFile(path) as old:
@@ -77,7 +78,7 @@ def equity_workbook(path, *, balance_total=("#REF!","#REF!"), scope="合并", pr
                "H":"归属于母公司所有者权益","K":"少数股东权益","L":"所有者权益合计"},
             6:{"B":"股本","C":"资本公积","D":"小计","H":"股本","J":"小计"},
             8:{"A":"一、上年年末余额","D":1,"E":2,"F":3,"G":"一、上年年末余额","L":4},
-            12:{"A":"四、本期期末余额","D":80,"E":20,"F":100,"G":"四、本期期末余额","J":500,"K":400,"L":900}}
+            12:{"A":"四、本期期末余额","D":80,"E":minority,"F":closing,"G":"四、本期期末余额","J":500,"K":400,"L":900}}
     if second_closing:
         values[13]={"A":"本年年末余额","D":81,"E":20,"F":101}
     if nested:
@@ -151,6 +152,23 @@ class FinancialSourceTest(unittest.TestCase):
         self.assertEqual(ix.lookup("consolidated","net_assets"),[])
         hit,=ix.lookup("parent","net_assets",statement="balance_sheet")
         self.assertEqual((hit["value"],hit["scope"]),("100","parent"))
+
+    def test_equity_total_repeated_in_gold_requires_consistent_independent_checks(self):
+        metric=next(m for m in draft_core.read_json(draft_core.CATALOG)["metrics"] if m["key"]=="consolidated.net_assets")
+        for closing,minority,want in [(110,20,"unresolved"),(100,30,"unresolved"),(100,20,"verified")]:
+            with self.subTest(closing=closing,minority=minority):
+                material=equity_workbook(self.root/"equity-cross-check",closing=closing,minority=minority)
+                index=sources.build_source_index([material],"2033-09-30")
+                number={"status":"value","value":str(closing),"unit":"CNY","decimal_places":2}
+                row=draft_core.build_metric(index,{},{"tables":[{}]},metric,[{"gold_number":number}],[{"number":number}])
+                self.assertEqual(row["verification_status"],want)
+                candidate,=row["source_candidates"][metric["key"]]
+                checks=candidate["verification"]["independent_checks"]
+                self.assertEqual(len(checks),2)
+                if want=="unresolved":
+                    self.assertIn("勾稽",row["reason"])
+                    self.assertNotIn("expected",row)
+                    self.assertTrue(any(check["cny_cent_equal"] is False for check in checks))
 
     def test_equity_changes_conflicting_sources_and_ambiguous_closing_rows(self):
         m=equity_workbook(self.root/"conflict",balance_total=99,second_closing=True)

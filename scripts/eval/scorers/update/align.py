@@ -233,7 +233,7 @@ def _metric_unit(label, names):
     return None
 
 
-def _narrative_mentions(sentence, names):
+def _narrative_mentions(sentence, names, *, core_accounts=False):
     """Keep whole metric names and map normalized spelling back to the original offsets."""
     if not names:
         return []
@@ -254,6 +254,10 @@ def _narrative_mentions(sentence, names):
             # distinct account even when the caller did not pass the full metric set.
             if label == "净利润":
                 qualifier = re.search(r"(?:归属(?:于)?(?:母公司|上市公司)(?:所有者|股东)的?|归母)$", folded[:start])
+                if qualifier:
+                    start = qualifier.start()
+            elif core_accounts and label in ("负债合计", "负债总额", "负债总计", "总负债"):
+                qualifier = re.search(r"(?:有息|无息|非流动|流动|或有)$", folded[:start])
                 if qualifier:
                     start = qualifier.start()
             full_label = folded[start:end]
@@ -289,6 +293,7 @@ def _narrative_scope(sentence, mention, number_start):
 
 
 _SERIES = re.compile(r"(?:分别|依次)(?:约)?(?:为|是|达)")
+_SERIES_BEFORE_ACCOUNT = re.compile(r"(?:分别|依次)(?:实现|取得|确认|录得|产生)")
 _LIST_SEPARATOR = re.compile(r"\s*(?:[、,，]|\s*(?:以及|及|和|与)\s*)+\s*")
 _YEAR_SERIES = re.compile(r"(?:截至到?|截止至?)?([12]\d{3})年?[-—–−~～至到]([12]\d{3})年(?:度|末|底)?")
 _ANNUAL = re.compile(r"(?:截至到?|截止至?)?([12]\d{3})年(度|末|底)?")
@@ -335,11 +340,17 @@ def _series_periods(sentence, earlier, count):
     return result
 
 
-def _series_bindings(sentence, parsed, dates, labels):
+def _series_bindings(sentence, parsed, dates, labels, *, core_accounts=False):
     bound = {}
-    for cue in _SERIES.finditer(sentence):
-        later = [n for n in parsed if n["start"] >= cue.end()]
-        if not later or not re.fullmatch(r"[\s:：]*(?:人民币|约)?\s*", sentence[cue.end():later[0]["start"]]):
+    cues = [m.span() for m in _SERIES.finditer(sentence)]
+    if core_accounts:
+        for cue in _SERIES_BEFORE_ACCOUNT.finditer(sentence):
+            mention = next((m for m in labels if m[0] >= cue.end() and not sentence[cue.end():m[0]].strip()), None)
+            if mention:
+                cues.append((cue.start(), mention[1]))
+    for cue_start, cue_end in cues:
+        later = [n for n in parsed if n["start"] >= cue_end]
+        if not later or not re.fullmatch(r"[\s:：]*(?:人民币|约)?\s*", sentence[cue_end:later[0]["start"]]):
             continue
         values = [later[0]]
         for number in later[1:]:
@@ -347,10 +358,10 @@ def _series_bindings(sentence, parsed, dates, labels):
                 break
             values.append(number)
         count = len(values)
-        stated = _series_periods(sentence, [d for d in dates if d["end"] <= cue.start()], count)
+        stated = _series_periods(sentence, [d for d in dates if d["end"] <= cue_start], count)
         subjects = []
-        prior_labels = [m for m in labels if m[1] <= cue.start()]
-        if prior_labels and not sentence[prior_labels[-1][1]:cue.start()].strip():
+        prior_labels = [m for m in labels if m[1] <= cue_start]
+        if prior_labels and not sentence[prior_labels[-1][1]:cue_start].strip():
             subjects = [prior_labels[-1]]
             for mention in reversed(prior_labels[:-1]):
                 if not _LIST_SEPARATOR.fullmatch(sentence[mention[1]:subjects[-1][0]]):
@@ -375,7 +386,7 @@ def _share_of_account(sentence, mention, value_start, names):
                 or re.search(r"占比|比重|比例|占(?:$|其|同期|当期|发行人|公司|营业收入|总资产|资产总额|净资产)", after))
 
 
-def _narrative_tokens(text, glossary, names, unit=None, *, section=()):
+def _narrative_tokens(text, glossary, names, unit=None, *, section=(), core_accounts=False):
     """Bind reported values to explicit periods and metric labels in their own sentence."""
     result = []
     section_owner = _block_scope("", section) or "consolidated"
@@ -384,8 +395,8 @@ def _narrative_tokens(text, glossary, names, unit=None, *, section=()):
         parsed = [n for n in numbers.scan_numbers(sentence, context="narrative")
                   if n["status"] in ("value", "marker", "unsupported")
                   and not any(p["start"] < n["end"] and n["start"] < p["end"] for p in date_spans)]
-        labels = _narrative_mentions(sentence, names)
-        series = _series_bindings(sentence, parsed, date_spans, labels)
+        labels = _narrative_mentions(sentence, names, core_accounts=core_accounts)
+        series = _series_bindings(sentence, parsed, date_spans, labels, core_accounts=core_accounts)
         for number in parsed:
             matched = next((entry for entry in reversed(labels) if entry[1] <= number["start"]), None)
             bound, subject = series.get(number["start"], (None, None))
@@ -1164,6 +1175,12 @@ def _core_axis_positions(items, targets, hint, axis, legacy_key, frozen_key):
     return [position for position in positions if id(position[1]) in allowed]
 
 
+def core_scope_context(paragraph):
+    """A heading naming attributable profit does not declare parent-only statements."""
+    context = paragraph.get("scope_context", paragraph["section"])
+    return [re.sub(r"归属(?:于)?(?:上市公司|母公司)(?:所有者|股东)?(?:的)?净利润", "", value) for value in context]
+
+
 def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, glossary_terms=None, unit=None,
                           metrics=(), candidate_filter=None):
     """Return every candidate with location evidence. Return tied candidates to the caller."""
@@ -1239,8 +1256,8 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                 continue
             if hint.get("story", paragraph["story"]) != paragraph["story"]:
                 continue
-            hits = [h for h in _narrative_tokens(text, glossary, names, unit=unit,
-                                                 section=paragraph.get("scope_context", paragraph["section"]))
+            hits = [h for h in _narrative_tokens(text, glossary, names, unit=unit, core_accounts=True,
+                                                 section=core_scope_context(paragraph))
                     if h["label"] in aliases and h["period"] == period and (not scope or h["scope"] == scope)]
             if cell_hint and hint.get("cell_metric_occurrences", len(hits)) != len(hits):
                 continue

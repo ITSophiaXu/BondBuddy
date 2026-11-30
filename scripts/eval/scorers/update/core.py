@@ -79,7 +79,9 @@ class _MetricLookup:
         self.cache = {}
 
     def _is_issuer_disclosure(self, hit):
-        candidate = disclosure_context(hit, self.document.titles, self.options["scope"])
+        candidate = disclosure_context(hit, self.document.titles, self.options["scope"], self.entities)
+        if "issuer_attribution" in candidate:
+            hit["issuer_attribution"] = candidate["issuer_attribution"]
         return self.issuer_disclosure(candidate, self.entities)
 
     def _find(self, doc, period, anchor=None):
@@ -127,13 +129,13 @@ class _MetricLookup:
                 dates = periods.scan_periods(sentence, glossary_terms=self.options["glossary_terms"])
                 if not any(d["period"] == period or d["period"] is None for d in dates):
                     continue
-                mentions = align._narrative_mentions(sentence, self.names)
+                mentions = align._narrative_mentions(sentence, self.names, core_accounts=True)
                 begin = paragraph.get("cell_offset", 0) + offset
                 bound_subjects = set()
                 if located and len(mentions) > 1 and align._SERIES.search(sentence):
                     # Several named accounts may precede a single list of amounts.
                     # A located value can occur after a sibling account in that list.
-                    for token in align._narrative_tokens(sentence, self.options["glossary_terms"], self.names):
+                    for token in align._narrative_tokens(sentence, self.options["glossary_terms"], self.names, core_accounts=True):
                         if token["period"] == period and (begin + token["start"], begin + token["end"]) in located:
                             bound_subjects.add(token["mention_start"])
                 for i, mention in enumerate(mentions):
@@ -147,7 +149,7 @@ class _MetricLookup:
                     if align._share_of_account(sentence, mention, last + len(clause), self.names):
                         continue
                     owner = (align._narrative_scope(sentence, mention, last)
-                             or align._block_scope("", paragraph.get("scope_context", paragraph["section"]))
+                             or align._block_scope("", align.core_scope_context(paragraph))
                              or "consolidated")
                     if self.options["scope"] and owner != self.options["scope"]:
                         continue
@@ -245,6 +247,8 @@ def _assign(options):
 def _judge(row, hit, prior_values, policy, retaining):
     if row.get("verification_status") == "unresolved" or row["applicability"] == "unresolved":
         return "CORE_UNDECIDED", None, "unresolved_ruler"
+    if hit.get("issuer_attribution", {}).get("status") == "ambiguous":
+        return "CORE_UNDECIDED", None, "ambiguous_financial_subject"
     value = hit["number"]
     behavior = row.get("expected_behavior")
     conditional = row["applicability"] == "not_derivable"
@@ -279,7 +283,8 @@ def _output_form(hit):
 
 def _review_hit(key, hit, expected, reason):
     return {"key": key, "kind": hit["kind"], "anchor": hit["anchor"], "locator": hit["locator"],
-            "actual": _plain_number(hit["number"]), "expected": expected, "reason": reason}
+            "actual": _plain_number(hit["number"]), "expected": expected, "reason": reason,
+            **({"issuer_attribution": hit["issuer_attribution"]} if "issuer_attribution" in hit else {})}
 
 
 def _basis(row):
@@ -373,6 +378,9 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
         if not uncertain and row["applicability"] == "applicable":
             for hit in [*observations, *unsupported]:
                 number = hit["number"]
+                if hit.get("issuer_attribution", {}).get("status") == "ambiguous":
+                    unparsed_stale.append(_review_hit(key, hit, row["expected"], "ambiguous_financial_subject"))
+                    continue
                 if number.get("status") == "marker" or numbers.equal_value(row["expected"], number):
                     continue
                 if not _numeric(number):
@@ -409,6 +417,8 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
                   "expected_behavior": row.get("expected_behavior"), "basis": _basis(row),
                   "locator": hit["locator"] if hit else None, "actual": _plain_number(hit["number"]) if hit else None,
                   "expected": row.get("expected"), "output_form_sha256": digest, "ignored": False}
+        if hit and hit.get("issuer_attribution", {}).get("status") == "ambiguous":
+            record["issuer_attribution"] = hit["issuer_attribution"]
         if not hit and hits:
             record["candidates"] = [{"locator": h["locator"], "actual": _plain_number(h["number"])} for h in hits]
         decision = active.get(("pos_id", pos_id, digest))

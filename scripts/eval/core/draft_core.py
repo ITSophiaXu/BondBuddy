@@ -21,6 +21,7 @@ from openpyxl.utils import get_column_letter
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from scripts.eval.core import disclosure_owner
 CATALOG = Path(__file__).with_name("metric-set-core-27-v1.json")
 MONEY = {"CNY": 1, "CNY_10K": 10_000, "CNY_100M": 100_000_000}
 UNITS = {**MONEY, "PERCENT": 1, "TIMES": 1}
@@ -352,6 +353,9 @@ def find_source(index, scope, label, aliases, statement, entity_names=()):
         candidates = issuer_records
     if len({amount(c) for c in candidates}) != 1:
         return None, candidates, "同一口径和期间的财务材料候选值冲突"
+    if any(check.get("cny_cent_equal") is False for source in candidates
+           for check in source.get("verification", {}).get("independent_checks", [])):
+        return None, candidates, "原件权益期末合计与同期间、同主体的独立勾稽结果冲突"
     return candidates[0], candidates, ""
 
 
@@ -474,18 +478,30 @@ ISSUER_ROLE = re.compile(r"(发行人|本公司)(?:及其|与其|及|和|与)(?:
 
 
 def disclosure_table_titles(doc):
-    """Keep the adjoining substantive caption even when a unit paragraph intervenes."""
+    """Keep physical table captions and the source paragraphs used to bind financial subjects."""
     titles = {}
     recent = []
     previous_section = None
+    profile = None
     blocks = [(p.get("order", 0), False, p) for p in doc.get("paragraphs", []) if isinstance(p, dict)]
     blocks += [(t.get("order", 0), True, t) for t in doc.get("tables", []) if isinstance(t, dict)]
     for _, is_table, block in sorted(blocks, key=lambda b: b[0]):
         section = (block.get("story"), tuple(block.get("section", [])))
         if section != previous_section or block.get("role") == "heading":
             recent.clear()
+            profile = None
         previous_section = section
         if not is_table:
+            location = block.get("locator") or {}
+            if "paragraph" in location:
+                introduction = disclosure_owner.profile_intro(block.get("text", ""), location)
+                if introduction:
+                    profile = introduction
+                elif profile:
+                    alias = disclosure_owner.profile_alias(block.get("text", ""), profile)
+                    if alias:
+                        profile = dict(profile, alias=alias)
+                titles[(location.get("part"), "paragraph", location["paragraph"])] = (block.get("text", ""), profile)
             if block.get("role") != "heading" and block.get("text", "").strip():
                 recent.append(block)
                 recent = recent[-4:]
@@ -503,13 +519,24 @@ def disclosure_table_titles(doc):
     return titles
 
 
-def disclosure_context(candidate, titles, scope):
+def disclosure_context(candidate, titles, scope, entities=None):
     """Bind the physical table's substantive title and the metric's reporting scope."""
     location = candidate.get("locator") or {}
     title = titles.get((location.get("part"), location.get("table"))) if isinstance(location, dict) else None
     result = dict(candidate, metric_scope=scope)
     if title and title["text"] != candidate["anchor"].get("table_caption"):
         result["disclosure_title"] = title
+    if candidate.get("kind") == "narrative_number" and entities is not None:
+        anchor = candidate["anchor"]
+        record = candidate.get("number") or candidate.get("gold_number") or {}
+        text, profile = titles.get((location.get("part"), "paragraph", location.get("paragraph")), ("", None))
+        start = location.get("start") if text else record.get("start")
+        text = text or anchor.get("quote_hint", "")
+        if isinstance(start, int) and 0 <= start <= len(text):
+            owner = disclosure_owner.attribute(text[:start], compact(anchor.get("metric_label")), entities,
+                                               FINANCIAL_SUBJECTS, profile, location)
+            if owner:
+                result["issuer_attribution"] = owner
     return result
 
 
@@ -622,9 +649,13 @@ def issuer_disclosure(position, entities, scope=None):
     if not quote:
         return not outside_section or any(financial_owner(s, issuer_subjects, metric) for s in (title, caption))
     number = position.get("number") or position.get("gold_number") or position.get("old_number") or {}
+    owner = position.get("issuer_attribution", {}).get("status")
+    if owner == "external":
+        return False
     contexts = list(value_clauses(quote, number))
-    return bool(contexts) and all(not projected_value(sentence, prefix) and not financial_owner(local, foreign_subjects, metric)
-                                  and (not outside_section or financial_owner(local, issuer_subjects, metric))
+    return bool(contexts) and all(not projected_value(sentence, prefix)
+                                  and (owner == "ambiguous" or not financial_owner(local, foreign_subjects, metric))
+                                  and (not outside_section or owner in ("issuer", "ambiguous") or financial_owner(local, issuer_subjects, metric))
                                   for sentence, prefix, local in contexts)
 
 
@@ -635,7 +666,7 @@ def collect_positions(old_doc, gold_doc, metric, before, target, finder, entitie
         candidates = finder(doc, **arguments, period=when, glossary_terms=document_terms(doc), metrics=metrics)
         accepted = []
         for candidate in candidates:
-            candidate = disclosure_context(candidate, titles.get(id(doc), {}), metric["scope"])
+            candidate = disclosure_context(candidate, titles.get(id(doc), {}), metric["scope"], entities or {})
             if issuer_disclosure(candidate, entities or {}):
                 accepted.append(candidate)
         return accepted
@@ -752,13 +783,18 @@ def mark_unresolved(row, reason):
 
 
 def compare_gold(row, exact, kind, has_gold, pending_policy):
+    ambiguous_owner = any(p.get("issuer_attribution", {}).get("status") == "ambiguous" for p in row["positions"])
     if not has_gold:
         row["gold_check"] = {"result": "unavailable"}
+        if ambiguous_owner:
+            mark_unresolved(row, "目标位置存在尚未区分的财务主体或业务口径")
         return
     statuses = []
     for p in row["positions"]:
         value = p.get("gold_number", {})
-        if kind == "pending":
+        if p.get("issuer_attribution", {}).get("status") == "ambiguous":
+            status = "unresolved"
+        elif kind == "pending":
             status = "agrees" if value.get("status") == "marker" and value.get("marker") == PENDING[pending_policy] else "differs"
         elif usable_number(value) and (value["unit"] in MONEY if kind == "money" else value["unit"] == kind):
             shown = round_exact(exact / UNITS[value["unit"]], value["decimal_places"])
@@ -772,7 +808,10 @@ def compare_gold(row, exact, kind, has_gold, pending_policy):
     row["gold_check"] = {"result": result}
     if result in {"differs", "unresolved"}:
         previous = row.get("reason", "")
-        mark_unresolved(row, (previous + "；" if previous else "") + "目标稿与独立财务来源或预期行为未能逐处核对一致")
+        why = "目标稿与独立财务来源或预期行为未能逐处核对一致"
+        if ambiguous_owner:
+            why += "；目标位置存在尚未区分的财务主体或业务口径"
+        mark_unresolved(row, (previous + "；" if previous else "") + why)
 
 
 def build_metric(index, old, gold, metric, positions, displays, entity_names=(), pending_policy="other"):
