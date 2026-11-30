@@ -8,6 +8,7 @@ historical document, independently of the expected or observed operation.
 from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from difflib import SequenceMatcher
+from itertools import groupby
 import json
 import re
 import unicodedata
@@ -287,6 +288,93 @@ def _narrative_scope(sentence, mention, number_start):
     return next(iter(identified), None)
 
 
+_SERIES = re.compile(r"(?:分别|依次)(?:约)?(?:为|是|达)")
+_LIST_SEPARATOR = re.compile(r"\s*(?:[、,，]|\s*(?:以及|及|和|与)\s*)+\s*")
+_YEAR_SERIES = re.compile(r"(?:截至到?|截止至?)?([12]\d{3})年?[-—–−~～至到]([12]\d{3})年(?:度|末|底)?")
+_ANNUAL = re.compile(r"(?:截至到?|截止至?)?([12]\d{3})年(度|末|底)?")
+
+
+def _series_periods(sentence, earlier, count):
+    """Use only the last contiguous date list. Expand an annual range when enumerated separately."""
+    if not earlier:
+        return []
+    selected = [earlier[-1]]
+    for candidate in reversed(earlier[:-1]):
+        right = selected[-1]
+        gap = sentence[candidate["end"]:right["start"]].strip().lstrip("末底")
+        if re.fullmatch(r"[-—–−~～至到]", gap):
+            first, last = _ANNUAL.fullmatch(_norm(candidate["raw"])), _ANNUAL.fullmatch(_norm(right["raw"]))
+            if first and last and first[2] == last[2] and 0 < int(last[1]) - int(first[1]) < count:
+                # The period parser sees two separate dates in “2021年末至2023年末”.
+                selected[-1] = {**right, "raw": f"{first[1]}-{last[1]}年{last[2] or ''}",
+                                "start": candidate["start"], "period": None}
+                continue
+        if not _LIST_SEPARATOR.fullmatch(gap):
+            break
+        selected.append(candidate)
+    selected.reverse()
+    result = []
+    for date in selected:
+        raw = _norm(date["raw"])
+        years = _YEAR_SERIES.fullmatch(raw)
+        if years and 0 < int(years[2]) - int(years[1]) < count:
+            is_stock = raw.endswith(("末", "底")) or sentence[date["end"]:].lstrip().startswith(("末", "底"))
+            for year in range(int(years[1]), int(years[2]) + 1):
+                period = {"end": f"{year}-12-31"}
+                if not is_stock:
+                    period["start"] = f"{year}-01-01"
+                result.append(period)
+        else:
+            result.append(date["period"])
+    if len(result) > count:
+        groups = [(period, sum(1 for _ in entries)) for period, entries in groupby(result)]
+        if len(groups) == count:
+            # A repeated date makes its own value ambiguous; distinct dates
+            # elsewhere in the enumerated series still retain their order.
+            return [period if size == 1 else None for period, size in groups]
+    return result
+
+
+def _series_bindings(sentence, parsed, dates, labels):
+    bound = {}
+    for cue in _SERIES.finditer(sentence):
+        later = [n for n in parsed if n["start"] >= cue.end()]
+        if not later or not re.fullmatch(r"[\s:：]*(?:人民币|约)?\s*", sentence[cue.end():later[0]["start"]]):
+            continue
+        values = [later[0]]
+        for number in later[1:]:
+            if not _LIST_SEPARATOR.fullmatch(sentence[values[-1]["end"]:number["start"]]):
+                break
+            values.append(number)
+        count = len(values)
+        stated = _series_periods(sentence, [d for d in dates if d["end"] <= cue.start()], count)
+        subjects = []
+        prior_labels = [m for m in labels if m[1] <= cue.start()]
+        if prior_labels and not sentence[prior_labels[-1][1]:cue.start()].strip():
+            subjects = [prior_labels[-1]]
+            for mention in reversed(prior_labels[:-1]):
+                if not _LIST_SEPARATOR.fullmatch(sentence[mention[1]:subjects[-1][0]]):
+                    break
+                subjects.append(mention)
+            subjects.reverse()
+        # One date can introduce multiple distinct accounts. One account with
+        # several values requires a separate period for each displayed value.
+        per_account = count > 1 and len(stated) == 1 and len(subjects) == count
+        for i, value in enumerate(values):
+            when = stated[0] if per_account else stated[i] if len(stated) == count else None
+            bound[value["start"]] = (when, subjects[i] if per_account else None)
+    return bound
+
+
+def _share_of_account(sentence, mention, value_start, names):
+    if _metric_unit(mention[2], names) in ("PERCENT", "TIMES"):
+        return False
+    before = _norm(sentence[:mention[0]])
+    after = _norm(sentence[mention[1]:value_start])
+    return bool(re.search(r"(?:占|占到)(?:发行人|本公司|公司|本集团|集团|母公司|合并|同期|当期|期末|报告期末|其|的)*$", before)
+                or re.search(r"占比|比重|比例|占(?:$|其|同期|当期|发行人|公司|营业收入|总资产|资产总额|净资产)", after))
+
+
 def _narrative_tokens(text, glossary, names, unit=None, *, section=()):
     """Bind reported values to explicit periods and metric labels in their own sentence."""
     result = []
@@ -297,35 +385,35 @@ def _narrative_tokens(text, glossary, names, unit=None, *, section=()):
                   if n["status"] in ("value", "marker", "unsupported")
                   and not any(p["start"] < n["end"] and n["start"] < p["end"] for p in date_spans)]
         labels = _narrative_mentions(sentence, names)
-        series = re.search(r"分别(?:为|是)|依次(?:为|是)", sentence)
-        series_values = [n for n in parsed if series is not None and n["start"] >= series.end()]
-        series_dates = [p for p in date_spans if series is not None and p["end"] <= series.start()]
-        bound_dates = {}
-        if series_values and len(series_values) == len(series_dates):
-            bound_dates = {n["start"]: p for n, p in zip(series_values, series_dates)}
+        series = _series_bindings(sentence, parsed, date_spans, labels)
         for number in parsed:
             matched = next((entry for entry in reversed(labels) if entry[1] <= number["start"]), None)
+            bound, subject = series.get(number["start"], (None, None))
+            if subject is not None:
+                matched = subject
             label = matched[2] if matched else ""
             if matched:
                 # Another predicate in a later clause introduces its own subject.
                 # A series of amounts with a shared unit contains no such predicate.
                 between = sentence[matched[1]:number["start"]]
-                if re.search(r"[，,；;、][^，,；;、]*[\u3400-\u9fff](?:分别)?(?:为|是|达|约为|计)", between):
+                new_predicate = re.search(r"[，,；;、][^，,；;、]*[\u3400-\u9fff](?:分别)?(?:为|是|达|约为|计)", between)
+                if (new_predicate and not subject) or _share_of_account(sentence, matched, matched[1] if subject else number["start"], names):
                     label = ""
             if not label and not number.get("unit") and number["status"] == "value":
                 continue
             if not number.get("unit") and re.match(r"\s*[页名项号条年月日家人份处]", sentence[number["end"]:]):
                 continue
-            date = bound_dates.get(number["start"])
-            if date is None:
+            if number["start"] not in series:
                 before = [p for p in date_spans if p["end"] <= number["start"]]
                 date = before[-1] if before else (date_spans[0] if len(date_spans) == 1 else None)
+                bound = date["period"] if date else None
             resolved = number
             if label and not number.get("unit"):
                 resolved = dict(number, unit=_metric_unit(label, names) or unit)
             owner = _narrative_scope(sentence, matched, number["start"]) if label else None
             result.append({"number": resolved, "label": label, "scope": owner or section_owner,
-                           "period": date.get("period") if date else None,
+                           "period": bound,
+                           "mention_start": offset + matched[0] if label else None,
                            "start": offset + number["start"], "end": offset + number["end"],
                            "sentence": sentence})
     return result

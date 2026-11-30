@@ -172,7 +172,7 @@ def _is_header(row, leading, glossary):
     if leading and texts[0] in HEADER_LABELS:
         return True
     def column_label(text):
-        return (re.split(r"[（(]", text, maxsplit=1)[0] in SUBHEADERS or
+        return (column_measure(text) is not None or re.split(r"[（(]", text, maxsplit=1)[0] in SUBHEADERS or
                 re.match(r"^(?:(?:截至)?(?:19|20)\d{2}(?:年|[./-]\d)|期[初末](?:余额|数))", text))
     return all(column_label(t) for t in texts)
 

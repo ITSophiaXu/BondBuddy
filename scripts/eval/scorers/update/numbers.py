@@ -48,7 +48,8 @@ def column_measure(header):
         text = re.sub(r"\s+|\([^)]*\)$", "", level)
         if text in {"金额", "余额", "数额", "账面余额", "账面价值"}:
             return "amount"
-        if text in {"占比", "占比率", "比例", "比重", "占比重", "百分比", "占总额比例"}:
+        if (text in {"占比", "占比率", "比例", "比重", "占比重", "百分比"}
+                or re.fullmatch(r"占[\u3400-\u9fffA-Za-z0-9]{1,32}(?:比例|比重|百分比)", text)):
             return "share"
     return None
 

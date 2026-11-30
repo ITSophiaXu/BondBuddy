@@ -78,6 +78,8 @@ class DocumentModelTest(unittest.TestCase):
         for i, (amount, share, units, expected_unit) in enumerate((
                 ("金额（万元）", "占比（%）", "万元、%", "CNY_10K"),
                 ("金额", "占比", "万元、%", "CNY_10K"),
+                ("金额", "占营业收入的比例", "万元、%", "CNY_10K"),
+                ("金额", "占营业收入比重（%）", "万元、%", "CNY_10K"),
                 ("金额", "占比", "亿元、万元、%", None))):
             with self.subTest(units=units, header=amount):
                 headers = [(amount, "11.00"), (share, "2.50")]
