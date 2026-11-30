@@ -190,6 +190,29 @@ class CoreLedgerTest(unittest.TestCase):
         self.assertEqual([(v["verdict"], v["correct"]) for v in verdicts], [("CORE_UNDECIDED", None)] * 2)
         self.assertTrue(all(v["reason"] == "ambiguous_location" for v in verdicts))
 
+    def test_asset_scan_uses_the_substantive_heading_above_a_unit_caption(self):
+        row = self.freeze("total_assets", "100.00")
+        output = copy.deepcopy(self.gold)
+        main = next(t for t in output["tables"] if "合并资产负债表" in t["caption"])
+        other = copy.deepcopy(main)
+        order = max(b["order"] for b in [*output["tables"], *output["paragraphs"]]) + 1
+        common = dict(story=main["story"], section=main["section"], role="normal", ordinal=1001)
+        output["paragraphs"].extend([
+            dict(common, text="担保方主要财务数据", order=order, locator={"part": "word/document.xml", "paragraph": 900}),
+            dict(common, text="单位：万元", order=order+1, locator={"part": "word/document.xml", "paragraph": 901}),
+        ])
+        other.update(title="单位：万元", caption="单位：万元", order=order+2, ordinal=1001)
+        other["locator"]["table"] = 900
+        for r in other["rows"]:
+            for cell in r["cells"]:
+                cell["locator"]["table"] = 900
+            if r["label"] == "资产总计":
+                r["cells"][-1]["text"] = "27.12"
+        output["tables"].append(other)
+        result = self.score([row], output)
+        self.assertEqual([v["verdict"] for v in result["verdicts"]], ["CORE_CORRECT", "CORE_CORRECT"])
+        self.assertEqual(result["unexpected_target_values"], [])
+
     def test_extra_stale_scan_respects_issuer_qualification_and_position_specific_old_values(self):
         row = self.freeze("total_assets", "100.00")
         row["positions"][0]["old_number"] = {"status": "value", "value": "77.31", "unit": "CNY_10K"}

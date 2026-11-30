@@ -497,6 +497,16 @@ def disclosure_table_titles(doc):
     return titles
 
 
+def disclosure_context(candidate, titles, scope):
+    """Bind the physical table's substantive title and the metric's reporting scope."""
+    location = candidate.get("locator") or {}
+    title = titles.get((location.get("part"), location.get("table"))) if isinstance(location, dict) else None
+    result = dict(candidate, metric_scope=scope)
+    if title and title["text"] != candidate["anchor"].get("table_caption"):
+        result["disclosure_title"] = title
+    return result
+
+
 def financial_owner(text, subjects, metric):
     # A guarantor can appear in the issuer's narrative without owning the
     # disclosed metric. Bind the party to the financial noun in the same clause.
@@ -577,6 +587,7 @@ def inherited_parent_statement_ended(sections, title):
 
 
 def issuer_disclosure(position, entities, scope=None):
+    scope = scope or position.get("metric_scope")
     a = position["anchor"]
     sections = a.get("section", [])
     caption = a.get("table_caption", "")
@@ -618,12 +629,8 @@ def collect_positions(old_doc, gold_doc, metric, before, target, finder, entitie
         candidates = finder(doc, **arguments, period=when, glossary_terms=document_terms(doc))
         accepted = []
         for candidate in candidates:
-            loc = candidate.get("locator")
-            if isinstance(loc, dict) and "table" in loc:
-                title = titles.get(id(doc), {}).get((loc.get("part"), loc["table"]))
-                if title and title["text"] != candidate["anchor"].get("table_caption"):
-                    candidate = dict(candidate, disclosure_title=title)
-            if issuer_disclosure(candidate, entities or {}, metric["scope"]):
+            candidate = disclosure_context(candidate, titles.get(id(doc), {}), metric["scope"])
+            if issuer_disclosure(candidate, entities or {}):
                 accepted.append(candidate)
         return accepted
     old_period = metric_period(before, metric) if before else None

@@ -107,9 +107,17 @@ class FormatResolver:
 
         styles = part("word/styles.xml")
         style_nodes = styles.findall(q("style")) if styles is not None else []
-        self.styles = {_attr(node, "styleId"): node for node in style_nodes}
-        self.defaults = {_attr(node, "type"): _attr(node, "styleId")
-                         for node in style_nodes if _on(_attr(node, "default"))}
+        self.styles = {}
+        self.defaults = {}
+        for node in style_nodes:
+            style_id = _attr(node, "styleId")
+            if not style_id:
+                continue
+            # Some Word producers reuse an ID across paragraph, character and table styles.
+            style_type = _attr(node, "type", "paragraph")
+            self.styles.setdefault(style_type, {})[style_id] = node
+            if _on(_attr(node, "default")):
+                self.defaults[style_type] = style_id
         defaults = _child(styles, "docDefaults")
         self.default_rpr = _child(_child(defaults, "rPrDefault"), "rPr")
         self.default_ppr = _child(_child(defaults, "pPrDefault"), "pPr")
@@ -148,11 +156,12 @@ class FormatResolver:
         self._levels = lru_cache(maxsize=256)(self._number_levels)
         self._conditional_cells = {}
 
-    def _style_chain(self, style_id):
+    def _style_chain(self, style_type, style_id):
+        styles = self.styles.get(style_type, {})
         result, seen = [], set()
-        while style_id in self.styles and style_id not in seen:
+        while style_id in styles and style_id not in seen:
             seen.add(style_id)
-            definition = self.styles[style_id]
+            definition = styles[style_id]
             result.append(definition)
             style_id = _attr(_child(definition, "basedOn"), "val")
         return tuple(reversed(result))
@@ -233,7 +242,7 @@ class FormatResolver:
             return ()
         if table in self._conditional_cells:
             return self._conditional_cells[table].get(cell, ())
-        styles = self._chain(style_id)
+        styles = self._chain("table", style_id)
         by_cell = {}
         self._conditional_cells[table] = by_cell
         if not any(s.find(q("tblStylePr")) is not None for s in styles):
@@ -287,12 +296,12 @@ class FormatResolver:
         para = {}
         self._run_props(run, self.default_rpr)
         self._paragraph_props(para, self.default_ppr)
-        table_chain = self._chain(table_style)
+        table_chain = self._chain("table", table_style)
         layers = list(table_chain)
         for kind in conditions:
             for style in table_chain:
                 layers.extend(n for n in style.findall(q("tblStylePr")) if _attr(n, "type") == kind)
-        layers.extend(self._chain(paragraph_style))
+        layers.extend(self._chain("paragraph", paragraph_style))
         for style in layers:
             self._run_props(run, _child(style, "rPr"), style=True)
             self._paragraph_props(para, _child(style, "pPr"))
@@ -348,7 +357,7 @@ class FormatResolver:
             props = run.find(q("rPr"))
             values = base.copy()
             character_style = _attr(_child(props, "rStyle"), "val", self.defaults.get("character"))
-            for definition in self._chain(character_style):
+            for definition in self._chain("character", character_style):
                 self._run_props(values, _child(definition, "rPr"), style=True)
             self._run_props(values, props)
             counted.append((self._signature(values), weight))

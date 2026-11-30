@@ -1,9 +1,13 @@
 import unittest
 from io import BytesIO
+from itertools import permutations
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from scripts.eval.fixtures.synthetic import make_fixture as fixture
 from scripts.eval.scorers.update.docx_format import FormatResolver, equivalent, number_display
+from scripts.eval.scorers.update.docx_model import read_docx
 from python.bondbuddy_file_authoring.word_patch import q, xml
 
 
@@ -25,6 +29,58 @@ def parts(**overrides):
 
 
 class FormatTest(unittest.TestCase):
+    def test_same_id_resolves_within_paragraph_character_and_table_chains(self):
+        definitions = {
+            "paragraph": ('<w:pPr><w:spacing w:line="360"/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr>',
+                          '<w:pPr><w:jc w:val="both"/></w:pPr>'),
+            "character": ('<w:rPr><w:sz w:val="30"/></w:rPr>', '<w:rPr><w:b/></w:rPr>'),
+            "table": ('<w:rPr><w:sz w:val="22"/></w:rPr>',
+                      '<w:tblStylePr w:type="firstRow"><w:pPr><w:jc w:val="center"/></w:pPr></w:tblStylePr>'),
+        }
+        table = word('<w:tbl><w:tblPr><w:tblStyle w:val="Shared"/><w:tblLook w:firstRow="1"/></w:tblPr>'
+                     '<w:tr><w:tc><w:p><w:r><w:t>甲</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+        for order in permutations(definitions):
+            with self.subTest(order=order):
+                styles = []
+                for kind in order:
+                    base, child = definitions[kind]
+                    styles.extend([f'<w:style w:type="{kind}" w:styleId="Base">{base}</w:style>',
+                                   f'<w:style w:type="{kind}" w:styleId="Shared"><w:basedOn w:val="Base"/>{child}</w:style>'])
+                resolver = FormatResolver({"word/styles.xml": word("<w:styles>" + "".join(styles) + "</w:styles>")})
+                body = resolver.paragraph(paragraph("Shared"))
+                emphasis = resolver.paragraph(paragraph("Shared", run_properties='<w:rStyle w:val="Shared"/>'))
+                cell = resolver.paragraph(next(table.iter(q("p"))))
+                self.assertEqual((body["align"], body["line"], body["font_size_pt"]), ("both", 360, 12))
+                self.assertEqual((emphasis["align"], emphasis["font_size_pt"], emphasis["bold"]), ("both", 15, True))
+                self.assertEqual((cell["align"], cell["font_size_pt"], cell["bold"]), ("center", 11, False))
+
+    def test_missing_style_type_defaults_to_paragraph_and_foreign_base_is_ignored(self):
+        styles = word('''<w:styles><w:style w:styleId="Body" w:default="1">
+            <w:basedOn w:val="Foreign"/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>
+            <w:style w:type="character" w:styleId="Foreign"><w:rPr><w:sz w:val="60"/></w:rPr></w:style>
+            </w:styles>''')
+        resolver = FormatResolver({"word/styles.xml": styles})
+        default = resolver.paragraph(paragraph())
+        self.assertEqual((default["align"], default["font_size_pt"]), ("both", None))
+        explicit = resolver.paragraph(paragraph("Body", run_properties='<w:rStyle w:val="Foreign"/>'))
+        self.assertEqual((explicit["align"], explicit["font_size_pt"]), ("both", 30))
+
+    def test_document_outline_uses_the_paragraph_style_with_its_own_base(self):
+        styles = word('''<w:styles><w:style w:type="paragraph" w:styleId="Base"><w:pPr>
+            <w:outlineLvl w:val="1"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Shared">
+            <w:basedOn w:val="Base"/></w:style><w:style w:type="table" w:styleId="Base"/>
+            <w:style w:type="table" w:styleId="Shared"/><w:style w:type="table" w:styleId="TableOnly">
+            <w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>''')
+        document = word('''<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Shared"/></w:pPr>
+            <w:r><w:t>合成标题文字</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="TableOnly"/></w:pPr>
+            <w:r><w:t>普通合成段落</w:t></w:r></w:p><w:sectPr/></w:body></w:document>''')
+        with TemporaryDirectory() as work:
+            path = Path(work) / "sample.docx"
+            path.write_bytes(fixture.package(parts(**{"word/document.xml": fixture.xml(document),
+                                                     "word/styles.xml": fixture.xml(styles)})))
+            headings = read_docx(path)["headings"]
+        self.assertEqual([(h["text"], h["level"]) for h in headings], [("合成标题文字", 1)])
+
     def test_font_aliases_and_inherited_size_match_direct_display(self):
         resolver = FormatResolver(parts())
         inherited = resolver.paragraph(paragraph("BodyText"))
