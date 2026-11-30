@@ -5,10 +5,9 @@ import re
 import unicodedata
 
 from .periods import scan_periods
+from .config import CELL_ZERO_SYMBOLS, CURRENCY_SCALE, UNIT_LABELS
 
 
-_UNITS = {"元": "CNY", "万元": "CNY_10K", "亿元": "CNY_100M", "%": "PERCENT", "倍": "TIMES"}
-_CURRENCY_SCALE = {"CNY": 0, "CNY_10K": 4, "CNY_100M": 8}
 _SCALE_UNIT = r"(?:亿元|万元|元|%|倍)"
 _MARKER = r"【(?:X|待人工确认|待确认|待补充)】"
 _INTEGER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
@@ -36,11 +35,22 @@ def unit_from_text(text):
     """Resolve a unit code, a Chinese unit, or a label naming one unambiguous unit."""
     if not text:
         return None
-    if text in _UNITS.values():
+    if text in UNIT_LABELS.values():
         return text
     label = unicodedata.normalize("NFKC", text)
-    options = {_UNITS[match[0]] for match in re.finditer(_SCALE_UNIT, label)}
+    options = {UNIT_LABELS[match[0]] for match in re.finditer(_SCALE_UNIT, label)}
     return options.pop() if len(options) == 1 else None
+
+
+def column_measure(header):
+    """The measure printed below a period, independent of the spelling of that period."""
+    for level in reversed(unicodedata.normalize("NFKC", header).split(" / ")):
+        text = re.sub(r"\s+|\([^)]*\)$", "", level)
+        if text in {"金额", "余额", "数额", "账面余额", "账面价值"}:
+            return "amount"
+        if text in {"占比", "占比率", "比例", "比重", "占比重", "百分比", "占总额比例"}:
+            return "share"
+    return None
 
 
 def _record(text, start, end, status, **fields):
@@ -60,8 +70,8 @@ def parse_number(text, *, context, unit=None):
     marker = _PENDING.fullmatch(raw)
     if marker:
         return _record(text, start, end, "marker", marker=marker["marker"],
-                       unit=_UNITS.get(marker["unit"]) or unit_from_text(unit))
-    if context == "cell" and text[start:end] in {"零", "-", "—", "－"}:
+                       unit=UNIT_LABELS.get(marker["unit"]) or unit_from_text(unit))
+    if context == "cell" and text[start:end] in CELL_ZERO_SYMBOLS:
         return _record(text, start, end, "value", value=Decimal(0),
                        decimal_places=0, unit=unit_from_text(unit))
 
@@ -72,7 +82,7 @@ def parse_number(text, *, context, unit=None):
     value = Decimal(literal.replace(",", ""))
     explicit = match["inner"] or match["outer"]
     return _record(text, start, end, "value", value=value, decimal_places=-value.as_tuple().exponent,
-                   unit=_UNITS.get(explicit) or unit_from_text(unit))
+                   unit=UNIT_LABELS.get(explicit) or unit_from_text(unit))
 
 
 def scan_numbers(text, *, context, unit=None):
@@ -126,9 +136,9 @@ def equal_value(expected, actual):
     src, dst = expected.get("unit"), actual.get("unit")
     shift = 0
     if src != dst:
-        if src not in _CURRENCY_SCALE or dst not in _CURRENCY_SCALE:
+        if src not in CURRENCY_SCALE or dst not in CURRENCY_SCALE:
             return False
-        shift = _CURRENCY_SCALE[src] - _CURRENCY_SCALE[dst]
+        shift = CURRENCY_SCALE[src] - CURRENCY_SCALE[dst]
     try:
         reference = Decimal(str(expected["value"]))
         observed = Decimal(str(actual["value"]))

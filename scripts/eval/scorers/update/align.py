@@ -6,19 +6,18 @@ historical document, independently of the expected or observed operation.
 """
 
 from bisect import bisect_left
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from difflib import SequenceMatcher
 import json
 import re
 import unicodedata
 
 from . import docx_format, numbers, periods
+from .config import MIN_SENTENCE_CHARS, PARAGRAPH_THRESHOLD, SECTION_THRESHOLD, TABLE_THRESHOLD
 
 
-SECTION_THRESHOLD = 0.60
-PARAGRAPH_THRESHOLD = 0.60
-TABLE_THRESHOLD = 0.80
 SENTENCES = re.compile(r"[^。！？；;!?\n]+(?:[。！？；;!?]+|(?=\n|$))")
+_DATE_CUE = re.compile(r"[年月期季]|[12１２](?:\s*[0-9０-９]){3}\s*[-./Qq－．／Ｑｑ]")
 
 
 def _norm(text):
@@ -56,6 +55,9 @@ def slot_key(dimension, kind, anchor):
         col = slot["column"]
         if col.get("period"):
             slot["column"] = {"period": col["period"]}
+            measure = numbers.column_measure(col.get("header", ""))
+            if measure:
+                slot["column"]["measure"] = measure
         else:
             slot["column"] = {"header": _norm(col.get("header", ""))}
     return _json([dimension, kind, slot])
@@ -128,7 +130,8 @@ def _location(block, start=None, end=None):
     return loc
 
 
-def _observation(dimension, kind, anchor, old, new, old_locator, new_locator, *, same=None, reference=None):
+def _observation(dimension, kind, anchor, old, new, old_locator, new_locator, *, same=None, reference=None,
+                 output_form=None):
     if old is None:
         actual = "added"
     elif new is None:
@@ -141,6 +144,8 @@ def _observation(dimension, kind, anchor, old, new, old_locator, new_locator, *,
                 old_locator=old_locator, new_locator=new_locator)
     if reference is not None:
         item["reference"] = reference
+    if output_form is not None:
+        item["output_form"] = output_form
     return item
 
 
@@ -201,6 +206,19 @@ def _scope(text):
 
 def _block_scope(title, section):
     return next((owner for text in [title, *reversed(section)] if (owner := _scope(text))), None)
+
+
+def _column_scope(table, column):
+    """A previous statement heading governs its own table, while an enclosing entity chapter can span tables."""
+    header = _scope(column.get("header", ""))
+    title = table.get("title") or table.get("caption", "")
+    explicit = header or _scope(title)
+    if explicit:
+        return explicit
+    sections = table["section"]
+    if re.search(r"主要财务指标|财务比率|构成(?:情况|明细)?表|主要会计数据", _norm(title)):
+        sections = [s for s in sections if not re.search(r"(?:资产负债表|现金流量表|利润表|所有者权益变动表)(?:[（(]续[)）])?$", _norm(s))]
+    return _block_scope("", sections)
 
 
 def _metric_unit(label, names):
@@ -346,8 +364,8 @@ def _paragraph_items(old, new, anchor, glossary, names):
                            same=a == b or docx_format.equivalent("paragraph_format", a, b))
     if role in ("heading", "toc", "formula_note"):
         return
-    a_sent = [(s, e, t) for s, e, t in _sentences(before) if len(_norm(t).rstrip("。；;!?！？")) >= 8]
-    b_sent = [(s, e, t) for s, e, t in _sentences(after) if len(_norm(t).rstrip("。；;!?！？")) >= 8]
+    a_sent = [(s, e, t) for s, e, t in _sentences(before) if len(_norm(t).rstrip("。；;!?！？")) >= MIN_SENTENCE_CHARS]
+    b_sent = [(s, e, t) for s, e, t in _sentences(after) if len(_norm(t).rstrip("。；;!?！？")) >= MIN_SENTENCE_CHARS]
     a_keys = [_masked(s[2], glossary, names) for s in a_sent]
     b_keys = [_masked(s[2], glossary, names) for s in b_sent]
     seq = SequenceMatcher(None, a_keys, b_keys, autojunk=False)
@@ -372,7 +390,8 @@ def _paragraph_items(old, new, anchor, glossary, names):
         b = {"text_masked": b_keys[j]} if j is not None else None
         yield _observation("text", "sentence", attributes, a, b,
                            _location(old, *a_sent[i][:2]) if i is not None else None,
-                           _location(new, *b_sent[j][:2]) if j is not None else None)
+                           _location(new, *b_sent[j][:2]) if j is not None else None,
+                           output_form=b_sent[j][2] if j is not None else None)
     a_dates = periods.scan_periods(before, glossary_terms=glossary)
     b_dates = periods.scan_periods(after, glossary_terms=glossary)
     for ordinal in range(max(len(a_dates), len(b_dates))):
@@ -381,7 +400,8 @@ def _paragraph_items(old, new, anchor, glossary, names):
         yield _observation("number", "period_expr", {**anchor, "ordinal": ordinal + 1},
                            _period_value(a), _period_value(b),
                            _location(old, a["start"], a["end"]) if a else None,
-                           _location(new, b["start"], b["end"]) if b else None)
+                           _location(new, b["start"], b["end"]) if b else None,
+                           output_form=b["raw"] if b else None)
     a_num = _narrative_tokens(before, glossary, names, section=(old or {}).get("section", ()))
     b_num = _narrative_tokens(after, glossary, names, section=(new or {}).get("section", ()))
     occurrences = defaultdict(int)
@@ -395,9 +415,12 @@ def _paragraph_items(old, new, anchor, glossary, names):
         if record["period"]:
             fields["period"] = record["period"]
         av, bv = _num_value(a["number"]) if a else None, _num_value(b["number"]) if b else None
-        yield _observation("number", "narrative_number", fields, av, bv,
-                           _location(old, a["start"], a["end"]) if a else None,
-                           _location(new, b["start"], b["end"]) if b else None, same=_num_equal(av, bv))
+        observation = _observation("number", "narrative_number", fields, av, bv,
+                                   _location(old, a["start"], a["end"]) if a else None,
+                                   _location(new, b["start"], b["end"]) if b else None, same=_num_equal(av, bv),
+                                   output_form=after[b["start"]:b["end"]] if b else None)
+        observation["scope"] = record["scope"]
+        yield observation
 
 
 def _column_spec(column):
@@ -405,7 +428,9 @@ def _column_spec(column):
 
 
 def _column_key(column):
-    return _json(column["period"]) if column.get("period") else _norm(column.get("header"))
+    if not column.get("period"):
+        return _norm(column.get("header"))
+    return _json([column["period"], numbers.column_measure(column.get("header", ""))])
 
 
 def _column_anchors(columns):
@@ -440,8 +465,10 @@ def _table_shape(table):
 
 def table_shape_preserved(old, new):
     """Keep every original row, including duplicate labels, in relative order."""
-    if not old or not new or not new["nonempty"]:
+    if not old or not new:
         return False
+    if not new["nonempty"]:
+        return old == new
     available = iter(new["row_labels"])
     return all(any(current == required for current in available) for required in old["row_labels"])
 
@@ -455,6 +482,8 @@ def _value_cell(cell, column, table, row_label, names):
     # the observation even when it contradicts the expected metric.
     row_unit = numbers.unit_from_text(row_label) if re.search(r"[（(%％]", row_label) else None
     declared = row_unit or column.get("unit")
+    if column.get("measure") and not declared:
+        return numbers.parse_number(cell["text"], context="cell")
     if not declared and metric_unit in ("TIMES", "PERCENT"):
         declared = metric_unit
     unit = declared or cell.get("unit") or table.get("unit") or metric_unit
@@ -462,8 +491,9 @@ def _value_cell(cell, column, table, row_label, names):
 
 
 def _nearest_column(j, column_map, old_cols, new_cols):
+    measure = new_cols[j].get("measure")
     choices = [(abs(k - j), k, i) for i, k in column_map.items()
-               if old_cols[i].get("period") and new_cols[k].get("period")]
+               if old_cols[i].get("period") and new_cols[k].get("period") and old_cols[i].get("measure") == measure]
     return min(choices)[2] if choices else None
 
 
@@ -472,7 +502,7 @@ def _table_items(old, new, section, glossary, names):
     old_loc, new_loc = _location(old), _location(new)
     old_shape, new_shape = _table_shape(old), _table_shape(new)
     yield _observation("structure", "table_shape", base_anchor, old_shape, new_shape, old_loc, new_loc,
-                       same=old_shape == new_shape or table_shape_preserved(old_shape, new_shape))
+                       same=table_shape_preserved(old_shape, new_shape))
     left_columns = (old or {}).get("columns", [])
     right_columns = (new or {}).get("columns", [])
     old_column_anchors, new_column_anchors = _column_anchors(left_columns), _column_anchors(right_columns)
@@ -491,7 +521,7 @@ def _table_items(old, new, section, glossary, names):
         anchor = {**base_anchor, **(old_column_anchors[i] if a else new_column_anchors[j])}
         yield _observation("structure", "period_column", anchor,
                            {"period": a["period"]} if a else None, {"period": b["period"]} if b else None,
-                           old_loc if a else None, new_loc if b else None)
+                           old_loc if a else None, new_loc if b else None, output_form=b["header"] if b else None)
         if j is not None and i is None:
             neighbor = _nearest_column(j, column_map, left_columns, right_columns)
             ref = left_columns[neighbor]["format"] if neighbor is not None else None
@@ -518,7 +548,8 @@ def _table_items(old, new, section, glossary, names):
         row_new_loc = _location(next(iter(new_cells.values()), None))
         yield _observation("structure", "table_row", row_anchor,
                            {"label": _label(a_row["label"])} if a_row else None,
-                           {"label": _label(b_row["label"])} if b_row else None, row_old_loc, row_new_loc)
+                           {"label": _label(b_row["label"])} if b_row else None, row_old_loc, row_new_loc,
+                           output_form=b_row["label"] if b_row else None)
         for i, j in col_steps:
             if i == 0 or j == 0:
                 continue
@@ -537,13 +568,15 @@ def _table_items(old, new, section, glossary, names):
                 for d in range(max(len(a_dates), len(b_dates))):
                     av = _period_value(a_dates[d]) if d < len(a_dates) else None
                     bv = _period_value(b_dates[d]) if d < len(b_dates) else None
-                    yield _observation("number", "period_expr", {**anchor, "ordinal": d + 1}, av, bv, a_loc, b_loc)
+                    yield _observation("number", "period_expr", {**anchor, "ordinal": d + 1}, av, bv, a_loc, b_loc,
+                                       output_form=b_dates[d]["raw"] if d < len(b_dates) else None)
             a_token = _value_cell(a_cell, a_col, old, label, names)
             b_token = _value_cell(b_cell, b_col, new, label, names)
             if not any(t and t["status"] in ("value", "marker") for t in (a_token, b_token)):
                 continue
             av, bv = _num_value(a_token), _num_value(b_token)
-            yield _observation("number", "table_cell", anchor, av, bv, a_loc, b_loc, same=_num_equal(av, bv))
+            yield _observation("number", "table_cell", anchor, av, bv, a_loc, b_loc, same=_num_equal(av, bv),
+                               output_form=b_txt if b_cell is not None else None)
             if a_cell and b_cell and a_col.get("period") and b_col.get("period"):
                 old_display = docx_format.number_display(a_txt)
                 new_display = docx_format.number_display(b_txt)
@@ -661,7 +694,8 @@ def _outline_items(base, other):
                 return {"level": part.get("level") or 0, "numbering": part.get("numbering")}
             av, bv = value(a), value(b)
             same = av == bv and i in survivor_rank and survivor_rank[i] == new_rank.get(j)
-            yield _observation("structure", kind, anchor, av, bv, _location(a), _location(b), same=same)
+            yield _observation("structure", kind, anchor, av, bv, _location(a), _location(b), same=same,
+                               output_form=b.get("text") if b else None)
     a, b = base["sections"], other["sections"]
     for i in range(max(len(a), len(b))):
         left = a[i] if i < len(a) else None
@@ -680,6 +714,7 @@ def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
     section_map = _sections(left, right)
     empty = {"paragraphs": [], "tables": []}
     aligned, total = 0, 0
+    by_section = []
     observations = []
     used = set(section_map.values())
     groups = [(key, section_map.get(key)) for key in left] + [(None, key) for key in right if key not in used]
@@ -689,10 +724,13 @@ def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
         matches = _paragraph_matches(a["paragraphs"], b["paragraphs"], glossary, names)
         aligned += len(matches)
         total += len(a["paragraphs"])
+        if a["paragraphs"]:
+            by_section.append({"story": story, "section": list(section),
+                               "historical_paragraphs": len(a["paragraphs"]), "aligned": len(matches)})
         observations.extend(_section_observations(a, b, story, section, matches, glossary, names))
     observations.extend(_outline_items(base, other))
     return {"alignment": {"historical_paragraphs": total, "aligned": aligned, "rate": aligned / total if total else 0.0},
-            "observations": observations}
+            "alignment_by_section": by_section, "observations": observations}
 
 
 def _section_fit(actual, wanted):
@@ -737,6 +775,112 @@ def _column_period_matches(column, period, table, glossary):
     return False
 
 
+def _core_metric_rows(rows, aliases, period_columns):
+    """Distinguish a category label from the later total of its numbered component rows."""
+    def numeric_period(row):
+        return any(cell["col_start"] in period_columns and
+                   numbers.parse_number(cell["text"], context="cell")["status"] == "value"
+                   for cell in row["cells"])
+
+    def heading_cue(row):
+        return (_norm(row["label"]).endswith(":") or
+                any(c["col_start"] == 0 and c.get("col_span", 1) > 1 for c in row["cells"]))
+
+    def has_data(row):
+        return any(c["text"].strip() for c in row["cells"] if c["col_start"] > 0)
+
+    selected = []
+    for i, row in enumerate(rows):
+        label = _label(row["label"])
+        if label not in aliases:
+            continue
+        is_heading = False
+        if not label.endswith(("合计", "总计", "小计")) and not has_data(row):
+            detail = False
+            for other in rows[i + 1:]:
+                name = _label(other["label"])
+                if name in aliases:
+                    is_heading = (name.endswith(("合计", "总计", "小计")) and numeric_period(other)
+                                  and (heading_cue(row) or detail))
+                    break
+                if heading_cue(other) and not has_data(other):
+                    break
+                if name and not detail:
+                    detail = numeric_period(other)
+        if not is_heading:
+            selected.append(row)
+    return selected
+
+
+def cell_narratives(doc, labels=()):
+    """Expose dated cell paragraphs with reversible table, row, column and text coordinates."""
+    def relevant(text):
+        if not _DATE_CUE.search(text):
+            return False
+        folded = _norm(text)
+        return not labels or any(label in folded for label in labels)
+
+    groups = [(t["story"], tuple(t["section"]), _norm(t.get("title", t["caption"]))) for t in doc["tables"]]
+    sizes, seen_tables = Counter(groups), Counter()
+    for table, group in zip(doc["tables"], groups):
+        seen_tables[group] += 1
+        matching = {}
+        for i, row in enumerate(table["rows"]):
+            for cell in row["cells"]:
+                text = cell["text"]
+                if relevant(text):
+                    matching.setdefault(i, []).append(cell)
+        if not matching:
+            continue
+        row_keys = [mask_text(r["label"]) if _DATE_CUE.search(r["label"]) else _norm(r["label"])
+                    for r in table["rows"]]
+        row_sizes, seen_rows = Counter(row_keys), Counter()
+        column_keys = [_column_key(c) for c in table["columns"]]
+        column_sizes, seen_columns = Counter(column_keys), Counter()
+        columns = {}
+        for column, key in zip(table["columns"], column_keys):
+            seen_columns[key] += 1
+            columns[column["index"]] = (column, seen_columns[key], column_sizes[key])
+        for i, row_key in enumerate(row_keys):
+            seen_rows[row_key] += 1
+            for cell in matching.get(i, ()):
+                column, column_occurrence, column_count = columns[cell["col_start"]]
+                parts = cell["text"].split("\n")
+                offset = 0
+                for ordinal, text in enumerate(parts, 1):
+                    if relevant(text):
+                        anchor = {**_table_anchor(table, None, table["section"]),
+                                  "table_occurrence": seen_tables[group], "table_occurrences": sizes[group],
+                                  "row_label": table["rows"][i]["label"], "cell_row_key": row_key,
+                                  "row_occurrence": seen_rows[row_key], "row_occurrences": row_sizes[row_key],
+                                  "column": _column_spec(column), "column_occurrence": column_occurrence,
+                                  "column_occurrences": column_count, "cell_paragraph": ordinal,
+                                  "cell_paragraphs": len(parts)}
+                        yield {"role": "cell_prose", "text": text, "locator": cell["locator"], "cell_offset": offset,
+                               "section": table["section"], "story": table["story"], "ordinal": ordinal,
+                               "scope_context": [*table["section"], table["caption"], column["header"]],
+                               "cell_anchor": anchor}
+                    offset += len(text) + 1
+
+
+def cell_anchor_matches(actual, wanted):
+    """A missing or duplicated row, column, or paragraph cannot stand in for its sibling."""
+    if "cell_paragraph" not in wanted:
+        return not any(k in wanted for k in ("table_ordinal", "old_paragraph", "metric_label", "row_label", "column"))
+    fields = ("cell_row_key", "table_occurrence", "table_occurrences", "row_occurrence", "row_occurrences",
+              "column_occurrence", "column_occurrences", "cell_paragraph", "cell_paragraphs")
+    return (actual.get("story", "body") == wanted.get("story", "body")
+            and _section_fit(actual["section"], wanted.get("section"))
+            and _norm(actual["table_caption"]) == _norm(wanted["table_caption"])
+            and _column_key(actual["column"]) == _column_key(wanted["column"])
+            and all(actual[k] == wanted[k] for k in fields))
+
+
+def narrative_locator(paragraph, start, end):
+    offset = paragraph.get("cell_offset", 0)
+    return _location(paragraph, offset + start, offset + end)
+
+
 def _core_axis_positions(items, targets, hint, axis, legacy_key, frozen_key):
     """Keep the original multiplicity and one-based rank of a semantic row or period."""
     count = len(targets)
@@ -760,7 +904,8 @@ def _core_axis_positions(items, targets, hint, axis, legacy_key, frozen_key):
     return [position for position in positions if id(position[1]) in allowed]
 
 
-def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, glossary_terms=None, unit=None, metrics=()):
+def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, glossary_terms=None, unit=None,
+                          metrics=(), candidate_filter=None):
     """Return every candidate with location evidence. Return tied candidates to the caller."""
     aliases = {_label(name) for name in labels if name}
     names = _metric_names(metrics)
@@ -779,11 +924,6 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
         for table in doc["tables"]:
             if not _table_fit(table, hint):
                 continue
-            owner = _block_scope(table.get("title", table["caption"]), table["section"])
-            if scope and owner and owner != scope:
-                continue
-            if scope == "parent" and owner is None:
-                continue
             group = (table["story"], tuple(table["section"]), _norm(table.get("title", table["caption"])))
             members = table_groups[group]
             occurrence = next(n for n, member in enumerate(members, 1) if member is table)
@@ -794,6 +934,11 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                 # Older anchors carry no evidence that the caption was unique.
                 continue
             target_columns = [c for c in table["columns"] if _column_period_matches(c, period, table, glossary)]
+            if scope:
+                target_columns = [c for c in target_columns if (_column_scope(table, c) or "consolidated") == scope]
+            metric_unit = unit or next((_metric_unit(name, names) for name in aliases if _metric_unit(name, names)), None)
+            wanted_measure = "share" if metric_unit == "PERCENT" else "amount"
+            target_columns = [c for c in target_columns if c.get("measure") in (None, wanted_measure)]
             ranked_columns = _core_axis_positions(
                 table["columns"], target_columns, hint, "column", _column_key,
                 _column_key(hint["column"]) if hint.get("column") else None)
@@ -801,7 +946,8 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
             if not columns:
                 continue
             body_rows = [r for r in table["rows"] if not r["is_header"]]
-            target_rows = [r for r in body_rows if _label(r["label"]) in aliases]
+            period_columns = {c["index"] for c in table["columns"] if c.get("period") or c.get("periods")}
+            target_rows = _core_metric_rows(body_rows, aliases, period_columns | columns.keys())
             ranked_rows = _core_axis_positions(
                 body_rows, target_rows, hint, "row", lambda r: _label(r["label"]),
                 _label(hint["row_label"]) if hint.get("row_label") else None)
@@ -817,8 +963,13 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                            "column_occurrences": col_count}
                     number = _value_cell(cell, col, table, row["label"], names)
                     results.append({"kind": "table_cell", "anchor": pos, "locator": _location(cell), "number": number})
-    if not any(k in hint for k in ("table_caption", "table_ordinal", "row_label", "column")):
-        for paragraph in doc["paragraphs"]:
+    cell_hint = "cell_paragraph" in hint
+    if cell_hint or not any(k in hint for k in ("table_caption", "table_ordinal", "row_label", "column")):
+        paragraphs = [] if cell_hint else list(doc["paragraphs"])
+        if cell_hint or not any(k in hint for k in ("metric_label", "old_paragraph")):
+            virtual = doc["cell_narratives"] if "cell_narratives" in doc else cell_narratives(doc, aliases)
+            paragraphs.extend(p for p in virtual if cell_anchor_matches(p["cell_anchor"], hint))
+        for paragraph in paragraphs:
             if paragraph.get("role") in ("toc", "heading", "formula_note"):
                 continue
             text = paragraph["text"]
@@ -828,19 +979,30 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                 continue
             if hint.get("story", paragraph["story"]) != paragraph["story"]:
                 continue
-            hits = _narrative_tokens(text, glossary, names, unit=unit, section=paragraph["section"])
-            ordinal = 0
-            for hit in hits:
-                if hit["label"] not in aliases or hit["period"] != period:
+            hits = [h for h in _narrative_tokens(text, glossary, names, unit=unit,
+                                                 section=paragraph.get("scope_context", paragraph["section"]))
+                    if h["label"] in aliases and h["period"] == period and (not scope or h["scope"] == scope)]
+            if cell_hint and hint.get("cell_metric_occurrences", len(hits)) != len(hits):
+                continue
+            for ordinal, hit in enumerate(hits, 1):
+                if cell_hint and hint.get("ordinal", ordinal) != ordinal:
                     continue
-                if scope and hit["scope"] != scope:
-                    continue
-                ordinal += 1
                 pos = _anchor(paragraph["story"], paragraph["section"], old_paragraph=paragraph["ordinal"],
                               metric_label=hit["label"], period=period, ordinal=ordinal,
                               quote_hint=hit["sentence"])
+                if "cell_anchor" in paragraph:
+                    pos.update(paragraph["cell_anchor"], cell_metric_occurrences=len(hits))
                 results.append({"kind": "narrative_number", "anchor": pos,
-                                "locator": _location(paragraph, hit["start"], hit["end"]), "number": hit["number"]})
+                                "locator": narrative_locator(paragraph, hit["start"], hit["end"]), "number": hit["number"]})
+    if candidate_filter is not None:
+        results = [r for r in results if candidate_filter(r)]
+    # A self-contained disclosure can occupy an ordinary target-period cell.
+    # Its amount(s) already describe that cell; a failed whole-cell parse adds no position.
+    prose_cells = {_json({k: v for k, v in r["locator"].items() if k not in ("start", "end")})
+                   for r in results if "cell_paragraph" in r["anchor"]}
+    if prose_cells:
+        results = [r for r in results if not (r["kind"] == "table_cell" and r["number"]["status"] == "unsupported"
+                                              and _json(r["locator"]) in prose_cells)]
     if len(results) > 1 and hint:
         if hint.get("row_label"):
             exact = [r for r in results if _label(r["anchor"].get("row_label", "")) == _label(hint["row_label"])]

@@ -9,6 +9,24 @@ from scripts.eval.scorers.update import align, docx_model
 
 
 class SharedAlignmentTest(unittest.TestCase):
+    def test_new_indicator_caption_ends_the_previous_statements_local_scope(self):
+        examples = (
+            (["财务信息", "母公司现金流量表"], "主要财务指标", "期末", 0),
+            (["母公司财务状况", "母公司现金流量表"], "主要财务指标", "期末", 1),
+            (["财务信息", "合并现金流量表"], "母公司主要财务指标", "期末", 1),
+            (["财务信息", "母公司现金流量表"], "主要财务指标", "母公司金额", 1),
+            (["财务信息", "母公司现金流量表"], "主要财务指标", "合并金额", 0),
+            (["财务信息", "母公司现金流量表"], "单位：万元", "期末", 1),
+        )
+        for section, title, header, count in examples:
+            with self.subTest(section=section, title=title, header=header):
+                doc = self.metric_grid(["资产总计"], ["2026-06-30"])
+                table = doc["tables"][0]
+                table.update(section=section, title=title, caption=title)
+                table["columns"][1]["header"] = header
+                hits = align.find_metric_positions(doc, labels=["资产总计"], period={"end": "2026-06-30"}, scope="parent")
+                self.assertEqual(len(hits), count)
+
     def test_numeric_diff_matches_reordered_mentions_by_owner(self):
         body = next(p for p in self.gold["paragraphs"] if "分别为" in p["text"])
         def doc(clauses):
@@ -287,6 +305,44 @@ class SharedAlignmentTest(unittest.TestCase):
         moved = self.metric_grid(["无关科目", label], ["2025-12-31", cutoff])
         replay = align.find_metric_positions(moved, anchor=hit["anchor"], **args)
         self.assertEqual([(h["locator"]["row"], h["locator"]["cell"]) for h in replay], [(2, 2)])
+
+    def test_equity_group_heading_is_excluded_before_core_occurrences_are_numbered(self):
+        labels = ["所有者权益", "所有者权益合计"]
+        cutoff = "2026-06-30"
+        args = dict(labels=labels, period={"end": cutoff}, scope="consolidated")
+        for cue in ("colon", "merged_label", "numeric_detail_rows"):
+            with self.subTest(cue=cue):
+                title = "所有者权益：" if cue == "colon" else "所有者权益"
+                doc = self.metric_grid([title, "实收资本", "资本公积", "所有者权益合计"], ["2025-12-31", cutoff])
+                rows = doc["tables"][0]["rows"]
+                for cell in rows[0]["cells"]:
+                    cell["text"] = ""
+                if cue == "merged_label":
+                    label_cell = dict(rows[0]["cells"][0], text=title, col_start=0, col_span=2)
+                    rows[0]["cells"] = [label_cell, rows[0]["cells"][1]]
+                hits = align.find_metric_positions(doc, **args)
+                self.assertEqual([(h["locator"]["row"], h["anchor"]["row_occurrences"]) for h in hits], [(4, 1)])
+                self.assertEqual(align.find_metric_positions(doc, anchor=hits[0]["anchor"], **args), hits)
+
+    def test_equity_data_row_with_an_empty_target_or_unproved_heading_remains_reviewable(self):
+        labels = ["所有者权益", "所有者权益合计"]
+        cutoff = "2026-06-30"
+        args = dict(labels=labels, period={"end": cutoff}, scope="consolidated")
+        doc = self.metric_grid(["所有者权益：", "实收资本", "所有者权益合计"], ["2025-12-31", cutoff])
+        rows = doc["tables"][0]["rows"]
+        rows[0]["cells"][-1]["text"] = ""
+        hits = align.find_metric_positions(doc, **args)
+        self.assertEqual([(h["locator"]["row"], h["number"]["status"]) for h in hits], [(1, "blank"), (3, "value")])
+        rows[0]["cells"][0]["text"] = ""
+        for cell in rows[-1]["cells"]:
+            cell["text"] = ""
+        hits = align.find_metric_positions(doc, **args)
+        self.assertEqual([(h["locator"]["row"], h["number"]["status"]) for h in hits], [(1, "blank"), (3, "blank")])
+        doc = self.metric_grid(["所有者权益", "所有者权益合计"], ["2025-12-31", cutoff])
+        for cell in doc["tables"][0]["rows"][0]["cells"]:
+            cell["text"] = ""
+        hits = align.find_metric_positions(doc, **args)
+        self.assertEqual([h["number"]["status"] for h in hits], ["blank", "value"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, before, test } from 'node:test';
+import { registerCase } from '../intake.mjs';
+import { atomicWriteJson, evalPython } from '../lib/case-store.mjs';
+import { hashFile, sha256 } from '../lib/hash.mjs';
+import { resolvePrivate } from '../lib/paths.mjs';
+import { scoreCase } from '../score.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const evalDir = join(root, 'scripts', 'eval');
+const id = 'upd-synthetic-score';
+let area, home, fixtures, registry, env, gold, base, expectedSha, coreSha, directory;
+
+function command(program, args) {
+  return execFileSync(program, args, { cwd: root, env, encoding: 'utf8', windowsHide: true });
+}
+async function json(path) { return JSON.parse(await readFile(path)); }
+async function lines(path) {
+  return (await readFile(path, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+function score(path, label, extra = []) {
+  return JSON.parse(command(process.execPath, [join(evalDir, 'score.mjs'), '--case', id, '--docx', path,
+    '--label', label, ...extra]));
+}
+
+before(async () => {
+  area = await mkdtemp(join(tmpdir(), 'bb-score-fixture-'));
+  home = join(area, 'private');
+  registry = join(area, 'index');
+  fixtures = join(area, 'fixture');
+  env = { ...process.env, BB_EVAL_HOME: home, BB_EVAL_CASES_DIR: registry, BB_EVAL_PYTHON: evalPython() };
+  command(evalPython(), ['-B', join(evalDir, 'fixtures', 'synthetic', 'make_fixture.py'), '--out', fixtures]);
+  base = join(fixtures, 'historical.docx');
+  gold = join(fixtures, 'gold.docx');
+  const descriptor = await registerCase({ id, caseDir: registry, home,
+    materials: [{ role: 'historical', path: base }, { role: 'financial', path: join(fixtures, 'financial.xlsx') }],
+    gold, market: 'sse', offering: 'private', targetCutoff: '2026-06-30', sourceCutoff: '2025-12-31',
+    pendingPolicy: 'other', requirements: join(fixtures, 'requirements.txt'),
+    authorization: join(fixtures, 'authorization.md'), providedBy: 'synthetic-operator' });
+  const evidence = join(home, 'source-evidence', id);
+  const baseSha = await hashFile(base);
+  await atomicWriteJson(join(evidence, 'entities.json'), { version: 'eval-entity-evidence-v1', case_id: id,
+    historical_sha256: baseSha, gold_sha256: descriptor.gold.sha256, issuer: '虚构星桥样本有限公司',
+    issuer_aliases: [], related_allowed: [], foreign_entities: ['虚构外部样本公司'] });
+  const renderer = process.platform === 'win32' && env.BB_EVAL_RENDER_WSL
+    ? command('wsl.exe', ['-d', env.BB_EVAL_RENDER_WSL, '--', 'libreoffice', '--version']).trim()
+    : command('libreoffice', ['--version']).trim();
+  const pages = Number(command(evalPython(), ['-B', '-c', [
+    'from pathlib import Path', 'import sys', 'from scripts.eval.scorers.update.score import _render_pages',
+    'print(_render_pages(Path(sys.argv[1]), Path(sys.argv[2])))',
+  ].join('\n'), base, area]).trim());
+  assert.ok(Number.isInteger(pages) && pages > 0);
+  await atomicWriteJson(join(evidence, 'pages-base.json'), { case_id: id, role: 'base',
+    sha256: baseSha, renderer, pages });
+  // Use the two actual freeze entry points. Both consumers share exactly one comparison algorithm.
+  command(evalPython(), ['-B', join(evalDir, 'core', 'draft_core.py'), '--case', id]);
+  coreSha = JSON.parse(command(process.execPath, [join(evalDir, 'core', 'freeze_core.mjs'), '--case', id,
+    '--sheet', join(home, 'core', id, 'core-review-v1.xlsx')])).sha256;
+  expectedSha = JSON.parse(command(evalPython(), ['-B', join(evalDir, 'expect', 'build_expected.py'),
+    '--case', id, '--freeze'])).sha256;
+  directory = join(home, 'scores', 'debug', id);
+});
+after(async () => { if (area) await rm(area, { recursive: true, force: true }); });
+
+test('a frozen synthetic ruler scores gold and the historical manuscript through the debug CLI', async () => {
+  for (const [label, path] of [['gold', gold], ['base', base]]) {
+    const first = score(path, label);
+    const cardPath = resolvePrivate(first.scorecard_ref, home);
+    const card = await json(cardPath);
+    const changes = await lines(resolvePrivate(card.changes_ref, home));
+    const core = await lines(resolvePrivate(card.core_verdicts_ref, home));
+    assert.equal(card.arm, 'debug');
+    assert.equal(card.purpose, 'debug');
+    assert.equal(card.expected_sha256, expectedSha);
+    assert.equal(card.core_metrics_sha256, coreSha);
+    assert.equal(card.hard_gates.dual_docx_consistency, 'n/a');
+    assert.equal(card.hard_gates.no_open_major_findings, 'pending_human');
+    assert.ok(changes.length > 200 && core.length >= 27);
+    for (const row of changes) {
+      const state = row.strength === 'soft' ? (label === 'gold' ? 'covered' : 'not_covered') :
+        row.expect === 'retain' ? 'retained' : label === 'gold' ? 'changed_ok' : 'missed';
+      assert.equal(row.state, state, JSON.stringify([row.id, row.kind]));
+    }
+    if (label === 'gold') {
+      assert.ok(core.every(v => v.correct === true), JSON.stringify(core.filter(v => !v.correct).map(v => [v.key, v.verdict])));
+      assert.equal(card.scores.core_metric_accuracy, 1);
+      assert.equal(card.scores.extra_addition_count + card.scores.extra_change_count, 0);
+      assert.equal(card.hard_gates.no_cross_entity_facts, 'pass');
+      const snapshots = [await readFile(cardPath)];
+      const files = [card.changes_ref, card.core_verdicts_ref].map(ref => resolvePrivate(ref, home));
+      const details = await Promise.all(files.map(file => hashFile(file)));
+      for (let i = 0; i < 2; i++) {
+        score(path, label);
+        snapshots.push(await readFile(cardPath));
+        assert.deepEqual(await Promise.all(files.map(file => hashFile(file))), details);
+      }
+      assert.deepEqual(snapshots[0], snapshots[1]);
+      assert.deepEqual(snapshots[1], snapshots[2]);
+      await atomicWriteJson(join(home, 'reviews', 'synthetic.json'), { reviewer_id: 'fixture-reviewer',
+        generated_by_model: false, reviewed_at: '2000-01-01T00:00:00Z', clean_sha256: await hashFile(gold), findings: [] });
+      score(path, 'with-review', ['--review', 'private://reviews/synthetic.json']);
+      assert.equal((await json(join(directory, 'with-review', 'scorecard.json'))).verdict, 'pass');
+    }
+  }
+});
+
+test('a sealed run refuses changed artifacts before scoring and preserves the published generation', async () => {
+  const runId = 'synthetic-score-run';
+  const runDir = join(home, 'runs', runId);
+  await mkdir(runDir, { recursive: true });
+  const path = join(runDir, 'clean.docx');
+  await copyFile(gold, path);
+  const digest = await hashFile(path);
+  const run = { run_id: runId, case_id: id, purpose: 'target', arm: 'codex-ref',
+    outputs: { clean: { ref: 'private://runs/' + runId + '/clean.docx', sha256: digest } },
+    outputs_seal: { files: { 'clean.docx': digest } } };
+  await atomicWriteJson(join(runDir, 'run.json'), run);
+  const opt = { home, 'case-dir': registry, run: runId };
+  const first = await scoreCase(opt);
+  const card = resolvePrivate(first.scorecard_ref, home);
+  const hash = sha256(await readFile(card));
+  await writeFile(path, 'synthetic alteration');
+  await assert.rejects(() => scoreCase(opt), /RUN_OUTPUT_TAMPERED/u);
+  assert.equal(sha256(await readFile(card)), hash);
+  assert.equal((await json(card)).purpose, 'target');
+});
+
+test('parallel reruns retain a matching complete set of private details', async () => {
+  const options = { home, 'case-dir': registry, case: id, label: 'concurrent' };
+  await Promise.all([scoreCase({ ...options, docx: gold }), scoreCase({ ...options, docx: base })]);
+  const card = await json(join(directory, options.label, 'scorecard.json'));
+  const changes = resolvePrivate(card.changes_ref, home);
+  const core = resolvePrivate(card.core_verdicts_ref, home);
+  assert.equal(dirname(changes), dirname(core));
+  const evidence = await json(join(dirname(core), 'evidence.json'));
+  assert.equal(card.scores.change_accuracy, evidence.output_sha256 === await hashFile(gold) ? 1 : 0);
+  assert.ok((await lines(core)).length > 0 && (await lines(changes)).length > 0);
+});
+
+test('a holdout run reads its own seal in the explicitly selected partition', async () => {
+  const runId = 'synthetic-shared-id';
+  const holds = join(home, 'holdout', 'runs', runId);
+  const dev = join(home, 'runs', runId);
+  const bad = { run_id: runId, case_id: id, arm: 'codex-ref', purpose: 'target', outputs: {},
+    outputs_seal: { files: {} } };
+  await atomicWriteJson(join(dev, 'run.json'), { ...bad, run_id: 'wrong-split' });
+  await atomicWriteJson(join(holds, 'run.json'), bad);
+  const desc = await json(join(registry, id + '.json'));
+  const holdIndex = join(area, 'hold-index');
+  await atomicWriteJson(join(holdIndex, id + '.json'), { ...desc, split: 'holdout' });
+  await assert.rejects(() => scoreCase({ home, 'case-dir': holdIndex, case: id, run: runId }), /RUN_OUTPUT_TAMPERED/u);
+  await assert.rejects(() => scoreCase({ home, 'case-dir': holdIndex, split: 'holdout', run: runId }), /RUN_OUTPUT_TAMPERED/u);
+});
