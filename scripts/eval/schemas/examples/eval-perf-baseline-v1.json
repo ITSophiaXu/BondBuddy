@@ -1,0 +1,59 @@
+{
+  "version": "eval-perf-baseline-v1",
+  "baseline_id": "synthetic-baseline",
+  "status": "draft",
+  "family": "update",
+  "env_id": "local-copilot",
+  "arm": "bondbuddy",
+  "profile": "fixture",
+  "stack": "minio",
+  "env": {
+    "eval_host": "fixture-host",
+    "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "os": "synthetic",
+    "arch": "fixture",
+    "wsl_limits": null,
+    "cpu": "fixture",
+    "mem_gib": 1,
+    "docker_engine": null,
+    "worker_slots": 1
+  },
+  "versions": {
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd",
+    "eval_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "model_provider": null,
+    "model": null,
+    "codex_cli": null,
+    "model_config_version": null,
+    "reasoning_effort": null,
+    "ref_prompt_version": null,
+    "image_ids": {}
+  },
+  "suite_id": "synthetic-suite",
+  "run_ids": ["00000000-0000-4000-8000-000000000001"],
+  "approved_by": null,
+  "approved_at": null,
+  "supersedes": null,
+  "remeasured_from": null,
+  "rebuilt_from": null,
+  "kind": "perf",
+  "validity_version": "eval-validity-1",
+  "cases": [
+    {
+      "case_id": "upd-synthetic-001",
+      "valid_runs": 1,
+      "invalid_runs": [],
+      "usage_unknown_runs": 1,
+      "medians": {
+        "exec_ms": 0,
+        "e2e_ms": 0,
+        "queue_ms": 0,
+        "persist_delivery_ms": 0,
+        "stages": {"materials": 0, "authoring": 0, "quality": 0, "repair": 0, "render_pack": 0, "other": 0},
+        "tokens": {"input": null, "cached_input": null, "output": null, "retry_repair_tokens": null},
+        "cost": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:eval-perf-baseline-v1",
+  "title": "eval-perf-baseline-v1",
+  "description": "性能基线仅依赖运行记录和有效性，分别记录有效运行数、无效原因、用量缺失及中位数。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "eval-perf-baseline-v1"},
+    "baseline_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "status": {"enum": ["draft", "active", "superseded", "invalidated"]},
+    "family": {"const": "update"},
+    "env_id": {"enum": ["local-copilot", "online", "local-online-channel"]},
+    "arm": {"enum": ["bondbuddy", "codex-ref"]},
+    "profile": {"type": "string", "minLength": 1},
+    "stack": {"enum": ["azurite", "minio", "cos", null]},
+    "env": {
+      "type": "object",
+      "properties": {
+        "eval_host": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "os": {"type": "string", "minLength": 1},
+        "arch": {"type": "string", "minLength": 1},
+        "wsl_limits": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "cpu": {"type": "string", "minLength": 1},
+        "mem_gib": {"type": "number", "minimum": 0},
+        "docker_engine": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "worker_slots": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "tools": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "wsl": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]}
+      },
+      "required": ["fingerprint", "os", "arch", "cpu", "mem_gib"],
+      "additionalProperties": false
+    },
+    "versions": {
+      "type": "object",
+      "properties": {
+        "commit": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{40}$"}, {"type": "null"}]},
+        "tree": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{40}$"}, {"type": "null"}]},
+        "eval_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "codex_cli": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "model_provider": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "model": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "reasoning_effort": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "model_config_version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "ref_prompt_version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "image_ids": {
+          "type": "object",
+          "propertyNames": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        }
+      },
+      "required": ["commit", "tree", "model_config_version", "codex_cli"],
+      "additionalProperties": false
+    },
+    "suite_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "run_ids": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+      "uniqueItems": true
+    },
+    "approved_by": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+    "approved_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+        },
+        {"type": "null"}
+      ]
+    },
+    "supersedes": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]},
+    "remeasured_from": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]},
+    "rebuilt_from": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]},
+    "kind": {"const": "perf"},
+    "validity_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+          "valid_runs": {"type": "integer", "minimum": 0},
+          "invalid_runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "run_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+                "reasons": {
+                  "type": "array",
+                  "items": {"enum": ["not_completed", "outputs_missing", "outline_changed", "size_floor"]},
+                  "minItems": 1
+                }
+              },
+              "required": ["run_id", "reasons"],
+              "additionalProperties": false
+            }
+          },
+          "usage_unknown_runs": {"type": "integer", "minimum": 0},
+          "medians": {
+            "type": "object",
+            "properties": {
+              "exec_ms": {"type": ["number", "null"], "minimum": 0},
+              "e2e_ms": {"type": ["number", "null"], "minimum": 0},
+              "queue_ms": {"type": ["number", "null"], "minimum": 0},
+              "persist_delivery_ms": {"type": ["number", "null"], "minimum": 0},
+              "stages": {
+                "type": "object",
+                "properties": {
+                  "materials": {"type": ["number", "null"], "minimum": 0},
+                  "authoring": {"type": ["number", "null"], "minimum": 0},
+                  "quality": {"type": ["number", "null"], "minimum": 0},
+                  "repair": {"type": ["number", "null"], "minimum": 0},
+                  "render_pack": {"type": ["number", "null"], "minimum": 0},
+                  "other": {"type": ["number", "null"], "minimum": 0}
+                },
+                "required": ["materials", "authoring", "quality", "repair", "render_pack", "other"],
+                "additionalProperties": false
+              },
+              "tokens": {
+                "type": "object",
+                "properties": {
+                  "input": {"type": ["number", "null"], "minimum": 0},
+                  "cached_input": {"type": ["number", "null"], "minimum": 0},
+                  "output": {"type": ["number", "null"], "minimum": 0},
+                  "retry_repair_tokens": {"type": ["number", "null"], "minimum": 0}
+                },
+                "required": ["input", "cached_input", "output", "retry_repair_tokens"],
+                "additionalProperties": false
+              },
+              "cost": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {"type": "number", "minimum": 0},
+                      {"type": "string", "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"}
+                    ]
+                  },
+                  {"type": "null"}
+                ]
+              }
+            },
+            "required": ["exec_ms", "e2e_ms", "queue_ms", "persist_delivery_ms", "stages", "tokens", "cost"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["case_id", "valid_runs", "invalid_runs", "usage_unknown_runs", "medians"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "version",
+    "baseline_id",
+    "status",
+    "family",
+    "env_id",
+    "arm",
+    "profile",
+    "stack",
+    "env",
+    "versions",
+    "suite_id",
+    "run_ids",
+    "approved_by",
+    "approved_at",
+    "supersedes",
+    "remeasured_from",
+    "rebuilt_from",
+    "kind",
+    "validity_version",
+    "cases"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "active"}}, "required": ["status"], "type": "object"},
+      "then": {
+        "properties": {
+          "approved_by": {"type": "string", "minLength": 1},
+          "approved_at": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+          },
+          "run_ids": {"minItems": 1, "type": "array"},
+          "cases": {"minItems": 1, "type": "array"}
+        },
+        "type": "object"
+      }
+    }
+  ]
+}

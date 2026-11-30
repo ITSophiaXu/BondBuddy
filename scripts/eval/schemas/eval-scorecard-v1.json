@@ -1,0 +1,384 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:eval-scorecard-v1",
+  "title": "eval-scorecard-v1",
+  "description": "只含质量结果的私有成绩单。逐项状态和核心位置判定保存在单独的私有明细中。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "eval-scorecard-v1"},
+    "run_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+    "arm": {"enum": ["bondbuddy", "codex-ref", "debug"]},
+    "purpose": {"enum": ["target", "baseline", "gate", "launch", "debug"]},
+    "scorer_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "core_metrics_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]},
+    "ignore_list_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "hard_gates": {
+      "type": "object",
+      "properties": {
+        "required_outputs": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "dual_docx_consistency": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "structure_preserved": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "size_floor": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "period_definitions": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "core_metrics_all": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "no_cross_entity_facts": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "pending_policy": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "core_stale_scan": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "no_open_major_findings": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]}
+      },
+      "required": [
+        "required_outputs",
+        "dual_docx_consistency",
+        "structure_preserved",
+        "size_floor",
+        "period_definitions",
+        "core_metrics_all",
+        "no_cross_entity_facts",
+        "pending_policy",
+        "core_stale_scan",
+        "no_open_major_findings"
+      ],
+      "additionalProperties": false
+    },
+    "states": {
+      "type": "object",
+      "properties": {
+        "number": {"$ref": "#/$defs/stateCounts"},
+        "text": {"$ref": "#/$defs/stateCounts"},
+        "structure": {"$ref": "#/$defs/stateCounts"},
+        "format": {"$ref": "#/$defs/stateCounts"}
+      },
+      "required": ["number", "text", "structure", "format"],
+      "additionalProperties": false
+    },
+    "core": {
+      "type": "object",
+      "properties": {
+        "positions": {"type": "integer", "minimum": 0},
+        "correct": {"type": "integer", "minimum": 0},
+        "stale": {"type": "integer", "minimum": 0},
+        "wrong": {"type": "integer", "minimum": 0},
+        "pending_marked": {"type": "integer", "minimum": 0},
+        "pending_expected_missing": {"type": "integer", "minimum": 0},
+        "missing": {"type": "integer", "minimum": 0},
+        "undecided": {"type": "integer", "minimum": 0}
+      },
+      "required": [
+        "positions",
+        "correct",
+        "stale",
+        "wrong",
+        "pending_marked",
+        "pending_expected_missing",
+        "missing",
+        "undecided"
+      ],
+      "additionalProperties": false
+    },
+    "scores": {
+      "type": "object",
+      "properties": {
+        "change_coverage": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "change_accuracy": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "retention_rate": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "soft_coverage": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "core_metric_accuracy": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "pending_mislabel_rate": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "pending_miss_rate": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "null"}]},
+        "missed_count": {"type": "integer", "minimum": 0},
+        "extra_change_count": {"type": "integer", "minimum": 0},
+        "extra_addition_count": {"type": "integer", "minimum": 0},
+        "stale_count": {"type": "integer", "minimum": 0},
+        "history_altered_count": {"type": "integer", "minimum": 0},
+        "first_pass": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
+      },
+      "required": [
+        "change_coverage",
+        "change_accuracy",
+        "retention_rate",
+        "soft_coverage",
+        "core_metric_accuracy",
+        "pending_mislabel_rate",
+        "pending_miss_rate",
+        "missed_count",
+        "extra_change_count",
+        "extra_addition_count",
+        "stale_count",
+        "history_altered_count",
+        "first_pass"
+      ],
+      "additionalProperties": false
+    },
+    "alignment": {
+      "type": "object",
+      "properties": {
+        "historical_paragraphs": {"type": "integer", "minimum": 0},
+        "aligned": {"type": "integer", "minimum": 0},
+        "rate": {"type": "number", "minimum": 0, "maximum": 1}
+      },
+      "required": ["historical_paragraphs", "aligned", "rate"],
+      "additionalProperties": false
+    },
+    "flags": {
+      "type": "object",
+      "properties": {
+        "unsupported_numbers": {"type": "integer", "minimum": 0},
+        "cross_entity_hits": {"type": "integer", "minimum": 0},
+        "forbidden_markers": {"type": "integer", "minimum": 0},
+        "soft_value_mismatch": {"type": "integer", "minimum": 0}
+      },
+      "required": ["unsupported_numbers", "cross_entity_hits", "forbidden_markers", "soft_value_mismatch"],
+      "additionalProperties": false
+    },
+    "changes_ref": {
+      "type": "string",
+      "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+    },
+    "core_verdicts_ref": {
+      "type": "string",
+      "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+    },
+    "verdict": {"enum": ["pass", "fail", "incomplete", "pending_human"]}
+  },
+  "required": [
+    "version",
+    "run_id",
+    "case_id",
+    "arm",
+    "scorer_version",
+    "expected_sha256",
+    "core_metrics_sha256",
+    "ignore_list_sha256",
+    "hard_gates",
+    "states",
+    "core",
+    "scores",
+    "alignment",
+    "flags",
+    "changes_ref",
+    "core_verdicts_ref",
+    "verdict"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "stateCounts": {
+      "type": "object",
+      "properties": {
+        "retained": {"type": "integer", "minimum": 0},
+        "changed_ok": {"type": "integer", "minimum": 0},
+        "changed_wrong": {"type": "integer", "minimum": 0},
+        "missed": {"type": "integer", "minimum": 0},
+        "marked_pending": {"type": "integer", "minimum": 0},
+        "extra_change": {"type": "integer", "minimum": 0},
+        "extra_addition": {"type": "integer", "minimum": 0},
+        "covered": {"type": "integer", "minimum": 0},
+        "not_covered": {"type": "integer", "minimum": 0},
+        "ignored": {"type": "integer", "minimum": 0}
+      },
+      "required": [
+        "retained",
+        "changed_ok",
+        "changed_wrong",
+        "missed",
+        "marked_pending",
+        "extra_change",
+        "extra_addition",
+        "covered",
+        "not_covered",
+        "ignored"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "hard_gates": {
+            "anyOf": [
+              {
+                "properties": {"required_outputs": {"const": "fail"}},
+                "required": ["required_outputs"],
+                "type": "object"
+              },
+              {
+                "properties": {"dual_docx_consistency": {"const": "fail"}},
+                "required": ["dual_docx_consistency"],
+                "type": "object"
+              },
+              {
+                "properties": {"structure_preserved": {"const": "fail"}},
+                "required": ["structure_preserved"],
+                "type": "object"
+              },
+              {
+                "properties": {"size_floor": {"const": "fail"}},
+                "required": ["size_floor"],
+                "type": "object"
+              },
+              {
+                "properties": {"period_definitions": {"const": "fail"}},
+                "required": ["period_definitions"],
+                "type": "object"
+              },
+              {
+                "properties": {"core_metrics_all": {"const": "fail"}},
+                "required": ["core_metrics_all"],
+                "type": "object"
+              },
+              {
+                "properties": {"no_cross_entity_facts": {"const": "fail"}},
+                "required": ["no_cross_entity_facts"],
+                "type": "object"
+              },
+              {
+                "properties": {"pending_policy": {"const": "fail"}},
+                "required": ["pending_policy"],
+                "type": "object"
+              },
+              {
+                "properties": {"core_stale_scan": {"const": "fail"}},
+                "required": ["core_stale_scan"],
+                "type": "object"
+              },
+              {
+                "properties": {"no_open_major_findings": {"const": "fail"}},
+                "required": ["no_open_major_findings"],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "then": {"properties": {"verdict": {"const": "fail"}}, "type": "object"},
+      "else": {
+        "if": {
+          "properties": {
+            "hard_gates": {
+              "anyOf": [
+                {
+                  "properties": {"required_outputs": {"const": "not_run"}},
+                  "required": ["required_outputs"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"dual_docx_consistency": {"const": "not_run"}},
+                  "required": ["dual_docx_consistency"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"structure_preserved": {"const": "not_run"}},
+                  "required": ["structure_preserved"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"size_floor": {"const": "not_run"}},
+                  "required": ["size_floor"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"period_definitions": {"const": "not_run"}},
+                  "required": ["period_definitions"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"core_metrics_all": {"const": "not_run"}},
+                  "required": ["core_metrics_all"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"no_cross_entity_facts": {"const": "not_run"}},
+                  "required": ["no_cross_entity_facts"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"pending_policy": {"const": "not_run"}},
+                  "required": ["pending_policy"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"core_stale_scan": {"const": "not_run"}},
+                  "required": ["core_stale_scan"],
+                  "type": "object"
+                },
+                {
+                  "properties": {"no_open_major_findings": {"const": "not_run"}},
+                  "required": ["no_open_major_findings"],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "then": {"properties": {"verdict": {"const": "incomplete"}}, "type": "object"},
+        "else": {
+          "if": {
+            "properties": {
+              "hard_gates": {
+                "anyOf": [
+                  {
+                    "properties": {"required_outputs": {"const": "pending_human"}},
+                    "required": ["required_outputs"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"dual_docx_consistency": {"const": "pending_human"}},
+                    "required": ["dual_docx_consistency"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"structure_preserved": {"const": "pending_human"}},
+                    "required": ["structure_preserved"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"size_floor": {"const": "pending_human"}},
+                    "required": ["size_floor"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"period_definitions": {"const": "pending_human"}},
+                    "required": ["period_definitions"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"core_metrics_all": {"const": "pending_human"}},
+                    "required": ["core_metrics_all"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"no_cross_entity_facts": {"const": "pending_human"}},
+                    "required": ["no_cross_entity_facts"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"pending_policy": {"const": "pending_human"}},
+                    "required": ["pending_policy"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"core_stale_scan": {"const": "pending_human"}},
+                    "required": ["core_stale_scan"],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {"no_open_major_findings": {"const": "pending_human"}},
+                    "required": ["no_open_major_findings"],
+                    "type": "object"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "then": {"properties": {"verdict": {"const": "pending_human"}}, "type": "object"},
+          "else": {"properties": {"verdict": {"const": "pass"}}, "type": "object"}
+        }
+      }
+    }
+  ]
+}

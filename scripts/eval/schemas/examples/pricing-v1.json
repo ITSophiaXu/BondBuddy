@@ -1,0 +1,15 @@
+{
+  "version": "pricing-v1",
+  "entries": [
+    {
+      "provider": "synthetic-provider",
+      "model": "synthetic-model",
+      "effective_date": "2000-06-30",
+      "currency": "CNY",
+      "uncached_input_per_million": null,
+      "cached_input_per_million": null,
+      "output_per_million": null,
+      "source_url": null
+    }
+  ]
+}

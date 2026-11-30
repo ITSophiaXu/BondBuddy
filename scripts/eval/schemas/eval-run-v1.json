@@ -1,0 +1,439 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:eval-run-v1",
+  "title": "eval-run-v1",
+  "description": "私有运行记录。失败、超时与缺失用量可以明确记录，封存清单供评分前核验。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "eval-run-v1"},
+    "run_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "suite_id": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]},
+    "arm": {"enum": ["bondbuddy", "codex-ref"]},
+    "profile": {"type": "string", "minLength": 1},
+    "env_id": {"anyOf": [{"enum": ["local-copilot", "online", "local-online-channel"]}, {"type": "null"}]},
+    "stack": {"enum": ["azurite", "minio", "cos", null]},
+    "purpose": {"enum": ["target", "baseline", "gate", "launch", "debug"]},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+    "repeat_no": {"type": "integer", "minimum": 1},
+    "confirm_of": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]},
+    "status": {"enum": ["completed", "failed", "timeout", "paused", "aborted"]},
+    "env": {
+      "type": "object",
+      "properties": {
+        "eval_host": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+        "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "os": {"type": "string", "minLength": 1},
+        "arch": {"type": "string", "minLength": 1},
+        "wsl_limits": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "cpu": {"type": "string", "minLength": 1},
+        "mem_gib": {"type": "number", "minimum": 0},
+        "docker_engine": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "worker_slots": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "tools": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "wsl": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]}
+      },
+      "required": ["fingerprint", "os", "arch", "cpu", "mem_gib"],
+      "additionalProperties": false
+    },
+    "versions": {
+      "type": "object",
+      "properties": {
+        "commit": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{40}$"}, {"type": "null"}]},
+        "tree": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{40}$"}, {"type": "null"}]},
+        "eval_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "codex_cli": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "model_provider": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "model": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "reasoning_effort": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "model_config_version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "ref_prompt_version": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "image_ids": {
+          "type": "object",
+          "propertyNames": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        }
+      },
+      "required": ["commit", "tree", "model_config_version", "codex_cli"],
+      "additionalProperties": false
+    },
+    "time": {
+      "type": "object",
+      "properties": {
+        "submitted_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+            },
+            {"type": "null"}
+          ]
+        },
+        "accepted_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+            },
+            {"type": "null"}
+          ]
+        },
+        "delivered_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+            },
+            {"type": "null"}
+          ]
+        },
+        "e2e_source": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "e2e_ms": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "submit_to_accept_ms": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "queue_ms": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "exec_ms": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "persist_delivery_ms": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "stages": {
+          "type": "object",
+          "properties": {
+            "materials": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "authoring": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "quality": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "repair": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "render_pack": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "other": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+          },
+          "required": ["materials", "authoring", "quality", "repair", "render_pack", "other"],
+          "additionalProperties": false
+        },
+        "unmapped_stage_names": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "wall_ms": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+      },
+      "required": ["submitted_at", "e2e_ms", "queue_ms", "exec_ms", "persist_delivery_ms"],
+      "additionalProperties": false
+    },
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["measured", "estimated", "unknown", "incomplete", "partial", "unavailable"]},
+        "input": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "cached_input": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "output": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "reasoning": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "total": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "calls": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "retry_repair_tokens": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "usage_unknown_calls": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+      },
+      "required": [
+        "status",
+        "input",
+        "cached_input",
+        "output",
+        "reasoning",
+        "total",
+        "calls",
+        "retry_repair_tokens",
+        "usage_unknown_calls"
+      ],
+      "additionalProperties": false
+    },
+    "cost": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {"type": "number", "minimum": 0},
+                {"type": "string", "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"}
+              ]
+            },
+            {"type": "null"}
+          ]
+        },
+        "currency": {"const": "CNY"},
+        "pricing_version": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]}
+      },
+      "required": ["amount", "currency", "pricing_version"],
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "clean": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string",
+              "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+            },
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          },
+          "required": ["ref", "sha256"],
+          "additionalProperties": false
+        },
+        "tracked": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string",
+              "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+            },
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          },
+          "required": ["ref", "sha256"],
+          "additionalProperties": false
+        },
+        "note": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string",
+              "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+            },
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          },
+          "required": ["ref", "sha256"],
+          "additionalProperties": false
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputs_seal": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sealed_at": {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+            },
+            "files": {
+              "type": "object",
+              "propertyNames": {"type": "string", "minLength": 1},
+              "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          },
+          "required": ["sealed_at", "files"],
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "manual": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "runner": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
+            "attempt": {"type": "integer", "minimum": 1},
+            "kit_id": {"type": "string", "pattern": "^[0-9a-f]{12}$"},
+            "submission_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "auth_mode": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
+            "work_dir": {"type": "string", "minLength": 1},
+            "self_declared": {
+              "type": "object",
+              "properties": {
+                "intervened": {"type": "boolean"},
+                "sleep_or_network_loss": {"type": "boolean"},
+                "quota_message_seen": {"type": "boolean"}
+              },
+              "required": ["intervened", "sleep_or_network_loss", "quota_message_seen"],
+              "additionalProperties": false
+            },
+            "quota_pattern_seen": {"type": "boolean"},
+            "changelog": {
+              "type": "object",
+              "properties": {
+                "state": {"enum": ["ok", "invalid", "missing"]},
+                "claimed_and_found": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+                "claimed_not_found": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+                "found_not_claimed": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+              },
+              "required": ["state", "claimed_and_found", "claimed_not_found", "found_not_claimed"],
+              "additionalProperties": false
+            },
+            "imported_at": {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+            },
+            "imported_by": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"}
+          },
+          "required": [
+            "runner",
+            "attempt",
+            "kit_id",
+            "submission_sha256",
+            "auth_mode",
+            "work_dir",
+            "self_declared",
+            "quota_pattern_seen",
+            "changelog",
+            "imported_at",
+            "imported_by"
+          ],
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "leak_audit": {"enum": ["clean", "suspect", null]},
+    "first_pass": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+    "perf_validity": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {"enum": ["valid", "invalid"]},
+            "validity_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+            "checks": {
+              "type": "object",
+              "properties": {
+                "completed": {"type": "boolean"},
+                "outputs_open": {"type": "boolean"},
+                "outline_preserved": {"type": "boolean"},
+                "size_floor": {"type": "boolean"}
+              },
+              "required": ["completed", "outputs_open", "outline_preserved", "size_floor"],
+              "additionalProperties": false
+            },
+            "reasons": {
+              "type": "array",
+              "items": {"enum": ["not_completed", "outputs_missing", "outline_changed", "size_floor"]},
+              "uniqueItems": true
+            }
+          },
+          "required": ["status", "validity_version", "checks", "reasons"],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {"properties": {"status": {"const": "valid"}}, "required": ["status"], "type": "object"},
+              "then": {
+                "properties": {
+                  "reasons": {"maxItems": 0, "type": "array"},
+                  "checks": {
+                    "properties": {
+                      "completed": {"const": true},
+                      "outputs_open": {"const": true},
+                      "outline_preserved": {"const": true},
+                      "size_floor": {"const": true}
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            {
+              "if": {"properties": {"status": {"const": "invalid"}}, "required": ["status"], "type": "object"},
+              "then": {"properties": {"reasons": {"minItems": 1, "type": "array"}}, "type": "object"}
+            }
+          ]
+        },
+        {"type": "null"}
+      ]
+    },
+    "human_interventions": {"type": "integer", "minimum": 0},
+    "void": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {"by": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}},
+          "required": ["by", "reason"],
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "raw_refs": {
+      "type": "object",
+      "properties": {
+        "timeline": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+            },
+            {"type": "null"}
+          ]
+        },
+        "spans": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+            },
+            {"type": "null"}
+          ]
+        },
+        "events_jsonl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+            },
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
+          },
+          {"type": "null"}
+        ]
+      }
+    },
+    "errors": {"type": "array", "items": {"type": "string", "minLength": 1}}
+  },
+  "required": [
+    "version",
+    "run_id",
+    "suite_id",
+    "arm",
+    "profile",
+    "env_id",
+    "stack",
+    "purpose",
+    "case_id",
+    "repeat_no",
+    "confirm_of",
+    "status",
+    "env",
+    "versions",
+    "time",
+    "tokens",
+    "cost",
+    "outputs",
+    "outputs_seal",
+    "manual",
+    "leak_audit",
+    "first_pass",
+    "perf_validity",
+    "human_interventions",
+    "void",
+    "raw_refs"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"arm": {"const": "codex-ref"}}, "required": ["arm"], "type": "object"},
+      "then": {
+        "properties": {
+          "stack": {"type": "null"},
+          "manual": {"type": "object"},
+          "leak_audit": {"enum": ["clean", "suspect"]}
+        },
+        "type": "object"
+      }
+    },
+    {
+      "if": {"properties": {"arm": {"const": "bondbuddy"}}, "required": ["arm"], "type": "object"},
+      "then": {"properties": {"manual": {"type": "null"}, "leak_audit": {"type": "null"}}, "type": "object"}
+    }
+  ]
+}

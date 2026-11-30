@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:expected-changes-v1",
+  "title": "expected-changes-v1",
+  "description": "对齐基础稿和目标稿后的私有应改清单。每个条件都以基础稿中的定位符为起点。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "expected-changes-v1"},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+    "extractor_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "sources": {
+      "type": "object",
+      "properties": {
+        "historical_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "gold_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]},
+        "financial_sha256": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      },
+      "required": ["historical_sha256", "gold_sha256"],
+      "additionalProperties": false
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "stock": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+        "flow": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["start", "end"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["stock", "flow"],
+      "additionalProperties": false
+    },
+    "alignment": {
+      "type": "object",
+      "properties": {
+        "historical_paragraphs": {"type": "integer", "minimum": 0},
+        "aligned": {"type": "integer", "minimum": 0},
+        "rate": {"type": "number", "minimum": 0, "maximum": 1},
+        "accepted_low_reason": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]}
+      },
+      "required": ["historical_paragraphs", "aligned", "rate", "accepted_low_reason"],
+      "additionalProperties": false
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "retain": {"type": "integer", "minimum": 0},
+        "change": {"type": "integer", "minimum": 0},
+        "insert": {"type": "integer", "minimum": 0},
+        "delete": {"type": "integer", "minimum": 0},
+        "reword": {"type": "integer", "minimum": 0},
+        "strict": {"type": "integer", "minimum": 0},
+        "soft": {"type": "integer", "minimum": 0}
+      },
+      "required": ["retain", "change", "insert", "delete", "reword", "strict", "soft"],
+      "additionalProperties": false
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "pattern": "^[NTSF]-[0-9a-f]{8}(?:-(?:[2-9]|[1-9][0-9]+))?$"},
+          "dimension": {"enum": ["number", "text", "structure", "format"]},
+          "kind": {
+            "enum": [
+              "table_cell",
+              "narrative_number",
+              "period_expr",
+              "sentence",
+              "heading",
+              "toc_entry",
+              "table_shape",
+              "formula_note",
+              "period_column",
+              "table_row",
+              "section_format",
+              "paragraph_format",
+              "table_format",
+              "new_column_format",
+              "number_display"
+            ]
+          },
+          "expect": {"enum": ["retain", "change", "insert", "delete", "reword"]},
+          "strength": {"enum": ["strict", "soft"]},
+          "anchor": {"$ref": "#/$defs/anchor"},
+          "old": {"$ref": "#/$defs/value"},
+          "new": {"$ref": "#/$defs/value"},
+          "source": {"enum": ["found", "unknown"]},
+          "history": {"type": "boolean"}
+        },
+        "required": ["id", "dimension", "kind", "expect", "strength", "anchor"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"properties": {"expect": {"const": "retain"}}, "required": ["expect"], "type": "object"},
+            "then": {"required": ["old"], "type": "object", "properties": {"old": {}}}
+          },
+          {
+            "if": {"properties": {"expect": {"const": "change"}}, "required": ["expect"], "type": "object"},
+            "then": {"required": ["old", "new"], "type": "object", "properties": {"old": {}, "new": {}}}
+          },
+          {
+            "if": {"properties": {"expect": {"const": "insert"}}, "required": ["expect"], "type": "object"},
+            "then": {"required": ["new"], "type": "object", "properties": {"new": {}}}
+          },
+          {
+            "if": {"properties": {"expect": {"const": "delete"}}, "required": ["expect"], "type": "object"},
+            "then": {"required": ["old"], "type": "object", "properties": {"old": {}}}
+          },
+          {
+            "if": {"properties": {"expect": {"const": "reword"}}, "required": ["expect"], "type": "object"},
+            "then": {
+              "required": ["old", "new"],
+              "properties": {"dimension": {"const": "text"}, "strength": {"const": "soft"}, "old": {}, "new": {}},
+              "type": "object"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": ["version", "case_id", "extractor_version", "sources", "target", "alignment", "counts", "items"],
+  "additionalProperties": false,
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "section": {"type": "array", "items": {"type": "string"}},
+        "table_caption": {"type": "string"},
+        "table_ordinal": {"type": "integer", "minimum": 0},
+        "row_label": {"type": "string"},
+        "column": {
+          "type": "object",
+          "properties": {
+            "period": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+                    "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+                  },
+                  "required": ["end"],
+                  "additionalProperties": false
+                },
+                {"type": "null"}
+              ]
+            },
+            "header": {"type": "string"}
+          },
+          "required": [],
+          "additionalProperties": true
+        },
+        "old_paragraph": {"type": "integer", "minimum": 0},
+        "after_old_paragraph": {"type": "integer", "minimum": 0},
+        "metric_label": {"type": "string"},
+        "period": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["end"],
+          "additionalProperties": false
+        },
+        "ordinal": {"type": "integer", "minimum": 0},
+        "sentence_ordinal": {"type": "integer", "minimum": 0},
+        "heading_ordinal": {"type": "integer", "minimum": 0},
+        "quote_hint": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "value": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "value": {"type": "string", "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"},
+        "unit": {"enum": ["CNY", "CNY_10K", "CNY_100M", "PERCENT", "TIMES"]},
+        "period": {
+          "type": "object",
+          "properties": {
+            "start": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"},
+            "end": {"type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"}
+          },
+          "required": ["end"],
+          "additionalProperties": false
+        },
+        "text_masked": {"type": "string"},
+        "decimal_places": {"type": "integer", "minimum": 0},
+        "level": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    }
+  }
+}

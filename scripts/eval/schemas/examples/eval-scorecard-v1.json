@@ -1,0 +1,103 @@
+{
+  "version": "eval-scorecard-v1",
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "case_id": "upd-synthetic-001",
+  "arm": "debug",
+  "purpose": "debug",
+  "scorer_version": "eval-update-scorer-3",
+  "expected_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "core_metrics_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "ignore_list_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "hard_gates": {
+    "required_outputs": "pass",
+    "dual_docx_consistency": "n/a",
+    "structure_preserved": "pass",
+    "size_floor": "pass",
+    "period_definitions": "pass",
+    "core_metrics_all": "pass",
+    "no_cross_entity_facts": "pass",
+    "pending_policy": "pass",
+    "core_stale_scan": "pass",
+    "no_open_major_findings": "pending_human"
+  },
+  "states": {
+    "number": {
+      "retained": 0,
+      "changed_ok": 1,
+      "changed_wrong": 0,
+      "missed": 0,
+      "marked_pending": 0,
+      "extra_change": 0,
+      "extra_addition": 0,
+      "covered": 0,
+      "not_covered": 0,
+      "ignored": 0
+    },
+    "text": {
+      "retained": 0,
+      "changed_ok": 0,
+      "changed_wrong": 0,
+      "missed": 0,
+      "marked_pending": 0,
+      "extra_change": 0,
+      "extra_addition": 0,
+      "covered": 0,
+      "not_covered": 0,
+      "ignored": 0
+    },
+    "structure": {
+      "retained": 0,
+      "changed_ok": 0,
+      "changed_wrong": 0,
+      "missed": 0,
+      "marked_pending": 0,
+      "extra_change": 0,
+      "extra_addition": 0,
+      "covered": 0,
+      "not_covered": 0,
+      "ignored": 0
+    },
+    "format": {
+      "retained": 0,
+      "changed_ok": 0,
+      "changed_wrong": 0,
+      "missed": 0,
+      "marked_pending": 0,
+      "extra_change": 0,
+      "extra_addition": 0,
+      "covered": 0,
+      "not_covered": 0,
+      "ignored": 0
+    }
+  },
+  "core": {
+    "positions": 1,
+    "correct": 1,
+    "stale": 0,
+    "wrong": 0,
+    "pending_marked": 0,
+    "pending_expected_missing": 0,
+    "missing": 0,
+    "undecided": 0
+  },
+  "scores": {
+    "change_coverage": 1,
+    "change_accuracy": 1,
+    "retention_rate": null,
+    "soft_coverage": null,
+    "core_metric_accuracy": 1,
+    "pending_mislabel_rate": null,
+    "pending_miss_rate": null,
+    "missed_count": 0,
+    "extra_change_count": 0,
+    "extra_addition_count": 0,
+    "stale_count": 0,
+    "history_altered_count": 0,
+    "first_pass": null
+  },
+  "alignment": {"historical_paragraphs": 1, "aligned": 1, "rate": 1},
+  "flags": {"unsupported_numbers": 0, "cross_entity_hits": 0, "forbidden_markers": 0, "soft_value_mismatch": 0},
+  "changes_ref": "private://scores/debug/00000000-0000-4000-8000-000000000001/changes.jsonl",
+  "core_verdicts_ref": "private://scores/debug/00000000-0000-4000-8000-000000000001/core.jsonl",
+  "verdict": "pending_human"
+}

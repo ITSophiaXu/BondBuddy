@@ -1,0 +1,195 @@
+{
+  "version": "metric-set-v1",
+  "metric_set": "core-27-v1",
+  "metrics": [
+    {
+      "key": "consolidated.total_assets",
+      "label": "资产总计",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.total_liabilities",
+      "label": "负债合计",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.net_assets",
+      "label": "所有者权益合计",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.net_profit",
+      "label": "净利润",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.operating_cash_flow",
+      "label": "经营活动产生的现金流量净额",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.nonoperating_expenses",
+      "label": "营业外支出",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "parent.total_assets",
+      "label": "资产总计",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "parent.total_liabilities",
+      "label": "负债合计",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "parent.net_assets",
+      "label": "所有者权益合计",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "parent.net_profit",
+      "label": "净利润",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "parent.operating_cash_flow",
+      "label": "经营活动产生的现金流量净额",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "parent.nonoperating_expenses",
+      "label": "营业外支出",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.deferred_income",
+      "label": "递延收益",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.sales_expenses",
+      "label": "销售费用",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.administrative_expenses",
+      "label": "管理费用",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.finance_expenses",
+      "label": "财务费用",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.investment_income",
+      "label": "投资收益",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.profit_attributable_to_parent",
+      "label": "归属于母公司所有者的净利润",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.bonds_payable",
+      "label": "应付债券",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "parent.bonds_payable",
+      "label": "应付债券",
+      "scope": "parent",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.bonds_payable_noncurrent_liabilities_ratio",
+      "label": "应付债券占非流动负债的比例",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.operating_revenue",
+      "label": "营业收入",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.debt_to_asset_ratio",
+      "label": "资产负债率",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.current_ratio",
+      "label": "流动比率",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.quick_ratio",
+      "label": "速动比率",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "stock"
+    },
+    {
+      "key": "consolidated.gross_margin",
+      "label": "营业毛利率",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    },
+    {
+      "key": "consolidated.ebitda_interest_coverage",
+      "label": "EBITDA 利息保障倍数",
+      "scope": "consolidated",
+      "aliases": [],
+      "period_kind": "flow"
+    }
+  ]
+}

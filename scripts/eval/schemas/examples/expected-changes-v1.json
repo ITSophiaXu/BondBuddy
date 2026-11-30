@@ -1,0 +1,33 @@
+{
+  "version": "expected-changes-v1",
+  "case_id": "upd-synthetic-001",
+  "extractor_version": "eval-expect-1",
+  "sources": {
+    "historical_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "gold_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "financial_sha256": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+  },
+  "target": {"stock": "2000-06-30", "flow": {"start": "2000-01-01", "end": "2000-06-30"}},
+  "alignment": {"historical_paragraphs": 1, "aligned": 1, "rate": 1, "accepted_low_reason": null},
+  "counts": {"retain": 0, "change": 1, "insert": 0, "delete": 0, "reword": 0, "strict": 1, "soft": 0},
+  "items": [
+    {
+      "id": "N-abcdef01",
+      "dimension": "number",
+      "kind": "table_cell",
+      "expect": "change",
+      "strength": "strict",
+      "anchor": {
+        "section": ["合成章节"],
+        "table_ordinal": 1,
+        "table_caption": "合成表",
+        "row_label": "合成科目",
+        "column": {"period": {"end": "2000-06-30"}, "header": "合成期间"}
+      },
+      "old": {"value": "1.00", "unit": "CNY"},
+      "new": {"value": "2.00", "unit": "CNY"},
+      "source": "found",
+      "history": false
+    }
+  ]
+}

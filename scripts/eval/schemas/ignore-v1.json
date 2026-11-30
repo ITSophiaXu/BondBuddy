@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:ignore-v1",
+  "title": "ignore-v1",
+  "description": "只追加的私有决定记录，逐项区分等价写法、核心未决位置、标准稿勘误与撤销。",
+  "type": "object",
+  "properties": {
+    "version": {"const": "ignore-v1"},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+    "item_id": {"type": "string", "minLength": 1},
+    "pos_id": {"type": "string", "minLength": 1},
+    "output_form_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]},
+    "decision": {"enum": ["equivalent", "fail", "gold_erratum", "revoked"]},
+    "corrected_expect": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "expect": {"enum": ["retain", "change", "insert", "delete", "reword"]},
+            "new": {"type": "object"},
+            "old": {"type": "object"},
+            "strength": {"enum": ["strict", "soft"]},
+            "exclude": {"const": true}
+          },
+          "required": [],
+          "additionalProperties": false,
+          "anyOf": [
+            {"required": ["expect"], "type": "object", "properties": {"expect": {}}},
+            {"required": ["exclude"], "type": "object", "properties": {"exclude": {}}}
+          ]
+        },
+        {"type": "null"}
+      ]
+    },
+    "reviewer": {"type": "string", "minLength": 1},
+    "reviewed_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d+)?(Z|[+-](0\\d|1[0-4]):[0-5]\\d)$"
+    },
+    "compare_id": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"}, {"type": "null"}]},
+    "note": {"type": "string"}
+  },
+  "required": [
+    "version",
+    "case_id",
+    "output_form_sha256",
+    "decision",
+    "reviewer",
+    "reviewed_at",
+    "compare_id",
+    "note"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "oneOf": [
+        {"required": ["item_id"], "type": "object", "properties": {"item_id": {}}},
+        {"required": ["pos_id"], "type": "object", "properties": {"pos_id": {}}}
+      ]
+    },
+    {
+      "if": {
+        "properties": {"decision": {"const": "gold_erratum"}},
+        "required": ["decision"],
+        "type": "object"
+      },
+      "then": {
+        "required": ["corrected_expect"],
+        "properties": {"corrected_expect": {"type": "object"}, "output_form_sha256": {"type": "null"}},
+        "type": "object"
+      }
+    },
+    {
+      "if": {
+        "properties": {"decision": {"enum": ["equivalent", "fail"]}},
+        "required": ["decision"],
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "output_form_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "corrected_expect": {"type": "null"}
+        },
+        "type": "object"
+      }
+    },
+    {
+      "if": {"properties": {"decision": {"const": "fail"}}, "required": ["decision"], "type": "object"},
+      "then": {"required": ["pos_id"], "type": "object", "properties": {"pos_id": {}}}
+    }
+  ]
+}

@@ -15,6 +15,7 @@
     "apps/web"
   ],
   "scripts": {
+    "test:eval": "node scripts/eval/test.mjs",
     "test:release": "node scripts/release-smoke/run.mjs",
     "test:release:unit": "node --test scripts/release-smoke/support.test.mjs",
     "billing:mock": "node scripts/billing-functional/start.mjs",
