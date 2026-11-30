@@ -708,7 +708,7 @@ def _groups(doc):
     return result
 
 
-def repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs):
+def repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs, *, full_titles=None):
     """Resolve repeated sibling titles by distinct paragraphs within eligible sections."""
     duplicates = {t for seq in (before, after) for t, n in Counter(seq).items() if n > 1}
     if not duplicates:
@@ -720,21 +720,39 @@ def repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs
             for block in paragraphs:
                 value = _norm(block["text"])
                 if block.get("role") not in {"heading", "toc"} and len(value) >= MIN_SENTENCE_CHARS:
-                    owners[value].append(i)
+                    owners[value].append((i, block.get("role") == "paragraph"))
         return {value: rows[0] for value, rows in owners.items() if len(rows) == 1}
 
     old_texts, new_texts = witnesses(before_paragraphs), witnesses(after_paragraphs)
-    support = Counter((i, new_texts[text]) for text, i in old_texts.items() if text in new_texts)
+    support = Counter()
+    shared_body = set()
+    for text, (i, old_body) in old_texts.items():
+        if text not in new_texts:
+            continue
+        j, new_body = new_texts[text]
+        support[i, j] += 1
+        if old_body and new_body:
+            shared_body.add((i, j))
+    matched = {}
+    if full_titles is not None:
+        old_titles, new_titles = full_titles
+        old_counts, new_counts = Counter(old_titles), Counter(new_titles)
+        # A section number can change on a move. Its complete caption and a
+        # unique unchanged body paragraph distinguish it from numeric lookalikes.
+        matched = {i: j for i, j in sorted(shared_body) if old_titles[i] and old_titles[i] == new_titles[j]
+                   and old_counts[old_titles[i]] == new_counts[new_titles[j]] == 1}
+    used = set(matched.values())
     candidates = [(i, j) for (i, j), n in support.items() if n >= 2
+                  and i not in matched and j not in used
                   and (before[i] in duplicates or after[j] in duplicates)
                   and SequenceMatcher(None, before[i], after[j], autojunk=False).ratio() >= SECTION_THRESHOLD]
     by_old = Counter(i for i, _ in candidates)
     by_new = Counter(j for _, j in candidates)
-    return {i: j for i, j in candidates if by_old[i] == 1 and by_new[j] == 1}
+    matched.update((i, j) for i, j in candidates if by_old[i] == 1 and by_new[j] == 1)
+    return matched
 
 
-def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
-    resolved = repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs)
+def _fill_section_pairs(before, after, resolved):
     if not resolved:
         return _pairs(before, after, SECTION_THRESHOLD)
     used = set(resolved.values())
@@ -745,9 +763,91 @@ def sibling_pairs(before, after, before_paragraphs, after_paragraphs):
     return resolved
 
 
+def _document_body_evidence(left, right):
+    def unique(groups):
+        owners = {}
+        for key, group in groups.items():
+            for index, block in enumerate(group["paragraphs"]):
+                value = _norm(block["text"])
+                if len(value) >= MIN_SENTENCE_CHARS:
+                    owners[value] = (key, index) if value not in owners and block.get("role") == "paragraph" else None
+        for group in groups.values():
+            for table in group["tables"]:
+                for row in table["rows"]:
+                    for cell in row["cells"]:
+                        for line in cell["text"].splitlines():
+                            value = _norm(line)
+                            if value in owners:
+                                owners[value] = None
+        return owners
+
+    before, after = unique(left), unique(right)
+    locations = defaultdict(list)
+    for text, old in before.items():
+        new = after.get(text)
+        if old is not None and new is not None:
+            locations[old[0], new[0]].append((old[1], new[1]))
+    outgoing = Counter(a for a, _ in locations)
+    incoming = Counter(b for _, b in locations)
+    exclusive = {}
+    for (a, b), positions in locations.items():
+        if outgoing[a] == incoming[b] == 1:
+            order = [j for _, j in sorted(positions)]
+            if order == sorted(order):
+                exclusive[a] = (b, len(order))
+    return exclusive, set(locations)
+
+
+def _bracketed_renames(old_nodes, new_nodes, titles, matches, evidence):
+    """Use ordered, one-to-one body evidence inside an independently established sibling interval."""
+    before, after = titles
+    exclusive, shared = evidence
+    ranks = {node: j for j, node in enumerate(new_nodes)}
+    inverse = {j: i for i, j in matches.items()}
+    def similar(i, j):
+        return SequenceMatcher(None, before[i], after[j], autojunk=False).ratio() >= SECTION_THRESHOLD
+    verified = [(i, j) for i, j in matches.items() if old_nodes[i] in exclusive
+                and exclusive[old_nodes[i]][0] == new_nodes[j] and exclusive[old_nodes[i]][1] >= 2 and similar(i, j)]
+    if len(verified) < 2:
+        return {}
+    def bounds(index, axis):
+        ordered = sorted(verified, key=lambda pair: pair[axis])
+        lower = next((p for p in reversed(ordered) if p[axis] < index), None)
+        upper = next((p for p in ordered if p[axis] > index), None)
+        return lower, upper
+    repairs = {}
+    for i, node in enumerate(old_nodes):
+        target, count = exclusive.get(node, (None, 0))
+        j = ranks.get(target)
+        if count < 4 or j is None or matches.get(i) == j:
+            continue
+        if before[i] in after or after[j] in before or not similar(i, j):
+            continue
+        if ((i in matches and (node, new_nodes[matches[i]]) in shared) or
+                (j in inverse and (old_nodes[inverse[j]], target) in shared)):
+            continue
+        flanks = bounds(i, 0)
+        if None not in flanks and flanks == bounds(j, 1):
+            repairs[i] = j
+    return repairs
+
+
+def sibling_pairs(before, after, before_paragraphs, after_paragraphs, nodes=None, evidence=None):
+    titles = before, after
+    before, after = ([re.sub(r"\d+", "#", title) for title in side] for side in titles)
+    resolved = repeated_sibling_evidence(before, after, before_paragraphs, after_paragraphs, full_titles=titles)
+    matches = _fill_section_pairs(before, after, resolved)
+    repairs = _bracketed_renames(*nodes, titles, matches, evidence) if nodes is not None and evidence is not None else {}
+    if repairs:
+        corrected = set(repairs.values())
+        kept = {i: j for i, j in matches.items() if i not in repairs and j not in corrected}
+        matches = _fill_section_pairs(before, after, {**kept, **repairs})
+    return matches
+
+
 def _sections(left, right):
     def titles(nodes):
-        return [re.sub(r"\d+", "#", _norm(node[1][-1][0])) for node in nodes]
+        return [_norm(node[1][-1][0]) for node in nodes]
 
     children = []
     for groups in (left, right):
@@ -757,12 +857,13 @@ def _sections(left, right):
                 tree[(story, section[:-1])].append((story, section))
         children.append(tree)
     matches = {node: node for node in left if not node[1] and node in right}
+    evidence = _document_body_evidence(left, right)
     for old in left:
         if old not in matches:
             continue
         a, b = children[0][old], children[1][matches[old]]
         pairs = sibling_pairs(titles(a), titles(b), (left[n]["paragraphs"] for n in a),
-                              (right[n]["paragraphs"] for n in b))
+                              (right[n]["paragraphs"] for n in b), (a, b), evidence)
         for i, j in pairs.items():
             matches[a[i]] = b[j]
     return matches
