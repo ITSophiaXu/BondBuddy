@@ -797,8 +797,7 @@ export class ProjectExecution {
         if(firstDraft&&(!this.firstDraftAvailable(versions)||firstDraft.selectionRevision!==versions.selection_revision)){
           this.clearFirstDraft();this.message='项目底稿状态已变化，请重新开始并核对。';return;
         }
-        submitted=true;
-        result = await this.api.createInputRevision(this.id, { prospectus_selection_revision:versions.selection_revision,draft_revision: p.draft_revision,
+        const lockRequest = { request_id: crypto.randomUUID(), prospectus_selection_revision:versions.selection_revision,draft_revision: p.draft_revision,
           ...(this.nextRequested?{edit_base:this.nextBasis!.editBase}:{}),
           ...(firstDraft?{first_draft_confirmation:firstDraft.request}:{}),
           material_versions: selected.map(m => ({ material_id: m.material_id, material_version: m.material_version })),
@@ -806,7 +805,14 @@ export class ProjectExecution {
           ...(reference.status === 'pinned' ? { user_reference: reference.choice } : {}),
           ...(this.input?.credit_facility_supplements?.length ? { credit_facility_supplements: this.input.credit_facility_supplements } : {}),
 
-        }, this.controller.signal);
+        };
+        submitted=true;
+        try { result = await this.api.createInputRevision(this.id, lockRequest, this.controller.signal); }
+        catch(error) {
+          if (this.controller.signal.aborted || error instanceof ApiError && error.status > 0 && error.status < 500 && error.status !== 408) throw error;
+          // Replaying the same request ID is safe even if the first response was lost after commit.
+          result = await this.api.createInputRevision(this.id, lockRequest, this.controller.signal);
+        }
       } catch (error) {
         if(!submitted){
           if(this.nextRequested){this.nextBasisError=friendlyError(error,'read');this.message=this.nextBasisError;return;}
@@ -821,6 +827,9 @@ export class ProjectExecution {
         if(error instanceof ApiError&&error.status===409&&error.code==='HISTORICAL_BASELINE_REQUIRED'){
           this.invalidate();this.message='项目中仍有历史募集书未包含在本次材料中，请刷新材料并纳入准确原稿后重新开始。';return;
         }
+        if(error instanceof ApiError&&error.status===503&&error.code==='CAPABILITY_NOT_READY'){
+          this.message=`直接编辑 worker 暂不可用，请稍后再次开始。${errorReference(error)}`;return;
+        }
         if (error instanceof ApiError && error.status === 409) {
           this.invalidate();
           await this.conversation.refresh();
@@ -834,7 +843,7 @@ export class ProjectExecution {
           this.uncertainInputSave = sent;
           this.inputReadUncertain = true;
           this.inputWriteUncertain = true;
-          this.message = '保存结果尚未确认，请重新读取并核对输入与任务记录；不会自动再次保存或启动。';
+          this.message = `保存结果尚未确认，请重新读取并核对输入与任务记录；不会自动再次保存或启动。${error instanceof ApiError?errorReference(error):''}`;
           return;
         }
         throw error;

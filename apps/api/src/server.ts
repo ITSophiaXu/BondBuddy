@@ -746,11 +746,21 @@ export function createServer(settings: Settings = {}) {
   });
   app.post('/api/v1/projects/:project_id/input-revisions',{schema:{body:schemas.InputRevisionCreateRequest}},async (request,reply)=>{
     const user=await owner(request), id=param(request,'project_id');
-    const b=body<{first_draft_confirmation?:FirstDraftConfirmationRequest;prospectus_selection_revision?:number;edit_base?:{artifact_id:string;artifact_version:number;sha256:string}|null;draft_revision:number;material_versions:{material_id:string;material_version:number}[];requirement_message_ids:string[];target_confirmation?:TargetConfirmationRequest;user_reference?:UserReferenceChoice;rule_applicability_context_ref?:RuleApplicabilityContextRef;test_rule_applicability_context_ref?:RuleApplicabilityContextRef;credit_facility_supplements?:{supplement_id:string;version:number;request_hash:string}[];generation_issuer_binding_ref?:GenerationIssuerBindingRef;project_message_set_ref?:ProjectMessageSetRef}>(request);
+    const b=body<{request_id?:string;first_draft_confirmation?:FirstDraftConfirmationRequest;prospectus_selection_revision?:number;edit_base?:{artifact_id:string;artifact_version:number;sha256:string}|null;draft_revision:number;material_versions:{material_id:string;material_version:number}[];requirement_message_ids:string[];target_confirmation?:TargetConfirmationRequest;user_reference?:UserReferenceChoice;rule_applicability_context_ref?:RuleApplicabilityContextRef;test_rule_applicability_context_ref?:RuleApplicabilityContextRef;credit_facility_supplements?:{supplement_id:string;version:number;request_hash:string}[];generation_issuer_binding_ref?:GenerationIssuerBindingRef;project_message_set_ref?:ProjectMessageSetRef}>(request);
+    const requestHash=b.request_id?inputManifestHash(b):null;
     if(b.test_rule_applicability_context_ref && !testChannelEnabled())
       throw new Problem(403,'TEST_CHANNEL_DISABLED','Test channel is disabled');
     const result=await transaction(db(),async client=>{
       const p=await project(client,user,id,true);
+      if(b.request_id){
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`input-lock:${user}:${id}:${b.request_id}`]);
+        const prior=(await client.query('SELECT * FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND lock_request_id=$3',[user,id,b.request_id])).rows[0];
+        if(prior){
+          if(String(prior.lock_request_hash).trim()!==requestHash)throw conflict('IDEMPOTENCY_CONFLICT','Input revision request ID was used for different content');
+          await recordOperation(client,{owner:user,projectId:id,requestId:request.id,traceId:request.id,kind:'input_lock',status:'submitted',inputRevision:prior.revision,inputHash:String(prior.input_hash).trim()});
+          return inputDto(prior);
+        }
+      }
       if(p.draft_revision!==b.draft_revision) throw conflict('INPUT_REVISION_CONFLICT','Draft revision changed');
       if(b.first_draft_confirmation && (p.kind!=='generation' || p.update_details?.authoring_mode!=='unified_v1'))
         throw conflict('INPUT_REVISION_CONFLICT','首稿确认只适用于无原稿的统一编制生成项目。');
@@ -944,7 +954,7 @@ export function createServer(settings: Settings = {}) {
       }
       Object.assign(manifest,{prospectus_selection:{revision:prospectus.selection_revision,version_id:prospectus.current_version_id}});
       const hash=inputManifestHash(manifest);
-      const q=await client.query('INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids,rule_pack_version,template_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',[id,revision,user,p.draft_revision,hash,manifest,JSON.stringify(refs),JSON.stringify(requirementMessageIds),ruleBinding.status==='selected'?ruleBinding.pin.version:null,ruleBinding.status==='selected'?ruleBinding.pin.templateVersion:null]);
+      const q=await client.query('INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids,rule_pack_version,template_version,lock_request_id,lock_request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',[id,revision,user,p.draft_revision,hash,manifest,JSON.stringify(refs),JSON.stringify(requirementMessageIds),ruleBinding.status==='selected'?ruleBinding.pin.version:null,ruleBinding.status==='selected'?ruleBinding.pin.templateVersion:null,b.request_id??null,requestHash]);
       if(targetConfirmation)await client.query(`INSERT INTO bb_input_revision_target_confirmations
         (owner_user_id,project_id,input_revision,market,offering,document_purpose,as_of,target_reporting_periods,confirmed_by,confirmed_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[user,id,revision,targetConfirmation.market,targetConfirmation.offering,
@@ -952,7 +962,12 @@ export function createServer(settings: Settings = {}) {
       if(userReference)await insertUserReferencePin(client,referenceScope,userReference.pin,userReference.outline);
       await client.query('UPDATE bb_projects SET latest_input_revision=$3,updated_at=now() WHERE owner_user_id=$1 AND id=$2',[user,id,revision]);
       await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[uid(),user,'project',id,'project.input_locked',{project_id:id,input_revision:revision,input_hash:hash}]);
+      await recordOperation(client,{owner:user,projectId:id,requestId:request.id,traceId:request.id,kind:'input_lock',status:'submitted',inputRevision:revision,inputHash:hash});
       return inputDto(q.rows[0]);
+    }).catch(async error=>{
+      try { await rejectOperation(db(),{owner:user,projectId:id,requestId:request.id,traceId:request.id,kind:'input_lock',status:'rejected',errorCode:error instanceof Problem?error.code:'DATA_UNAVAILABLE'}); }
+      catch { /* Preserve the original HTTP failure when audit storage is unavailable. */ }
+      throw error;
     });
     return reply.code(201).send(result);
   });
