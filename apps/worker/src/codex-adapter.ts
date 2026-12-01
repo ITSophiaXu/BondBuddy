@@ -26,7 +26,6 @@ import {ModelResultStoreFailure} from './durable-probe-journal.js';
 
 import {validateModelImage,type ModelImageInput} from './model-image-input.js';
 import { MODEL_GATEWAY_MODES, MODEL_GATEWAY_MAX_REQUEST_BYTES, formatModelGatewayExecLogSection, modelGatewayRequestLog, startModelGateway, type ModelGateway, type ModelGatewayMode, type ModelGatewayTrace, type ModelGatewayRecord } from './model-gateway.js';
-import { createAuthoringRequestPhaseTracker } from './authoring-request-phase.js';
 
 export const CODEX_ADAPTER_VERSION = 'codex-adapter-1';
 /** Bounded per-attempt stdout/stderr capture, including section markers. */
@@ -228,7 +227,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
   const budgetValue = env.BB_MODEL_MAX_REQUEST_BYTES;
   if (budgetValue && !/^[1-9]\d*$/.test(budgetValue)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const requestBudget = budgetValue ? Number(budgetValue) : undefined;
-  const configuredAuthoringTimeoutMs=Number(env.BB_CODEX_AUTHORING_TIMEOUT_MS || 5400000);
+  const configuredAuthoringTimeoutMs=Number(env.BB_CODEX_AUTHORING_TIMEOUT_MS || 7200000);
   if(!Number.isSafeInteger(configuredAuthoringTimeoutMs)||configuredAuthoringTimeoutMs<=0||configuredAuthoringTimeoutMs>2147483647)
     throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const commandMode = env.BB_CODEX_AUTH_MODE === 'copilot_enterprise';
@@ -250,7 +249,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
     timeout_ms: Number(env.BB_CODEX_TIMEOUT_MS ?? 120000),
     timeout_origin: env.BB_CODEX_TIMEOUT_MS ? 'environment' : 'default',
     timeout_origin_value_ms: Number(env.BB_CODEX_TIMEOUT_MS ?? 120000),
-    authoring_timeout_ms: Math.min(configuredAuthoringTimeoutMs,5400000),
+    authoring_timeout_ms: Math.min(configuredAuthoringTimeoutMs,7200000),
     authoring_timeout_origin: env.BB_CODEX_AUTHORING_TIMEOUT_MS ? 'environment' : 'default',
     authoring_timeout_origin_value_ms: configuredAuthoringTimeoutMs,
     kill_grace_ms: 2000,
@@ -265,7 +264,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
     ...(gatewayMode !== 'off' ? { model_gateway: gatewayMode as ModelGatewayMode } : {}),
     ...(requestBudget !== undefined ? { model_max_request_bytes: requestBudget } : {}),
   };
-  if (commandMode && (!env.BB_CODEX_CONFIG_VERSION || config.model_provider !== 'copilot_enterprise' || config.model_id !== 'gpt-6-sol' || config.base_url !== 'https://api.enterprise.githubcopilot.com' || config.reasoning_effort !== 'medium')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+  if (commandMode && (!env.BB_CODEX_CONFIG_VERSION || config.model_provider !== 'copilot_enterprise' || config.model_id !== 'gpt-6-sol' || config.base_url !== 'https://api.enterprise.githubcopilot.com' || config.reasoning_effort !== 'max')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   assertCodexConfig(config);
   return config;
 }
@@ -512,7 +511,6 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   const emitGatewayLog = o.gatewayLog ?? writeModelGatewayLog;
   const gatewayLog = (line: Record<string, unknown>) => { try { emitGatewayLog(line); } catch { /* logging cannot change enforcement */ } };
   let gateway: ModelGateway | null = null;
-  const requestPhase = o.fileAuthoring ? createAuthoringRequestPhaseTracker() : null;
   let gatewayRecordWrites = Promise.resolve();
   let gatewayRecordWriteFailures = 0;
   let gatewayRecordWriteDisabled = false;
@@ -521,7 +519,6 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   if ((c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
     try {
       gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway,
-        ...(requestPhase ? { requestPhase: requestPhase.snapshot } : {}),
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
         onRecord: record => {
@@ -687,7 +684,6 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       }
       // Activity callbacks observe only events that passed the existing containment checks.
       performance.activity(ev);
-      requestPhase?.observe(ev);
       o.onActivity?.(ev);
     };
     child.stdout!.setEncoding('utf8');

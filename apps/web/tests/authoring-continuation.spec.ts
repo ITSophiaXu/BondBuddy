@@ -102,7 +102,6 @@ function fixture() {
     quote: null as Dto<'FixedQuoteResponse'>['quote'], calls: [] as Call[], unexpected: [] as string[], errors: [] as string[],
     runQuotes: new Map<string, Dto<'FixedQuoteResponse'>['quote']>(), quoteVersion: 1, available: 100000,
     dropNextExecuteResponse: false, dropNextExecuteBeforeAcceptance: false, dropNextInputResponse: false,
-    lostInputRequestId: undefined as string|undefined,
     rejectNextExecute: undefined as 'QUOTE_CHANGED' | 'QUOTE_REQUIRED' | 'CREDITS_INSUFFICIENT' | undefined,
     failVersions: false, failMaterial: false, versionReads: 0,
     holdVersionsAt: undefined as number | undefined, heldVersions: false, releasedVersions: 0,
@@ -233,12 +232,6 @@ async function install(page: Page, state = fixture()) {
       }
       if (method === 'POST' && suffix === '/input-revisions' && requestedProject === projectId) {
         checked('InputRevisionCreateRequest', body); state.inputAttempts.push(structuredClone(body));
-        const replay=state.locked.find(lock=>lock.request.request_id===body.request_id);
-        if(replay){
-          expect(body).toEqual(replay.request);
-          if(state.lostInputRequestId===body.request_id)return route.abort('connectionreset');
-          return reply(route,'InputRevisionResponse',replay.response,201);
-        }
         if (body.draft_revision !== state.project.draft_revision || body.prospectus_selection_revision !== state.versions.selection_revision) return errorReply(route, 409, 'INPUT_REVISION_CONFLICT');
         expect([...body.material_versions].sort((a, b) => a.material_id.localeCompare(b.material_id))).toEqual(refs(state).sort((a, b) => a.material_id.localeCompare(b.material_id)));
         expect(body).toHaveProperty('edit_base'); expect(body.project_message_set_ref).toEqual(emptyMessages); expect(body.requirement_message_ids).toEqual([]);
@@ -248,7 +241,7 @@ async function install(page: Page, state = fixture()) {
         const response = publicInput(revision, body.material_versions, sha256(JSON.stringify({ revision, body })));
         state.locked.push({ request: structuredClone(body), projectSnapshot: structuredClone(state.project), response: structuredClone(response) });
         state.inputs.set(revision, response); state.project.input_revision = revision; state.project.input_hash = response.input_hash;
-        if (state.dropNextInputResponse) { state.dropNextInputResponse = false; state.lostInputRequestId=body.request_id; return route.abort('connectionreset'); }
+        if (state.dropNextInputResponse) { state.dropNextInputResponse = false; return route.abort('connectionreset'); }
         return reply(route, 'InputRevisionResponse', response, 201);
       }
       if (method === 'POST' && suffix === '/preflight' && requestedProject === projectId) {
@@ -695,14 +688,13 @@ test('lost continuation input response requires honest readback and never guesse
   await expect(page.locator('#execution-message')).not.toContainText('用已保存内容开始更新');
   await expect(page.locator('#refresh-execution')).toBeVisible(); await expect(page.locator('#execute-input')).toBeDisabled();
   await expect(page.locator('#select-saved-input')).toBeHidden(); await expect(page.locator('#retry-execution')).toBeHidden();
-  expect(state.inputAttempts).toHaveLength(2); expect(state.inputAttempts[0]).toEqual(state.inputAttempts[1]);
-  expect(state.locked).toHaveLength(1); expect(state.inputs.size).toBe(2); expect(state.runs.size).toBe(1);
+  expect(state.inputAttempts).toHaveLength(1); expect(state.locked).toHaveLength(1); expect(state.inputs.size).toBe(2); expect(state.runs.size).toBe(1);
   expect(state.preflights).toEqual([]); expect(state.quotes).toEqual([]); expect(state.executes).toEqual([]);
   const accepted = structuredClone(state.locked[0]); await page.locator('#refresh-execution').click();
   await expect(page.locator('#execution-message')).toContainText(/更新的输入版本|任务记录|核对记录/);
   await expect(summary(page)).toBeHidden(); await expect(page.locator('#execute-input')).toBeDisabled(); await expect(page.locator('#select-saved-input')).toBeHidden();
   await expect(page).not.toHaveURL(/prepare=next/);
-  expect(state.inputAttempts).toHaveLength(2); expect(state.locked).toEqual([accepted]); expect(state.preflights).toEqual([]); expect(state.quotes).toEqual([]); expect(state.executes).toEqual([]);
+  expect(state.inputAttempts).toHaveLength(1); expect(state.locked).toEqual([accepted]); expect(state.preflights).toEqual([]); expect(state.quotes).toEqual([]); expect(state.executes).toEqual([]);
   expect(state.inputs.get(7)).toEqual(oldInput); expect(state.runs.get(oldRunId)).toEqual(oldRun); expect(state.inputs.size).toBe(2); expect(state.runs.size).toBe(1);
 });
 

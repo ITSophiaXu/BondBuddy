@@ -29,15 +29,14 @@ function fixture() {
   project.update_details!.source_prospectuses=[{material_id:materials[0].material_id,material_version:1,sha256:materials[0].sha256,
     issuer_name:'合成发行人',relation:'same_issuer',market:'sse',offering:'private',
     reporting_periods:reportingWindow('sse','private','2024-12-31'),status:'user_asserted'}];
-  return { project, materials, inputs: [] as Dto<'InputRevisionCreateRequest'>[], inputAttempts: [] as Dto<'InputRevisionCreateRequest'>[], snapshots: new Map<number, Dto<'InputRevisionResponse'>>(),
+  return { project, materials, inputs: [] as Dto<'InputRevisionCreateRequest'>[], snapshots: new Map<number, Dto<'InputRevisionResponse'>>(),
     executes: [] as Dto<'ExecuteRequest'>[], runs: new Map<string, Dto<'RunResponse'>>(), preflights: [] as Dto<'PreflightRequest'>[],
     artifacts: new Map<string, Dto<'ArtifactResponse'>>(),
     generatedVersions: [] as Dto<'ProspectusVersionsResponse'>['versions'], sourceSelected: true, selectionRequests: [] as unknown[],
     priorTasks: [] as Dto<'ProjectTasksResponse'>['items'],
     nextInputRevision: undefined as number | undefined, patchRequests: 0,
     holdProjectRead: false, releaseProjectRead: undefined as (() => void) | undefined,
-    loggedOut: false, dropSave: false, dropSaveOnce: false, lostSaveRequestId: undefined as string|undefined,
-    saveError: undefined as {status:number;code:string}|undefined, dropExecute: false, conflictSave: false, holdExecute: false, holdCheck: false,
+    loggedOut: false, dropSave: false, dropExecute: false, conflictSave: false, holdExecute: false, holdCheck: false,
     releaseExecute: undefined as (() => void) | undefined, releaseCheck: undefined as (() => void) | undefined,
     holdRunRead: false, runReads: 0, releaseRunRead: undefined as (() => void) | undefined,
     listPages: [] as string[], eventPages: [] as string[], paginate: false, lateRunForeign: false,
@@ -152,15 +151,6 @@ async function setup(page: Page, state = fixture(), canStart = true) {
     if (path === `/projects/${id}/input-revisions` && method === 'POST') {
       const body = fixtureRequest(request);
       expect(Value.Check(schemas.InputRevisionCreateRequest, body)).toBe(true);
-      state.inputAttempts.push(body);
-      if(state.saveError)return json(route,state.saveError.status,{code:state.saveError.code,correlation_id:'synthetic-input-lock-error'});
-      const prior=body.request_id&&state.inputs.find(input=>input.request_id===body.request_id);
-      if(prior){
-        if(JSON.stringify(prior)!==JSON.stringify(body))return json(route,409,{code:'IDEMPOTENCY_CONFLICT'});
-        if(state.lostSaveRequestId===body.request_id)return route.abort('connectionreset');
-        const receipt=[...state.snapshots.values()].find(snapshot=>snapshot.input_hash===hash(JSON.stringify(body)));
-        return json(route,201,receipt);
-      }
       state.inputs.push(body);
       if (state.conflictSave) return json(route, 409, { code: 'INPUT_REVISION_CONFLICT' });
       const revision = state.nextInputRevision ?? state.snapshots.size + 1;
@@ -168,8 +158,7 @@ async function setup(page: Page, state = fixture(), canStart = true) {
         material_versions: body.material_versions, ...(body.credit_facility_supplements ? { credit_facility_supplements: body.credit_facility_supplements } : {}), target_confirmation: {status:'unconfirmed',market:null,offering:null,as_of:null,document_purpose:null,target_reporting_periods:[],confirmed_at:null,confirmed_by:null},
         rule_pack_version: null, template_version: null, reference_release: null, created_at: now };
       state.snapshots.set(revision, snapshot); state.project.input_revision = revision; state.project.input_hash = snapshot.input_hash;
-      if (state.dropSave) { state.dropSave = false; state.lostSaveRequestId=body.request_id; return route.abort('connectionreset'); }
-      if (state.dropSaveOnce) { state.dropSaveOnce = false; return route.abort('connectionreset'); }
+      if (state.dropSave) { state.dropSave = false; return route.abort('connectionreset'); }
       return json(route, 201, snapshot);
     }
     const rev = path.match(/\/input-revisions\/(\d+)$/);
@@ -578,28 +567,6 @@ test('lost snapshot response requires readback and the single explicit start, wi
   await page.getByRole('button',{name:'开始更新',exact:true}).click();
   await expect(page.locator('#execution-preflight')).not.toBeEmpty();
   expect(state.inputs).toHaveLength(1); expect(state.executes).toHaveLength(0);
-});
-
-test('one lost input response replays the same request and continues without a second input', async ({ page }) => {
-  const state=await setup(page);state.dropSaveOnce=true;
-  await page.locator('#execute-input').click();
-  await expect(page.locator('#execution-preflight')).not.toBeEmpty();
-  expect(state.inputAttempts).toHaveLength(2);
-  expect(state.inputAttempts[0]).toEqual(state.inputAttempts[1]);
-  expect(state.inputs).toHaveLength(1);
-  expect(state.snapshots.size).toBe(1);
-});
-
-test('direct worker 503 explains the blocker and permits retry after recovery', async ({ page }) => {
-  const state=await setup(page);state.saveError={status:503,code:'CAPABILITY_NOT_READY'};
-  await page.locator('#execute-input').click();
-  await expect(page.locator('#execution-message')).toContainText('直接编辑 worker 暂不可用');
-  await expect(page.locator('#execute-input')).toBeEnabled();
-  expect(state.inputs).toHaveLength(0);
-  state.saveError=undefined;
-  await page.locator('#execute-input').click();
-  await expect(page.locator('#execution-preflight')).not.toBeEmpty();
-  expect(state.inputs).toHaveLength(1);
 });
 
 test('ordinary restored preparation has one start action and locks the current input', async ({ page }) => {

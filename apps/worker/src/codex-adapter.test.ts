@@ -320,8 +320,8 @@ test('authoring permits only fixed run-local material tools; default adapter sti
 test('authoring deadline is independently configurable and rejects invalid timers', () => {
   const defaults = loadCodexAdapterConfig({ BB_CODEX_TIMEOUT_MS: '600000' });
   assert.equal(defaults.timeout_ms, 600000);
-  assert.equal(defaults.authoring_timeout_ms, 5400000);
-  assert.equal(loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: '18000000' }).authoring_timeout_ms, 5400000);
+  assert.equal(defaults.authoring_timeout_ms, 7200000);
+  assert.equal(loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: '18000000' }).authoring_timeout_ms, 7200000);
   assert.equal(loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: '3600000' }).authoring_timeout_ms, 3600000);
   for (const value of ['0', '-1', 'abc', '1.5', '2147483648'])
     assert.throws(() => loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: value }), { code: 'MODEL_ADAPTER_CONFIG_INVALID' });
@@ -451,7 +451,7 @@ test('usage normalizer follows observed Codex semantics and never double-adds', 
 test('Copilot command auth is explicit, bounded and rejects incomplete or mixed configuration', () => {
   const env = { BB_CODEX_AUTH_MODE: 'copilot_enterprise', BB_COPILOT_OAUTH_FILE: '/run/secrets/bb-copilot-oauth',
     BB_CODEX_PROVIDER: 'copilot_enterprise', BB_CODEX_MODEL: 'gpt-6-sol', BB_CODEX_BASE_URL: 'https://api.enterprise.githubcopilot.com',
-    BB_CODEX_REASONING_EFFORT: 'medium', BB_CODEX_CONFIG_VERSION: 'copilot-gpt6-medium-v1' };
+    BB_CODEX_REASONING_EFFORT: 'max', BB_CODEX_CONFIG_VERSION: 'copilot-gpt6-v1' };
   const config = loadCodexAdapterConfig(env);
   assert.equal(config.credential.kind, 'command');
   const args = buildCodexArgs(config, { cwd: '/x', schemaFile: null, ephemeral: true, resumeThreadId: null });
@@ -462,7 +462,7 @@ test('Copilot command auth is explicit, bounded and rejects incomplete or mixed 
   assert.ok(args.includes('model_catalog_json="/opt/bondbuddy/codex-model-catalog.json"'));
   assert.ok(!args.some(a => /Bearer |gho_|DEEPSEEK_API_KEY/.test(a)));
   for (const override of [{ BB_COPILOT_OAUTH_FILE: '/dev/null' }, { BB_COPILOT_OAUTH_FILE: 'relative' },
-    { BB_CODEX_MODEL: 'deepseek-flash' }, { BB_CODEX_REASONING_EFFORT: 'max' },
+    { BB_CODEX_MODEL: 'deepseek-flash' }, { BB_CODEX_REASONING_EFFORT: 'medium' },
     { BB_CODEX_CONFIG_VERSION: '' }, { BB_CODEX_CREDENTIAL_ENV: 'DEEPSEEK_API_KEY' }, { BB_CODEX_AUTH_FILE: '/tmp/auth.json' }])
     assert.throws(() => loadCodexAdapterConfig({ ...env, ...override }), { code: 'MODEL_ADAPTER_CONFIG_INVALID' });
 });
@@ -473,8 +473,8 @@ for (const credential of ['env', 'command'] as const) {
       const config = loadCodexAdapterConfig(credential === 'env' ? {} : {
         BB_CODEX_AUTH_MODE: 'copilot_enterprise', BB_COPILOT_OAUTH_FILE: '/run/secrets/bb-copilot-oauth',
         BB_CODEX_PROVIDER: 'copilot_enterprise', BB_CODEX_MODEL: 'gpt-6-sol',
-        BB_CODEX_BASE_URL: 'https://api.enterprise.githubcopilot.com', BB_CODEX_REASONING_EFFORT: 'medium',
-        BB_CODEX_CONFIG_VERSION: 'copilot-gpt6-medium-v1',
+        BB_CODEX_BASE_URL: 'https://api.enterprise.githubcopilot.com', BB_CODEX_REASONING_EFFORT: 'max',
+        BB_CODEX_CONFIG_VERSION: 'copilot-gpt6-v1',
       });
       const args = buildCodexArgs(config, {
         cwd: '/synthetic/cwd', schemaFile: null, ephemeral: true, resumeThreadId: null,
@@ -594,7 +594,7 @@ test('DeepSeek catalog stays selected for review, search and resumed calls witho
 
 test('Copilot child receives the credential file path but no ambient provider secret', async () => {
   const { config, cleanup } = await setup({ model_id: 'gpt-6-sol', model_provider: 'copilot_enterprise',
-    base_url: 'https://api.enterprise.githubcopilot.com', reasoning_effort: 'medium',
+    base_url: 'https://api.enterprise.githubcopilot.com', reasoning_effort: 'max',
     credential: { kind: 'command', path: '/usr/local/bin/bb-copilot-token', oauth_file: '/run/secrets/bb-copilot-oauth' } });
   const previous = process.env.DEEPSEEK_API_KEY;
   process.env.DEEPSEEK_API_KEY = 'synthetic-secret-that-must-stay-out';

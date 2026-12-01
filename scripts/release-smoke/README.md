@@ -35,7 +35,7 @@ Windows 通过系统 `tar.exe` 展开源码和样本，保留启动进程所需�
 
 默认构建本地 Docker 引擎的原生架构；本机 Apple Silicon 为 `linux/arm64`，常见 Windows x64 机器为 `linux/amd64`。需要指定架构时用本机 JSON 配置 `"platform": "linux/amd64"`，或设置 `BB_RELEASE_PLATFORM`；非原生架构需要引擎提供对应仿真。报告记录实际镜像架构，不把一种架构的结果冒充另一种架构已经验证。
 
-默认模型沿用现有适配器 `copilot_enterprise / gpt-6-sol / medium`，凭据默认读取当前用户的 `~/.local/share/copilot-api/github_token`，可用 `copilotOAuthFile` 或 `BB_RELEASE_COPILOT_OAUTH_FILE` 指定已有 OAuth 文件。Windows 推荐明确配置实际文件路径，例如 `C:/Users/your-name/.bondbuddy-test/copilot-oauth`。这是 Copilot OAuth 文件，不是任意厂商 API key；测试人员应由项目负责人按现有安全方式取得可用凭据，不在聊天或命令行粘贴令牌。
+默认模型沿用现有适配器 `copilot_enterprise / gpt-6-sol / max`，凭据默认读取当前用户的 `~/.local/share/copilot-api/github_token`，可用 `copilotOAuthFile` 或 `BB_RELEASE_COPILOT_OAUTH_FILE` 指定已有 OAuth 文件。Windows 推荐明确配置实际文件路径，例如 `C:/Users/your-name/.bondbuddy-test/copilot-oauth`。这是 Copilot OAuth 文件，不是任意厂商 API key；测试人员应由项目负责人按现有安全方式取得可用凭据，不在聊天或命令行粘贴令牌。
 
 通过正式 credential helper 交换短期令牌，不要求安装本机 Copilot API 代理、不修改代理配置、不静默切换模型。凭据不进入镜像或 Git，运行目录受本机文件权限保护。模型调用会使用该账号的额度。
 

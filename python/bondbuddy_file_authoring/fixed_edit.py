@@ -213,18 +213,6 @@ class Editor:
         self.comments = []
         self.format_origins = {}
         self.format_plan = None
-        self._keys = {}
-
-    def key_of(self, node):
-        """Node ID for an element. Replaying a long log previously scanned all
-        node IDs for every edited cell paragraph (quadratic on long prospectuses)."""
-        key = self._keys.get(id(node))
-        if key is None or self.nodes.get(key, (None, None))[1] is not node:
-            self._keys = {id(mapped): key for key, (_, mapped) in self.nodes.items()}
-            key = self._keys.get(id(node))
-        if key is None:
-            error('WORD_EDIT_NODE_NOT_FOUND')
-        return key
 
     def target(self, node_id, tag=None):
         if not isinstance(node_id, str) or node_id not in self.nodes:
@@ -382,7 +370,7 @@ class Editor:
             if not isinstance(values, list) or len(values) != len(ps) or not ps or node.findall(q('tbl')):
                 error('WORD_EDIT_COMPLEX_CELL_UNSUPPORTED')
             for p, value in zip(ps, values):
-                paragraph_id = self.key_of(p)
+                paragraph_id = next(key for key, (_, mapped) in self.nodes.items() if mapped is p)
                 self.replace_paragraph(paragraph_id, paragraph_text(p), text_value(value))
         elif kind == 'insert_column':
             self.insert_column(part, node, operation)
@@ -441,7 +429,7 @@ class Editor:
                         new_cell.append(new_p)
                         suffix = ':paragraph' if pindex == 0 else f':paragraph:{pindex}'
                         new_key = f'op:{op_id}:cell:{index}{suffix}'
-                        source_key = self.key_of(source_p)
+                        source_key = next(key for key, (_, mapped) in self.nodes.items() if mapped is source_p)
                         self.format_origins[new_key] = self.format_origins.get(source_key, source_key)
                         self.nodes[new_key] = (part, new_p)
                 key = f'op:{op_id}:row'
@@ -600,55 +588,6 @@ class Editor:
             for key in self.touched if key in self.original_paragraphs))
 
 
-MAX_GRID_CELLS = 4000
-MAX_FIND_TERMS = 40
-
-
-def inspect_grid(editor, node_id):
-    """Whole current table in one call: row/cell IDs and texts, no run formatting."""
-    part, table = editor.target(node_id, 'tbl')
-    rows, count = [], 0
-    for tr in table.findall(q('tr')):
-        cells = []
-        for tc in tr.findall(q('tc')):
-            count += 1
-            if count > MAX_GRID_CELLS:
-                error('WORD_EDIT_GRID_TOO_LARGE')
-            ps = tc.findall(q('p'))
-            cell = {'node_id': editor.key_of(tc), 'text': node_text(tc)}
-            if len(ps) != 1:
-                cell['paragraphs'] = len(ps)
-            limits = capability_limits(tc)
-            if limits:
-                cell['limitations'] = limits
-            cells.append(cell)
-        rows.append({'node_id': editor.key_of(tr), 'cells': cells})
-    return {'version': 'word-edit-grid-v1', 'node_id': node_id, 'part': part,
-            'limitations': capability_limits(table), 'rows': rows}
-
-
-def inspect_find(editor, terms_json, limit):
-    """Literal search over current paragraph and cell texts (after replay)."""
-    terms = decode_json(terms_json.encode('utf-8'))
-    if not isinstance(terms, list) or not 1 <= len(terms) <= MAX_FIND_TERMS or any(
-            not isinstance(t, str) or not t.strip() or len(t) > 120 for t in terms):
-        error('WORD_EDIT_FIND_INVALID')
-    hits = {term: [] for term in terms}
-    for key, (part, node) in editor.nodes.items():
-        if node.tag not in {q('p'), q('tc')}:
-            continue
-        if node.tag == q('p') and node.getparent() is not None and node.getparent().tag == q('tc'):
-            continue  # reported through its cell
-        text = node_text(node)
-        for term in terms:
-            if len(hits[term]) < limit and term in text:
-                at = text.index(term)
-                hits[term].append({'node_id': key, 'kind': 'cell' if node.tag == q('tc') else 'paragraph',
-                                   'part': part, 'excerpt': text[max(0, at - 80):at + len(term) + 120],
-                                   'text_length': len(text)})
-    return {'version': 'word-edit-find-v1', 'per_term_limit': limit, 'results': hits}
-
-
 def load_editor(input_path, operations_path=None):
     data, source, raw = load_input(input_path)
     log = read_json(operations_path) if operations_path and Path(operations_path).exists() else empty_log(data, raw)
@@ -713,9 +652,6 @@ def main():
     parser.add_argument('--output-dir')
     parser.add_argument('--skip-report', action='store_true')
     parser.add_argument('--node')
-    parser.add_argument('--nodes', help='JSON array of up to 200 node IDs, returned in one call')
-    parser.add_argument('--grid', help='table node ID: return every row and cell ID with current text, no formatting')
-    parser.add_argument('--find', help='JSON array of up to 40 literal terms; returns matching paragraph/cell IDs')
     parser.add_argument('--offset', type=int, default=0)
     parser.add_argument('--limit', type=int, default=30)
     parser.add_argument('--reason')
@@ -774,30 +710,6 @@ def main():
             else:
                 if args.offset < 0 or not 1 <= args.limit <= 200:
                     error('WORD_EDIT_PAGE_INVALID')
-                if sum(bool(v) for v in (args.node, args.nodes, args.grid, args.find)) > 1:
-                    error('WORD_EDIT_ARGUMENT_CONFLICT')
-                if args.grid:
-                    result = inspect_grid(editor, args.grid)
-                    result['baseline_sha256'] = sha(raw)
-                    print(json.dumps(result, ensure_ascii=False))
-                    return 0
-                if args.find:
-                    result = inspect_find(editor, args.find, args.limit)
-                    result['baseline_sha256'] = sha(raw)
-                    print(json.dumps(result, ensure_ascii=False))
-                    return 0
-                if args.nodes:
-                    wanted = decode_json(args.nodes.encode('utf-8'))
-                    if not isinstance(wanted, list) or not 1 <= len(wanted) <= 200 or len(set(map(str, wanted))) != len(wanted):
-                        error('WORD_EDIT_NODES_INVALID')
-                    for node_id in wanted:
-                        editor.target(node_id)
-                    selected = {node_id: editor.nodes[node_id] for node_id in wanted}
-                    nodes = describe_nodes(editor.nodes, selected=selected)
-                    print(json.dumps({'version': 'word-edit-inspect-v1', 'baseline_sha256': sha(raw),
-                                      'offset_unit': 'unicode_code_points', 'total': len(nodes), 'nodes': nodes},
-                                     ensure_ascii=False))
-                    return 0
                 if args.node:
                     editor.target(args.node)
                     selected = {args.node: editor.nodes[args.node]}

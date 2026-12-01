@@ -14,8 +14,8 @@ The contained worker adapter can use Codex's command-backed bearer authenticatio
    BB_CODEX_PROVIDER=copilot_enterprise
    BB_CODEX_BASE_URL=https://api.enterprise.githubcopilot.com
    BB_CODEX_MODEL=gpt-6-sol
-   BB_CODEX_REASONING_EFFORT=medium
-   BB_CODEX_CONFIG_VERSION=copilot-gpt6-medium-v1
+   BB_CODEX_REASONING_EFFORT=max
+   BB_CODEX_CONFIG_VERSION=copilot-gpt6-max-v1
    BB_OPS_PROVIDER_BALANCE=off
    BB_EGRESS_ALLOW=api.github.com api.enterprise.githubcopilot.com <existing Blob host and any separately approved hosts>
    ```
