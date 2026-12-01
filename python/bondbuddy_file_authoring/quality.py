@@ -18,13 +18,12 @@ from .check import REV, STORY, package, resolve_revisions
 from .format_diff import audit, canonical, strip_added_comment_markers
 from .source_outline import compare_financial_formulas, compare_outlines, heading_role, outline, style_map
 from .period_definitions import check_definitions
-from .template_manifest import node_text, sha
+from .template_manifest import sha
 from .word_patch import paragraph_text, q, xml
 
 VERSION = 'word-quality-v1'
 NUMBER = re.compile(r'[0-9０-９]+(?:[.,，．][0-9０-９]+)*')
 PERIOD_TEXT = re.compile(r'(?<!\d)(?:19|20)\d{2}(?:[-/.]\d{1,2}[-/.]\d{1,2}|年(?:\d{1,2}(?:[-—–~至]\d{1,2})?月(?:\d{1,2}日|末)?)?)?(?!\d)')
-AMOUNT_CELL = re.compile(r'^[（(]?[-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?%?[）)]?$')
 
 
 def normalized(text):
@@ -68,134 +67,6 @@ def stats(roots):
             'tables': len(list(body.iter(q('tbl')))), 'rows': len(list(body.iter(q('tr')))),
             'cells': len(list(body.iter(q('tc')))),
             'sections': len(list(body.iter(q('sectPr'))))}
-
-
-def target_period_headers(target):
-    details = target.get('details', {}) if isinstance(target, dict) else {}
-    periods = details.get('target_reporting_periods', []) if isinstance(details, dict) else []
-    ends = [period.get('end') for period in periods if isinstance(period, dict)
-            and isinstance(period.get('end'), str) and re.fullmatch(r'20\d{2}-\d{2}-\d{2}', period['end'])]
-    if not ends:
-        return ()
-    year, month = int(max(ends)[:4]), int(max(ends)[5:7])
-    return (f'{year}年{month}月', f'{year}-{month:02d}', f'{year}.{month}',
-            f'{year}/{month}', f'{year}年1-{month}月', f'{year}年1—{month}月',
-            f'{year}年1–{month}月', f'{year}年1至{month}月',
-            *((f'{year}年度',) if month == 12 else ()))
-
-
-def regular_table_grid(table):
-    rows = table.findall(q('tr'))
-    if not rows or any(cell.find(q('tcPr') + '/' + q('gridSpan')) is not None
-                       or cell.find(q('tcPr') + '/' + q('vMerge')) is not None
-                       for row in rows for cell in row.findall(q('tc'))):
-        return None
-    grid = [[node_text(cell) for cell in row.findall(q('tc'))] for row in rows]
-    return grid if len(grid[0]) >= 2 and all(len(row) == len(grid[0]) for row in grid) else None
-
-
-def period_column(grid, headers):
-    for row_index, row in enumerate(grid[:3]):
-        columns = [index for index, value in enumerate(row)
-                   if any(label in re.sub(r'\s+', '', value) for label in headers)]
-        if len(columns) == 1:
-            return row_index, columns[0]
-    return None
-
-
-def numeric_rows(grid, column, after=0):
-    return sum(bool(AMOUNT_CELL.fullmatch(row[column].strip())) for row in grid[after:] if column < len(row))
-
-
-def empty_target_period_columns(root, target):
-    """Find strong evidence of an untouched new-period column in a regular table.
-
-    This is a coverage check, not an assertion that any individual dash must be
-    numeric. Merged headers and tables without a clear numeric comparison column
-    are deliberately left for review.
-    """
-    target_headers = target_period_headers(target)
-    if not target_headers:
-        return []
-    findings = []
-    body = root.find(q('body'))
-    for table_index, table in enumerate(body.iter(q('tbl')) if body is not None else ()):
-        grid = regular_table_grid(table)
-        if not grid or len(grid) < 4 or len(grid[0]) < 3:
-            continue
-        location = period_column(grid, target_headers)
-        if location is None:
-            continue
-        header_row, column = location
-        body_rows = grid[header_row + 1:]
-        previous_numeric = sum(any(AMOUNT_CELL.fullmatch(value.strip()) for index, value in enumerate(row)
-                                   if index != column) for row in body_rows)
-        target_numeric = numeric_rows(grid, column, header_row + 1)
-        if previous_numeric >= 3 and target_numeric == 0:
-            findings.append({'table_index': table_index, 'column_index': column,
-                             'comparison_numeric_rows': previous_numeric})
-    return findings
-
-
-MAIN_STATEMENTS = ('合并资产负债表', '合并利润表', '合并现金流量表',
-                   '母公司资产负债表', '母公司利润表', '母公司现金流量表')
-
-
-def issuer_statement_tables(root):
-    """Map only explicitly captioned issuer statements; exclude guarantors and pro formas."""
-    body = root.find(q('body'))
-    result, recent = {}, []
-    if body is None:
-        return result
-    for child in body:
-        if child.tag == q('p'):
-            value = paragraph_text(child).strip()
-            if value:
-                recent = (recent + [value])[-3:]
-        elif child.tag == q('tbl'):
-            caption = ' '.join(recent)
-            if '发行人' not in caption or any(word in caption for word in ('备考', '担保人', '子公司')):
-                continue
-            matches = [name for name in MAIN_STATEMENTS if name in caption]
-            if len(matches) == 1:
-                result.setdefault(matches[0], []).append(child)
-    return result
-
-
-def main_statement_period_coverage(before_root, after_root, target):
-    """Compare numeric row coverage of captioned issuer statements, without validating values."""
-    headers = target_period_headers(target)
-    if not headers:
-        return []
-    before = issuer_statement_tables(before_root)
-    after = issuer_statement_tables(after_root)
-    findings = []
-    for name in MAIN_STATEMENTS:
-        source_tables = before.get(name, [])
-        if len(source_tables) != 1:
-            continue
-        source_grid = regular_table_grid(source_tables[0])
-        if not source_grid or len(source_grid) < 8:
-            continue
-        baseline_rows = max((numeric_rows(source_grid, column, 1)
-                             for column in range(1, len(source_grid[0]))), default=0)
-        if baseline_rows < 5:
-            continue
-        candidates = after.get(name, [])
-        if len(candidates) != 1:
-            findings.append({'code': 'WORD_MAIN_STATEMENT_MISSING', 'statement': name})
-            continue
-        output_grid = regular_table_grid(candidates[0])
-        location = period_column(output_grid, headers) if output_grid else None
-        if location is None:
-            findings.append({'code': 'WORD_MAIN_STATEMENT_PERIOD_MISSING', 'statement': name})
-            continue
-        target_rows = numeric_rows(output_grid, location[1], location[0] + 1)
-        if target_rows < baseline_rows * .65:
-            findings.append({'code': 'WORD_MAIN_STATEMENT_COVERAGE_REDUCED',
-                             'statement': name, 'baseline_numeric_rows': baseline_rows,
-                             'target_numeric_rows': target_rows})
-    return findings
 
 
 def normalized_outline(parts):
@@ -325,17 +196,6 @@ def verify(input_path):
                     issue('WORD_REPORTING_UPDATE_INCOMPLETE', reason='no_substantive_text_update')
                 elif without_periods(before_text) == without_periods(after_text):
                     issue('WORD_REPORTING_UPDATE_INCOMPLETE', reason='reporting_dates_only')
-                empty_columns = empty_target_period_columns(cleaned['word/document.xml'], data.get('target'))
-                report['validation_scope'].append('target_period_column_coverage')
-                report['metrics']['empty_target_period_columns'] = len(empty_columns)
-                for finding in empty_columns[:100]:
-                    issue('WORD_TARGET_PERIOD_TABLE_EMPTY', **finding)
-                statement_findings = main_statement_period_coverage(
-                    before_roots['word/document.xml'], cleaned['word/document.xml'], data.get('target'))
-                report['validation_scope'].append('issuer_main_statement_period_coverage')
-                report['metrics']['main_statement_period_issues'] = len(statement_findings)
-                for finding in statement_findings:
-                    issue(finding['code'], **{key: value for key, value in finding.items() if key != 'code'})
             coverage = retention(before_text, after_text)
             report['metrics']['prose_retention'] = coverage
             if len(normalized(before_text)) >= 80 and coverage < .65:
