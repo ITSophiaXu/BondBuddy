@@ -1101,10 +1101,10 @@ def build(input_path: Path, operations_path: Path | None, fmt: str):
     unconfirmed_ops = operations([r for r in results if r.status == 'proposed_unconfirmed'], fmt, prefix='fu')
     report.update(status='proposed' if ops or unconfirmed_ops else 'no_proposals', period_plan=plan.to_json(),
                   operation_count=len(ops), unconfirmed_operation_count=len(unconfirmed_ops),
-                  tables=[{'node_id': r.node_id, 'title': r.title, 'status': r.status, 'reason': r.reason,
+                  tables=[{'node_id': r.node_id, 'body_index': t.body_index, 'title': r.title, 'status': r.status, 'reason': r.reason,
                            'cells': len({id(e.cell) for e in r.edits}), 'checked': r.checked,
                            'check_failed': r.check_failed[:10], 'pending': r.pending[:30]}
-                          for r in results if r.status != 'skipped'])
+                          for t, r in zip(tables, results) if r.status != 'skipped'])
     return report, ops, unconfirmed_ops
 
 

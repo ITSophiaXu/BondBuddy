@@ -74,10 +74,12 @@ def candidates(root: Path):
     if report_path.is_file():
         report = json.loads(report_path.read_text(encoding='utf-8'))
         for table in report.get('tables', []):
-            match = re.match(r'^word/document\.xml#table:(\d+):', table.get('node_id', ''))
-            if not match or table.get('status') in ('proposed', 'no_change'):
+            body_index = table.get('body_index')
+            if not isinstance(body_index, int) or body_index < 0 or table.get('status') in ('proposed', 'no_change'):
                 continue
-            location = f'docx/t/{match.group(1)}'
+            location = f'docx/t/{body_index}'
+            if location not in location_chapter:
+                continue
             chapter = location_chapter.get(location, '待定位财务表')
             existing = next((item for item in groups[chapter] if item['location'] == location), None)
             if existing:

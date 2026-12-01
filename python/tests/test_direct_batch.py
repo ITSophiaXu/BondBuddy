@@ -121,7 +121,8 @@ class DirectBatchTests(unittest.TestCase):
 
     def test_financial_attention_table_is_in_candidate_map(self):
         (self.root / 'scratch' / 'financial-map.json').write_text(json.dumps({'tables': [
-            {'node_id': 'word/document.xml#table:1:synthetic', 'title': '财务表', 'status': 'needs_mapping'}
+            {'node_id': 'word/document.xml#table:1:synthetic', 'body_index': 1,
+             'title': '财务表', 'status': 'needs_mapping'}
         ]}, ensure_ascii=False), encoding='utf-8')
         with redirect_stdout(io.StringIO()):
             index(self.root, 'direct-material-index.jsonl')
