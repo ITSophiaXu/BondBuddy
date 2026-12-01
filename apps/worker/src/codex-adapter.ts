@@ -373,8 +373,9 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
       for(const setting of [
         `mcp_servers.bb_batch_read.command=${JSON.stringify(process.execPath)}`,
         `mcp_servers.bb_batch_read.args=${JSON.stringify([fileURLToPath(new URL('./authoring-batch-read-tools.js',import.meta.url)),o.cwd])}`,
-        'mcp_servers.bb_batch_read.enabled_tools=["list_candidates","read_batch","candidate_status","update_candidates"]',
+        'mcp_servers.bb_batch_read.enabled_tools=["list_candidates","search_index","read_batch","candidate_status","update_candidates"]',
         'mcp_servers.bb_batch_read.tools.list_candidates.approval_mode="writes"',
+        'mcp_servers.bb_batch_read.tools.search_index.approval_mode="writes"',
         'mcp_servers.bb_batch_read.tools.read_batch.approval_mode="writes"',
         'mcp_servers.bb_batch_read.tools.candidate_status.approval_mode="writes"',
         'mcp_servers.bb_batch_read.tools.update_candidates.approval_mode="approve"',
@@ -671,7 +672,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
           }
           if (!TEXT_ITEM_TYPES.has(type)) {
             const allowed=(!!o.fileAuthoring && ['command_execution','file_change'].includes(type)) ||
-              (type==='mcp_tool_call' && (!!o.fileAuthoring && item?.server==='bb_images' && item?.tool==='view_image' || !!o.fileAuthoring && item?.server==='bb_continuation' && ['status','checkpoint'].includes(String(item?.tool)) || !!o.fileBatchRead && item?.server==='bb_batch_read' && ['list_candidates','read_batch','candidate_status','update_candidates'].includes(String(item?.tool)) || !!o.materialDataFile && item?.server==='bb_materials' && MATERIAL_TOOLS.includes(item?.tool as typeof MATERIAL_TOOLS[number])
+              (type==='mcp_tool_call' && (!!o.fileAuthoring && item?.server==='bb_images' && item?.tool==='view_image' || !!o.fileAuthoring && item?.server==='bb_continuation' && ['status','checkpoint'].includes(String(item?.tool)) || !!o.fileBatchRead && item?.server==='bb_batch_read' && ['list_candidates','search_index','read_batch','candidate_status','update_candidates'].includes(String(item?.tool)) || !!o.materialDataFile && item?.server==='bb_materials' && MATERIAL_TOOLS.includes(item?.tool as typeof MATERIAL_TOOLS[number])
                 || !!o.reviewDataFile && item?.server==='bb_review' && REVIEW_TOOLS.includes(item?.tool as typeof REVIEW_TOOLS[number])));
             if(!allowed){r.tool_attempts++; stop('tool', true); return;}
             if(ev.type==='item.started')r.tool_attempts++;

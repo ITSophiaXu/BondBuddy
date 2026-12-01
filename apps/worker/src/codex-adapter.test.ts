@@ -552,7 +552,7 @@ test('direct batch reading raises only the dedicated MCP read tool limit',()=>{
   assert.ok(args.includes('tool_output_token_limit=4096'));
   assert.ok(args.includes('model_auto_compact_token_limit=128000'));
   assert.ok(args.includes('mcp_servers.bb_batch_read.tools.read_batch.output_token_limit=20000'));
-  assert.ok(args.includes('mcp_servers.bb_batch_read.enabled_tools=["list_candidates","read_batch","candidate_status","update_candidates"]'));
+  assert.ok(args.includes('mcp_servers.bb_batch_read.enabled_tools=["list_candidates","search_index","read_batch","candidate_status","update_candidates"]'));
 });
 
 test('DeepSeek catalog preserves the official 0.166 fallback prompt and capabilities with a 1M ceiling', async () => {

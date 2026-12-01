@@ -16,6 +16,9 @@ export const batchReadToolDefinitions = [
   {name:'list_candidates',description:'Without chapter, summarize candidate counts by chapter. With chapter, list bounded unverified locations. Candidates are not approved facts or edits. Use read_batch to inspect originals and supporting material.',
     inputSchema:schema({chapter:{type:'string',maxLength:100},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:30}}),
     annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+  {name:'search_index',description:'Find every indexed location matching 1–12 literal terms across baseline, sources, or all files. Results are paged location hints with short previews; use read_batch for original text and follow next_offset until the relevant results are covered.',
+    inputSchema:schema({terms:{type:'array',minItems:1,maxItems:12,items:{type:'string',minLength:2,maxLength:120}},scope:{type:'string',enum:['all','sources','baseline']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:50}},['terms']),
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
   {name:'read_batch',description:'Read 1–8 exact indexed locations together. A DOCX table location docx/t/N returns all cells that fit. Every selection reports complete or next_offset; never infer that an incomplete table was read in full.',
     inputSchema:schema({selections:{type:'array',minItems:1,maxItems:8,items:schema({file:{type:'string',maxLength:120},location:{type:'string',maxLength:240},offset:{type:'integer',minimum:0}},['file','location'])},max_bytes:{type:'integer',minimum:4096,maximum:MAX_RESULT_BYTES}},['selections']),
     annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
@@ -28,7 +31,7 @@ export const batchReadToolDefinitions = [
 ];
 
 function safeLocation(value:string):boolean{return /^[A-Za-z0-9._%\/-]{1,240}$/.test(value)&&!value.includes('..')&&!value.startsWith('/');}
-function boundedPage<T>(items:T[],offset:number,limit:number,extra:Record<string,unknown>){
+function boundedPage<T,E extends Record<string,unknown>>(items:T[],offset:number,limit:number,extra:E){
   const page:T[]=[];
   for(const item of items.slice(offset,offset+limit)){
     const trial={...extra,total:items.length,items:[...page,item],next_offset:offset+page.length+1<items.length?offset+page.length+1:null};
@@ -56,6 +59,28 @@ export function createBatchReadTools(indexText:string,map:CandidateMap,inputHash
       const offset=args.offset??0,limit=args.limit??20;
       if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>30)throw Error('BATCH_ARGUMENT_INVALID');
       return boundedPage(items,offset,limit,{claims:'Candidates only; inspect source and verify facts before editing.'});
+    },
+    searchIndex(args:{terms:string[];scope?:'all'|'sources'|'baseline';offset?:number;limit?:number}){
+      if(Object.keys(args).some(key=>!['terms','scope','offset','limit'].includes(key))||!Array.isArray(args.terms)||
+        args.terms.length<1||args.terms.length>12||args.terms.some(term=>typeof term!=='string'||term.length<2||term.length>120)||
+        new Set(args.terms).size!==args.terms.length||!['all','sources','baseline'].includes(args.scope??'all'))throw Error('BATCH_ARGUMENT_INVALID');
+      const offset=args.offset??0,limit=args.limit??30;
+      if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>50)throw Error('BATCH_ARGUMENT_INVALID');
+      const terms=args.terms.map(term=>({literal:term,lower:term.toLocaleLowerCase()}));
+      const hits:{term:string;file:string;location:string;preview:string}[]=[];
+      const counts=Object.fromEntries(terms.map(term=>[term.literal,0]));
+      for(const row of rows){
+        if(args.scope==='sources'&&row.file===map.baseline_path||args.scope==='baseline'&&row.file!==map.baseline_path)continue;
+        const lower=row.text.toLocaleLowerCase();
+        for(const term of terms){
+          const at=lower.indexOf(term.lower);
+          if(at<0)continue;
+          counts[term.literal]++;
+          const start=Math.max(0,at-50);
+          hits.push({term:term.literal,file:row.file,location:row.location,preview:row.text.slice(start,Math.min(row.text.length,at+term.literal.length+100))});
+        }
+      }
+      return boundedPage(hits,offset,limit,{counts,claims:'Location hints only; read original records before editing.'});
     },
     readBatch(args:{selections:{file:string;location:string;offset?:number}[];max_bytes?:number}){
       if(Object.keys(args).some(key=>!['selections','max_bytes'].includes(key))||!Array.isArray(args.selections)||args.selections.length<1||args.selections.length>8)throw Error('BATCH_ARGUMENT_INVALID');
@@ -128,6 +153,7 @@ export async function serveBatchReadTools(root:string){
           }
           result={content:[{type:'text',text:JSON.stringify(output)}]};
         }
+        else if(request.params?.name==='search_index')result={content:[{type:'text',text:JSON.stringify(tools.searchIndex(args))}]};
         else if(request.params?.name==='read_batch')result={content:[{type:'text',text:JSON.stringify(tools.readBatch(args))}]};
         else if(request.params?.name==='candidate_status'){
           if(Object.keys(args).some(key=>!['offset','limit'].includes(key)))throw Error('BATCH_ARGUMENT_INVALID');

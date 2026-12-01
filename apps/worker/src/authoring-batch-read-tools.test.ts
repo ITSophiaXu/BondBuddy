@@ -50,6 +50,23 @@ test('candidate listing stays below the default tool output budget and keeps a c
  assert.equal(listed.next_offset,listed.items.length);
 });
 
+test('multi-term source search pages beyond the old first three matches',()=>{
+ const sourceRows=Array.from({length:12},(_,i)=>({file:'materials/m1.docx',location:`docx/p/${i}`,text:`2025年6月末 资产总额 第${i}处`}));
+ const all=[...records,...sourceRows];
+ const sourceIndex=all.map(row=>JSON.stringify(row)).join('\n')+'\n';
+ const sourceMap={...map,index_sha256:createHash('sha256').update(sourceIndex).digest('hex')};
+ const tools=createBatchReadTools(sourceIndex,sourceMap,inputHash);
+ const first=tools.searchIndex({terms:['2025年6月末','资产总额'],scope:'sources',limit:5});
+ assert.equal(first.counts['2025年6月末'],12);
+ assert.equal(first.counts['资产总额'],12);
+ assert.equal(first.items.length,5);
+ assert.equal(first.next_offset,5);
+ const next=tools.searchIndex({terms:['2025年6月末','资产总额'],scope:'sources',offset:5,limit:30});
+ assert.equal(next.items.length,19);
+ assert.equal(next.next_offset,null);
+ assert.ok(next.items.every(item=>item.file==='materials/m1.docx'));
+});
+
 test('candidate progress survives a fresh MCP process as bounded model claims',async()=>{
  const root=await mkdtemp(join(tmpdir(),'bb-batch-read-'));
  try{
