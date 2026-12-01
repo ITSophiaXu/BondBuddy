@@ -227,7 +227,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
   const budgetValue = env.BB_MODEL_MAX_REQUEST_BYTES;
   if (budgetValue && !/^[1-9]\d*$/.test(budgetValue)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const requestBudget = budgetValue ? Number(budgetValue) : undefined;
-  const configuredAuthoringTimeoutMs=Number(env.BB_CODEX_AUTHORING_TIMEOUT_MS || 5400000);
+  const configuredAuthoringTimeoutMs=Number(env.BB_CODEX_AUTHORING_TIMEOUT_MS || 7200000);
   if(!Number.isSafeInteger(configuredAuthoringTimeoutMs)||configuredAuthoringTimeoutMs<=0||configuredAuthoringTimeoutMs>2147483647)
     throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const commandMode = env.BB_CODEX_AUTH_MODE === 'copilot_enterprise';
@@ -249,7 +249,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
     timeout_ms: Number(env.BB_CODEX_TIMEOUT_MS ?? 120000),
     timeout_origin: env.BB_CODEX_TIMEOUT_MS ? 'environment' : 'default',
     timeout_origin_value_ms: Number(env.BB_CODEX_TIMEOUT_MS ?? 120000),
-    authoring_timeout_ms: Math.min(configuredAuthoringTimeoutMs,5400000),
+    authoring_timeout_ms: Math.min(configuredAuthoringTimeoutMs,7200000),
     authoring_timeout_origin: env.BB_CODEX_AUTHORING_TIMEOUT_MS ? 'environment' : 'default',
     authoring_timeout_origin_value_ms: configuredAuthoringTimeoutMs,
     kill_grace_ms: 2000,
