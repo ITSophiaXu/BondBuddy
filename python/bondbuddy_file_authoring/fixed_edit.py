@@ -13,6 +13,7 @@ import posixpath
 import re
 import sys
 import tempfile
+import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +74,21 @@ def read_operation_batch(input_path, operations_path):
         if len(additions) > RECOVERY_BATCH_OPERATIONS or len(additions) > 1 and len(raw) > RECOVERY_BATCH_BYTES:
             error('WORD_EDIT_BATCH_LIMIT')
     return additions
+
+
+def read_node_batch(input_path, nodes_path):
+    root = Path(input_path).resolve().parent
+    path = Path(nodes_path)
+    if not path.is_absolute():
+        path = root / path
+    if not path.resolve().is_relative_to(root) or path.is_symlink() or path.parent.name != 'scratch':
+        error('WORD_EDIT_NODE_BATCH_UNSAFE')
+    nodes = decode_json(regular_bytes(path, 1024 * 1024))
+    if not isinstance(nodes, list) or not 1 <= len(nodes) <= 200 or any(
+        not isinstance(node, str) or not 1 <= len(node) <= 256 for node in nodes
+    ) or len(set(nodes)) != len(nodes):
+        error('WORD_EDIT_NODE_BATCH_INVALID')
+    return nodes
 
 
 def write_json(path, value):
@@ -588,11 +604,19 @@ class Editor:
             for key in self.touched if key in self.original_paragraphs))
 
 
-def load_editor(input_path, operations_path=None):
+def load_editor(input_path, operations_path=None, timings=None):
+    started = time.perf_counter()
     data, source, raw = load_input(input_path)
+    if timings is not None:
+        timings['source_load_ms'] = round((time.perf_counter() - started) * 1000, 3)
     log = read_json(operations_path) if operations_path and Path(operations_path).exists() else empty_log(data, raw)
     validate_log(log, data, raw)
-    return data, source, raw, log, Editor(data, source).replay(log['operations'])
+    replay_started = time.perf_counter()
+    editor = Editor(data, source).replay(log['operations'])
+    if timings is not None:
+        timings['replay_ms'] = round((time.perf_counter() - replay_started) * 1000, 3)
+        timings['replayed_operations'] = len(log['operations'])
+    return data, source, raw, log, editor
 
 
 def write_package(path, parts):
@@ -643,6 +667,7 @@ def finalize(input_path, operations_path, output_dir, skip_report=False):
 
 
 def main():
+    command_started = time.perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['prepare', 'inspect', 'apply', 'finalize', 'no_changes', 'preflight'])
     parser.add_argument('--input', required=True)
@@ -652,11 +677,13 @@ def main():
     parser.add_argument('--output-dir')
     parser.add_argument('--skip-report', action='store_true')
     parser.add_argument('--node')
+    parser.add_argument('--nodes-file')
     parser.add_argument('--offset', type=int, default=0)
     parser.add_argument('--limit', type=int, default=30)
     parser.add_argument('--reason')
     parser.add_argument('--report')
     args = parser.parse_args()
+    timings = {}
     try:
         if args.command == 'prepare':
             data, source, raw = load_input(args.input)
@@ -675,6 +702,7 @@ def main():
             result = {key: value for key, value in report.items() if key not in {'quality_report', 'diagnostics'}}
             result['issues'] = [{'code': issue['code']} for issue in report['issues']]
             result['report'] = args.report
+            result['timing'] = {'total_ms': round((time.perf_counter() - command_started) * 1000, 3)}
             print(json.dumps(result, ensure_ascii=False))
             if report['status'] != 'passed':
                 print(json.dumps({'error': 'WORD_PREFLIGHT_REJECTED'}), file=sys.stderr)
@@ -689,7 +717,7 @@ def main():
                 if not args.operations or not args.operation_file:
                     error('WORD_EDIT_ARGUMENT_REQUIRED')
                 additions = read_operation_batch(args.input, args.operation_file)
-            data, source, raw, log, editor = load_editor(args.input, args.operations)
+            data, source, raw, log, editor = load_editor(args.input, args.operations, timings)
             if args.command == 'no_changes':
                 if not args.operations or not args.reason or not args.reason.strip() or len(args.reason) > 2000:
                     error('WORD_EDIT_NO_CHANGES_REASON_REQUIRED')
@@ -701,8 +729,11 @@ def main():
             elif args.command == 'apply':
                 if len(log['operations']) + len(additions) > MAX_OPERATIONS:
                     error('WORD_EDIT_OPERATION_LIMIT')
+                apply_started = time.perf_counter()
                 for operation in additions:
                     editor.apply(operation)
+                timings['apply_ms'] = round((time.perf_counter() - apply_started) * 1000, 3)
+                timings['batch_operations'] = len(additions)
                 log['operations'].extend(additions)
                 write_json(args.operations, log)
                 result = {'version': VERSION, 'operation_count': len(log['operations']),
@@ -710,17 +741,26 @@ def main():
             else:
                 if args.offset < 0 or not 1 <= args.limit <= 200:
                     error('WORD_EDIT_PAGE_INVALID')
-                if args.node:
+                if args.node and args.nodes_file:
+                    error('WORD_EDIT_NODE_BATCH_INVALID')
+                if args.nodes_file:
+                    selected = {}
+                    for node_id in read_node_batch(args.input, args.nodes_file):
+                        editor.target(node_id)
+                        selected[node_id] = editor.nodes[node_id]
+                elif args.node:
                     editor.target(args.node)
                     selected = {args.node: editor.nodes[args.node]}
                 else:
                     selected = editor.nodes
                 total = len(selected)
-                page = dict(list(selected.items())[args.offset:args.offset + args.limit])
+                page = selected if args.nodes_file else dict(list(selected.items())[args.offset:args.offset + args.limit])
                 nodes = describe_nodes(editor.nodes, selected=page)
                 result = {'version': 'word-edit-inspect-v1', 'baseline_sha256': sha(raw),
                           'offset_unit': 'unicode_code_points', 'total': total,
                           'nodes': nodes}
+        timings['total_ms'] = round((time.perf_counter() - command_started) * 1000, 3)
+        result['timing'] = timings
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except Exception as exc:

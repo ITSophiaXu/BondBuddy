@@ -9,6 +9,7 @@ import argparse
 import json
 import posixpath
 import re
+import time
 from io import BytesIO
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -178,6 +179,7 @@ def source_rows(path, material):
 
 
 def inventory(input_path, operations_path=None):
+    started = time.perf_counter()
     operations_raw = None
     if operations_path is not None:
         try:
@@ -215,6 +217,17 @@ def inventory(input_path, operations_path=None):
                         'numeric_literals': NUMBER.findall(text), 'existing_comments': anchored, 'replay_comments': replay_comments,
                         'status': 'needs_review'})
     normalized_records = [(compact(r['text']), r) for r in records]
+    # A two-character posting list narrows repeated literal/alias lookups while
+    # the final substring/grammar checks retain the exact previous semantics.
+    postings = {}
+    for text, record in normalized_records:
+        for pair in set(text[i:i + 2] for i in range(len(text) - 1)):
+            postings.setdefault(pair, []).append((text, record))
+    manuscript_index_ms = round((time.perf_counter() - started) * 1000, 3)
+    extraction_ms = 0.0
+    matching_ms = 0.0
+    def candidates_for_label(label):
+        return postings.get(label[:2], ()) if len(label) >= 2 else normalized_records
     root = Path(input_path).resolve().parent
     groups, unsupported, source_contexts = [], [], {}
     for material in data.get('materials', []):
@@ -229,18 +242,23 @@ def inventory(input_path, operations_path=None):
         if path.suffix.lower() != '.xlsx':
             unsupported.append({'material_id': material.get('material_id'), 'path': value, 'reason': 'not_a_literal_xlsx_row_source'})
             continue
-        for row in source_rows(path, material):
+        extract_started = time.perf_counter()
+        rows = list(source_rows(path, material))
+        extraction_ms += (time.perf_counter() - extract_started) * 1000
+        match_started = time.perf_counter()
+        for row in rows:
             context_id = material['sha256'] + ':' + row['sheet']
             source_contexts.setdefault(context_id, row.pop('headers'))
             candidates = label_candidates(row['label'])
-            literal_ids = [r['node_id'] for text, r in normalized_records if row['match_label'] in text]
+            literal_ids = [r['node_id'] for text, r in candidates_for_label(row['match_label']) if row['match_label'] in text]
             aliases = [{'node_id': r['node_id'], 'candidate_label': candidate['label'],
                         'status': 'ambiguous_needs_review'}
-                       for candidate in candidates[1:] for text, r in normalized_records
+                       for candidate in candidates[1:] for text, r in candidates_for_label(candidate['label'])
                        if r['node_id'] not in literal_ids and alias_in_text(candidate['label'], text)]
             groups.append({**row, 'source_context_id': context_id, 'label_candidates': candidates,
                            'candidate_alias_matches': aliases,
                            'occurrence_ids': list(dict.fromkeys(literal_ids + [item['node_id'] for item in aliases]))})
+        matching_ms += (time.perf_counter() - match_started) * 1000
     matched_groups = {}
     for index, group in enumerate(groups):
         for node_id in group['occurrence_ids']:
@@ -262,6 +280,10 @@ def inventory(input_path, operations_path=None):
                              'source_match_status': 'ambiguous_needs_review' if record['node_id'] in matched_groups else 'unmatched_requires_source_review',
                              'status': 'needs_review'})
     return {'version': 'source-reverse-audit-v1', 'status': 'needs_review', 'input_hash': data['input_hash'],
+            'timing': {'manuscript_index_ms': manuscript_index_ms,
+                       'report_extraction_ms': round(extraction_ms, 3),
+                       'source_match_ms': round(matching_ms, 3),
+                       'total_ms': round((time.perf_counter() - started) * 1000, 3)},
             'baseline_sha256': sha(raw), 'operations_sha256': sha(operations_raw) if operations_raw is not None else None,
             'operations_canonical_sha256': sha(json.dumps(log, sort_keys=True, ensure_ascii=False).encode()),
             'inventory_mode': 'operations_replay' if operations_raw is not None else 'baseline_preview',
@@ -329,6 +351,7 @@ def main():
     args = parser.parse_args()
     result = write_inventory_report(args.input, args.operations, args.report)
     print(json.dumps({'version': result['version'], 'status': result['status'],
+                      'timing': result['timing'],
                       'source_groups': len(result['source_groups']), 'identity_occurrences': len(result['identity_occurrences']),
                       'unchanged_periodic_narratives': len(result['review_queue']),
                       'unmatched_periodic_narratives': sum(not item['source_group_indices'] for item in result['review_queue']),

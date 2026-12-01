@@ -1,6 +1,6 @@
 import { authoringBaselinePin, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
 import { withPerformanceSpan } from '@bondbuddy/api/performance-trace';
-import { mkdir,writeFile,readFile,copyFile,lstat,realpath } from 'node:fs/promises';
+import { mkdir,writeFile,readFile,copyFile,lstat,realpath,rm } from 'node:fs/promises';
 import { join,resolve,extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest } from '@bondbuddy/api/data';
@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { loadCodexAdapterConfig } from './codex-adapter.js';
 import { codexModelStage,type RunStage,type StageContext } from './run-pipeline.js';
 import { loadUnifiedInput,type UnifiedInput } from './unified-input.js';
-import { AuthoringSourceUnreadable, finalizeFormat, runFormatPython, prepareFormatSource, FORMAT_JSON_MAX, type FormatDiagnostic } from './file-authoring-format.js';
+import { AuthoringSourceUnreadable, finalizeFormat, runFormatPython, prepareFormatSource, prepareSourceIndex, prepareDirectIndex, FORMAT_JSON_MAX, type FormatDiagnostic } from './file-authoring-format.js';
 import { verifyWordQuality } from './file-authoring-quality.js';
 import { buildFileAuthoringInstructions, FILE_AUTHORING_HOST_RENDER_HANDOFF, FILE_AUTHORING_BATCH_POLICY_FILE,
   FILE_AUTHORING_SMALL_BATCH_POLICY, FILE_AUTHORING_OUTPUT_LIMIT_RETRY } from './file-authoring-instructions.js';
@@ -208,6 +208,53 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         if(!savedRecovery)await writeFile(join(cwd,'output','tracked.docx'),previous,{mode:0o600});
       }
       if(savedRecovery)await restoreFileAuthoringWork(ctx,cwd,savedRecovery);
+      if(controlled && !savedRecovery){
+        try{
+          await withPerformanceSpan('source.index.prepare',{file_count:materials.length},async span=>{
+            const result=await prepareSourceIndex(join(cwd,'input.json'),join(cwd,'scratch','source-index.json'),ctx.signal);
+            const summary=JSON.parse(result.stdout) as {timing?:Record<string,unknown>};
+            const timing=summary.timing??{};
+            for(const name of ['report_extraction_ms','manuscript_index_ms','source_match_ms']){
+              if(typeof timing[name]==='number'&&Number.isFinite(timing[name]))span.annotate({[name]:timing[name]});
+            }
+            const bytes=await checkedFile(cwd,'scratch/source-index.json',FORMAT_JSON_MAX);
+            const index=JSON.parse(bytes.toString('utf8')) as Record<string,unknown>;
+            if(index.version!=='source-reverse-audit-v1'||index.input_hash!==ctx.run.input_hash.trim()||
+              index.baseline_sha256!==JSON.parse(lockedInput!.toString('utf8')).baseline_sha256)throw Error('SOURCE_INDEX_INPUT_CONFLICT');
+          });
+        }catch(error){
+          if(ctx.signal.aborted)throw error;
+          await rm(join(cwd,'scratch','source-index.json'),{force:true});
+          console.warn(JSON.stringify({event:'source_index_prepare_failed',run_id:ctx.run.id,
+            error_class:error instanceof Error?error.name:'unknown'}));
+        }
+      }
+      if(controlled){
+        try{originals.set('scratch/source-index.json',digest(await checkedFile(cwd,'scratch/source-index.json',FORMAT_JSON_MAX)));}
+        catch{ /* A failed optional index never replaces raw-source review. */ }
+      }
+      if(direct && !savedRecovery){
+        try{
+          await withPerformanceSpan('source.index.prepare',{file_count:materials.length},async span=>{
+            const result=await prepareDirectIndex(cwd,ctx.signal);
+            const summary=JSON.parse(result.stdout) as {timing?:Record<string,unknown>};
+            for(const name of ['report_extraction_ms','manuscript_index_ms']){
+              const value=summary.timing?.[name];
+              if(typeof value==='number'&&Number.isFinite(value))span.annotate({[name]:value});
+            }
+            originals.set('scratch/direct-material-index.jsonl',digest(await checkedFile(cwd,'scratch/direct-material-index.jsonl',64*1024*1024)));
+          });
+        }catch(error){
+          if(ctx.signal.aborted)throw error;
+          await rm(join(cwd,'scratch','direct-material-index.jsonl'),{force:true});
+          console.warn(JSON.stringify({event:'direct_index_prepare_failed',run_id:ctx.run.id,
+            error_class:error instanceof Error?error.name:'unknown'}));
+        }
+      }
+      if(direct && savedRecovery){
+        try{originals.set('scratch/direct-material-index.jsonl',digest(await checkedFile(cwd,'scratch/direct-material-index.jsonl',64*1024*1024)));}
+        catch{ /* A missing optional index leaves original materials available. */ }
+      }
     };
     const collect=async(cwd:string,intent:{call_id:string},response?:{text:string;diagnostics?:unknown})=>{
       for(const [path,hash] of originals)if(digest(await checkedFile(cwd,path))!==hash)throw Error('INPUT_REVISION_CONFLICT');
@@ -235,7 +282,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         if(!stored||digest(stored)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
         files[name]={key,sha256,byte_size:bytes.length};
       }
-      const required=controlled?['baseline.docx','input.json','operations.json']:direct?['tracked.docx','baseline.docx','input.json']:requiredFiles;
+      const required=controlled?['baseline.docx','input.json','operations.json']:direct?['tracked.docx','baseline.docx','input.json','delivery.md']:requiredFiles;
       if(!required.every(name=>files[name])){
         // Preserve the explanation and bounded command tail before the ephemeral
         // workspace is removed. This is private evidence, never a Word artifact.

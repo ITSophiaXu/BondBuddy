@@ -39,6 +39,23 @@ export async function runFormatPython(args: string[], signal?: AbortSignal) {
       timeout: 300000, maxBuffer: FORMAT_JSON_MAX, signal });
 }
 
+/** Prepare a read-only candidate index before the model starts. This report is
+ * a navigation aid; the model must still verify period, scope and source facts. */
+export async function prepareSourceIndex(input: string, report: string, signal?: AbortSignal) {
+  return promisify(execFile)(process.env.BONDBUDDY_WORD_PYTHON ?? process.env.BONDBUDDY_TEST_PYTHON ?? 'python3',
+    ['-B', '-s', '-m', 'bondbuddy_file_authoring.reverse_audit', '--input', input, '--report', report],
+    { cwd: repo, env: { ...process.env, PYTHONPATH: join(repo, 'python'), PYTHONIOENCODING: 'utf-8' },
+      timeout: 300000, maxBuffer: FORMAT_JSON_MAX, signal });
+}
+
+/** Index a direct-edit workspace once on the host before the first model call. */
+export async function prepareDirectIndex(root: string, signal?: AbortSignal) {
+  return promisify(execFile)(process.env.BONDBUDDY_WORD_PYTHON ?? process.env.BONDBUDDY_TEST_PYTHON ?? 'python3',
+    ['-B', '-s', '-m', 'bondbuddy_file_authoring.direct_batch', 'index', '--root', root],
+    { cwd: repo, env: { ...process.env, PYTHONPATH: join(repo, 'python'), PYTHONIOENCODING: 'utf-8' },
+      timeout: 300000, maxBuffer: 128 * 1024, signal });
+}
+
 export class AuthoringSourceUnreadable extends Error {
   constructor() { super('MATERIAL_UNREADABLE'); this.name = 'AuthoringSourceUnreadable'; }
 }

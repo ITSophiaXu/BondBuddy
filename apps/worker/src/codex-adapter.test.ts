@@ -10,11 +10,19 @@ import { fileURLToPath } from 'node:url';
 import { Ajv } from 'ajv';
 import { schemas, type ReviewAction } from '@bondbuddy/contracts';
 import { createReviewActionObserver } from './review-action-progress.js';
-import { assertCodexConfig, buildCodexArgs, classifyCodexResult, composeContainedPrompt, CodexAdapterError, DEFAULT_DISABLED_FEATURES, disposeCodexSession, FILE_AUTHORING_COMPACT_PROMPT, FILE_AUTHORING_CONTINUATION_INSTRUCTIONS, loadCodexAdapterConfig, modelCancellationDiagnostic, normalizeCodexOutputSchema, normalizeCodexUsage, runCodexProcess, runContainedModelCall, type CodexAdapterConfig, type ContainedCallInput } from './codex-adapter.js';
+import { assertCodexConfig, buildCodexArgs, classifyCodexResult, composeContainedPrompt, CodexAdapterError, DEFAULT_DISABLED_FEATURES, disposeCodexSession, fileAuthoringSegment, FILE_AUTHORING_COMPACT_PROMPT, FILE_AUTHORING_CONTINUATION_INSTRUCTIONS, loadCodexAdapterConfig, modelCancellationDiagnostic, normalizeCodexOutputSchema, normalizeCodexUsage, runCodexProcess, runContainedModelCall, type CodexAdapterConfig, type ContainedCallInput } from './codex-adapter.js';
 import { historicalGenerationSchema } from './historical-generation-schema.js';
 import { MemoryCodexJournal } from './codex-memory-journal.js';
 import {ModelResultStoreFailure} from './durable-probe-journal.js';
 import { PerformanceTraceRuntime, type PerformanceSpanRecord } from '@bondbuddy/api/performance-trace';
+
+test('authoring segment preserves the original deadline and reserves time for one continuation',()=>{
+  assert.deepEqual(fileAuthoringSegment(90*60_000,true),{timeoutMs:60*60_000,rotate:true});
+  assert.deepEqual(fileAuthoringSegment(75*60_000,true),{timeoutMs:75*60_000,rotate:false});
+  assert.deepEqual(fileAuthoringSegment(30*60_000,true),{timeoutMs:30*60_000,rotate:false});
+  assert.deepEqual(fileAuthoringSegment(90*60_000,false),{timeoutMs:90*60_000,rotate:false});
+  assert.deepEqual(fileAuthoringSegment(90*60_000,true,0),{timeoutMs:90*60_000,rotate:false});
+});
 
 const fake = fileURLToPath(new URL('../test-fixtures/codex/fake-codex.mjs', import.meta.url));
 const validateRecord = new Ajv({ strict: true }).compile(schemas.ModelAdapterAttemptRecord);

@@ -36,6 +36,7 @@ test('CLI observation metrics distinguish first output from unknown TTFT and par
   assert.equal(summary.tool_duration_sum_ms, 23); assert.equal(summary.tool_busy_union_ms, 15);
   assert.equal(summary.tool_timing_complete, true);
   assert.deepEqual(f.records.slice(1).map(r => r.status), ['succeeded', 'failed']);
+  assert.equal(f.records[2].attributes.result_status,'exit_1');
   assert.equal(JSON.stringify(f.records).includes('PRIVATE_'), false);
 });
 
@@ -86,6 +87,22 @@ test('one thousand tools keep bounded detail while measured aggregate continues 
   assert.equal(summary.tool_omitted_count,872);
   assert.equal(summary.tool_timing_complete,false);
   assert.equal(summary.tool_dedup_uncertain,true,'bounded recent IDs cannot promise perfect deduplication');
+});
+
+test('file authoring command categories retain durations and failures after detail overflows',()=>{
+  const f=fixture();
+  for(let i=0;i<200;i++){
+    f.at(i*4);f.event('item.started',`private-${i}`,{command:i%2===0?'python -m bondbuddy_file_authoring.fixed_edit inspect --input input.json':'python -m bondbuddy_file_authoring.fixed_edit apply --input input.json'});
+    f.at(i*4+3);f.event('item.completed',`private-${i}`,{exit_code:i===199?1:0});
+  }
+  f.at(801);f.observer.finish('succeeded');
+  const summary=f.records[0].attributes;
+  assert.equal(summary.document_inspect_count,100);
+  assert.equal(summary.document_apply_count,100);
+  assert.equal(summary.document_apply_failed_count,1);
+  assert.equal(summary.document_apply_duration_ms,300);
+  assert.equal(summary.document_inspect_duration_ms,300);
+  assert.equal(JSON.stringify(f.records).includes('input.json'),false);
 });
 
 test('active long exec emits a bounded checkpoint before a hard termination can skip finish',async()=>{
