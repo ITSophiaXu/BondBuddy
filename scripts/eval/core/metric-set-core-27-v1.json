@@ -1,0 +1,33 @@
+{
+  "version": "metric-set-v1",
+  "metric_set": "core-27-v1",
+  "metrics": [
+    {"key":"consolidated.total_assets","label":"资产总计","aliases":["总资产","资产总额","资产合计"],"scope":"consolidated","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"consolidated.total_liabilities","label":"负债合计","aliases":["总负债","负债总额","负债总计"],"scope":"consolidated","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"consolidated.net_assets","label":"所有者权益合计","aliases":["净资产","所有者权益","所有者权益总计","所有者权益(或股东权益)合计","所有者权益（或股东权益）合计","股东权益","股东权益合计"],"scope":"consolidated","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"consolidated.net_profit","label":"净利润","aliases":["净利润合计"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.operating_cash_flow","label":"经营活动产生的现金流量净额","aliases":["经营活动现金流量净额","经营性现金流量净额","经营活动产生的现金净流量"],"scope":"consolidated","statement":"cash_flow","period_kind":"flow"},
+    {"key":"consolidated.nonoperating_expenses","label":"营业外支出","aliases":["营业外支出合计"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"parent.total_assets","label":"资产总计","aliases":["总资产","资产总额","资产合计"],"scope":"parent","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"parent.total_liabilities","label":"负债合计","aliases":["总负债","负债总额","负债总计"],"scope":"parent","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"parent.net_assets","label":"所有者权益合计","aliases":["净资产","所有者权益","所有者权益总计","所有者权益(或股东权益)合计","所有者权益（或股东权益）合计","股东权益","股东权益合计"],"scope":"parent","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"parent.net_profit","label":"净利润","aliases":["净利润合计"],"scope":"parent","statement":"income_statement","period_kind":"flow"},
+    {"key":"parent.operating_cash_flow","label":"经营活动产生的现金流量净额","aliases":["经营活动现金流量净额","经营性现金流量净额","经营活动产生的现金净流量"],"scope":"parent","statement":"cash_flow","period_kind":"flow"},
+    {"key":"parent.nonoperating_expenses","label":"营业外支出","aliases":["营业外支出合计"],"scope":"parent","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.deferred_income","label":"递延收益","aliases":[],"scope":"consolidated","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"consolidated.sales_expenses","label":"销售费用","aliases":["销售费用合计"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.administrative_expenses","label":"管理费用","aliases":["管理费用合计"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.finance_expenses","label":"财务费用","aliases":["财务费用合计"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.investment_income","label":"投资收益","aliases":["投资净收益"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.profit_attributable_to_parent","label":"归属于母公司所有者的净利润","aliases":["归属母公司所有者的净利润","归属于母公司股东的净利润","归属于母公司股东的净利润（净亏损以“-”号填列）","归母净利润"],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.bonds_payable","label":"应付债券","aliases":[],"scope":"consolidated","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"parent.bonds_payable","label":"应付债券","aliases":[],"scope":"parent","statement":"balance_sheet","period_kind":"stock"},
+    {"key":"consolidated.bonds_payable_noncurrent_liabilities_ratio","label":"应付债券占非流动负债的比例","aliases":["应付债券占非流动负债比例","应付债券占非流动负债的比重","应付债券占非流动负债比重"],"scope":"consolidated","period_kind":"stock","unit":"PERCENT","default_formula":"应付债券/非流动负债合计×100%","components":["bonds_payable","noncurrent_liabilities"]},
+    {"key":"consolidated.operating_revenue","label":"营业收入","aliases":[],"scope":"consolidated","statement":"income_statement","period_kind":"flow"},
+    {"key":"consolidated.debt_to_asset_ratio","label":"资产负债率","aliases":["资产负债比率"],"scope":"consolidated","period_kind":"stock","unit":"PERCENT","default_formula":"负债合计/资产总计×100%","components":["total_liabilities","total_assets"]},
+    {"key":"consolidated.current_ratio","label":"流动比率","aliases":[],"scope":"consolidated","period_kind":"stock","unit":"TIMES","default_formula":"流动资产合计/流动负债合计","components":["current_assets","current_liabilities"]},
+    {"key":"consolidated.quick_ratio","label":"速动比率","aliases":[],"scope":"consolidated","period_kind":"stock","unit":"TIMES","default_formula":"(流动资产合计-存货)/流动负债合计","components":["current_assets","inventory","prepayments","other_current_assets","current_liabilities"]},
+    {"key":"consolidated.gross_margin","label":"营业毛利率","aliases":["销售毛利率","毛利率"],"scope":"consolidated","period_kind":"flow","unit":"PERCENT","default_formula":"(营业收入-营业成本)/营业收入×100%","components":["operating_revenue","operating_cost"]},
+    {"key":"consolidated.ebitda_interest_coverage","label":"EBITDA 利息保障倍数","aliases":["EBITDA利息保障倍数","EBITDA利息倍数","息税折旧摊销前利润利息保障倍数"],"scope":"consolidated","period_kind":"flow","unit":"TIMES","conditional":true,"default_formula":"EBITDA/(计入财务费用的利息支出+资本化利息)","components":["ebitda","total_profit","interest_expense","capitalized_interest","depreciation","amortization","intangible_amortization","deferred_amortization"]}
+  ]
+}
