@@ -57,8 +57,18 @@ test('saved details round-trip, old clients preserve them, snapshots are immutab
     const get = await send('GET', path); assert.equal(get.json().offering, 'dfi'); assert.deepEqual(get.json().update_details, details);
     const patch = await send('PATCH', path, { name: '合成 DFI 改名' }, 1);
     assert.equal(patch.statusCode, 200, patch.body); assert.deepEqual(patch.json().update_details, details);
-    const locked = await send('POST', `${path}/input-revisions`, { draft_revision: 2, material_versions: [], requirement_message_ids: [] });
+    const lockRequest = { request_id: randomUUID(), draft_revision: 2, material_versions: [], requirement_message_ids: [] };
+    const locked = await send('POST', `${path}/input-revisions`, lockRequest);
     assert.equal(locked.statusCode, 201, locked.body);
+    const replay = await send('POST', `${path}/input-revisions`, lockRequest);
+    assert.equal(replay.statusCode, 201, replay.body);
+    assert.deepEqual(replay.json(), locked.json(), 'a lost response replays the original immutable input');
+    const changedRequest = await send('POST', `${path}/input-revisions`, { ...lockRequest, requirement_message_ids: [randomUUID()] });
+    assert.equal(changedRequest.statusCode, 409, changedRequest.body);
+    assert.equal(changedRequest.json().code, 'IDEMPOTENCY_CONFLICT');
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM bb_input_revisions WHERE project_id=$1', [id])).rows[0].count, 1);
+    assert.deepEqual((await pool.query("SELECT status,error_code FROM bb_operations WHERE project_id=$1 AND operation_kind='input_lock' ORDER BY created_at",[id])).rows,
+      [{status:'submitted',error_code:null},{status:'submitted',error_code:null},{status:'rejected',error_code:'IDEMPOTENCY_CONFLICT'}]);
     const initialSnapshot = (await pool.query('SELECT manifest,input_hash FROM bb_input_revisions WHERE project_id=$1 AND revision=1', [id])).rows[0];
     assert.deepEqual(initialSnapshot.manifest.update_details, details);
     assert.equal(initialSnapshot.input_hash.trim(), locked.json().input_hash);
