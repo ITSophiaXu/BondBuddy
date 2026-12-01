@@ -78,6 +78,59 @@ class DocumentQualityTests(unittest.TestCase):
         self.assertEqual(report['metrics']['prose_retention'], 1.0)
         self.assertEqual(report['factual_accuracy'], 'not_verified')
 
+    def test_entire_new_period_detail_column_of_dashes_is_rejected(self):
+        doc = Document(self.source)
+        doc.add_paragraph('存货明细，单位：万元')
+        table = doc.add_table(rows=5, cols=3)
+        for col, value in enumerate(('项目', '2025年6月末', '2025年9月末')):
+            table.cell(0, col).text = value
+        for row in range(1, 5):
+            table.cell(row, 0).text = f'存货项目{row}'
+            table.cell(row, 1).text = str(row * 100)
+            table.cell(row, 2).text = '—'
+        doc.save(self.source)
+        self.data['baseline_sha256'] = sha(self.source.read_bytes())
+        self.data['update_required'] = True
+        self.data['target'] = {'details': {'target_reporting_periods': [{'end': '2025-09-30'}]}}
+        report = self.generate()
+        self.assertIn('WORD_TARGET_PERIOD_TABLE_EMPTY', self.codes(report))
+        self.assertEqual(report['metrics']['empty_target_period_columns'], 1)
+
+        doc = Document(self.source)
+        for row in range(1, 5):
+            doc.tables[-1].cell(row, 2).text = str(row * 125)
+        doc.save(self.source)
+        self.data['baseline_sha256'] = sha(self.source.read_bytes())
+        report = self.generate()
+        self.assertNotIn('WORD_TARGET_PERIOD_TABLE_EMPTY', self.codes(report))
+
+    def test_existing_issuer_main_statement_requires_populated_target_period(self):
+        doc = Document(self.source)
+        doc.add_paragraph('表5-1  发行人最近两年及一期末合并资产负债表')
+        doc.add_paragraph('单位：万元')
+        table = doc.add_table(rows=11, cols=3)
+        for col, value in enumerate(('项目', '2025年6月末', '2024年末')):
+            table.cell(0, col).text = value
+        for row in range(1, 11):
+            table.cell(row, 0).text = f'科目{row}'
+            table.cell(row, 1).text = str(100 + row)
+            table.cell(row, 2).text = str(200 + row)
+        doc.save(self.source)
+        self.data['baseline_sha256'] = sha(self.source.read_bytes())
+        self.data['update_required'] = True
+        self.data['target'] = {'details': {'target_reporting_periods': [{'end': '2025-09-30'}]}}
+        report = self.generate()
+        self.assertIn('WORD_MAIN_STATEMENT_PERIOD_MISSING', self.codes(report))
+
+        nodes = build_manifest(self.source)['nodes']
+        changes = [('period', '2025年6月末', '2025年9月末')]
+        changes += [(f'blank-{row}', str(100 + row), '—') for row in range(1, 10)]
+        operations = [{'id': op_id, 'kind': 'replace_cell_text',
+                       'node_id': next(n['node_id'] for n in reversed(nodes) if n['kind'] == 'cell' and n['text'] == before),
+                       'before': before, 'after': after} for op_id, before, after in changes]
+        report = self.generate(operations)
+        self.assertIn('WORD_MAIN_STATEMENT_COVERAGE_REDUCED', self.codes(report))
+
     def test_valid_no_changes_and_comment_only_do_not_need_fake_revisions(self):
         self.assertEqual(self.generate()['status'], 'passed')
         node = self.node('第一章 发行人基本情况')
