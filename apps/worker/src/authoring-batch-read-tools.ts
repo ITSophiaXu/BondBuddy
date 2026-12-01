@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
-const MAX_LIST_BYTES = 8 * 1024;
+const MAX_LIST_BYTES = 7 * 1024;
 type RecordRow = { file:string; location:string; text:string; note?:string };
 type Candidate = { id:string; kind:string; location:string; mentions?:string[]; preview:string; status:string };
 type CandidateMap = {version:string;input_hash:string;baseline_path:string;index_sha256:string;chapters:{name:string;candidates:Candidate[]}[]};
