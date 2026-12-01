@@ -186,6 +186,7 @@ def word_package(updated, pending_marker):
         ("词语", "释义"),
         ("报告期", "、".join(period_label(year, False) for year in periods)),
         ("最近一期", period_label(periods[-1], False)),
+        ("本期", period_label(periods[-1], False)),
         ("最近一期末", "2026年6月30日" if updated else "2025年12月31日"),
         ("发行人", ISSUER),
     ], [2600, 5900])
