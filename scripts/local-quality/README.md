@@ -3,7 +3,7 @@
 This is the authorized `rq-202509` case: the three unchanged originals, the same
 issuer, SSE private offering, and the confirmed 2023/2024 plus January–September
 2025 target. The browser test uses the actual local production API, PostgreSQL,
-object storage, durable worker and the configured real `gpt-6-sol` / `max` model.
+object storage, durable worker and the configured real `gpt-6-sol` / `medium` model.
 Payment is a synthetic channel that exercises the product payment transactions.
 Do not submit the full run until the shared real-model window is available.
 
