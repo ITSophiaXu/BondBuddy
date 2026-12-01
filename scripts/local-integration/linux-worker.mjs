@@ -32,6 +32,8 @@ export function containerStatus(){
 export function workerArgs(config){
   const directSlots=process.env.BB_LOCAL_DIRECT_UPDATE_SLOTS??'1';
   if(directInstance&&!['1','2'].includes(directSlots))throw Error('Local direct update slots must be 1 or 2');
+  const reasoning=process.env.BB_LOCAL_REASONING_EFFORT??'medium';
+  if(!['medium','max'].includes(reasoning))throw Error('Local comparison reasoning effort must be medium or max');
   // CLI 0.154 mounts fresh procfs after applying deny masks. Docker Desktop has
   // no AppArmor; deny the bundled bwrap proc mount flags (NOSUID|NODEV|NOEXEC).
   // Its official no-proc fallback then preserves the existing /proc deny mask.
@@ -55,7 +57,7 @@ export function workerArgs(config){
     BB_CODEX_WORK_ROOT:'/tmp/bb-codex',BB_CODEX_AUTH_MODE:'copilot_enterprise',
     BB_COPILOT_OAUTH_FILE:'/run/secrets/bb-copilot-oauth',BB_CODEX_MODEL:'gpt-6-sol',
     BB_CODEX_PROVIDER:'copilot_enterprise',BB_CODEX_BASE_URL:'https://api.enterprise.githubcopilot.com',
-    BB_CODEX_REASONING_EFFORT:'medium',BB_CODEX_CONFIG_VERSION:'local-copilot-medium-20261201',
+    BB_CODEX_REASONING_EFFORT:reasoning,BB_CODEX_CONFIG_VERSION:`local-copilot-${reasoning}-20261201`,
     BB_CODEX_TIMEOUT_MS:'120000',BB_CODEX_AUTHORING_TIMEOUT_MS:'18000000',BB_PYTHON_BIN:'/opt/venv/bin/python',
     BB_PYTHON:'/opt/venv/bin/python',BB_REPO_ROOT:'/app'};
   return ['--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
