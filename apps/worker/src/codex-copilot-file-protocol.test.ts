@@ -49,7 +49,7 @@ test('Copilot file catalog matches the model and preserves direct bounded image 
   const model = catalog.models[0];
   assert.equal(model.slug, 'gpt-6-sol');
   assert.equal(model.shell_type, 'unified_exec');
-  assert.equal(model.default_reasoning_level, 'max');
+  assert.equal(model.default_reasoning_level, 'medium');
   assert.equal(model.default_reasoning_summary, 'none');
   assert.equal(model.tool_mode, 'direct');
   assert.equal(model.use_responses_lite, false);
@@ -134,7 +134,7 @@ const child=spawn(${JSON.stringify(cli)},args,{stdio:'inherit'});child.on('error
     if (isCompact && !compact) {
       violations.push('unexpected_recovery_compaction'); res.writeHead(400); res.end('Synthetic recovery compacted before completing required reads'); return;
     }
-    if (req.url !== '/responses' || body.model !== 'gpt-6-sol' || body.reasoning?.effort !== 'max' || !isCompact && (!shell || !image)
+    if (req.url !== '/responses' || body.model !== 'gpt-6-sol' || body.reasoning?.effort !== 'medium' || !isCompact && (!shell || !image)
       || !instructions.includes('Read task.md and input.json') || !instructions.includes('sandboxed shell and file tools')
       || declared.some(tool => tool.namespace === 'collaboration' || tool.name === 'view_image' && !tool.namespace)) {
       violations.push('unexpected_protocol_shape'); res.writeHead(400); res.end('Synthetic protocol shape rejected'); return;
@@ -174,7 +174,7 @@ const child=spawn(${JSON.stringify(cli)},args,{stdio:'inherit'});child.on('error
   t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const config = loadCodexAdapterConfig({ BB_CODEX_AUTH_MODE: 'copilot_enterprise', BB_COPILOT_OAUTH_FILE: '/run/secrets/bb-copilot-oauth',
     BB_CODEX_PROVIDER: 'copilot_enterprise', BB_CODEX_MODEL: 'gpt-6-sol', BB_CODEX_BASE_URL: 'https://api.enterprise.githubcopilot.com',
-    BB_CODEX_REASONING_EFFORT: 'max', BB_CODEX_CONFIG_VERSION: 'synthetic-copilot-file-v1', BB_MODEL_GATEWAY_MODE: 'enforce', BB_MODEL_MAX_REQUEST_BYTES: '2097152' });
+    BB_CODEX_REASONING_EFFORT: 'medium', BB_CODEX_CONFIG_VERSION: 'synthetic-copilot-file-v1', BB_MODEL_GATEWAY_MODE: 'enforce', BB_MODEL_MAX_REQUEST_BYTES: '2097152' });
   const result = await runCodexProcess({ ...config, command: [process.execPath, wrapper], base_url: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
     work_root: root, timeout_ms: 45000, kill_grace_ms: 500, exec_log_max_bytes: 8 * 1024 * 1024 }, {
     prompt: pinnedPrompt, cwd, home, codexHome, schemaFile: null,
