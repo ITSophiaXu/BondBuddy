@@ -4,11 +4,11 @@
       "slug": "gpt-6-sol",
       "display_name": "GPT-6-Sol",
       "description": "BondBuddy authoring with run-scoped read-only material tools",
-      "default_reasoning_level": "medium",
+      "default_reasoning_level": "max",
       "supported_reasoning_levels": [
         {
-          "effort": "medium",
-          "description": "Balanced reasoning depth for document generation"
+          "effort": "max",
+          "description": "Maximum reasoning depth for the hardest problems"
         }
       ],
       "shell_type": "unified_exec",

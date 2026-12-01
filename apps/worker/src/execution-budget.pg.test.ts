@@ -12,7 +12,7 @@ import {isolatedTestDatabase} from './test-database.js';
 
 const database=await isolatedTestDatabase(undefined,'execution-budget');
 
-test('90-minute execution budget excludes waiting, rejects new calls and permits completed delivery',
+test('120-minute execution budget excludes waiting, rejects new calls and permits completed delivery',
   {skip:!database,timeout:60000},async()=>{
     const pool=new Pool({connectionString:database});
     const stored=new Map<string,Buffer>();
@@ -35,10 +35,10 @@ test('90-minute execution budget excludes waiting, rejects new calls and permits
       await pool.query("UPDATE bb_jobs SET created_at=now()-interval '2 hours' WHERE run_id=$1",[runId]);
       const first=await claim(pool);
       assert.equal(first?.runId,runId);
-      assert.ok(await remainingRunExecutionMs(pool,first!)>89*60*1000);
+      assert.ok(await remainingRunExecutionMs(pool,first!)>119*60*1000);
       await pool.query('UPDATE bb_jobs SET active_started_at=now()-interval \'20 minutes\' WHERE id=$1',[first!.jobId]);
       const beforePause=await remainingRunExecutionMs(pool,first!);
-      assert.ok(beforePause<=70*60*1000 && beforePause>69*60*1000);
+      assert.ok(beforePause<=100*60*1000 && beforePause>99*60*1000);
       await pauseRun(pool,first!,'awaiting_materials','material_parse_pending');
       const paused=(await pool.query('SELECT active_execution_ms,active_started_at FROM bb_jobs WHERE id=$1',[first!.jobId])).rows[0];
       assert.equal(paused.active_started_at,null);

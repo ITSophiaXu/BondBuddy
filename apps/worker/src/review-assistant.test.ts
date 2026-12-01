@@ -137,7 +137,7 @@ out({type:'turn.completed',...(usage==='missing'?{}:{usage:JSON.parse(usage)})})
   const deny=async(owner:string)=>{await pool.query(`INSERT INTO bb_trial_overrides(id,user_id,effect,reason_code,actor_id)
     VALUES($1,$2,'deny','synthetic_assistant_guard','synthetic-operator')`,[randomUUID(),owner]);};
   try {
-    await t.test('90-minute limit rejects only a new assistant model attempt',async ctx=>{
+    await t.test('120-minute limit rejects only a new assistant model attempt',async ctx=>{
       const f=await fixture(ctx),m=await f.queue();
       await pool.query('UPDATE bb_review_messages SET active_execution_ms=$2 WHERE id=$1',[m.id,RUN_ACTIVE_EXECUTION_LIMIT_MS]);
       assert.equal(await runReviewAssistantOnce({pool,blobs:f.blobs,config:f.config()}),'failed');
@@ -146,7 +146,7 @@ out({type:'turn.completed',...(usage==='missing'?{}:{usage:JSON.parse(usage)})})
       assert.equal(await f.sends(),0);
     });
 
-    await t.test('a valid assistant answer returned after 90 minutes is accepted',async ctx=>{
+    await t.test('a valid assistant answer returned after 120 minutes is accepted',async ctx=>{
       const f=await fixture(ctx),m=await f.queue();
       assert.equal(await runReviewAssistantOnce({pool,blobs:f.blobs,config:f.config(),afterCall:async()=>{
         await pool.query('UPDATE bb_review_messages SET active_execution_ms=$2 WHERE id=$1',[m.id,RUN_ACTIVE_EXECUTION_LIMIT_MS]);

@@ -53,7 +53,7 @@ async function billingContractRecoverable(client:PoolClient,r:any,j:any){
   return false;
 }
 export type Lease = { jobId:string; runId:string; owner:string; token:string; checkpoint:Record<string,unknown>; attempts:number };
-export const RUN_ACTIVE_EXECUTION_LIMIT_MS = 90 * 60 * 1000;
+export const RUN_ACTIVE_EXECUTION_LIMIT_MS = 120 * 60 * 1000;
 
 /** Remaining execution time for a leased job; queued and paused time never enters the sum. */
 export async function remainingJobExecutionMs(pool:Pool|PoolClient, jobId:string, token:string):Promise<number> {
@@ -271,9 +271,9 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
     await assertGateOpen(client);
     const {r,j}=await lockedLease(client,lease);
     // The limit gates a NEW provider attempt only. Completed results, checkpoints and
-    // document delivery remain usable after the 90-minute mark.
+    // document delivery remain usable after the 120-minute mark.
     if(await remainingJobExecutionMs(client,j.id,lease.token)<=0)
-      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached 90 minutes');
+      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached 120 minutes');
     // The first host intent binds this logical call even across ordinary operator
     // retries. A later attempt cannot remove, extend, or replace its deadline.
     const deadlines=Object.values(j.checkpoint?.file_authoring_recovery_captures??{}) as FileAuthoringCapture[];

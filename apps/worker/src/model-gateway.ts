@@ -25,8 +25,6 @@ export const MODEL_GATEWAY_EXEC_LOG_MARKER = '\n[bondbuddy-model-gateway]\n';
 export const MODEL_GATEWAY_LARGE_REQUEST_BYTES = 4 * 1024 * 1024;
 
 export const MODEL_GATEWAY_MAX_REQUEST_BYTES = 256 * 1024 * 1024;
-export type ModelRequestPhase = 'read_file' | 'locate' | 'edit' | 'verify' | 'unknown';
-export type ModelRequestPhaseBasis = 'explicit_progress' | 'tool_observation' | 'unknown';
 const DEFAULT_MAX_REQUEST_BYTES = MODEL_GATEWAY_MAX_REQUEST_BYTES;
 const MAX_DECODED_REQUEST_BYTES = 256 * 1024 * 1024;
 const MAX_SSE_LINE_CHARS = 16 * 1024 * 1024;
@@ -93,8 +91,6 @@ export type ModelGatewayResponseShape = {
 };
 export type ModelGatewayRecord = {
   kind: 'request'; v: string; seq: number; started_at: string; duration_ms: number;
-  /** Safe phase snapshot at request arrival; self-reported progress is not fact verification. */
-  phase?: ModelRequestPhase; phase_basis?: ModelRequestPhaseBasis;
   method: string; path: string; request_bytes: number; upstream_attempted?: boolean;
   request: ModelGatewayRequestShape | null;
   response: ModelGatewayResponseShape | null;
@@ -110,7 +106,6 @@ export type ModelGatewaySummary = {
   first_413_seq: number | null; first_413_request_bytes: number | null;
   usage: { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_tokens: number; responses_with_usage: number };
   records_retained: number; records_dropped: number;
-  phase_totals: Partial<Record<ModelRequestPhase, { requests: number; duration_ms: number }>>;
 };
 
 // ---------------------------------------------------------------- request analysis
@@ -488,8 +483,6 @@ export type ModelGatewayOptions = {
   /** Test-only trust anchor for a synthetic TLS upstream; production uses the system store. */
   tlsCa?: string | Buffer;
   onRecord?: (record: ModelGatewayRecord) => void;
-  /** Called when the request arrives; only fixed enums are persisted. */
-  requestPhase?: () => { phase: ModelRequestPhase; basis: ModelRequestPhaseBasis };
   /** Exactly once after the first enforcement rejection; the gateway remains latched. */
   onPayloadRejected?: (rejection: ModelGatewayPayloadRejection) => void;
   /** Required in enforce mode; applies to both wire bytes and decoded body bytes. */
@@ -528,8 +521,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
     requests: 0, completed: 0, client_closed: 0, upstream_errors: 0, gateway_rejected: 0, status_counts: {},
     total_request_bytes: 0, max_request_bytes: 0, max_request_seq: null, last_request_bytes: null, max_image_count: 0, max_image_data_url_bytes: 0,
     first_413_seq: null, first_413_request_bytes: null,
-    usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, responses_with_usage: 0 }, records_retained: 0, records_dropped: 0,
-    phase_totals: {} };
+    usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, responses_with_usage: 0 }, records_retained: 0, records_dropped: 0 };
   const upstreamRequests = new Set<ReturnType<typeof httpRequest>>();
   let payloadRejection: ModelGatewayPayloadRejection | null = null;
   const latchPayloadRejection = (rejection: ModelGatewayPayloadRejection) => {
@@ -541,11 +533,6 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
 
   const keep = (record: ModelGatewayRecord) => {
     summary.requests++;
-    if (record.phase) {
-      const total = summary.phase_totals[record.phase] ?? { requests: 0, duration_ms: 0 };
-      total.requests++; total.duration_ms += record.duration_ms;
-      summary.phase_totals[record.phase] = total;
-    }
     if (record.outcome === 'completed') summary.completed++;
     else if (record.outcome === 'client_closed') summary.client_closed++;
     else if (record.outcome === 'upstream_error') summary.upstream_errors++;
@@ -581,12 +568,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
 
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     const t0 = process.hrtime.bigint();
-    let phase: ReturnType<NonNullable<ModelGatewayOptions['requestPhase']>> | undefined;
-    try { phase = options.requestPhase?.(); } catch { /* telemetry cannot affect forwarding */ }
-    if (phase && (!['read_file','locate','edit','verify','unknown'].includes(phase.phase) ||
-        !['explicit_progress','tool_observation','unknown'].includes(phase.basis))) phase = undefined;
     const record: ModelGatewayRecord = { kind: 'request', v: MODEL_GATEWAY_RECORD_VERSION, seq: ++seq, started_at: new Date().toISOString(), duration_ms: 0,
-      ...(phase ? { phase: phase.phase, phase_basis: phase.basis } : {}),
       method: safeToken(req.method, 16) ? req.method : 'OTHER', path: safePath(req.url), request_bytes: 0, upstream_attempted: false, request: null, response: null,
       outcome: 'completed', gateway_error: null };
     let meter: ModelGatewayResponseMeter | null = null;
@@ -733,7 +715,6 @@ export function modelGatewayRequestLog(record: ModelGatewayRecord, trace?: Model
   if (!incomplete && record.outcome === 'completed' && status !== null && status < 400 && record.request_bytes < MODEL_GATEWAY_LARGE_REQUEST_BYTES) return null;
   const r = record.request;
   return { kind: 'model_gateway', event: 'request', ...(trace ?? {}), seq: record.seq, outcome: record.outcome, gateway_error: record.gateway_error,
-    ...(record.phase ? { phase: record.phase, phase_basis: record.phase_basis } : {}),
     ...(incomplete ? { terminal_event: incomplete.terminal_event, incomplete_reason: incomplete.incomplete_reason, max_output_tokens: r?.max_output_tokens ?? null,
       output_item_counts: incomplete.output_item_counts } : {}),
     status, request_bytes: record.request_bytes, input_items: r?.input_items ?? null, image_count: r?.image_count ?? null,
