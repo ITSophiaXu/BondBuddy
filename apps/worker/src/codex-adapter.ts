@@ -265,7 +265,11 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
     ...(gatewayMode !== 'off' ? { model_gateway: gatewayMode as ModelGatewayMode } : {}),
     ...(requestBudget !== undefined ? { model_max_request_bytes: requestBudget } : {}),
   };
-  if (commandMode && (!env.BB_CODEX_CONFIG_VERSION || config.model_provider !== 'copilot_enterprise' || config.model_id !== 'gpt-6-sol' || config.base_url !== 'https://api.enterprise.githubcopilot.com' || config.reasoning_effort !== 'medium')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+  const localMaxComparison = env.BB_DEPLOYMENT_TIER === 'local' &&
+    /^local-copilot-max-[A-Za-z0-9._-]+$/.test(env.BB_CODEX_CONFIG_VERSION ?? '') &&
+    config.reasoning_effort === 'max';
+  if (commandMode && (!env.BB_CODEX_CONFIG_VERSION || config.model_provider !== 'copilot_enterprise' || config.model_id !== 'gpt-6-sol' || config.base_url !== 'https://api.enterprise.githubcopilot.com' ||
+    (config.reasoning_effort !== 'medium' && !localMaxComparison))) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   assertCodexConfig(config);
   return config;
 }

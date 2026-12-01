@@ -461,6 +461,10 @@ test('Copilot command auth is explicit, bounded and rejects incomplete or mixed 
   assert.ok(args.includes('model_auto_compact_token_limit=900000'));
   assert.ok(args.includes('model_catalog_json="/opt/bondbuddy/codex-model-catalog.json"'));
   assert.ok(!args.some(a => /Bearer |gho_|DEEPSEEK_API_KEY/.test(a)));
+  assert.equal(loadCodexAdapterConfig({ ...env, BB_DEPLOYMENT_TIER: 'local',
+    BB_CODEX_CONFIG_VERSION: 'local-copilot-max-20261201', BB_CODEX_REASONING_EFFORT: 'max' }).reasoning_effort, 'max');
+  assert.throws(() => loadCodexAdapterConfig({ ...env, BB_DEPLOYMENT_TIER: 'production',
+    BB_CODEX_CONFIG_VERSION: 'local-copilot-max-20261201', BB_CODEX_REASONING_EFFORT: 'max' }), { code: 'MODEL_ADAPTER_CONFIG_INVALID' });
   for (const override of [{ BB_COPILOT_OAUTH_FILE: '/dev/null' }, { BB_COPILOT_OAUTH_FILE: 'relative' },
     { BB_CODEX_MODEL: 'deepseek-flash' }, { BB_CODEX_REASONING_EFFORT: 'max' },
     { BB_CODEX_CONFIG_VERSION: '' }, { BB_CODEX_CREDENTIAL_ENV: 'DEEPSEEK_API_KEY' }, { BB_CODEX_AUTH_FILE: '/tmp/auth.json' }])
