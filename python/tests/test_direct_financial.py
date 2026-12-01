@@ -18,8 +18,34 @@ class DirectFinancialTests(unittest.TestCase):
     def report(self, source=None, target=None, citations=None):
         with patch.object(financial, 'xlsx_facts', return_value=self.source if source is None else source), \
              patch.object(financial, 'docx_facts', return_value=(self.target if target is None else target,
-                                                                  citations or {}, [])):
+                                                                  citations or {}, [])), \
+             patch.object(financial, 'stale_period_tables', return_value=[]):
             return financial.verify('unused.docx', self.data)
+
+    def test_stale_interim_table_is_a_mismatch(self):
+        document = Document()
+        table = document.add_table(rows=2, cols=4)
+        for cell, value in zip(table.rows[0].cells, ['项目', '2025年6月末', '2024年末', '2023年末']):
+            cell.text = value
+        for cell, value in zip(table.rows[1].cells, ['资产总计', '100', '90', '80']):
+            cell.text = value
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'sample.docx'
+            document.save(path)
+            source = {('consolidated', '2025-09', 'assets'): [(Decimal('100'), 'm', '资产负债表')]}
+            issues = financial.stale_period_tables(path, source)
+            self.assertEqual(len(issues), 1)
+            self.assertEqual(issues[0]['code'], 'CURRENT_PERIOD_TABLE_STALE')
+            with patch.object(financial, 'xlsx_facts', return_value=source), \
+                 patch.object(financial, 'docx_facts', return_value=({}, {}, [])):
+                self.assertEqual(financial.verify(path, self.data)['status'], 'mismatch')
+            table.rows[0].cells[1].text = '2025年9月末'
+            document.save(path)
+            self.assertEqual(financial.stale_period_tables(path, source), [])
+            table.rows[0].cells[1].text = '2025年6月末'
+            document.save(path)
+            annual = {('consolidated', '2025-12', 'assets'): [(Decimal('100'), 'm', '资产负债表')]}
+            self.assertEqual(financial.stale_period_tables(path, annual), [])
 
     def test_pass_requires_every_source_metric(self):
         self.assertEqual(self.report()['status'], 'mismatch')  # 100 != 100 + 100
