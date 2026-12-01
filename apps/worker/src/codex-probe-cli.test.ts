@@ -37,7 +37,7 @@ test('redacted Copilot probe identifies command auth without printing credential
         PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
         BB_CODEX_AUTH_MODE: 'copilot_enterprise', BB_COPILOT_OAUTH_FILE: '/run/secrets/bb-copilot-oauth',
         BB_CODEX_PROVIDER: 'copilot_enterprise', BB_CODEX_BASE_URL: 'https://api.enterprise.githubcopilot.com',
-        BB_CODEX_MODEL: 'gpt-6-sol', BB_CODEX_REASONING_EFFORT: 'medium', BB_CODEX_CONFIG_VERSION: 'copilot-test-v1',
+        BB_CODEX_MODEL: 'gpt-6-sol', BB_CODEX_REASONING_EFFORT: 'max', BB_CODEX_CONFIG_VERSION: 'copilot-test-v1',
         BB_CODEX_BIN: fake, BB_CODEX_WORK_ROOT: join(dir, 'work'), DEEPSEEK_API_KEY: 'synthetic-private-canary',
       },
     });
