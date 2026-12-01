@@ -105,7 +105,8 @@ test('measuring gateway forwards bytes, headers and SSE unchanged and records on
   });
   const upstreamPort = await listen(upstream);
   const records: ModelGatewayRecord[] = [];
-  const gateway = await startModelGateway({ upstreamBaseUrl: 'http://127.0.0.1:' + upstreamPort + '/v1', onRecord: r => records.push(r) });
+  const gateway = await startModelGateway({ upstreamBaseUrl: 'http://127.0.0.1:' + upstreamPort + '/v1',
+    requestPhase: () => ({ phase: 'read_file', basis: 'explicit_progress' }), onRecord: r => records.push(r) });
   t.after(async () => { await gateway.close(); await closeServer(upstream); });
   assert.match(gateway.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
   const body = Buffer.from(JSON.stringify(responsesBody()));
@@ -123,6 +124,8 @@ test('measuring gateway forwards bytes, headers and SSE unchanged and records on
   assert.equal(records.length, 1);
   const r = records[0];
   assert.equal(r.outcome, 'completed');
+  assert.equal(r.phase, 'read_file');
+  assert.equal(r.phase_basis, 'explicit_progress');
   assert.equal(r.path, '/responses');
   assert.equal(r.request_bytes, body.length);
   assert.equal(r.request?.image_count, 2);
@@ -134,6 +137,8 @@ test('measuring gateway forwards bytes, headers and SSE unchanged and records on
   assert.deepEqual(r.response?.usage, { input_tokens: 1200, cached_input_tokens: 1000, output_tokens: 80, reasoning_tokens: 30, total_tokens: 1280 });
   const summary = gateway.summary();
   assert.equal(summary.requests, 1);
+  assert.equal(summary.phase_totals.read_file?.requests, 1);
+  assert.equal(summary.phase_totals.read_file?.duration_ms, r.duration_ms);
   assert.equal(summary.max_request_bytes, body.length);
   assert.equal(summary.max_image_count, 2);
   assert.deepEqual(summary.status_counts, { 200: 1 });

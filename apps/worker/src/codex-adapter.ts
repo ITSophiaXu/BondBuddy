@@ -26,6 +26,7 @@ import {ModelResultStoreFailure} from './durable-probe-journal.js';
 
 import {validateModelImage,type ModelImageInput} from './model-image-input.js';
 import { MODEL_GATEWAY_MODES, MODEL_GATEWAY_MAX_REQUEST_BYTES, formatModelGatewayExecLogSection, modelGatewayRequestLog, startModelGateway, type ModelGateway, type ModelGatewayMode, type ModelGatewayTrace, type ModelGatewayRecord } from './model-gateway.js';
+import { createAuthoringRequestPhaseTracker } from './authoring-request-phase.js';
 
 export const CODEX_ADAPTER_VERSION = 'codex-adapter-1';
 /** Bounded per-attempt stdout/stderr capture, including section markers. */
@@ -511,6 +512,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   const emitGatewayLog = o.gatewayLog ?? writeModelGatewayLog;
   const gatewayLog = (line: Record<string, unknown>) => { try { emitGatewayLog(line); } catch { /* logging cannot change enforcement */ } };
   let gateway: ModelGateway | null = null;
+  const requestPhase = o.fileAuthoring ? createAuthoringRequestPhaseTracker() : null;
   let gatewayRecordWrites = Promise.resolve();
   let gatewayRecordWriteFailures = 0;
   let gatewayRecordWriteDisabled = false;
@@ -519,6 +521,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   if ((c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
     try {
       gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway,
+        ...(requestPhase ? { requestPhase: requestPhase.snapshot } : {}),
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
         onRecord: record => {
@@ -684,6 +687,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       }
       // Activity callbacks observe only events that passed the existing containment checks.
       performance.activity(ev);
+      requestPhase?.observe(ev);
       o.onActivity?.(ev);
     };
     child.stdout!.setEncoding('utf8');
