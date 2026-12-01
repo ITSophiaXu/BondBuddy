@@ -337,7 +337,7 @@ export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recov
   return kv.flatMap(v => ['-c', v]);
 }
 
-export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; contextRotation?:boolean; imageFile?: string }): string[] {
+export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileBatchRead?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; contextRotation?:boolean; imageFile?: string }): string[] {
   if(o.fileCompletion && !o.fileAuthoring)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (o.materialDataFile && o.reviewDataFile || !!o.reviewDataFile !== !!o.reviewTraceFile) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (c.web_search==='live' && (o.materialDataFile || o.reviewDataFile)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
@@ -369,6 +369,19 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
       'mcp_servers.bb_continuation.tools.checkpoint.approval_mode="approve"',
       'mcp_servers.bb_continuation.required=true',
     ]) args.push('-c',setting);
+    if(o.fileBatchRead){
+      for(const setting of [
+        `mcp_servers.bb_batch_read.command=${JSON.stringify(process.execPath)}`,
+        `mcp_servers.bb_batch_read.args=${JSON.stringify([fileURLToPath(new URL('./authoring-batch-read-tools.js',import.meta.url)),o.cwd])}`,
+        'mcp_servers.bb_batch_read.enabled_tools=["list_candidates","read_batch","candidate_status","update_candidates"]',
+        'mcp_servers.bb_batch_read.tools.list_candidates.approval_mode="writes"',
+        'mcp_servers.bb_batch_read.tools.read_batch.approval_mode="writes"',
+        'mcp_servers.bb_batch_read.tools.candidate_status.approval_mode="writes"',
+        'mcp_servers.bb_batch_read.tools.update_candidates.approval_mode="approve"',
+        'mcp_servers.bb_batch_read.tools.read_batch.output_token_limit=20000',
+        'mcp_servers.bb_batch_read.required=true',
+      ])args.push('-c',setting);
+    }
     if(o.fileCompletion)args.push(...fileCompletionArgs());
     if(c.credential.kind==='command')args.push('-c','model_catalog_json="/opt/bondbuddy/codex-copilot-file-authoring-model-catalog.json"');
   }
@@ -496,7 +509,7 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // bounded stdout/stderr evidence; it is never logged to the process output.
 // Measure/enforce use a per-process loopback gateway (#994). Only enforce blocks
 // requests; its startup failure must never fall back to an unguarded provider route.
-export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
+export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileBatchRead?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
   if(o.deadlineAt!==undefined&&!isFileAuthoringDeadline(o.deadlineAt))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const env: Record<string, string> = { ...(c.proxy_env ?? {}), PATH: c.path_env, HOME: o.home, CODEX_HOME: o.codexHome, TMPDIR: o.home, LANG: 'C.UTF-8', NO_COLOR: '1' };
@@ -624,6 +637,8 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     };
     o.signal?.addEventListener('abort', onAbort, { once: true });
     if (o.signal?.aborted) onAbort();
+    const toolStartedAt = new Map<string,number>();
+    const toolTimingLines:string[]=[];
     const handle = (line: string) => {
       if (!line.trim() || r.stop) return;
       let ev: Record<string, unknown>;
@@ -656,7 +671,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
           }
           if (!TEXT_ITEM_TYPES.has(type)) {
             const allowed=(!!o.fileAuthoring && ['command_execution','file_change'].includes(type)) ||
-              (type==='mcp_tool_call' && (!!o.fileAuthoring && item?.server==='bb_images' && item?.tool==='view_image' || !!o.fileAuthoring && item?.server==='bb_continuation' && ['status','checkpoint'].includes(String(item?.tool)) || !!o.materialDataFile && item?.server==='bb_materials' && MATERIAL_TOOLS.includes(item?.tool as typeof MATERIAL_TOOLS[number])
+              (type==='mcp_tool_call' && (!!o.fileAuthoring && item?.server==='bb_images' && item?.tool==='view_image' || !!o.fileAuthoring && item?.server==='bb_continuation' && ['status','checkpoint'].includes(String(item?.tool)) || !!o.fileBatchRead && item?.server==='bb_batch_read' && ['list_candidates','read_batch','candidate_status','update_candidates'].includes(String(item?.tool)) || !!o.materialDataFile && item?.server==='bb_materials' && MATERIAL_TOOLS.includes(item?.tool as typeof MATERIAL_TOOLS[number])
                 || !!o.reviewDataFile && item?.server==='bb_review' && REVIEW_TOOLS.includes(item?.tool as typeof REVIEW_TOOLS[number])));
             if(!allowed){r.tool_attempts++; stop('tool', true); return;}
             if(ev.type==='item.started')r.tool_attempts++;
@@ -689,6 +704,22 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       performance.activity(ev);
       requestPhase?.observe(ev);
       o.onActivity?.(ev);
+      if(o.fileAuthoring && capture && (ev.type==='item.started'||ev.type==='item.completed')){
+        const item=ev.item as Record<string,unknown>|undefined;
+        const type=item?.type,id=item?.id;
+        if(typeof id==='string'&&['command_execution','mcp_tool_call','file_change'].includes(String(type))){
+          const now=Date.now();
+          if(ev.type==='item.started')toolStartedAt.set(id,now);
+          const started=toolStartedAt.get(id);
+          if(ev.type==='item.completed')toolStartedAt.delete(id);
+          if(toolTimingLines.length<10000)toolTimingLines.push(JSON.stringify({type:'bondbuddy.tool_timing',event:ev.type==='item.started'?'started':'completed',
+            observed_at:new Date(now).toISOString(),item_id:id,tool_type:type,
+            ...(type==='mcp_tool_call'?{server:item?.server,tool:item?.tool}:{}),
+            ...(ev.type==='item.completed'&&started!==undefined?{duration_ms:now-started}:{}),
+            ...(ev.type==='item.completed'&&type==='command_execution'?{exit_code:item?.exit_code}:{}),
+          }));
+        }
+      }
     };
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', (chunk: string) => {
@@ -743,7 +774,10 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
         if (code === 1 && sig === null && !r.stop && !r.turn_completed && !r.provider_error_code && !o.signal?.aborted &&
             outputLimitSeq !== null && outputLimitSeq === closed?.outputLimitSeq)
           r.provider_output_limit = 'max_output_tokens';
-        if (capture) r.exec_log = capture.finish(closed?.appendix);
+        if (capture){
+          if(toolTimingLines.length)capture.stderr('\n[bondbuddy-tool-timing]\n'+toolTimingLines.join('\n')+'\n');
+          r.exec_log = capture.finish(closed?.appendix);
+        }
         performance.finish(r.stop==='cancelled'?'cancelled':r.stop==='timeout'||r.stop==='broken'?'interrupted':
           r.stop||r.turn_failed||r.saw_error||code!==0?'failed':r.turn_completed?'succeeded':'interrupted',
           {result_status:r.stop??(r.turn_completed?'turn_completed':'turn_incomplete')});
@@ -833,7 +867,7 @@ export type ContainedCallInput = {
   materialTools?: MaterialToolData;
   /** Persist host read receipts alongside the model result (never combined with live search). */
   materialToolsTrace?: true;
-  fileWorkspace?: { completionCheck?: boolean; recovery?: boolean; deadlineAt?:string; onFailure?: (cwd:string,intent:ProviderCallIntent)=>Promise<void>; prepare: (cwd:string)=>Promise<void>; collect: (cwd:string,intent:ProviderCallIntent,response?:{text:string;diagnostics?:CodexProcessResult['file_diagnostics']})=>Promise<unknown> };
+  fileWorkspace?: { completionCheck?: boolean; recovery?: boolean; batchRead?:boolean; deadlineAt?:string; onFailure?: (cwd:string,intent:ProviderCallIntent)=>Promise<void>; prepare: (cwd:string)=>Promise<void>; collect: (cwd:string,intent:ProviderCallIntent,response?:{text:string;diagnostics?:CodexProcessResult['file_diagnostics']})=>Promise<unknown> };
   /** Immutable evidence and pinned Markdown. Receipts come only from the host MCP trace. */
   reviewTools?: ReviewToolData;
 };
@@ -1033,7 +1067,7 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         const processDeadlineAt=executionDeadlineAt&&input.fileWorkspace?.deadlineAt
           ?new Date(Math.min(Date.parse(executionDeadlineAt),Date.parse(input.fileWorkspace.deadlineAt))).toISOString()
           :executionDeadlineAt??input.fileWorkspace?.deadlineAt;
-        const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
+        const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, fileBatchRead:input.fileWorkspace?.batchRead===true, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
           trace: { run_id: intent.run_id, call_id: intent.call_id, logical_call_id: intent.logical_call_id, attempt_no: intent.attempt_no },
           onGatewayRecord:journal.recordGatewayRequest?record=>journal.recordGatewayRequest!(intent,record):undefined,
           onBeforeSpawn:journal.recordExecutionConfig?(effective_timeout_ms,timeout_deadline_at)=>journal.recordExecutionConfig!(intent,{

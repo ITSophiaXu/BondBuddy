@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from zipfile import ZipFile
 from docx import Document
 from openpyxl import Workbook
 
-from bondbuddy_file_authoring.direct_batch import apply, index, search
+from bondbuddy_file_authoring.direct_batch import apply, index, search, candidates
 from bondbuddy_file_authoring.word_patch import q, xml
 from bondbuddy_file_authoring.check import package, stories, clean
 from bondbuddy_file_authoring import direct_batch, word_patch
@@ -39,6 +40,7 @@ class DirectBatchTests(unittest.TestCase):
         workbook.save(self.root / 'materials' / 'm1.xlsx')
         (self.root / 'knowledge' / 'k0.md').write_text('本期报告期应核对。', encoding='utf-8')
         (self.root / 'input.json').write_text(json.dumps({
+            'input_hash': 'a' * 64,
             'baseline_path': 'materials/m0.docx', 'revision_author': 'BondBuddy-test',
             'materials': [{'path': 'materials/m0.docx'}, {'path': 'materials/m1.xlsx'}],
             'knowledge': [{'local_path': 'knowledge/k0.md'}],
@@ -88,11 +90,46 @@ class DirectBatchTests(unittest.TestCase):
         shutil.copyfile(Path(direct_batch.__file__), self.root / 'direct_batch.py')
         shutil.copyfile(Path(word_patch.__file__), self.root / 'word_patch.py')
         completed = subprocess.run([sys.executable, 'direct_batch.py', 'index'], cwd=self.root,
-                                   capture_output=True, text=True, encoding='utf-8', check=True)
+                                   capture_output=True, text=True, encoding='utf-8', check=True,
+                                   env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
         self.assertGreater(json.loads(completed.stdout)['records'], 2)
         completed = subprocess.run([sys.executable, 'direct_batch.py', 'search', '--terms', '["资产总额"]'],
-                                   cwd=self.root, capture_output=True, text=True, encoding='utf-8', check=True)
+                                   cwd=self.root, capture_output=True, text=True, encoding='utf-8',
+                                   env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(json.loads(completed.stdout)['results']['资产总额'][0]['location'], 'docx/p/0')
+
+    def test_precomputed_candidates_keep_exact_positions_without_approving_edits(self):
+        (self.root / 'scratch' / 'financial-plan.json').write_text(json.dumps({
+            'version': 'direct-batch-v1', 'operations': [
+                {'location': 'docx/t/1/0/1', 'old': '2023年末', 'new': '2025年9月末'}]}), encoding='utf-8')
+        with redirect_stdout(io.StringIO()):
+            index(self.root, 'direct-material-index.jsonl')
+            candidates(self.root)
+        report = json.loads((self.root / 'candidate-map.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['input_hash'], 'a' * 64)
+        self.assertEqual(report['counts']['by_kind'], {'period_text': 1, 'period_table': 1})
+        self.assertEqual({item['location'] for section in report['chapters'] for item in section['candidates']},
+                         {'docx/p/0', 'docx/t/1'})
+        self.assertTrue(all(item['status'] == 'pending_review' for section in report['chapters'] for item in section['candidates']))
+        table = next(item for section in report['chapters'] for item in section['candidates'] if item['kind'] == 'period_table')
+        self.assertEqual(table['financial_proposals'], 1)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            search(self.root, ['资产总额'], 3)
+        self.assertEqual(json.loads(output.getvalue())['results']['资产总额'][0]['location'], 'docx/p/0')
+
+    def test_financial_attention_table_is_in_candidate_map(self):
+        (self.root / 'scratch' / 'financial-map.json').write_text(json.dumps({'tables': [
+            {'node_id': 'word/document.xml#table:1:synthetic', 'title': '财务表', 'status': 'needs_mapping'}
+        ]}, ensure_ascii=False), encoding='utf-8')
+        with redirect_stdout(io.StringIO()):
+            index(self.root, 'direct-material-index.jsonl')
+            candidates(self.root)
+        report = json.loads((self.root / 'candidate-map.json').read_text(encoding='utf-8'))
+        table = next(item for section in report['chapters'] for item in section['candidates']
+                     if item['location'] == 'docx/t/1')
+        self.assertEqual(table['financial_review'], 'needs_mapping')
 
 
 if __name__ == '__main__':

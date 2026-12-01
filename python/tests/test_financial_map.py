@@ -268,6 +268,20 @@ class FinancialMapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('FINANCIAL_MAP_OUTPUT_UNSAFE', result.stderr)
 
+    def test_empty_structural_table_row_does_not_crash(self):
+        self.workspace()
+        base = self.root / 'materials' / 'm0.docx'
+        doc = Document(base)
+        row = doc.tables[0].add_row()._tr
+        for cell in list(row.tc_lst):
+            row.remove(cell)
+        doc.save(base)
+        data = json.loads((self.root / 'input.json').read_text(encoding='utf-8'))
+        data['baseline_sha256'] = sha(base.read_bytes())
+        (self.root / 'input.json').write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        result = self.run_tool('--input', 'input.json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class BatchedInspectTests(unittest.TestCase):
     def setUp(self):

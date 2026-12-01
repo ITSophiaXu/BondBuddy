@@ -546,6 +546,15 @@ test('file authoring and recovery retain the same 128k compaction headroom with 
   assert.match(FILE_AUTHORING_COMPACT_PROMPT, /stale hash or mixed failures never permits/);
 });
 
+test('direct batch reading raises only the dedicated MCP read tool limit',()=>{
+  const config=loadCodexAdapterConfig({});
+  const args=buildCodexArgs(config,{cwd:'/synthetic/workspace',schemaFile:null,ephemeral:true,resumeThreadId:null,fileAuthoring:true,fileBatchRead:true});
+  assert.ok(args.includes('tool_output_token_limit=4096'));
+  assert.ok(args.includes('model_auto_compact_token_limit=128000'));
+  assert.ok(args.includes('mcp_servers.bb_batch_read.tools.read_batch.output_token_limit=20000'));
+  assert.ok(args.includes('mcp_servers.bb_batch_read.enabled_tools=["list_candidates","read_batch","candidate_status","update_candidates"]'));
+});
+
 test('DeepSeek catalog preserves the official 0.166 fallback prompt and capabilities with a 1M ceiling', async () => {
   // openai/codex@6ff1e1ca3b30fc8b914720681fcf5fe62e95f856:
   // codex-rs/models-manager/src/model_info.rs::model_info_from_slug and prompt.md;

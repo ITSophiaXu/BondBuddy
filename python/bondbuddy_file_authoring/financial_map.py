@@ -874,7 +874,9 @@ def update_table(t: Table, ds: Dataset, plan: PeriodPlan) -> TableResult:
         res.reason = 'period_count_changed'
         return res
     scope, unit = table_scope(t), table_unit(t)
-    data_rows = t.rows[hr:]
+    # Real prospectuses can contain structural rows without any physical cells.
+    # They have no label or value to update; keep the remaining row indices intact.
+    data_rows = [row for row in t.rows[hr:] if row]
     labels, exact = [], set()
     for row in data_rows:
         first = row[0] if row else None

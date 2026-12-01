@@ -6,8 +6,10 @@ locations; the author must inspect the relevant original material before editing
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+from collections import Counter, defaultdict
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -20,6 +22,104 @@ except ImportError:
 MAX_INDEX_BYTES = 64 * 1024 * 1024
 MAX_OPERATIONS = 5000
 MAX_SEARCH_OUTPUT = 48_000
+PERIOD_MENTION = re.compile(r'20(?:1[5-9]|2[0-9])年(?:[1-9]|1[0-2])?(?:月(?:末|度)?|[-—–至][1-9]?[0-9]月)?|最近[一二三四五六七八九十两0-9]+年(?:及一期)?')
+CHAPTER_HEADING = re.compile(r'^第[一二三四五六七八九十百0-9]+[章节]\s*[^。；]{0,80}')
+
+
+def candidates(root: Path):
+    """Produce locations to review, never approved facts or automatic edits."""
+    data = json.loads((root / 'input.json').read_text(encoding='utf-8'))
+    baseline = data.get('baseline_path')
+    source = root / 'direct-material-index.jsonl'
+    if not source.is_file():
+        source = root / 'scratch' / 'direct-material-index.jsonl'
+    if not source.is_file() or not isinstance(baseline, str):
+        raise ValueError('先建立材料索引并指定 DOCX 编辑基线')
+    with source.open(encoding='utf-8') as stream:
+        rows = [json.loads(line) for line in stream]
+    original = [row for row in rows if row.get('file') == baseline]
+    chapter = '封面与前置部分'
+    groups = defaultdict(list)
+    tables = defaultdict(list)
+    location_chapter = {}
+    for row in original:
+        location, value = row.get('location', ''), row.get('text', '')
+        if not isinstance(location, str) or not isinstance(value, str):
+            continue
+        if location.startswith('docx/p/'):
+            heading = CHAPTER_HEADING.match(value.strip())
+            if heading:
+                chapter = heading.group(0)
+            location_chapter[location] = chapter
+            mentions = sorted(set(PERIOD_MENTION.findall(value)))
+            if mentions:
+                groups[chapter].append({'id': hashlib.sha256((baseline + location).encode()).hexdigest()[:16],
+                                        'kind': 'period_text', 'location': location, 'mentions': mentions[:12],
+                                        'preview': value[:180], 'status': 'pending_review'})
+        elif location.startswith('docx/t/'):
+            parts = location.split('/')
+            if len(parts) == 5:
+                location_chapter['/'.join(parts[:3])] = chapter
+                tables[(chapter, '/'.join(parts[:3]))].append(row)
+    for (chapter, location), cells in tables.items():
+        matches = [row for row in cells if PERIOD_MENTION.search(row.get('text', ''))]
+        if not matches:
+            continue
+        mentions = sorted({match for row in matches for match in PERIOD_MENTION.findall(row['text'])})
+        groups[chapter].append({'id': hashlib.sha256((baseline + location).encode()).hexdigest()[:16],
+                                'kind': 'period_table', 'location': location, 'mentions': mentions[:12],
+                                'preview': ' | '.join(row.get('text', '')[:60] for row in cells[:5])[:180],
+                                'cells': len(cells), 'status': 'pending_review'})
+    report_path = root / 'scratch' / 'financial-map.json'
+    if report_path.is_file():
+        report = json.loads(report_path.read_text(encoding='utf-8'))
+        for table in report.get('tables', []):
+            match = re.match(r'^word/document\.xml#table:(\d+):', table.get('node_id', ''))
+            if not match or table.get('status') in ('proposed', 'no_change'):
+                continue
+            location = f'docx/t/{match.group(1)}'
+            chapter = location_chapter.get(location, '待定位财务表')
+            existing = next((item for item in groups[chapter] if item['location'] == location), None)
+            if existing:
+                existing['financial_review'] = table.get('status')
+            else:
+                groups[chapter].append({'id': hashlib.sha256((baseline + location).encode()).hexdigest()[:16],
+                                        'kind': 'financial_review_table', 'location': location,
+                                        'preview': str(table.get('title') or '')[:180],
+                                        'financial_review': table.get('status'), 'status': 'pending_review'})
+    finance_path = root / 'scratch' / 'financial-plan.json'
+    if finance_path.is_file():
+        finance = json.loads(finance_path.read_text(encoding='utf-8'))
+        proposals = Counter()
+        for operation in finance.get('operations', []):
+            location = operation.get('location', '')
+            match = re.match(r'^docx/t/\d+', location)
+            if match:
+                proposals[match.group(0)] += 1
+        for location, count in proposals.items():
+            chapter = location_chapter.get(location, '待定位财务表')
+            existing = next((item for item in groups[chapter] if item['location'] == location), None)
+            if existing:
+                existing['financial_proposals'] = count
+            else:
+                groups[chapter].append({'id': hashlib.sha256((baseline + location).encode()).hexdigest()[:16],
+                                        'kind': 'financial_proposal_table', 'location': location,
+                                        'preview': '财务数据候选修改，须对照 financial-map.json 和原件',
+                                        'financial_proposals': count, 'status': 'pending_review'})
+    result = {'version': 'direct-candidate-map-v1', 'input_hash': data.get('input_hash'),
+              'baseline_path': baseline, 'index_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
+              'claims': 'Candidate positions only; periods, evidence and edits require review.',
+              'chapters': [{'name': name, 'candidates': items} for name, items in groups.items()],
+              'counts': {'chapters': len(groups), 'candidates': sum(map(len, groups.values())),
+                         'by_kind': dict(Counter(item['kind'] for items in groups.values() for item in items))}}
+    target = root / 'candidate-map.json'
+    temporary = target.with_suffix('.tmp')
+    try:
+        temporary.write_text(json.dumps(result, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(json.dumps({'candidate_map': target.name, **result['counts']}, ensure_ascii=False))
 
 
 def _workspace_path(root: Path, relative: str) -> Path:
@@ -86,8 +186,8 @@ def _records(root: Path):
                    'note': '此格式未建立文字索引，须直接检查原件'}
 
 
-def index(root: Path):
-    target = root / 'scratch' / 'direct-material-index.jsonl'
+def index(root: Path, output: str = 'scratch/direct-material-index.jsonl'):
+    target = _workspace_path(root, output)
     target.parent.mkdir(exist_ok=True)
     temporary = target.with_suffix('.tmp')
     count = size = 0
@@ -117,7 +217,9 @@ def index(root: Path):
 def search(root: Path, terms: list[str], per_term: int):
     if not terms or len(terms) > 40 or any(not term.strip() or len(term) > 120 for term in terms):
         raise ValueError('一次提供 1–40 个检索词，每词不超过 120 字符')
-    target = root / 'scratch' / 'direct-material-index.jsonl'
+    target = root / 'direct-material-index.jsonl'
+    if not target.is_file():
+        target = root / 'scratch' / 'direct-material-index.jsonl'
     if not target.is_file():
         raise ValueError('先运行 index 建立一次性材料索引')
     hits = {term: [] for term in terms}
@@ -201,15 +303,18 @@ def apply(root: Path, plan_path: str):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['index', 'search', 'apply'])
+    parser.add_argument('action', choices=['index', 'candidates', 'search', 'apply'])
     parser.add_argument('--root', default='.')
     parser.add_argument('--terms', help='JSON array of search terms')
     parser.add_argument('--per-term', type=int, default=3)
     parser.add_argument('--plan', default='scratch/edit-plan.json')
+    parser.add_argument('--output', default='scratch/direct-material-index.jsonl')
     args = parser.parse_args()
     root = Path(args.root).resolve()
     if args.action == 'index':
-        index(root)
+        index(root, args.output)
+    elif args.action == 'candidates':
+        candidates(root)
     elif args.action == 'search':
         if not 1 <= args.per_term <= 10:
             parser.error('--per-term must be 1–10')
