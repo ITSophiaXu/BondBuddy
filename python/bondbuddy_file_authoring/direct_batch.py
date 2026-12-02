@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import time
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -87,15 +88,27 @@ def _records(root: Path):
 
 
 def index(root: Path):
+    started = time.perf_counter()
     target = root / 'scratch' / 'direct-material-index.jsonl'
     target.parent.mkdir(exist_ok=True)
     temporary = target.with_suffix('.tmp')
     count = size = 0
     needs_original = []
     needs_original_count = 0
+    timing = {'report_extraction_ms': 0.0, 'manuscript_index_ms': 0.0, 'other_index_ms': 0.0}
     try:
         with temporary.open('w', encoding='utf-8') as out:
-            for record in _records(root):
+            records = iter(_records(root))
+            while True:
+                read_started = time.perf_counter()
+                try:
+                    record = next(records)
+                except StopIteration:
+                    break
+                elapsed = (time.perf_counter() - read_started) * 1000
+                suffix = Path(record['file']).suffix.lower()
+                key = 'report_extraction_ms' if suffix in ('.xlsx', '.pdf') else 'manuscript_index_ms' if suffix == '.docx' else 'other_index_ms'
+                timing[key] += elapsed
                 if record.get('note'):
                     needs_original_count += 1
                     if len(needs_original) < 30:
@@ -110,6 +123,8 @@ def index(root: Path):
     finally:
         temporary.unlink(missing_ok=True)
     print(json.dumps({'index': str(target.relative_to(root)), 'records': count, 'bytes': size,
+                      'timing': {**{key: round(value, 3) for key, value in timing.items()},
+                                 'total_ms': round((time.perf_counter() - started) * 1000, 3)},
                       'needs_original_review_count': needs_original_count,
                       'needs_original_review': needs_original}, ensure_ascii=False))
 

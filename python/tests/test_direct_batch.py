@@ -45,8 +45,13 @@ class DirectBatchTests(unittest.TestCase):
         }), encoding='utf-8')
 
     def test_batch_index_search_and_tracked_apply(self):
-        with redirect_stdout(io.StringIO()):
+        summary = io.StringIO()
+        with redirect_stdout(summary):
             index(self.root)
+        timing = json.loads(summary.getvalue())['timing']
+        self.assertGreaterEqual(timing['report_extraction_ms'], 0)
+        self.assertGreaterEqual(timing['manuscript_index_ms'], 0)
+        self.assertGreaterEqual(timing['total_ms'], timing['report_extraction_ms'])
         output = io.StringIO()
         with redirect_stdout(output):
             search(self.root, ['资产总额', '报告期', '2025年9月末'], 4)

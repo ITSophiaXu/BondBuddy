@@ -8,6 +8,17 @@ const MAX_TOOL_ITEMS = 128;
 const MAX_OVERFLOW_ACTIVE = 256;
 const MAX_OVERFLOW_RECENT = 256;
 const SAMPLE_INTERVAL_MS = 30000;
+type FileToolOperation = 'source_index'|'document_inspect'|'document_apply'|'document_quality'|'other';
+const FILE_TOOL_OPERATIONS: FileToolOperation[] = ['source_index','document_inspect','document_apply','document_quality','other'];
+function fileToolOperation(item:Record<string,unknown>):FileToolOperation {
+  if(item.type!=='command_execution'||typeof item.command!=='string')return 'other';
+  const command=item.command.slice(0,4096);
+  if(/bondbuddy_file_authoring\.(?:reverse_audit|source_index|read_material|pdf_pages)\b/.test(command))return 'source_index';
+  if(/bondbuddy_file_authoring\.fixed_edit\s+inspect\b/.test(command))return 'document_inspect';
+  if(/bondbuddy_file_authoring\.fixed_edit\s+apply\b/.test(command))return 'document_apply';
+  if(/bondbuddy_file_authoring\.(?:fixed_edit\s+preflight|quality|direct_financial)\b/.test(command))return 'document_quality';
+  return 'other';
+}
 let activeCodexChildren=0;
 export function modelChildStarted(){activeCodexChildren++;}
 export function modelChildFinished(){activeCodexChildren=Math.max(0,activeCodexChildren-1);}
@@ -55,8 +66,9 @@ export function createModelProcessPerformance(exec: Span, options: {
   const elapsed = () => Math.max(0, now() - started);
   let firstStdout: number | null = null, firstEvent: number | null = null, firstAgent: number | null = null;
   const seen = new Set<string>();
-  const active = new Map<string, { span: Span; started: number }>();
-  const overflowActive = new Map<string, number>();
+  const active = new Map<string, { span: Span; started: number; operation:FileToolOperation }>();
+  const overflowActive = new Map<string, {started:number;operation:FileToolOperation}>();
+  const fileToolTotals=Object.fromEntries(FILE_TOOL_OPERATIONS.map(operation=>[operation,{count:0,failed:0,duration:0}])) as Record<FileToolOperation,{count:number;failed:number;duration:number}>;
   const overflowRecent = new Set<string>();
   let missingStart = 0, missingEnd = 0, omitted = 0;
   let observedStarts=0,measuredCount=0,trackingOverflow=0,dedupUncertain=false;
@@ -74,7 +86,11 @@ export function createModelProcessPerformance(exec: Span, options: {
     tool_missing_start_count:missingStart,tool_omitted_count:omitted,
     tool_aggregate_timing_complete:missingStart===0&&trackingOverflow===0&&!dedupUncertain,
     tool_dedup_uncertain:dedupUncertain,resource_sample_count:resourceSamples,
-    resource_sample_error_count:resourceErrors});
+    resource_sample_error_count:resourceErrors,
+    ...Object.fromEntries(FILE_TOOL_OPERATIONS.flatMap(operation=>[
+      [`${operation}_count`,fileToolTotals[operation].count],
+      [`${operation}_failed_count`,fileToolTotals[operation].failed],
+      [`${operation}_duration_ms`,fileToolTotals[operation].duration]]))});
   const timer=setInterval(()=>{
     if(finished)return;
     void (options.resourceSampler??cgroupSample)().then(resource=>{
@@ -104,31 +120,42 @@ export function createModelProcessPerformance(exec: Span, options: {
       if (event.type === 'item.started') {
         if (existing || overflowStart!==undefined) return;
         observedStarts++;
+        const operation=fileToolOperation(item);
         if (seen.size >= MAX_TOOL_ITEMS) {
           omitted++;recent(item.id);
           if(overflowActive.size>=MAX_OVERFLOW_ACTIVE){trackingOverflow++;return;}
-          overflowActive.set(item.id,time);
+          overflowActive.set(item.id,{started:time,operation});
           if(busySince===null)busySince=time;
           return;
         }
         seen.add(item.id);
-        const attributes: Record<string, unknown> = { tool_type: item.type };
+        const attributes: Record<string, unknown> = { tool_type: item.type,operation };
         if (item.type === 'mcp_tool_call' && ['bb_materials', 'bb_review'].includes(String(item.server))) {
           attributes.tool_server = item.server;
           if (typeof item.tool === 'string' && /^[a-z_]{1,64}$/.test(item.tool)) attributes.tool_name = item.tool;
         }
-        active.set(item.id, { span: startSpan('model.tool', attributes), started: time });
+        active.set(item.id, { span: startSpan('model.tool', attributes), started: time,operation });
         if (busySince === null) busySince = time;
       } else if (existing) {
         const failed = item.status === 'failed' || item.status === 'error' || item.isError === true
           || typeof item.exit_code === 'number' && item.exit_code !== 0;
-        existing.span.end(failed ? 'failed' : 'succeeded', { timing_complete: true });
-        durationSum += Math.max(0, time - existing.started);
+        const failureReason=item.isError===true?'mcp_error':typeof item.exit_code==='number'&&item.exit_code!==0?
+          Number.isSafeInteger(item.exit_code)&&item.exit_code>=0&&item.exit_code<=255?`exit_${item.exit_code}`:'exit_nonzero':
+          item.status==='failed'||item.status==='error'?'tool_status_failed':null;
+        existing.span.end(failed ? 'failed' : 'succeeded', { timing_complete: true,
+          ...(failureReason?{result_status:failureReason}:{}) });
+        const duration=Math.max(0,time-existing.started);
+        durationSum += duration;
+        fileToolTotals[existing.operation].count++;fileToolTotals[existing.operation].duration+=duration;
+        if(failed)fileToolTotals[existing.operation].failed++;
         measuredCount++;
         active.delete(item.id);
         if (!activeCount() && busySince !== null) { busyUnion += Math.max(0, time - busySince); busySince = null; }
       } else if (overflowStart!==undefined) {
-        durationSum+=Math.max(0,time-overflowStart);measuredCount++;
+        const duration=Math.max(0,time-overflowStart.started);
+        durationSum+=duration;measuredCount++;
+        fileToolTotals[overflowStart.operation].count++;fileToolTotals[overflowStart.operation].duration+=duration;
+        if(item.status==='failed'||item.status==='error'||item.isError===true||typeof item.exit_code==='number'&&item.exit_code!==0)fileToolTotals[overflowStart.operation].failed++;
         overflowActive.delete(item.id);
         if(!activeCount()&&busySince!==null){busyUnion+=Math.max(0,time-busySince);busySince=null;}
       } else {

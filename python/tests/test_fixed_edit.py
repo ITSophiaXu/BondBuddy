@@ -506,6 +506,26 @@ class FixedEditTests(unittest.TestCase):
         inspected = subprocess.run(args + ['inspect', '--input', str(self.input), '--operations', str(self.log_path), '--node', node['node_id']], capture_output=True, encoding='utf-8')
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['nodes'][0]['text'], '保留😀并更新文字。')
+        self.assertIn('replay_ms', json.loads(inspected.stdout)['timing'])
+
+    def test_inspect_many_reads_selected_nodes_with_one_replay(self):
+        first = self.node('保留😀的原始段落。')
+        second = self.node('截至2024年末净资产100万元。')
+        scratch = self.root / 'scratch'
+        scratch.mkdir()
+        selection = scratch / 'chapter-nodes.json'
+        write_json(selection, [first['node_id'], second['node_id']])
+        args = [sys.executable, '-m', 'bondbuddy_file_authoring.fixed_edit', 'inspect',
+                '--input', str(self.input), '--nodes-file', str(selection)]
+        result = subprocess.run(args, capture_output=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(result.stdout)
+        self.assertEqual([node['node_id'] for node in body['nodes']], [first['node_id'], second['node_id']])
+        self.assertEqual(body['total'], 2)
+        self.assertEqual(body['timing']['replayed_operations'], 0)
+        write_json(selection, [first['node_id'], first['node_id']])
+        duplicate = subprocess.run(args, capture_output=True, encoding='utf-8')
+        self.assertEqual(json.loads(duplicate.stderr)['error'], 'WORD_EDIT_NODE_BATCH_INVALID')
 
     def test_output_limit_retry_bounds_batches_without_losing_saved_edits(self):
         node = self.node('保留😀的原始段落。')

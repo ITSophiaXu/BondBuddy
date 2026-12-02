@@ -447,8 +447,19 @@ export type CodexProcessResult = {
   tool_attempts: number; turn_failed: boolean; saw_error: boolean; provider_error_code?: ModelAdapterErrorCode | null;
   /** Set only after the snapshot-capable CLI and its last gateway stream agree. */
   provider_output_limit?: 'max_output_tokens';
+  rotation_reason?: 'image_context_budget'|'authoring_segment_checkpoint';
   stop: null | 'tool' | 'timeout' | 'cancelled' | 'broken' | 'too_large' | 'spawn_failed' | 'payload_rejected' | 'gateway_failed' | 'context_rotation' | 'deadline_exceeded';
 };
+
+const FILE_AUTHORING_SEGMENT_MS=60*60*1000;
+const FILE_AUTHORING_CONTINUATION_RESERVE_MS=15*60*1000;
+/** A segment yields while the original 90-minute run and context deadlines remain
+ * unchanged. The existing durable capture and billing reconciliation authorize
+ * the next attempt; a local timer never authorizes a second provider call. */
+export function fileAuthoringSegment(remainingMs:number,enabled:boolean,segmentMs=FILE_AUTHORING_SEGMENT_MS,reserveMs=FILE_AUTHORING_CONTINUATION_RESERVE_MS){
+  const rotate=enabled&&Number.isSafeInteger(segmentMs)&&segmentMs>0&&Number.isSafeInteger(reserveMs)&&reserveMs>0&&remainingMs>segmentMs+reserveMs;
+  return {timeoutMs:rotate?segmentMs:remainingMs,rotate};
+}
 
 /** One bounded buffer shared by stdout and stderr. Sections keep raw JSONL intact.
  * reserveBytes keeps room for a trusted appendix (the #994 gateway section) inside maxBytes. */
@@ -495,7 +506,7 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // bounded stdout/stderr evidence; it is never logged to the process output.
 // Measure/enforce use a per-process loopback gateway (#994). Only enforce blocks
 // requests; its startup failure must never fall back to an unguarded provider route.
-export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
+export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; contextRotation?:boolean; deadlineAt?:string; fileSegmentMs?:number; continuationReserveMs?:number; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
   if(o.deadlineAt!==undefined&&!isFileAuthoringDeadline(o.deadlineAt))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const env: Record<string, string> = { ...(c.proxy_env ?? {}), PATH: c.path_env, HOME: o.home, CODEX_HOME: o.codexHome, TMPDIR: o.home, LANG: 'C.UTF-8', NO_COLOR: '1' };
@@ -565,8 +576,10 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     await closeGateway();r.stop='deadline_exceeded';performance.finish('failed',{result_status:r.stop});return r;
   }
   const remaining=o.deadlineAt===undefined?c.timeout_ms:Math.max(1,Math.min(c.timeout_ms,Date.parse(o.deadlineAt)-Date.now()));
-  const timeoutDeadlineAt=new Date(Date.now()+remaining).toISOString();
-  try { await o.onBeforeSpawn?.(remaining,timeoutDeadlineAt); }
+  const segment=fileAuthoringSegment(remaining,o.fileAuthoring===true&&o.contextRotation===true&&o.deadlineAt!==undefined,
+    o.fileSegmentMs??FILE_AUTHORING_SEGMENT_MS,o.continuationReserveMs??FILE_AUTHORING_CONTINUATION_RESERVE_MS);
+  const timeoutDeadlineAt=new Date(Date.now()+segment.timeoutMs).toISOString();
+  try { await o.onBeforeSpawn?.(segment.timeoutMs,timeoutDeadlineAt); }
   catch(error) { await closeGateway(); performance.finish('failed',{result_status:'config_evidence_failed'}); throw error; }
   if (o.signal?.aborted) { await closeGateway(); r.stop='cancelled'; performance.finish('cancelled',{result_status:'cancelled_before_spawn'}); return r; }
   return new Promise<CodexProcessResult>(resolveResult => {
@@ -612,7 +625,11 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       stop('payload_rejected', false);
     };
     if (payloadRejected) stopRejectedPayload();
-    const timer = setTimeout(() => stop('timeout', false), Math.max(1,Date.parse(timeoutDeadlineAt)-Date.now()));
+    const timer = setTimeout(() => {
+      if(r.turn_completed||r.turn_failed||r.stop)return;
+      if(segment.rotate){r.rotation_reason='authoring_segment_checkpoint';stop('context_rotation',false);}
+      else stop('timeout',false);
+    }, Math.max(1,Date.parse(timeoutDeadlineAt)-Date.now()));
     const onAbort = () => stop('cancelled', false);
     const noteProviderError = (error: unknown) => {
       const code = providerErrorCode(error);
@@ -663,7 +680,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
             if (Array.isArray(result?.content) && result.content.some(part => part.type === 'text' && part.text?.startsWith(AUTHORING_IMAGE_BUDGET_SIGNAL + '.'))) {
               // Only the route with durable snapshot/recovery support can act
               // on this control signal. It is never a supplier rejection.
-              if(o.contextRotation){stop('context_rotation', false);return;}
+              if(o.contextRotation){r.rotation_reason='image_context_budget';stop('context_rotation', false);return;}
             }
           }
           if (ev.type === 'item.completed' && type === 'agent_message' && typeof item?.text === 'string') {
@@ -759,7 +776,7 @@ export function classifyCodexResult(r: CodexProcessResult, parse: (text: string)
   if (r.stop === 'spawn_failed') return { outcome: 'confirmed_not_sent', error_code: 'MODEL_SPAWN_FAILED', finish_reason: null, usage: unknown };
   if (r.stop === 'gateway_failed') return { outcome: 'failed', error_code: 'MODEL_ADAPTER_CONFIG_INVALID', finish_reason: 'gateway_unavailable', usage: unknown };
   if (r.stop === 'deadline_exceeded') return { outcome: 'confirmed_not_sent', error_code: 'MODEL_TIMEOUT', finish_reason: 'context_deadline_exhausted', usage: unknown };
-  if (r.stop === 'context_rotation') return { outcome: 'pending_reconcile', error_code: 'MODEL_CONTEXT_ROTATION_REQUIRED', finish_reason: 'image_context_budget', usage: unknown };
+  if (r.stop === 'context_rotation') return { outcome: 'pending_reconcile', error_code: 'MODEL_CONTEXT_ROTATION_REQUIRED', finish_reason: r.rotation_reason??'image_context_budget', usage: unknown };
   if (r.stop === 'tool') return { outcome: 'failed', error_code: 'MODEL_TOOL_ATTEMPT_BLOCKED', finish_reason: 'tool_blocked', usage };
   if (r.stop === 'cancelled') return { outcome: 'pending_reconcile', error_code: 'MODEL_CANCELLED', finish_reason: 'interrupted', usage };
   // Earlier requests in this CLI call may have consumed tokens. Do not mark the

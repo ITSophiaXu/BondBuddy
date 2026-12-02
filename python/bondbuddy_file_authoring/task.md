@@ -4,6 +4,8 @@
 
 你是本次募集说明书更新／编制的执行者。完整阅读 input.json 后，自主读取原文件、安排工作、计算、更新全文、复核并生成 Word。不要输出修改建议 JSON，不等待分批调用或逐项人工确认。
 
+受控 DOCX 更新如有 `scratch/source-index.json`，先按 sheet、来源行、node_id 和期间定义分段查询该宿主预建索引，再定向回读原始报表及募集书对应位置。索引覆盖来源表行和原稿候选位置，但所有期间、主体、合并／母公司口径、单位、公式缓存及真实修改仍须按下文逐项核实；索引匹配不是事实确认，也不能代替完整相关明细。不要为每一处正文重复解析整份 XLSX 或从头分页读取 Word。索引不存在或校验失败时按原始材料继续，不推定无相关数据。
+
 ## 大 PDF 按页读取与持久工作记录
 
 大 PDF 原件保留在 materials/，不要将整份 PDF 渲染成图片列表或把多页拼图送入模型。先用 `python pdf_pages.py --help` 读取当前工具用法，逐份建立页数和文字层索引；有文字层先读文字，扫描页仅对所需页执行 OCR。工具将完整页结果缓存到 scratch/，按页码和返回的 next_offset 读取全部相关明细，不能把分页响应当作整页完成。搜索仅覆盖文字层及已 OCR 的页面；未 OCR 页不表示没有该项事实，须按工具报告继续处理需要的页。
@@ -120,10 +122,13 @@ identity_occurrences 也含历史签字和事件，结合时点、原稿 existin
 
 ```
 /opt/venv/bin/python -B -m bondbuddy_file_authoring.fixed_edit inspect --input input.json --operations output/operations.json --offset 0 --limit 40
+/opt/venv/bin/python -B -m bondbuddy_file_authoring.fixed_edit inspect --input input.json --operations output/operations.json --nodes-file scratch/本章节点.json
 /opt/venv/bin/python -B -m bondbuddy_file_authoring.fixed_edit apply --input input.json --operations output/operations.json --operation-file scratch/operation.json
 ```
 
-先使用 `inspect` 获得稳定 node_id、预期原文和能力信息。将同章、同表的相关修改写成 operation 数组，一次调用 `apply` 校验并追加到 output/operations.json；整批通过才保存。跨章继续分批处理，无需一次返回整份修改 JSON。每次 inspect/apply 都会重新读取原稿并重放累计日志，长文优先按相关修改合批，避免为每个字段重复启动和重放；分批方式不缩减全文更新范围。使用 replace_text / replace_cell_text 修改原位置的文字；使用 insert_paragraph / insert_row，显式指定同级段落或原表行作为样式来源。新增一期使用 insert_column，按每行提供本期值，继承相邻期间列样式并保持原表总宽度，保留历史比较列。新内容继承原稿格式。复杂合并、域或旧修订重叠等若工具返回不支持，保留具体未完成事项及位置，不能换用空白 Document 重建，也不能宣称完成该项。实际没有必要修改时保留明确无修改理由。
+`--nodes-file` 接受 scratch/ 下最多200个互不重复 node_id 的 JSON 数组。先从索引选出同章或同表相关节点，一次读取，再批量 `apply`；不必为每段重复启动编辑工具。
+
+先使用 `inspect` 获得稳定 node_id、预期原文和能力信息。按原章或同一张表形成操作批次，把已核实且互不冲突的修改写成 operation 数组，一次调用 `apply` 校验并追加到 output/operations.json；整批通过才保存。先集中读取同章节点，再集中应用，避免逐段执行一次 inspect 加一次 apply。跨章继续分批处理，无需一次返回整份修改 JSON。每次 inspect/apply 都会重新读取原稿并重放累计日志；单次结果中的 timing.source_load_ms、timing.replay_ms 与 timing.apply_ms 用于判断批次成本，不代表内容正确。遇到批次冲突时只拆分冲突位置，保留已通过批次，不从第一章重做；恢复模式的 WORD_EDIT_BATCH_LIMIT 按工具给出的限额拆分。分批方式不缩减全文更新范围。使用 replace_text / replace_cell_text 修改原位置的文字；使用 insert_paragraph / insert_row，显式指定同级段落或原表行作为样式来源。新增一期使用 insert_column，按每行提供本期值，继承相邻期间列样式并保持原表总宽度，保留历史比较列。新内容继承原稿格式。复杂合并、域或旧修订重叠等若工具返回不支持，保留具体未完成事项及位置，不能换用空白 Document 重建，也不能宣称完成该项。实际没有必要修改时保留明确无修改理由。
 
 格式模板提供原稿样式、目录和正文结构、表头/单位/期间组织及披露句式；本项目材料提供事实；目标品种知识提供必要披露要求。结构调整须满足上文限定，专家模板自身的章序不同不构成调整依据。局部续改遵守用户范围，不因读取新知识模板扩展本轮修改。
 
