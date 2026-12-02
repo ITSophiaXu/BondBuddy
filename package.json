@@ -19,7 +19,7 @@
     "eval:intake": "node scripts/eval/intake.mjs",
     "eval:list": "node scripts/eval/list.mjs",
     "test:release": "node scripts/release-smoke/run.mjs",
-    "test:release:unit": "node --test scripts/release-smoke/support.test.mjs",
+    "test:release:unit": "node --test scripts/release-smoke/support.test.mjs scripts/release-smoke/upload-confirmation-evidence.test.mjs scripts/release-smoke/cleanup.test.mjs",
     "billing:mock": "node scripts/billing-functional/start.mjs",
     "billing:mock:stop": "node scripts/billing-functional/stop.mjs",
     "test:billing:mock": "node --test scripts/billing-functional/payment-provider.test.mjs scripts/billing-functional/billing-client.test.mjs",
