@@ -13,12 +13,14 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from docx import Document
+from docx.oxml import OxmlElement
 from openpyxl import Workbook
 
 from bondbuddy_file_authoring.direct_batch import apply, index, search
 from bondbuddy_file_authoring.word_patch import q, xml
 from bondbuddy_file_authoring.check import package, stories, clean
 from bondbuddy_file_authoring import direct_batch, word_patch
+from bondbuddy_file_authoring.read_material import MaterialReader
 
 
 class DirectBatchTests(unittest.TestCase):
@@ -43,6 +45,110 @@ class DirectBatchTests(unittest.TestCase):
             'materials': [{'path': 'materials/m0.docx'}, {'path': 'materials/m1.xlsx'}],
             'knowledge': [{'local_path': 'knowledge/k0.md'}],
         }), encoding='utf-8')
+
+    def test_phase_one_physical_read(self):
+        source = self.root / 'materials/m0.docx'
+        doc = Document()
+        table = doc.add_table(rows=2, cols=3)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = 'merged'
+        table.cell(0, 2).merge(table.cell(1, 2)).text = 'anchor'
+        doc.save(source)
+        with MaterialReader() as reader:
+            cell = reader.read(source, 'docx/t/0/0/1')
+            self.assertEqual(cell['text'], 'anchor')
+            self.assertEqual((cell['gc'], cell['span'], cell['vmerge']), (2, 1, 'restart'))
+            child = reader.read(source, 'docx/t/0/1/2')
+            self.assertEqual((child['vmerge'], child['anchor']), ('continue', 'docx/t/0/0/1'))
+        with MaterialReader(physical_docx_cells=False) as reader:
+            self.assertEqual(reader.read(source, 'docx/t/0/0/1')['text'], 'merged')
+        # Invoke the same standalone helpers that the direct workspace installs.
+        from bondbuddy_file_authoring import read_material
+        for module in (read_material, direct_batch, word_patch):
+            shutil.copyfile(module.__file__, self.root / Path(module.__file__).name)
+        def cli(*args):
+            run = subprocess.run([sys.executable, 'read_material.py', str(source), *args], cwd=self.root,
+                                 capture_output=True, text=True, encoding='utf-8', check=True)
+            return json.loads(run.stdout)
+        outline = cli('--outline')
+        self.assertEqual(outline['first_row'], ['merged','anchor'])
+        self.assertEqual([cli(loc)['text'] for loc in outline['first_row_locations']], outline['first_row'])
+
+    def test_phase_one_all_errors(self):
+        operations = [
+            {'location':'docx/p/0', 'old':'2023年末资产总额100万元', 'new':'valid'},
+            {'location':'docx/t/1/0/0', 'old':'stale', 'new':'next'},
+            {'location':'docx/t/1/100/0', 'old':'x', 'new':'y'},
+            {'location':'docx/p/0', 'old':'x', 'new':'y'},
+        ]
+        plan = self.root / 'scratch/edit-plan.json'
+        plan.write_text(json.dumps({'version':'direct-batch-v1', 'operations':operations}), encoding='utf-8')
+        target = self.root / 'output/tracked.docx'
+        target.write_bytes(b'prior verified output')
+        run = subprocess.run([sys.executable, direct_batch.__file__, 'apply'], cwd=self.root,
+                             capture_output=True, text=True, encoding='utf-8')
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(target.read_bytes(), b'prior verified output')
+        self.assertTrue(run.stdout.startswith('{'), 'expected one structured error report on stdout')
+        report = json.loads(run.stdout)
+        self.assertIs(report['ok'], False)
+        self.assertEqual(report['checked'], len(operations))
+        self.assertEqual([(e['i'], e['code']) for e in report['errors']],
+                         [(1,'OLD_MISMATCH'), (2,'OUT_OF_RANGE'), (3,'DUPLICATE_LOCATION')])
+
+    def test_merge_offsets_and_every_editable_cell_round_trip(self):
+        source = self.root / 'materials/m0.docx'
+        doc = Document()
+        doc.element.body.insert(0, OxmlElement('w:sdt'))
+        doc.add_paragraph('正文')
+        table = doc.add_table(rows=3, cols=4)
+        table.cell(0, 1).merge(table.cell(0, 2)).text = '金额'
+        table.cell(0, 3).merge(table.cell(1, 3)).text = '跨行'
+        table.cell(2, 2).add_table(rows=1, cols=1).cell(0, 0).text = '嵌套表'
+        table.add_row()
+        for col, kind in enumerate(('ins', 'del', 'moveFrom', 'moveTo')):
+            paragraph = table.cell(3, col).paragraphs[0]
+            old_revision = OxmlElement('w:' + kind)
+            old_revision.append(paragraph.add_run('已有修订')._r)
+            paragraph._p.append(old_revision)
+        for row in table.rows[:2]:
+            before = OxmlElement('w:gridBefore')
+            before.set(q('val'), '1')
+            row._tr.get_or_add_trPr().append(before)
+            row._tr.remove(row._tr.findall(q('tc'))[0])
+        doc.save(source)
+        plan = self.root / 'scratch/edit-plan.json'
+        edits, rejected = [], []
+        with MaterialReader() as reader:
+            for r, tr in enumerate(table._tbl.findall(q('tr'))):
+                for c, _ in enumerate(tr.findall(q('tc'))):
+                    loc = f'docx/t/2/{r}/{c}'
+                    data = reader.read(source, loc)
+                    self.assertEqual(data['native_location'], loc)
+                    if r == 3:
+                        self.assertFalse(data['editable'], loc)
+                    op = {'location':loc, 'old':data['text'], 'new':f'位置 {r},{c}'}
+                    (edits if data['editable'] else rejected).append(op)
+            first = reader.read(source, 'docx/t/2/0/0')
+            self.assertEqual((first['gc'], first['span']), (1, 2))
+            self.assertEqual(reader.read(source, 'docx/t/2/1/2')['anchor'], 'docx/t/2/0/1')
+            self.assertEqual(reader.read(source, 'docx/p/1')['text'], '正文')
+        self.assertTrue(any(op['old'] == '' for op in edits), 'fixture covers empty physical cells')
+        plan.write_text(json.dumps({'version':'direct-batch-v1','operations':edits}), encoding='utf-8')
+        with redirect_stdout(io.StringIO()):
+            apply(self.root, 'scratch/edit-plan.json')
+        tracked = self.root / 'output/tracked.docx'
+        with MaterialReader() as reader:
+            for op in edits:
+                self.assertEqual(reader.read(tracked, op['location'])['text'], op['new'])
+        previous = tracked.read_bytes()
+        rejected.extend({'location':loc,'old':'','new':'x'} for loc in ('docx/p/0','docx/p/3'))
+        plan.write_text(json.dumps({'version':'direct-batch-v1','operations':rejected}), encoding='utf-8')
+        with self.assertRaises(direct_batch.InvalidPlan) as err:
+            apply(self.root, 'scratch/edit-plan.json')
+        self.assertEqual([e['code'] for e in err.exception.report['errors']],
+                         ['VMERGE_CONTINUATION','NESTED_TABLE'] + ['HAS_TRACKED_CHANGES'] * 4
+                         + ['BAD_LOCATION','BAD_LOCATION'])
+        self.assertEqual(tracked.read_bytes(), previous)
 
     def test_batch_index_search_and_tracked_apply(self):
         with redirect_stdout(io.StringIO()):

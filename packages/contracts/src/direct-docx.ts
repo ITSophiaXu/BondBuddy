@@ -1,5 +1,17 @@
 import {Type,type Static} from '@sinclair/typebox';
 
+export const DIRECT_DOCX_TIME_LIMIT_MS = 9_000_000;
+export const STANDARD_AUTHORING_LIMIT_MS = 7_200_000;
+
+/** Shared by the queue and the worker at startup, before a job can be claimed. */
+export function directDocxTimeLimitMs(value?: string): number {
+  if (value === undefined || value === '') return DIRECT_DOCX_TIME_LIMIT_MS;
+  const ms = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(ms) || ms < 5_400_000 || ms > 10_800_000)
+    throw new RangeError('BB_DIRECT_DOCX_TIME_LIMIT_MS must be an integer from 5400000 to 10800000');
+  return ms;
+}
+
 export const DirectCheckStatusSchema=Type.Union([Type.Literal('passed'),Type.Literal('not_checked'),Type.Literal('mismatch')]);
 export const DirectPageCheckSchema=Type.Object({version:Type.Literal('direct-docx-page-v1'),
   status:Type.Union([Type.Literal('passed'),Type.Literal('mismatch')]),baseline_pages:Type.Integer({minimum:1}),
@@ -13,3 +25,19 @@ export const DirectFinancialCheckSchema=Type.Object({version:Type.Literal('direc
 export const DirectDocxChecksSchema=Type.Object({page_check:DirectPageCheckSchema,financial_check:DirectFinancialCheckSchema},
   {additionalProperties:false});
 export type DirectDocxChecks=Static<typeof DirectDocxChecksSchema>;
+
+export const DIRECT_DOCX_BUDGET_THRESHOLDS = {
+  model_requests: {warning:200, would_stop:400},
+  tool_calls: {warning:200, would_stop:400},
+  tool_output_bytes: {warning:1_500_000, would_stop:3_000_000},
+  time_warning_fraction: 0.7,
+} as const;
+export type DirectDocxBudgetCounts = {model_requests:number; tool_calls:number; tool_output_bytes:number; compactions:number};
+export type DirectDocxBudgetHistory = DirectDocxBudgetCounts & {time_warned:boolean};
+export type DirectDocxBudgetRuntime = DirectDocxBudgetCounts & {
+  mode:'measure'; time_limit_ms:number;
+  time_limit_source:'active_execution'|'workspace'|'legacy_capture'|'remaining_window';
+  average_step_ms:number|null;
+  thresholds:typeof DIRECT_DOCX_BUDGET_THRESHOLDS;
+  crossings:Record<string,{at:string; model_requests:number; compactions:number}>;
+};

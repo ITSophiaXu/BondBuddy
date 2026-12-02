@@ -5,6 +5,13 @@ import { ApiClient, ApiError, friendlyError, parseApiError, type Dto } from './a
 import { UPLOAD_BYTES_PENDING_FIELD_ERROR } from '@bondbuddy/contracts';
 import { PROSPECTUS_DOCX_ONLY_FIELD_ERROR, PROSPECTUS_DOCX_ONLY_MESSAGE, SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR, SOURCE_PROSPECTUS_REQUIRED_MESSAGE } from '@bondbuddy/contracts';
 
+test('a shared execution-limit error describes the active clock for any configured route', () => {
+  const message = friendlyError(new ApiError(409,'TASK_EXECUTION_TIME_LIMIT'));
+  assert.match(message,/已达到累计执行时限/);
+  assert.match(message,/排队和暂停等待时间不计入/);
+  assert.doesNotMatch(message,/\d+\s*分钟/);
+});
+
 test('pending bytes requires its exact field/code and 422 envelope, without any inspection failure', () => {
   assert.equal(parseApiError(422, { code: 'MATERIAL_UNREADABLE', field_errors: [UPLOAD_BYTES_PENDING_FIELD_ERROR] }).details.uploadBytesPending, true);
   for (const [status, body] of [

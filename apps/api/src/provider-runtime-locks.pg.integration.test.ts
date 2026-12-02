@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Pool, type PoolClient } from 'pg';
+import { DIRECT_DOCX_BUDGET_THRESHOLDS } from '@bondbuddy/contracts';
 import { isolatedTestDatabase } from './test-database.js';
 import { recordModelAttemptRuntime, type ModelAttemptRuntime, type ProviderCallIntent } from './provider-results.js';
-import type { Lease } from './queue.js';
+import { recordPotentialCall, type Lease } from './queue.js';
 
 const connection=await isolatedTestDatabase('BB_TEST_PROVIDER_RUNTIME_DATABASE_URL');
 const runtime:ModelAttemptRuntime={adapter:'codex_exec',adapter_version:'synthetic-runtime-1',model_provider:'synthetic',
@@ -88,6 +89,32 @@ test('runtime evidence shares run -> job lock order with renewal and cancellatio
         assert.equal(result.error?.code,'CAPABILITY_NOT_READY');
         assert.equal((await observer.query('SELECT count(*)::int n FROM bb_model_call_attempt_runtime WHERE attempt_id=$1',[f.intent.call_id])).rows[0].n,0);
       }finally{await holder.query('ROLLBACK');holder.release();await writing;}
+    });
+
+    await t.test('the first direct intent persists the original workspace limit for recovery',async()=>{
+      const {lease}=await fixture();
+      await observer.query("UPDATE bb_jobs SET job_type='update_direct' WHERE id=$1",[lease.jobId]);
+      const deadlineAt=new Date(Date.now()+9_000_000).toISOString();
+      const id=await recordPotentialCall(pool,lease,'file-authoring-v1',1,{
+        fileAuthoringRecoveryCapture:true,fileAuthoringDeadlineAt:deadlineAt});
+      const row=(await observer.query('SELECT checkpoint FROM bb_jobs WHERE id=$1',[lease.jobId])).rows[0];
+      assert.equal(row.checkpoint.file_authoring_recovery_captures[id].time_limit_ms,9_000_000);
+      assert.equal(row.checkpoint.file_authoring_recovery_captures[id].deadline_at,deadlineAt);
+    });
+
+    await t.test('direct measurement persists once per attempt and conflicting counters reject replay',async()=>{
+      const f=await fixture();
+      const direct_docx_budget={mode:'measure' as const,time_limit_ms:9_000_000,time_limit_source:'active_execution' as const,
+        model_requests:410,compactions:3,tool_calls:401,tool_output_bytes:3_100_000,average_step_ms:6120,
+        thresholds:DIRECT_DOCX_BUDGET_THRESHOLDS,crossings:{}};
+      const measured={...runtime,direct_docx_budget};
+      assert.equal((await recordModelAttemptRuntime(pool,f.lease,f.intent,measured)).idempotent,false);
+      assert.equal((await recordModelAttemptRuntime(pool,f.lease,f.intent,measured)).idempotent,true);
+      assert.deepEqual((await observer.query('SELECT direct_docx_budget FROM bb_model_call_attempt_runtime WHERE attempt_id=$1',
+        [f.intent.call_id])).rows[0].direct_docx_budget,direct_docx_budget);
+      await assert.rejects(recordModelAttemptRuntime(pool,f.lease,f.intent,{
+        ...measured,direct_docx_budget:{...direct_docx_budget,model_requests:411}
+      }),{code:'IDEMPOTENCY_CONFLICT'});
     });
 
     await t.test('owner, project, token and expired lease remain enforced',async()=>{

@@ -5,6 +5,32 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { completionFeedback } from './file-authoring-completion.js';
 import { buildCodexArgs, loadCodexAdapterConfig } from './codex-adapter.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+test('phase one direct Stop accepts tracked and delivery and reports either missing file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bb-direct-stop-'));
+  const hook = fileURLToPath(new URL('./file-authoring-completion.js', import.meta.url));
+  const feedback = () => {
+    const result = spawnSync(process.execPath, [hook, '--mode=direct'], {cwd:root, input:'{}', encoding:'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    await mkdir(join(root, 'output'));
+    await writeFile(join(root, 'input.json'), JSON.stringify({version:'codex-file-input-v1'}));
+    for (const name of ['tracked.docx','delivery.md']) await writeFile(join(root,'output',name),'present');
+    assert.deepEqual(feedback(), {});
+    for (const name of ['tracked.docx','delivery.md']) {
+      await rm(join(root,'output',name));
+      const {decision,reason} = feedback();
+      assert.equal(decision, 'block');
+      assert.ok(reason.includes(name));
+      assert.ok(!reason.includes('clean.docx'));
+      await writeFile(join(root,'output',name),'present');
+    }
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
 
 test('only opted-in prospectus authoring enables the fixed trusted hook', () => {
   const c=loadCodexAdapterConfig({}),o={cwd:'/tmp/job',schemaFile:null,ephemeral:true,resumeThreadId:null};
