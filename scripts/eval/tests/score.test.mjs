@@ -250,8 +250,6 @@ test('a legacy ruler reconstructs traceable text only from its bound reference b
   const ref = 'private://expect/' + id + '/expected-v90.json';
   await atomicWriteJson(resolvePrivate(ref, home), legacy);
   const sha = await hashFile(resolvePrivate(ref, home));
-  const boundGold = resolvePrivate(descriptor.gold.ref, home);
-  const originalBytes = await readFile(boundGold);
   try {
     await atomicWriteJson(registryPath, { ...descriptor, expected_changes: { ...descriptor.expected_changes,
       ref, sha256: sha, extractor_version: 'eval-expect-4' } });
@@ -260,11 +258,14 @@ test('a legacy ruler reconstructs traceable text only from its bound reference b
     assert.equal(card.expected_sha256, sha);
     const audit = await lines(resolvePrivate(card.text_audit_ref, home));
     assert.deepEqual(audit.map(row => row.id).sort(), text_changes.map(row => row.id).sort());
-    await writeFile(boundGold, 'synthetic tamper');
+    const invalidRef = 'private://expect/' + id + '/expected-v91.json';
+    const invalidPath = resolvePrivate(invalidRef, home);
+    await atomicWriteJson(invalidPath, { ...legacy, sources: { ...legacy.sources, gold_sha256: '0'.repeat(64) } });
+    await atomicWriteJson(registryPath, { ...descriptor, expected_changes: { ...descriptor.expected_changes,
+      ref: invalidRef, sha256: await hashFile(invalidPath), extractor_version: 'eval-expect-4' } });
     await assert.rejects(() => scoreCase({ case: id, home, 'case-dir': registry, docx: base, label: 'legacy-source' }),
       /SCORE_TEXT_REFERENCE_TAMPERED/u);
   } finally {
-    await writeFile(boundGold, originalBytes);
     await atomicWriteJson(registryPath, descriptor);
   }
 });
