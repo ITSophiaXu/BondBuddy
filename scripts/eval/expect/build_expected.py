@@ -209,6 +209,8 @@ def make_expected(case_id, sources, target, comparison, *, source_index, format_
     if "text_blocks" in comparison:
         expected["text_changes"] = text_review.freeze_text_changes(comparison["text_blocks"])
         expected["text_locations"] = text_review.reference_locations(comparison["text_blocks"])
+        if comparison.get("period_alignment") == "separate_tenure":
+            expected["period_alignment"] = comparison["period_alignment"]
     return expected, deviations
 
 

@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping
+from decimal import Decimal
 
 from . import periods
 
@@ -14,6 +15,7 @@ REVIEW_LABELS = {
     "credit_rating": "评级对象、等级或展望",
     "polarity": "否定或结论方向",
     "financial_scope": "财务口径",
+    "formula_expression": "计算公式的运算或结构",
 }
 
 # Equivalence is deliberately narrower than normalization for token recognition.
@@ -55,26 +57,35 @@ _SURNAMES = (
     "包柏查闫郁邝岑佘祁戚郜虞邬涂闵戎闻邰郗佟耿奚郦骆缪滕窦鄢"
 )
 _NAME = rf"(?:欧阳|司马|上官|诸葛|夏侯|皇甫|[{_SURNAMES}])[{_HAN}]{{1,3}}?"
+_LATIN_NAME = r"[A-ZÀ-Þ][A-Za-zÀ-ž’'.-]+(?: [A-ZÀ-Þ][A-Za-zÀ-ž’'.-]+){0,5}"
+_LIST_PERSON = rf"(?:[{_HAN}]{{2,5}}?|{_LATIN_NAME})"
+_KNOWN_PERSON = rf"(?:{_NAME}|{_LATIN_NAME})"
+_LIST_JOIN = r"(?:、|，|,|以及|和|与|及)"
 _PERSON_VALUE = re.compile(rf"(?:[{_HAN}]{{2,5}}|[{_HAN}]{{1,8}}(?:[·•][{_HAN}]{{1,8}})+|"
                            r"[A-Za-zÀ-ž][A-Za-zÀ-ž'’.-]*(?: [A-Za-zÀ-ž][A-Za-zÀ-ž'’.-]*){0,6})")
 _NAME_TERMINATOR = (r"(?=$|[\s，。；、：！？,;:()（）]|先生|女士|表示|认为|披露|介绍|负责|"
-                    r"签署|签字|出席|辞任|辞去|担任|出任|于|已|等人|和|与|共同)")
+                    r"签署|签字|出席|辞任|辞去|担任|出任|于|已|等人|二人|两人|共同|分别|以及|和|与|及)")
 _NAME_AFTER_ROLE = re.compile(
     rf"(?:{_PERSON_ROLES})\s*(?:(?:[:：]|为|是|系|由)\s*){{0,2}}(?P<name>{_NAME}){_NAME_TERMINATOR}"
 )
 _NAME_AFTER_LABEL = re.compile(
-    rf"(?:{_PERSON_ROLES})\s*(?:[:：]|为|是|系|由)\s*(?P<name>[{_HAN}]{{2,5}}?|"
-    r"[A-ZÀ-Þ][A-Za-zÀ-ž’'.-]+(?: [A-ZÀ-Þ][A-Za-zÀ-ž’'.-]+){0,5})" + _NAME_TERMINATOR
+    rf"(?:{_PERSON_ROLES})(?:名单|名册|姓名)?\s*(?:[:：]|为|是|系|由)\s*(?P<name>{_LIST_PERSON}){_NAME_TERMINATOR}"
 )
-_NAME_BEFORE_ROLE = re.compile(
-    rf"(?P<name>{_NAME})(?=(?:先生|女士|(?:担任|出任|辞去|获聘为|系|作为|任)(?:本?公司)?"
-    rf"(?:{_PERSON_ROLES})|签署|签字|出席|共同提名))"
+_NEXT_LIST_PERSON = re.compile(
+    rf"\s*(?:先生|女士)?\s*(?:(?:、|以及|和|与|及)\s*(?P<listed>{_LIST_PERSON})|"
+    rf"[,，]\s*(?P<known>{_KNOWN_PERSON})){_NAME_TERMINATOR}"
 )
-_LIST_JOIN = r"(?:、|，|,|以及|和|与|及)"
-_LIST_PERSON = rf"[{_HAN}]{{2,5}}?"
+_FIRST_CELL_PERSON = re.compile(rf"(?P<name>{_LIST_PERSON}){_NAME_TERMINATOR}")
+_BEFORE_ROLE = (rf"(?=(?:先生|女士|(?:等人|二人|两人)?(?:共同|分别)?(?:担任|出任|辞去|获聘为|系|作为|任)"
+                rf"(?:本?公司)?(?:{_PERSON_ROLES})|签署|签字|出席|共同提名))")
+_NAME_BEFORE_ROLE = re.compile(rf"(?P<name>{_NAME}){_BEFORE_ROLE}")
+_LIST_BEFORE_ROLE = re.compile(
+    rf"(?P<names>{_KNOWN_PERSON}(?:\s*{_LIST_JOIN}\s*{_KNOWN_PERSON})+){_BEFORE_ROLE}"
+)
 _PERSON_LIST = rf"(?P<names>{_LIST_PERSON}(?:\s*{_LIST_JOIN}\s*{_LIST_PERSON})*)"
+_PERSONNEL_ACTION = _terms("聘任 提名 任命 委任 选举 推举 推荐 委派 聘请 增补 解聘 罢免 免去")
 _APPOINTED = re.compile(
-    rf"(?:聘任|提名|任命|委任|选举|推举|推荐|委派|聘请|增补|解聘|罢免|免去)\s*{_PERSON_LIST}"
+    rf"(?:{_PERSONNEL_ACTION})\s*{_PERSON_LIST}"
     rf"\s*(?:先生|女士)?(?:共同|分别)?(?:为|担任|出任|任|接任|继任|的)\s*(?:本?公司)?(?:{_PERSON_ROLES})"
 )
 _NAMED_TOGETHER = re.compile(
@@ -130,6 +141,15 @@ _NEGATION = re.compile(
 )
 _OBLIGATION = re.compile(r"(?:不再|不得|不能|不|未|无权)?(?:可以|有权|应当|必须)?"
                          r"(?:提供(?:连带责任)?(?:担保|保证)|(?:要求|申请|行使)?(?:回售|赎回))")
+_DISCLOSURE_VERB = _terms(
+    "承担 负有 设有 设立 设定 设置 提供 存在 发生 出现 从事 涉及 属于 构成 具有 具备 "
+    "支付 偿还 履约 享有 行使 取消 允许 授权 担保 抵押 质押 违约 逾期 兑付 评级 符合 满足 同意 履行"
+)
+_DISCLOSURE_OBJECT = _terms("连带责任 保证责任 担保责任 清偿责任 责任 担保 保证 抵押 质押 违约 诉讼 处罚")
+_POLAR_PREDICATE = re.compile(
+    rf"(?P<negative>不再|不得|不能|不曾|尚未|并未|从未|未曾|未能|没有|无需|无权|未|不)?"
+    rf"(?P<verb>{_DISCLOSURE_VERB})(?P<object>{_DISCLOSURE_OBJECT})?"
+)
 _SCOPE = re.compile(_terms(
     "账面净额 账面价值 账面余额 期末余额 期初余额 发生额 余额 金额 净额 总额 "
     "合并报表 合并口径 合并范围 合并层面 母公司口径 单体口径 母公司 公司本部 "
@@ -140,25 +160,34 @@ _SCOPE = re.compile(_terms(
 _UNIT_FIELD = re.compile(r"(?:\s*(?:金额|货币|计量)?单位\s*[:：为（(]?\s*|^\s*)"
                          r"(?:人民币)?(亿元|万元|元|%|‰|倍|美元|万元人民币)\s*[)）]?\s*$")
 _WIDTH = str.maketrans({c: c - 0xfee0 for c in range(0xff01, 0xff5f)})
-_TENURE_CUE = re.compile(r"任|聘|履职|离职|免职|就职|当选|生效|失效|有效期|届满|起止时间")
+_TENURE_CUE = re.compile(rf"任|聘|履职|离职|免职|就职|当选|生效|失效|有效期|届满|起止时间|{_PERSONNEL_ACTION}")
 _TENURE_DATE_LEFT = re.compile(
-    r"(?:任期|任职|履职|上任|就任|聘任|获聘|离任|卸任|当选|生效|失效|有效期)"
-    r"(?:开始|起始|终止|结束|起止|届满)?(?:日期|时间|日|年份)?(?:[：:]|分别|为|是|自|从|于|至|到|始于|截至|截止至?)*$"
+    r"(?:任期|聘期|任职|履职|上任|就任|聘任|获聘|离任|卸任|当选|生效|失效|有效期)"
+    r"(?:开始|起始|终止|结束|起止|届满)?(?:期间|期限|日期|时间|日|年份)?"
+    r"(?:[：:]|分别|为|是|自|从|于|至|到|始于|截至|截止至?)*$"
 )
 _TENURE_DATE_RIGHT = re.compile(
     rf"^(?:起|开始|起开始|至今|以来)?(?:任(?:本?公司)?(?:{_PERSON_ROLES})|起任|就任|上任|出任|担任|任职|就职|"
     r"获聘|聘任|获任命|被任命|被聘为|当选|离任|卸任|免职|辞去|辞任|履职|生效|失效|任期届满)"
 )
 _CLAUSE_BREAK = re.compile(r"[,，。；;！？!?\n]")
+_DECIDING_BODY = r"(?:(?:本?公司|发行人)(?:董事会|监事会|股东大会|股东会)?|董事会|监事会|股东大会|股东会)"
+_DECISION_DATE_LEFT = re.compile(rf"(?:^(?:于|自|在)?|{_DECIDING_BODY}(?:于|自|在)?)$")
 _DATED_APPOINTMENT = re.compile(
-    r"^\s*[,，]\s*(?:(?:本?公司|发行人)(?:董事会|股东大会)?|董事会|股东大会)?(?:决定|审议通过)?"
-    r"(?:聘任|提名|任命|委任|选举|解聘|罢免|免去|生效|失效)"
+    rf"^\s*[,，]?\s*(?:{_DECIDING_BODY})?(?:决定|决议|审议通过|通过|同意|批准)?(?:{_PERSONNEL_ACTION}|生效|失效)"
 )
+_TERM_RANGE_JOIN = re.compile(r"(?:起|开始)?[,，]?(?:至|到|直至|—|–|－|-|~)")
 _TERM_LENGTH = re.compile(r"(?:任期|聘期|有效期)(?:为期|为|均为|是)?([0-9零〇一二两三四五六七八九十百]+(?:年|个月|月|天|日))")
-_SCALAR_DATE = re.compile(r"[\d年月日号年度./:（）()\s\-—–~至今起止、到]+")
+_SCALAR_DATE = re.compile(r"[\d年月日号度季期半前后上下第一二三四末初底./:（）()\s\-—–~至今起止、到]+")
 _BARE_YEAR = re.compile(r"(?<!\d)[12]\d{3}(?:[-./]\d{1,2}){0,2}(?!\d)")
 _TENURE_MARKER = re.compile(r"(?:—|－|-|/|至今|未到期|不适用|【(?:X|待人工确认|待确认|待补充)】)?")
 _SENTENCE_END = re.compile(r"[。；;！？!?\n]+")
+_MATH_PREFIX = re.compile(r"=|(?:计算结果|计算式|公式|算式|表达式)\s*(?:(?:如下(?:所示)?|为|是|等于|[:：])\s*)+")
+_MATH_OPERATOR = re.compile(r"[-+*/^_√×÷−]")
+_MATH_GLYPHS = str.maketrans({"×": "*", "÷": "/", "−": "-"})
+_BARE_MATH = re.compile(r"[A-Za-z0-9.\s+*/^√_%()\[\]-]+")
+_MATH_TOKEN = re.compile(rf"(?P<number>\d+(?:\.\d+)?|\.\d+)|[A-Za-z][A-Za-z0-9]*|[{_HAN}]+|[+*/^_√%()\[\]-]")
+_REPORT_YEARS = re.compile(r"[12]\d{3}[-/][12]\d{3}(?:年度?)?")
 
 
 def _labels(context):
@@ -173,17 +202,31 @@ def _labels(context):
 
 
 def _person_names(raw, text, labels):
-    names = {(m.start("name"), m.end("name")) for pattern in (_NAME_BEFORE_ROLE, _NAME_AFTER_ROLE, _NAME_AFTER_LABEL)
-             for m in pattern.finditer(text)}
-    for pattern in (_APPOINTED, _NAMED_TOGETHER):
+    def roster(first):
+        span = first.span("name")
+        yield span
+        while member := _NEXT_LIST_PERSON.match(text, span[1]):
+            span = member.span(member.lastgroup)
+            yield span
+
+    names = {m.span("name") for m in _NAME_BEFORE_ROLE.finditer(text)}
+    for pattern in (_NAME_AFTER_ROLE, _NAME_AFTER_LABEL):
+        for match in pattern.finditer(text):
+            names.update(roster(match))
+    for pattern in (_APPOINTED, _NAMED_TOGETHER, _LIST_BEFORE_ROLE):
         for match in pattern.finditer(text):
             start, end = match.span("names")
             for separator in _NAME_SEPARATORS.finditer(text, start, end):
                 names.add((start, separator.start()))
                 start = separator.end()
             names.add((start, end))
-    if _PERSON_VALUE.fullmatch(text) and not _ROLE.fullmatch(text):
-        if any(_PERSON_FIELD.fullmatch(label) for label in labels) or re.fullmatch(_NAME, text):
+    person_field = any(_PERSON_FIELD.fullmatch(label) for label in labels)
+    if person_field and not _ROLE.fullmatch(text) and (first := _FIRST_CELL_PERSON.match(text)):
+        members = list(roster(first))
+        if members[-1][1] == len(text):
+            names.update(members)
+    if not names and _PERSON_VALUE.fullmatch(text) and not _ROLE.fullmatch(text):
+        if person_field or re.fullmatch(_NAME, text):
             names.add((0, len(text)))
     return tuple(raw[start:end] for start, end in sorted(names))
 
@@ -267,11 +310,15 @@ def _tenure_dates(text, labels):
         right_edge = entries[i+1]["start"] if i+1 < len(entries) else len(folded)
         before = _CLAUSE_BREAK.split(folded[max(left_edge, start-48):start])[-1]
         after = _CLAUSE_BREAK.split(folded[end:min(end+48, right_edge)], maxsplit=1)[0]
-        explicit_next = (before.strip() in {"", "于", "自", "在"}
+        explicit_next = (_DECISION_DATE_LEFT.search("".join(before.split()))
                          and not entry["raw"].startswith(("截至", "截止"))
                          and _DATED_APPOINTMENT.match(folded[end:right_edge]))
+        # A spaced or punctuated range can produce two scanner entries. An
+        # explicit range connector carries the already bound tenure to its end.
+        continues_term = (i > 0 and bool(bound) and bound[-1] is entries[i-1]
+                          and _TERM_RANGE_JOIN.fullmatch("".join(folded[left_edge:start].split())))
         if (_TENURE_DATE_LEFT.search("".join(before.split())) or _TENURE_DATE_RIGHT.match("".join(after.split()))
-                or explicit_next):
+                or explicit_next or continues_term):
             bound.append(entry)
     return bound
 
@@ -326,8 +373,13 @@ def unverified_tenure_slots(comparison):
         return (len(text) - len(text.lstrip()), len(text.rstrip())) in spans
 
     excluded = set()
+    classified = comparison.get("period_alignment") == "separate_tenure"
     for row in comparison["observations"]:
         if row["kind"] not in {"period_expr", "narrative_number", "table_cell"}:
+            continue
+        if row["kind"] == "period_expr" and (classified or "tenure_period" in row):
+            if row.get("tenure_period"):
+                excluded.add(slot_key(row["dimension"], row["kind"], row["anchor"]))
             continue
         present = [side for side in ("old", "new") if row.get(side) is not None]
         if present and all(owns(row, side) for side in present):
@@ -345,6 +397,43 @@ def _effective_dates(text, labels):
     return tuple(result)
 
 
+def _polarity(text):
+    if _BINARY_VALUE.fullmatch(text):
+        return [text]
+    signals = [*_NEGATION.findall(text), *_OBLIGATION.findall(text)]
+    # Keep the negated occurrence even when the paragraph repeats the same verb
+    # for different parties. Prose outside this predicate cannot change its value.
+    occurrences = {}
+    for action in _POLAR_PREDICATE.finditer(text):
+        verb = action["verb"]
+        occurrences[verb] = occurrences.get(verb, 0) + 1
+        if action["negative"]:
+            signals.append((verb, occurrences[verb], action["object"]))
+    return signals
+
+
+def _formula_expressions(text):
+    """Compare explicit mathematical notation without interpreting it as proof of the formula."""
+    if not _MATH_OPERATOR.search(text):
+        return []
+    expressions = []
+    for clause in _CLAUSE_BREAK.split(text):
+        prefix = _MATH_PREFIX.search(clause)
+        expr = (clause[prefix.end():] if prefix else clause).strip().rstrip(".").translate(_MATH_GLYPHS)
+        if not prefix and not (_BARE_MATH.fullmatch(expr) and re.search(r"[A-Za-z√]", expr)):
+            continue
+        expr = "".join(expr.split()).replace("**", "^")
+        if not _MATH_OPERATOR.search(expr) or _GRADE.fullmatch(expr):
+            continue
+        if _SCALAR_DATE.fullmatch(expr) and (_BARE_YEAR.fullmatch(expr) or _REPORT_YEARS.fullmatch(expr)
+                                             or periods.scan_periods(expr)):
+            continue
+        tokens = list(_MATH_TOKEN.finditer(expr))
+        if tokens and "".join(m[0] for m in tokens) == expr:
+            expressions.append(tuple(Decimal(m[0]) if m.lastgroup == "number" else m[0] for m in tokens))
+    return expressions
+
+
 def _signals(raw, labels, registered):
     # This lookup fold keeps source offsets, and identity comparisons use the original spelling.
     text = raw.translate(_WIDTH)
@@ -357,8 +446,9 @@ def _signals(raw, labels, registered):
         "role": _ROLE.findall(text),
         "role_period": _effective_dates(text, labels),
         "credit_rating": _ratings(text, labels),
-        "polarity": [text] if _BINARY_VALUE.fullmatch(text) else [*_NEGATION.findall(text), *_OBLIGATION.findall(text)],
+        "polarity": _polarity(text),
         "financial_scope": scopes,
+        "formula_expression": _formula_expressions(text),
     }
 
 

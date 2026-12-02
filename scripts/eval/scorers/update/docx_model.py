@@ -214,8 +214,93 @@ def _dominant_paragraph(paragraphs):
     return paragraphs[main], "\n".join(texts)
 
 
+def _math_argument(tokens):
+    """Keep operand precedence when a two-dimensional object is written inline."""
+    text = "".join(token if isinstance(token, str) else "".join(token.itertext(q("t"))) for token in tokens)
+    if not text:
+        return []
+    # A following run can visually sit outside an exponent or a denominator.
+    # Delimit even a multi-letter operand so A^B followed by C differs from A^(BC).
+    return tokens if len(text) == 1 and text.isalnum() else ["(", *tokens, ")"]
+
+
+def _math_tokens(node):
+    """Keep original styled runs and add linear equivalents for native math operators."""
+    if node is None or not isinstance(node.tag, str):
+        return []
+    if node.tag in {MATH + "r", q("r")}:
+        node.tag = q("r")
+        for literal in node.findall(MATH + "t"):
+            literal.tag = q("t")
+        return [node]
+
+    kind = node.tag.rsplit("}", 1)[-1]
+    if kind.endswith("Pr"):
+        return []
+
+    def slot(name):
+        return _math_tokens(node.find(MATH + name))
+
+    def property_value(name, default):
+        prop = node.find(MATH + kind + "Pr/" + MATH + name)
+        return default if prop is None else prop.get(MATH + "val", "1")
+
+    def enabled(name):
+        return property_value(name, "0").lower() not in ("0", "false", "off")
+
+    def script(name, marker):
+        value = _math_argument(slot(name))
+        return [marker, *value] if value else []
+
+    def separated(name, separator):
+        result = []
+        for index, value in enumerate(node.findall(MATH + name)):
+            if index:
+                result.append(separator)
+            result.extend(_math_tokens(value))
+        return result
+
+    if kind == "f":
+        if property_value("type", "bar") == "noBar":
+            return ["(", *slot("num"), "¦", *slot("den"), ")"]
+        return [*_math_argument(slot("num")), "/", *_math_argument(slot("den"))]
+    if kind in {"sSup", "sSub", "sSubSup", "sPre"}:
+        base = _math_argument(slot("e"))
+        if kind == "sPre":
+            return ["_(", *slot("sub"), ")^(", *slot("sup"), ")", *base]
+        return [*base, *script("sub", "_"), *script("sup", "^")]
+    if kind == "rad":
+        degree = [] if enabled("degHide") else _math_argument(slot("deg"))
+        return ["√", *(["[", *degree, "]"] if degree else []), "(", *slot("e"), ")"]
+    if kind == "d":
+        return [property_value("begChr", "("), *separated("e", property_value("sepChr", "|")),
+                property_value("endChr", ")")]
+    if kind == "nary":
+        lower = [] if enabled("subHide") else script("sub", "_")
+        upper = [] if enabled("supHide") else script("sup", "^")
+        return [property_value("chr", "∫"), *lower, *upper, "(", *slot("e"), ")"]
+    if kind in {"limLow", "limUpp"}:
+        return [*_math_argument(slot("e")), *script("lim", "_" if kind == "limLow" else "^")]
+    if kind == "func":
+        return [*slot("fName"), "(", *slot("e"), ")"]
+    if kind in {"acc", "bar", "groupChr"}:
+        mark = {"acc": "\u0302", "bar": "\u0305", "groupChr": "⏟"}[kind]
+        if kind == "bar" and property_value("pos", "top") == "bot":
+            mark = "\u0332"
+        return [*_math_argument(slot("e")), property_value("chr", mark)]
+    if kind == "m":
+        return ["[", *separated("mr", ";"), "]"]
+    if kind == "mr":
+        return separated("e", ",")
+    if kind == "eqArr":
+        return separated("e", "\n")
+    if kind == "phant" and property_value("show", "1").lower() in ("0", "false", "off"):
+        return []
+    return [token for child in node for token in _math_tokens(child)]
+
+
 class _Reader:
-    def __init__(self, book, *, display_view=False):
+    def __init__(self, book):
         names = set(book.namelist())
         if "word/document.xml" not in names:
             raise ValueError("WORD_PACKAGE_INVALID")
@@ -246,12 +331,11 @@ class _Reader:
                 self.parts.setdefault(name, self.parts[part])
         self.fmt = FormatResolver(self.parts)
         self.styles = self.fmt.styles.get("paragraph", {})
-        self.display_view = display_view
         self.hidden_default = self.fmt.default_rpr is not None and _flag(self.fmt.default_rpr.find(q("vanish")))
         self.hidden_styles = self.hidden_default or any(
             style.find(".//" + q("vanish")) is not None
             for styles in self.fmt.styles.values() for style in styles.values())
-        self.needs_display_view = self.hidden_styles
+        self.projected_paragraphs = set()
         self.hidden_cache = {}
         self.model = {key: [] for key in ("paragraphs", "tables", "sections", "headings", "toc", "formula_notes")}
         self.by_part = {}
@@ -276,25 +360,35 @@ class _Reader:
                 counts[key] += 1
             _choose_alternates(root)
             _accept_current(root)
-            special = self.hidden_styles or next(root.iter(MATH + "t", q("vanish")), None) is not None
+            special = self.hidden_styles or next(root.iter(MATH + "oMath", MATH + "r", q("vanish")), None) is not None
             if special:
-                self.needs_display_view = True
-                if self.display_view:
-                    self.project_display_text(root)
+                self.project_display_text(root)
             self.by_part[name] = root
         return self.by_part[name]
 
     def project_display_text(self, root):
-        # Literal equation letters, numbers and operators retain their position
-        # among the Word runs. Field instructions and other stories remain opaque.
-        for node in root.iter(MATH + "r", MATH + "t"):
-            node.tag = q("r" if node.tag == MATH + "r" else "t")
-        for run in list(root.iter(q("r"))):
+        # Resolve visibility before reading math arguments or choosing numeric evidence.
+        for run in list(root.iter(q("r"), MATH + "r")):
             props = run.find(q("rPr"))
             direct = props.find(q("vanish")) if props is not None else None
             hidden = _flag(direct) if direct is not None else self.hidden_styles and self.inherited_hidden(run, props)
             if hidden:
+                self.projected_paragraphs.add(next(run.iterancestors(q("p")), None))
                 run.getparent().remove(run)
+        for equation in list(root.iter(MATH + "oMath")):
+            self.projected_paragraphs.add(next(equation.iterancestors(q("p")), None))
+            parent = equation.getparent()
+            index = parent.index(equation)
+            for token in _math_tokens(equation):
+                if isinstance(token, str):
+                    run = parent.makeelement(q("r"))
+                    run.append(parent.makeelement(q("t")))
+                    run[0].text = token
+                else:
+                    run = token
+                parent.insert(index, run)
+                index += 1
+            parent.remove(equation)
 
     def inherited_hidden(self, run, props):
         def style_id(element, path, kind):
@@ -328,6 +422,8 @@ class _Reader:
 
     def block(self, node, part, story, section, kind):
         self.order += 1
+        if node in self.projected_paragraphs:
+            self.model["uses_display_view"] = True
         key = (story, tuple(section), kind)
         self.ordinals[key] += 1
         return {"order": self.order, "story": story, "section": list(section), "ordinal": self.ordinals[key],
@@ -335,6 +431,8 @@ class _Reader:
 
     def cell(self, elem, row, table_locator, start, span):
         paras = list(_descendants(elem, {q("p")}, {q("tbl"), q("txbxContent")}))
+        if self.projected_paragraphs and not self.projected_paragraphs.isdisjoint(paras):
+            self.model["uses_display_view"] = True
         main, text = _dominant_paragraph(paras)
         locator = {**table_locator, "row": self.xml_indices[row], "cell": self.xml_indices[elem]}
         width = elem.find(q("tcPr") + "/" + q("tcW"))
@@ -549,6 +647,7 @@ class _Reader:
                 self.notes[key].setdefault(child.get(q("id")), (list(section), section_format))
 
     def read(self):
+        self.model["uses_display_view"] = False
         main_part = "word/document.xml"
         root = self.part(main_part)
         if root.tag != q("document") or root.find(q("body")) is None:
@@ -606,11 +705,4 @@ class _Reader:
 def read_docx(path):
     """Parse a DOCX into JSON-compatible block records without modifying the input."""
     with ZipFile(path) as book:
-        reader = _Reader(book)
-        model = reader.read()
-        if reader.needs_display_view:
-            # Preserve established number, structure and formatting observations.
-            # Both readers number physical XML locations before accepting revisions.
-            display = _Reader(book, display_view=True).read()
-            model["audit_text_model"] = {"paragraphs": display["paragraphs"], "tables": display["tables"]}
-        return model
+        return _Reader(book).read()

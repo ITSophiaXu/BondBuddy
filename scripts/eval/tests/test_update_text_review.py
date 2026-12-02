@@ -115,6 +115,19 @@ class SourceBackedTextReview(unittest.TestCase):
         self.assertEqual((audit[0]["decisions"][0]["reason"], scores, summary["audit_only"]),
                          ("verified_equivalence", [], 1))
 
+    def test_confirming_first_appointment_keeps_second_name_visible_and_binds_the_actual_role(self):
+        old, new = "董事会聘任胡山和李清为董事。", "董事会聘任胡岩和李青为董事。"
+        fact = {**self.decision["fact"], "selector": {"prefix": "董事会聘任", "suffix": "和"},
+                "accepted_forms": ["胡岩"], "rejected_forms": ["胡山"], "role": "董事"}
+        audit, scored, summary = self.evaluate(old, new, new, [{**self.decision, "fact": fact}])
+        self.assertEqual((len(scored), summary["pending_review"]), (1, 1))
+        self.assertIn("person_name", audit[0]["unresolved_reasons"])
+        fact = {**self.decision["fact"], "selector": {"prefix": "", "suffix": "担任"}, "role": "董事长"}
+        audit, scored, summary = self.evaluate("张清担任董事长。", "张青担任董事长。", "张青担任监事。",
+                                               [{**self.decision, "fact": fact}])
+        self.assertEqual((scored, summary["pending_review"]), ([], 1))
+        self.assertEqual(audit[0]["decisions"][0]["reason"], "role_context_changed")
+
     def test_reference_location_when_retained_text_moved_before_output_only_edit(self):
         original = block("张清", "张清")
         self.expected["text_locations"] = text_review.reference_locations([original])
@@ -169,3 +182,11 @@ class SourceBackedTextReview(unittest.TestCase):
         rule = {**self.decision, "fact": {**self.decision["fact"], "rejected_forms": [" 张青 "]}}
         with self.assertRaisesRegex(ValueError, "SCORE_DISCLOSURE_FORMS_CONFLICT"):
             self.evaluate("张清", "张青", "张青", [rule])
+
+    def test_legacy_amount_visible_on_neither_side_is_not_a_mechanical_miss(self):
+        numeric = {"dimension": "number", "kind": "narrative_number", "anchor": {"old_paragraph": 1, "ordinal": 1}}
+        hidden = {**numeric, "id": "N-aaaa0001", "expect": "change", "old": {"value": "100"}, "new": {"value": "200"}}
+        visible = {**numeric, "id": "N-aaaa0002", "expect": "retain", "old": {"value": "10"}}
+        obs = {**numeric, "old": {"value": "10"}, "new": {"value": "10"}, "actual": "unchanged"}
+        self.assertEqual(list(text_review.legacy_display_gaps([hidden, visible], {"observations": [obs]})),
+                         [hidden["id"]])

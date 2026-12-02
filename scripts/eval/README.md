@@ -74,10 +74,14 @@ npm run eval:score -- --case upd-synthetic-001 --docx /private/example/gold.docx
 
 打开成绩单的 `text_audit_ref`。该文件每行对应一个 Word 段落或表格单元格。用 `old`、`reference`、`new` 对照基础稿、目标稿、成果，用三侧的 `*_locator` 回查原稿。`reference_edits` 和 `edits` 分别给出两组逐字差异，偏移按原始显示字符串的 Unicode 码点计算。审计范围包括短字段和表头。图片或扫描件里的字没有 Word 文本坐标。相同文字换到不同职务时，`role_context_changes` 会列出识别到的角色变化。
 
+Word 原生公式按结构线性表示，例如分式 `A/B` 和上标 `A^B`。隐藏文字沿用 Word 可见视图过滤。旧尺中无法从可见原件复现的金额或公式列在 `evidence.json` 的 `legacy_display_review`，旧版句子级人工决定可在 `legacy_sentence_decisions` 回查。
+
+同一段落或单元格中，任职日期进入文字复核，报告期与财务金额单独配对。旧尺按出现顺序错配这两类日期时，评分器用已校验哈希的两份原稿重建受影响的期间要求。`legacy_period_replay` 记录原条目、重建条目和需要重核的旧决定。
+
 | 文字状态 | 评分方式 |
 | --- | --- |
 | `audit_only` | 保留措辞、纯显示差异及已核等义写法，内容分母增加 0。这个状态也包含规则未识别出具体事实要求的自由文本。 |
-| `pending_review` | 姓名、机构名、角色、任期、评级、结论方向或财务口径发生可疑变化，或存在待核的来源或表达。未决事实进复核队列。 |
+| `pending_review` | 姓名、机构名、角色、任期、评级、结论方向、财务口径或公式表达发生可疑变化，或存在待核的来源与表达。未决事实进复核队列。 |
 | `verified` / `incorrect` | 有效决定绑定独立来源、案例、报告日期、角色语境和具体字段后，对该要求计一次保留正确、改对、漏改或改错。 |
 
 `text_review` 按文字块计数，`changes_ref` 中的 `disclosure_fact` 按已判定的事实要求计数。同一块可以有两个独立事实。核实其中一个后，另一个仍可能待核。没有可计分的文字要求时，文字维度的相应比率为 `null`。硬门槛 `disclosure_facts` 在有已证实错误时为 `fail`，有待核块时为 `pending_human`。普通润色保存逐字证据。表中 `1.5` 与 `1.50` 由显示精度检查处理，金额落到错期列仍按该期间的财务要求核对。

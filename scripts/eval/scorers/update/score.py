@@ -212,8 +212,6 @@ def score_document(job, *, metrics, issuer_disclosure):
             or table and (table["case_id"] != case["case_id"] or table["status"] != "frozen")):
         raise ValueError("SCORE_RULER_MISMATCH")
     decisions = job.get("decisions", [])
-    effective, errata = changes.merge_errata(expected, decisions)
-    effective_hash = _digest(_encoded(effective)) if effective != expected else job["expected"]["sha256"]
     base = docx_model.read_docx(base_path)
     try:
         output = docx_model.read_docx(output_path)
@@ -222,25 +220,40 @@ def score_document(job, *, metrics, issuer_disclosure):
     empty = {"paragraphs": [], "tables": [], "headings": [], "toc": [], "sections": [], "formula_notes": []}
     actual = output if output is not None else empty
     glossary = (table or {}).get("periods", {}).get("glossary_terms", {})
-    comparison = align.compare_documents(base, actual, target=effective["target"], glossary_terms=glossary, metrics=metrics)
-    reference_changes = effective.get("text_changes")
+    comparison = align.compare_documents(base, actual, target=expected["target"], glossary_terms=glossary, metrics=metrics)
+    reference_changes = expected.get("text_changes", [])
     reference_tenure = set()
-    if reference_changes is None:
-        # A v4 ruler froze only normalized long sentences. Reconstruct its raw
-        # reference from the same registered bytes, without mutating that ruler.
-        reference_changes = []
-        gold_hash = expected["sources"].get("gold_sha256")
-        if gold_hash:
-            path = job.get("gold_path")
-            if not path or file_hash(path) != gold_hash:
-                raise ValueError("SCORE_TEXT_REFERENCE_TAMPERED")
-            reference = docx_model.read_docx(path)
-            prior = align.compare_documents(base, reference, target=effective["target"],
-                                            glossary_terms=reference["glossary_terms"], metrics=metrics)
+    display_gaps = {}
+    legacy_decisions = []
+    period_replay = []
+    prepared = expected
+    no_raw_text = "text_changes" not in expected
+    if no_raw_text:
+        prior_sentences = {r["id"] for r in expected["items"] if r["kind"] == "sentence"}
+        legacy_decisions = [{k: d[k] for k in ("item_id", "line", "decision", "output_form_sha256")}
+                            for d in changes.active_decisions(decisions, case["case_id"]).values()
+                            if d.get("item_id") in prior_sentences]
+    gold_hash = expected["sources"].get("gold_sha256")
+    if gold_hash and (no_raw_text or expected.get("period_alignment") != "separate_tenure"):
+        path = job.get("gold_path")
+        if not path or file_hash(path) != gold_hash:
+            raise ValueError("SCORE_TEXT_REFERENCE_TAMPERED")
+        reference = docx_model.read_docx(path)
+        prior = align.compare_documents(base, reference, target=expected["target"],
+                                        glossary_terms=reference["glossary_terms"], metrics=metrics)
+        if expected.get("period_alignment") != "separate_tenure":
+            prepared, period_replay = text_review.replay_legacy_periods(expected, prior, decisions)
+        if no_raw_text:
             reference_changes = text_review.freeze_text_changes(prior["text_blocks"])
-            effective = {**effective, "text_locations": text_review.reference_locations(prior["text_blocks"])}
-            reference_tenure = disclosure.unverified_tenure_slots(prior)
-    mechanical = {**effective, "items": text_review.mechanical_rows(effective["items"], reference_tenure)}
+            prepared = {**prepared, "text_locations": text_review.reference_locations(prior["text_blocks"])}
+        reference_tenure = disclosure.unverified_tenure_slots(prior)
+        if base.get("uses_display_view") or reference.get("uses_display_view"):
+            display_gaps = text_review.legacy_display_gaps(prepared["items"], prior)
+    effective, errata = changes.merge_errata(prepared, decisions)
+    effective_hash = _digest(_encoded(effective)) if errata else job["expected"]["sha256"]
+    display_gaps = {key: gap for key, gap in display_gaps.items() if key not in errata}
+    mechanical = {**effective, "items": [r for r in text_review.mechanical_rows(effective["items"], reference_tenure)
+                                         if r["id"] not in display_gaps]}
     real_slots = {align.slot_key(r["dimension"], r["kind"], r["anchor"])
                   for r in mechanical["items"] if r["dimension"] == "number"}
     observed_tenure = disclosure.unverified_tenure_slots(comparison) - real_slots
@@ -264,8 +277,9 @@ def score_document(job, *, metrics, issuer_disclosure):
                                    run=run, output_paths=paths, review=job.get("review"), rendered_pages=pages,
                                    temp_root=stage)
     status = checked["hard_gates"]
+    pending_legacy = display_gaps or any(r["pending_decisions"] for r in period_replay)
     text_gate = ("not_run" if output is None else "fail" if text_summary["incorrect"] else
-                 "pending_human" if text_summary["pending_review"] else "pass")
+                 "pending_human" if text_summary["pending_review"] or pending_legacy else "pass")
     status["disclosure_facts"] = text_gate
     checked["codes"]["disclosure_facts"] = {
         "fail": ["GATE_DISCLOSURE_FACT_WRONG"], "pending_human": ["GATE_DISCLOSURE_FACT_REVIEW"],
@@ -294,6 +308,9 @@ def score_document(job, *, metrics, issuer_disclosure):
                 "alignment_by_section": comparison["alignment_by_section"],
                 **{k: core_result[k] for k in ("unresolved_metrics", "unparsed_stale", "stale_hits")}}
     evidence["text_review"] = text_summary
+    evidence["legacy_display_review"] = list(display_gaps.values())
+    evidence["legacy_period_replay"] = period_replay
+    evidence["legacy_sentence_decisions"] = legacy_decisions
     evidence["output_sha256"] = output_hash
     (stage / "evidence.json").write_bytes(_encoded(evidence) + b"\n")
     for name, records in (("changes.jsonl", rows), ("core.jsonl", core_result["verdicts"]), ("text-audit.jsonl", audit)):

@@ -8,6 +8,7 @@
     "version": {"const": "expected-changes-v1"},
     "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
     "extractor_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "period_alignment": {"const": "separate_tenure"},
     "sources": {
       "type": "object",
       "properties": {
@@ -151,7 +152,8 @@
   "required": ["version", "case_id", "extractor_version", "sources", "target", "alignment", "counts", "items"],
   "allOf": [{
     "if": {"type": "object", "properties": {"extractor_version": {"const": "eval-expect-5"}}},
-    "then": {"type": "object", "properties": {"text_changes": {}}, "required": ["text_changes"]}
+    "then": {"type": "object", "properties": {"text_changes": {}, "text_locations": {}},
+             "required": ["text_changes", "text_locations"]}
   }],
   "additionalProperties": false,
   "$defs": {

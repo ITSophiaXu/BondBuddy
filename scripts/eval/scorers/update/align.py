@@ -462,7 +462,45 @@ def _narrative_pairs(before, after):
     return matches
 
 
-def _paragraph_items(old, new, anchor, glossary, names):
+def _period_items(old, new, anchor, glossary, contexts, *, cell=False):
+    """Keep the original ordinal for a historical date and match within its disclosure role."""
+    def classified(block, context):
+        text = (block or {}).get("text", "")
+        dates = periods.scan_periods(text, glossary_terms=glossary)
+        if not dates:
+            return []
+        tenure = disclosure.tenure_date_spans(text, context(block))
+        return [(part, any(start <= part["start"] and part["end"] <= end for start, end in tenure))
+                for part in dates]
+
+    before = classified(old, contexts[0])
+    after = classified(new, contexts[1])
+    available = {False: deque(), True: deque()}
+    for part, tenure in after:
+        available[tenure].append(part)
+    pairs = [(part, available[tenure].popleft() if available[tenure] else None, tenure)
+             for part, tenure in before]
+    # Newly disclosed financial periods keep their ordinals even if the output
+    # adds or omits a personnel date anywhere else in the same paragraph or cell.
+    for tenure in (False, True):
+        pairs.extend((None, part, tenure) for part in available[tenure])
+    has_tenure = any(tenure for _, _, tenure in pairs)
+
+    def location(block, part):
+        if cell and not has_tenure:
+            return _location(block)
+        return _location(block, part["start"], part["end"]) if part else None
+
+    for ordinal, (a, b, tenure) in enumerate(pairs, 1):
+        row = _observation("number", "period_expr", {**anchor, "ordinal": ordinal},
+                           _period_value(a), _period_value(b), location(old, a), location(new, b),
+                           output_form=b["raw"] if b else None)
+        if tenure:
+            row["tenure_period"] = True
+        yield row
+
+
+def _paragraph_items(old, new, anchor, glossary, names, period_contexts):
     old_loc, new_loc = _location(old), _location(new)
     before, after = (old or {}).get("text", ""), (new or {}).get("text", "")
     role = (old or new).get("role")
@@ -500,16 +538,7 @@ def _paragraph_items(old, new, anchor, glossary, names):
                            _location(old, *a_sent[i][:2]) if i is not None else None,
                            _location(new, *b_sent[j][:2]) if j is not None else None,
                            output_form=b_sent[j][2] if j is not None else None)
-    a_dates = periods.scan_periods(before, glossary_terms=glossary)
-    b_dates = periods.scan_periods(after, glossary_terms=glossary)
-    for ordinal in range(max(len(a_dates), len(b_dates))):
-        a = a_dates[ordinal] if ordinal < len(a_dates) else None
-        b = b_dates[ordinal] if ordinal < len(b_dates) else None
-        yield _observation("number", "period_expr", {**anchor, "ordinal": ordinal + 1},
-                           _period_value(a), _period_value(b),
-                           _location(old, a["start"], a["end"]) if a else None,
-                           _location(new, b["start"], b["end"]) if b else None,
-                           output_form=b["raw"] if b else None)
+    yield from _period_items(old, new, anchor, glossary, period_contexts)
     a_num = _narrative_tokens(before, glossary, names, section=(old or {}).get("section", ()))
     b_num = _narrative_tokens(after, glossary, names, section=(new or {}).get("section", ()))
     occurrences = defaultdict(int)
@@ -677,14 +706,10 @@ def _table_items(old, new, section, glossary, names, column_cache):
             a_txt, b_txt = (a_cell or {}).get("text", ""), (b_cell or {}).get("text", "")
             a_loc, b_loc = _location(a_cell), _location(b_cell)
             # Periods also occur in glossary values, outside financial period columns.
-            a_dates = periods.scan_periods(a_txt, glossary_terms=glossary)
-            b_dates = periods.scan_periods(b_txt, glossary_terms=glossary)
             if not (a_col or b_col).get("period"):
-                for d in range(max(len(a_dates), len(b_dates))):
-                    av = _period_value(a_dates[d]) if d < len(a_dates) else None
-                    bv = _period_value(b_dates[d]) if d < len(b_dates) else None
-                    yield _observation("number", "period_expr", {**anchor, "ordinal": d + 1}, av, bv, a_loc, b_loc,
-                                       output_form=b_dates[d]["raw"] if d < len(b_dates) else None)
+                contexts = (lambda block: _cell_context(old, a_row, block),
+                            lambda block: _cell_context(new, b_row, block))
+                yield from _period_items(a_cell, b_cell, anchor, glossary, contexts, cell=True)
             a_token = _value_cell(a_cell, a_col, old, label, names)
             b_token = _value_cell(b_cell, b_col, new, label, names)
             if not any(t and t["status"] in ("value", "marker") for t in (a_token, b_token)):
@@ -905,11 +930,17 @@ def _paragraph_matches(old, new, glossary, names):
 
 
 def _section_observations(old, new, story, section, matches, table_map, glossary, names, column_cache):
+    def paragraph_context(group):
+        paragraphs = group["all_paragraphs"]
+        positions = {id(block): i for i, block in enumerate(paragraphs)}
+        return lambda block: _paragraph_context(paragraphs, positions[id(block)])
+
+    contexts = (paragraph_context(old), paragraph_context(new))
     a, b = old["paragraphs"], new["paragraphs"]
     for i, paragraph in enumerate(a):
         j = matches.get(i)
         anchor = _anchor(story, section, old_paragraph=paragraph["ordinal"])
-        yield from _paragraph_items(paragraph, b[j] if j is not None else None, anchor, glossary, names)
+        yield from _paragraph_items(paragraph, b[j] if j is not None else None, anchor, glossary, names, contexts)
     reverse = {j: i for i, j in matches.items()}
     positions = sorted(reverse)
     gap_counts = defaultdict(int)
@@ -920,7 +951,7 @@ def _section_observations(old, new, story, section, matches, table_map, glossary
         previous = a[reverse[positions[cut - 1]]]["ordinal"] if cut else 0
         gap_counts[previous] += 1
         anchor = _anchor(story, section, after_old_paragraph=previous, insertion_ordinal=gap_counts[previous])
-        yield from _paragraph_items(None, paragraph, anchor, glossary, names)
+        yield from _paragraph_items(None, paragraph, anchor, glossary, names, contexts)
     a, b = old["tables"], new["tables"]
     for before, after in _steps(a, b, table_map):
         yield from _table_items(before, after, section, glossary, names, column_cache)
@@ -1007,7 +1038,9 @@ def _text_context(fields):
 
 
 _FIELD_LABEL = re.compile(
-    r"(?:.*[：:]|.*(?:姓名|名称|简称|法定代表人|法人代表|董事长|董事|监事|经理|负责人|经办人|联系人|签字人|签署人|评级机构|信用评级|职务|岗位|职称|角色|身份))$")
+    r"(?:.*[：:]|.*(?:姓名|名称|简称|法定代表人|法人代表|董事长|董事|监事|经理|负责人|经办人|联系人|签字人|签署人|评级机构|信用评级|职务|岗位|职称|角色|身份)"
+    r"|[\u3400-\u9fff]{0,8}(?:任职|任期|履职|生效|有效期|任免|聘任|上任|就任|离任|卸任)"
+    r"(?:起始|开始|起止|结束|终止|截止|届满)?(?:日期|时间|年份|期限|期间|日)?|起止时间)$")
 _ROLE_COLUMN = re.compile(r"(?:职务|岗位|职称|角色|身份|与发行人的关系)$")
 _ROW_HEADER = {"项目", "科目", "指标", "类别", "类型", "职务", "岗位", "身份", "角色", "职称", "事项", "字段", "称谓"}
 
@@ -1278,7 +1311,6 @@ def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
     """Return both the established observations and the raw, locally bound display text."""
     glossary = glossary_terms or {}
     names = _metric_names(metrics)
-    shared_view = "audit_text_model" not in base and "audit_text_model" not in other
     aligned, total = 0, 0
     by_section, observations, text_blocks = [], [], []
     for a, b, scope, matches, table_map in _comparison_sections(base, other, glossary, names):
@@ -1293,15 +1325,11 @@ def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
             if any(n > 1 for n in occurrences) and "after_old_paragraph" in observation["anchor"]:
                 observation["anchor"]["section_occurrences"] = occurrences
             observations.append(observation)
-        if shared_view:
-            text_blocks.extend(_section_text_blocks(a, b, scope, matches, table_map, column_cache))
-    if not shared_view:
-        visible = base.get("audit_text_model", base), other.get("audit_text_model", other)
-        for a, b, scope, matches, table_map in _comparison_sections(*visible, glossary, names):
-            text_blocks.extend(_section_text_blocks(a, b, scope, matches, table_map, {}))
+        text_blocks.extend(_section_text_blocks(a, b, scope, matches, table_map, column_cache))
     observations.extend(_outline_items(base, other))
     return {"alignment": {"historical_paragraphs": total, "aligned": aligned, "rate": aligned / total if total else 0.0},
-            "alignment_by_section": by_section, "observations": observations, "text_blocks": text_blocks}
+            "alignment_by_section": by_section, "observations": observations, "text_blocks": text_blocks,
+            "period_alignment": "separate_tenure"}
 
 
 def _section_fit(actual, wanted):

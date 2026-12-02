@@ -220,6 +220,111 @@ class OriginalTextAuditTest(unittest.TestCase):
                 self.assertEqual(hits[0]["number"]["raw"], "100万元")
                 self.assertEqual(hits[0]["period"], expected)
 
+    def test_native_fraction_scripts_and_roots_keep_distinct_formula_observations(self):
+        math = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+        def doc(name, kind, arguments):
+            root, body = document()
+            p = fixture.paragraph(body, "流动比率=")
+            equation = etree.SubElement(p, math + "oMath")
+            value = etree.SubElement(equation, math + kind)
+            for role, literal in arguments:
+                slot = etree.SubElement(value, math + role)
+                run = etree.SubElement(slot, math + "r")
+                etree.SubElement(run, math + "t").text = literal
+            return docx_model.read_docx(write_document(self.root / (name + ".docx"), root))
+
+        forms = [
+            ("f", [("num", "A"), ("den", "B")], "A/B"),
+            ("sSup", [("e", "A"), ("sup", "B")], "A^B"),
+            ("sSub", [("e", "A"), ("sub", "B")], "A_B"),
+            ("sSubSup", [("e", "A"), ("sub", "B"), ("sup", "C")], "A_B^C"),
+            ("rad", [("deg", "3"), ("e", "A+B")], "√[3](A+B)"),
+            ("rad", [("deg", ""), ("e", "A+B")], "√(A+B)"),
+            ("f", [("num", "A+B"), ("den", "C−D")], "(A+B)/(C−D)"),
+        ]
+        reference = doc("base-fraction", forms[0][0], forms[0][1])
+        for i, (kind, arguments, expression) in enumerate(forms):
+            with self.subTest(kind=kind, expression=expression):
+                current = doc(str(i), kind, arguments)
+                result = align.compare_documents(reference, current, target={})
+                self.assertEqual(current["formula_notes"][0]["expression"], expression)
+                self.assertTrue(current["uses_display_view"])
+                self.assertIn("流动比率=" + expression, [r["new"] for r in result["text_blocks"]])
+                facts = [r for r in result["observations"] if r["kind"] == "formula_note"]
+                self.assertEqual([(r["new"]["expression"], r["actual"]) for r in facts],
+                                 [(expression, "unchanged" if i == 0 else "changed")])
+
+    def test_hidden_amount_and_period_are_absent_from_mechanical_and_core_lookups(self):
+        math = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+        def doc(name, amount, year):
+            root, body = document()
+            p = fixture.paragraph(body, "按财务报表披露。")
+            hidden = word("r", p)
+            word("vanish", word("rPr", hidden))
+            word("t", hidden).text = f"{year}年6月末，营业收入{amount}万元。"
+            fixture.table(body, [["项目", "2024年6月末"], ["资产总计", ""]], [2200, 1800])
+            row = body.find(f"{{{W}}}tbl").findall(f"{{{W}}}tr")[-1]
+            hidden = word("r", row.findall(f"{{{W}}}tc")[-1].find(f"{{{W}}}p"))
+            word("vanish", word("rPr", hidden))
+            word("t", hidden).text = amount + "万元"
+            visible = fixture.paragraph(body, "披露当期")
+            run = etree.SubElement(etree.SubElement(visible, math + "oMath"), math + "r")
+            etree.SubElement(run, math + "t").text = "2024年6月末，营业收入350万元"
+            return docx_model.read_docx(write_document(self.root / name, root))
+
+        old, new = doc("old-hide.docx", "100", "2021"), doc("new-hide.docx", "200", "2022")
+        observed = align.compare_documents(old, new, target={})["observations"]
+        amounts = [r for r in observed if r["kind"] == "narrative_number"]
+        self.assertEqual([(r["old"]["value"], r["new"]["value"]) for r in amounts], [("350", "350")])
+        periods = [r for r in observed if r["kind"] == "period_expr"]
+        self.assertEqual([(r["new"]["period"], r["actual"]) for r in periods],
+                         [({"end": "2024-06-30"}, "unchanged")])
+        for model in (old, new):
+            self.assertTrue(model["uses_display_view"])
+            self.assertEqual(model["tables"][0]["rows"][1]["cells"][1]["text"], "")
+            hits = align.find_metric_positions(model, labels=["资产总计"], period={"end": "2024-06-30"},
+                                               scope="consolidated")
+            self.assertFalse(any(hit["number"].get("status") == "value" for hit in hits))
+
+    def test_unused_hidden_style_and_rejected_math_do_not_trigger_legacy_view_filter(self):
+        math = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+        root, body = document()
+        p = fixture.paragraph(body, "可见资料")
+        math_run = etree.SubElement(etree.SubElement(word("del", p), math + "oMath"), math + "r")
+        etree.SubElement(math_run, math + "t").text = "150"
+        shown = word("r", p)
+        word("vanish", word("rPr", shown), val="0")
+        word("t", shown).text = "。"
+        styles = etree.fromstring(fixture.styles())
+        unused = word("style", styles, type="character", styleId="NeverUsed")
+        word("vanish", word("rPr", unused))
+        result = docx_model.read_docx(write_document(self.root / "no-projection.docx", root,
+                                                    extras={"word/styles.xml": styles}))
+        self.assertEqual(result["paragraphs"][0]["text"], "可见资料。")
+        self.assertIs(result["uses_display_view"], False)
+
+    def test_native_script_scope_is_preserved_next_to_literal_text(self):
+        math = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+        def doc(name, exponent, following):
+            root, body = document()
+            p = fixture.paragraph(body, "流动比率=")
+            eq = etree.SubElement(p, math + "oMath")
+            power = etree.SubElement(eq, math + "sSup")
+            for tag, text in [("e", "A"), ("sup", exponent)]:
+                term = etree.SubElement(power, math + tag)
+                etree.SubElement(etree.SubElement(term, math + "r"), math + "t").text = text
+            word("t", word("r", p)).text = following
+            return docx_model.read_docx(write_document(self.root / name, root))
+
+        result = align.compare_documents(doc("mixed-math.docx", "B", "C"),
+                                         doc("native-power.docx", "BC", ""), target={})
+        formulas = [r for r in result["observations"] if r["kind"] == "formula_note"]
+        self.assertEqual([r["actual"] for r in formulas], ["changed"])
+        self.assertNotEqual(formulas[0]["old"]["expression"], formulas[0]["new"]["expression"])
+
     def test_deletion_and_same_caption_table_moves_preserve_each_own_coordinates(self):
         def doc(name,table_order):
             root,body=document()

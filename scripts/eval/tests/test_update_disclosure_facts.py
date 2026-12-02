@@ -4,6 +4,62 @@ from scripts.eval.scorers.update.disclosure import review_reasons, surface_equiv
 
 
 class DisclosureSignalsTest(unittest.TestCase):
+    def test_names_after_a_role_and_before_a_shared_appointment(self):
+        examples = [
+            ("发行人现任董事为张清、李清。", "发行人现任董事为张清、李青。"),
+            ("签字人：张三和李清。", "签字人：张三和李青。"),
+            ("签字人：张三先生、李清。", "签字人：张三先生、李青。"),
+            ("董事名单：张清、李清以及周岩。", "董事名单：张清、李清以及周岑。"),
+            ("张清、李清分别担任本公司董事。", "张青、李清分别担任本公司董事。"),
+        ]
+        for old, new in examples:
+            with self.subTest(old=old):
+                self.assertIn("person_name", review_reasons(old, new))
+                self.assertIn("person_name", review_reasons(new, old))
+        for old, new in [
+                ("签字人：张三和李清。", "签字人：张三、李清。"),
+                ("发行人现任董事为张清、李清，情况如下。", "发行人现任董事为张清、李清，具体见下文。")]:
+            self.assertEqual(review_reasons(old, new), [])
+        self.assertEqual(review_reasons("张三和李清", "张三、李清", "列标题：签字人"), [])
+        self.assertNotIn("person_name", review_reasons("董事", "总经理", "列标题：姓名"))
+
+    def test_negation_stays_with_its_disclosure_predicate_and_occurrence(self):
+        examples = [
+            ("发行人承担连带责任。", "发行人未承担连带责任。"),
+            ("相关资产设有抵押。", "相关资产未设有抵押。"),
+            ("甲未承担连带责任并设有抵押。", "甲承担连带责任并未设有抵押。"),
+            ("甲方未承担连带责任，乙方承担连带责任。", "甲方承担连带责任，乙方未承担连带责任。"),
+        ]
+        for old, new in examples:
+            with self.subTest(old=old):
+                self.assertIn("polarity", review_reasons(old, new))
+                self.assertIn("polarity", review_reasons(new, old))
+        self.assertEqual(review_reasons("发行人未承担连带责任，详情如下。", "发行人未承担连带责任，详情见下文。"), [])
+
+    def test_explicit_math_structure_changes_and_numeric_display_equivalence(self):
+        examples = [
+            ("计算结果为A/B。", "计算结果为A^B。"),
+            ("偿债保障倍数=A/B。", "偿债保障倍数=A_B。"),
+            ("计算公式为（A+B）/C", "计算公式为A+B/C"),
+            ("偿债保障倍数=可用资金/偿债支出", "偿债保障倍数=偿债支出/可用资金"),
+            ("A/B", "A^B"),
+        ]
+        for old, new in examples:
+            with self.subTest(old=old):
+                self.assertIn("formula_expression", review_reasons(old, new))
+                self.assertIn("formula_expression", review_reasons(new, old))
+        for old, new in [
+                ("计算结果为A ÷ 1.00。", "计算结果为A/1。"),
+                ("偿债保障倍数=1.00", "偿债保障倍数=1.0"),
+                ("计算结果为A/B，情况如下。", "计算结果为A/B，有关情况如下。"),
+                ("报告期=2024/06/30", "报告期=2024/09/30"),
+                ("报告期=2024/01/01-2024/06/30", "报告期=2024/01/01-2024/09/30"),
+                ("2024年1-6月", "2024年1-9月"),
+                ("2024-06-30", "2024-09-30"),
+                ("债项短期评级为A-1。", "债项短期评级为A-2。")]:
+            with self.subTest(old=old):
+                self.assertNotIn("formula_expression", review_reasons(old, new))
+
     def test_negated_obligations_and_appointment_name_lists(self):
         examples = [
             ("发行人承诺本期债券提供担保。", "发行人承诺本期债券不提供担保。", "polarity"),

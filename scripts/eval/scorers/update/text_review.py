@@ -14,9 +14,87 @@ STATUSES = ("audit_only", "pending_review", "verified", "incorrect")
 
 
 def mechanical_rows(records, tenure_slots):
-    return [row for row in records if row["kind"] != "sentence" and
+    return [row for row in records if row["kind"] != "sentence" and not row.get("tenure_period") and
             (row["dimension"] != "number" or not tenure_slots or
              align.slot_key(row["dimension"], row["kind"], row["anchor"]) not in tenure_slots)]
+
+
+def legacy_display_gaps(frozen_items, visible_reference):
+    """A value frozen from hidden text or unparsed math cannot certify a visible field."""
+    by_slot = defaultdict(list)
+    for row in visible_reference["observations"]:
+        by_slot[align.slot_key(row["dimension"], row["kind"], row["anchor"])].append(row)
+    gaps = {}
+    for item in frozen_items:
+        if item["dimension"] != "number" and item["kind"] not in {"number_display", "formula_note"}:
+            continue
+        slot = align.slot_key(item["dimension"], item["kind"], item["anchor"])
+        sides = [k for k in ("old", "new") if k in item]
+        # A new column's number format is intentionally taken from its historical
+        # neighbor, so compare the neighbor evidence to the frozen requirement.
+        def matches(row):
+            return all(item[k] == (row.get("reference") if k == "new" and item["kind"] == "number_display"
+                                   and item["expect"] == "insert" else row.get(k)) for k in sides)
+        if not any(matches(row) for row in by_slot.get(slot, ())):
+            gaps[item["id"]] = {"id": item["id"], "anchor": item["anchor"], "kind": item["kind"],
+                                "reason": "legacy_value_unverified_in_displayed_reference"}
+    return gaps
+
+
+def replay_legacy_periods(expected, reference, decisions):
+    """Rebuild only period requirements in blocks that printed a tenure date."""
+    from scripts.eval.expect.build_expected import project_observations
+
+    def group(row):
+        anchor = {k: v for k, v in row["anchor"].items() if k != "ordinal"}
+        return align.slot_key("number", "period_expr", anchor)
+
+    dates = [r for r in reference["observations"] if r["kind"] == "period_expr"]
+    affected = {group(r) for r in dates if r.get("tenure_period")}
+    if not affected:
+        return expected, []
+    financial = [r for r in dates if not r.get("tenure_period") and group(r) in affected]
+    corrected, _ = project_observations(financial, cutoff=expected["target"]["stock"], has_gold=True,
+                                         source_index=None, format_equal=None)
+    old_by_group, new_by_group = defaultdict(list), defaultdict(list)
+    items = []
+    for row in expected["items"]:
+        if row["kind"] == "period_expr" and group(row) in affected:
+            old_by_group[group(row)].append(row)
+        else:
+            items.append(row)
+    for row in corrected:
+        new_by_group[group(row)].append(row)
+
+    active = changes.active_decisions(decisions, expected["case_id"]).values()
+    reserved = {r["id"] for r in expected["items"]}
+    replay = []
+    for key in sorted(affected):
+        original, revised = old_by_group[key], new_by_group[key]
+        frozen = {align.slot_key("number", "period_expr", r["anchor"]): r for r in original}
+        kept = set()
+        for row in revised:
+            old = frozen.get(align.slot_key("number", "period_expr", row["anchor"]))
+            if old and all(old.get(f) == row.get(f) for f in ("expect", "old", "new")):
+                row["id"] = old["id"]
+                kept.add(old["id"])
+            elif row["id"] in reserved:
+                # The ordinal can now identify a different fact. Its predecessor's
+                # errata and output-specific exceptions must keep their original ID.
+                base_id = "-".join(row["id"].split("-")[:2])
+                suffix = 2
+                while f"{base_id}-{suffix}" in reserved:
+                    suffix += 1
+                row["id"] = f"{base_id}-{suffix}"
+            reserved.add(row["id"])
+        items.extend(revised)
+        retired = {r["id"] for r in original} - kept
+        if retired or len(kept) != len(revised):
+            replay.append({"anchor": {k: v for k, v in (original or revised)[0]["anchor"].items() if k != "ordinal"},
+                           "frozen_ids": [r["id"] for r in original], "replayed_ids": [r["id"] for r in revised],
+                           "pending_decisions": [{f: d[f] for f in ("item_id", "line", "decision")}
+                                                 for d in active if d.get("item_id") in retired]})
+    return ({**expected, "items": items} if replay else expected), replay
 
 
 def block_id(anchor):
@@ -197,6 +275,18 @@ def _decide(entry, valid, row, spans, values):
     if row["context_sha256"] != fact["context_sha256"]:
         return "pending_review", "role_context_changed"
     value = values["new"]
+    # A paragraph can carry the job title or rating subject in the sentence itself.
+    # Bind the predicate surrounding this field even when the Word column did not move.
+    if row["new"] is not None and row["reference"] is not None and row["new"] != row["reference"]:
+        def statement(side):
+            text = row[side]
+            start, end = spans[side]
+            before = re.split(r"[，,。；;！？!?\n]", text[:start])[-1]
+            after = re.split(r"[，,。；;！？!?\n]", text[end:], maxsplit=1)[0]
+            return before + "该项" + after
+        ownership = disclosure.review_reasons(statement("reference"), statement("new"))
+        if {"role", "role_period", "organization_name", "credit_rating"}.intersection(ownership):
+            return "pending_review", "role_context_changed"
     if fact.get("assessment") == "equivalent":
         if all(any(disclosure.surface_equivalent(v, form) for form in fact["accepted_forms"])
                for v in values.values()):
@@ -290,9 +380,9 @@ def _assess(row, requirements, contexts, entities, scored):
         if result == "pending_review":
             continue
         for side, (start, end) in spans.items():
-            if any(start < b and a < end for a, b in masked[side]):
+            if any(start < b and a < end for a, b, _ in masked[side]):
                 raise ValueError("SCORE_DISCLOSURE_REQUIREMENTS_OVERLAP")
-            masked[side].append((start, end))
+            masked[side].append((start, end, values["old"] or values["reference"] or values["new"] or "□"))
         resolved.update(fact["reviewed_reasons"])
         if result in ("verified", "incorrect"):
             scored.append(_scored_fact(entry, row, values, result))
@@ -301,8 +391,10 @@ def _assess(row, requirements, contexts, entities, scored):
         remaining = {}
         for side in _SIDES:
             value = row[side] or ""
-            for start, end in sorted(masked[side], reverse=True):
-                value = value[:start] + "□" + value[end:]
+            for start, end, baseline in sorted(masked[side], reverse=True):
+                # Preserve list grammar: an artificial symbol can prevent detection
+                # of a second person who remains unreviewed in the same appointment.
+                value = value[:start] + baseline + value[end:]
             remaining[side] = value
         unresolved -= resolved - _signals(remaining, contexts, entities)
     row["unresolved_reasons"] = sorted(unresolved)
