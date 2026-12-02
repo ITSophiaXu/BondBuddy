@@ -175,7 +175,7 @@ test('failed readback, file count and byte limits do not publish partial recover
   }
 });
 
-test('symlink directories, hardlinks and preexisting destination files cannot escape or overwrite work', async () => {
+test('identical prepared files are reused, while changed files and links cannot be overwritten', async () => {
   const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-file-recovery-links-'));
   try {
     const source = join(root, 'source'), outside = join(root, 'outside'); await mkdir(source); await mkdir(outside);
@@ -186,14 +186,24 @@ test('symlink directories, hardlinks and preexisting destination files cannot es
     await assert.rejects(saveFileAuthoringRecovery(f.ctx, source, intent, { checkpoint: f.checkpoint }), /AUTHORING_RECOVERY_UNSAFE/);
     await rm(join(source, 'scratch/hardlink'));
     const snapshot = await saveFileAuthoringRecovery(f.ctx, source, intent, { checkpoint: f.checkpoint });
+    const prepared = join(root, 'prepared'); await mkdir(join(prepared, 'scratch'), { recursive: true });
+    await writeFile(join(prepared, 'scratch/工作记录.md'), await readFile(join(source, 'scratch/工作记录.md')));
+    await restoreFileAuthoringWork(f.ctx, prepared, snapshot);
+    assert.deepEqual(await readFile(join(prepared, 'scratch/工作记录.md')), await readFile(join(source, 'scratch/工作记录.md')));
     const target = join(root, 'target'); await mkdir(target); await mkdir(join(target, 'scratch'));
     await symlink(outside, join(target, 'scratch/ocr'), process.platform === 'win32' ? 'junction' : 'dir');
     await assert.rejects(restoreFileAuthoringWork(f.ctx, target, snapshot), /AUTHORING_RECOVERY_UNSAFE/);
     assert.equal(await readFile(join(outside, 'secret.txt'), 'utf8'), 'outside');
     const target2 = join(root, 'target2'); await mkdir(target2); await mkdir(join(target2, 'output'));
     await writeFile(join(target2, 'output/operations.json'), 'newer work');
-    await assert.rejects(restoreFileAuthoringWork(f.ctx, target2, snapshot), { code: 'EEXIST' });
+    await assert.rejects(restoreFileAuthoringWork(f.ctx, target2, snapshot), /AUTHORING_RECOVERY_UNSAFE/);
     assert.equal(await readFile(join(target2, 'output/operations.json'), 'utf8'), 'newer work');
+    const target3 = join(root, 'target3'); await mkdir(join(target3, 'scratch'), { recursive: true });
+    await symlink(join(source, 'scratch/工作记录.md'), join(target3, 'scratch/工作记录.md'));
+    await assert.rejects(restoreFileAuthoringWork(f.ctx, target3, snapshot), /AUTHORING_RECOVERY_UNSAFE/);
+    const target4 = join(root, 'target4'); await mkdir(join(target4, 'scratch'), { recursive: true });
+    await link(join(source, 'scratch/工作记录.md'), join(target4, 'scratch/工作记录.md'));
+    await assert.rejects(restoreFileAuthoringWork(f.ctx, target4, snapshot), /AUTHORING_RECOVERY_UNSAFE/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

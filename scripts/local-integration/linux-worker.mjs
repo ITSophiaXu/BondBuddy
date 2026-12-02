@@ -1,5 +1,6 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {repo,runtime,databaseURL,blobConnection,instance,directInstance} from './config.mjs';
 export const docker='C:/Program Files/Docker/Docker/resources/bin/docker.exe';
@@ -12,6 +13,23 @@ export function dockerCommand(args,options={}){
   return r.stdout.trim();
 }
 export function configured(){return existsSync(generationConfig);}
+export function verifyLocalWorkerImage(imageId){
+  if(!/^sha256:[a-f0-9]{64}$/.test(imageId))throw Error('Pinned local worker image required');
+  const archive=join(runtime,'linux-worker-build','worker-snapshot.tar');
+  if(!existsSync(archive))throw Error('Local worker build snapshot missing; rebuild the worker image');
+  const expected=createHash('sha256').update(readFileSync(archive)).digest('hex');
+  const labels=JSON.parse(dockerCommand(['image','inspect','--format','{{json .Config.Labels}}',imageId]));
+  if(labels?.['com.bondbuddy.source-archive-sha256']!==expected)
+    throw Error('Local worker image does not match the fixed source snapshot; rebuild the worker image');
+  // Image labels survive a later overlay build, so also check the actual modules
+  // involved in preparing and restoring file-authoring work.
+  const modules=['file-authoring-stage.js','file-authoring-recovery.js'];
+  const paths=modules.map(name=>`/app/apps/worker/dist/${name}`);
+  const actual=dockerCommand(['run','--rm','--read-only','--network','none','--entrypoint','sha256sum',imageId,...paths]).split(/\r?\n/);
+  const pinned=modules.map((name,index)=>`${createHash('sha256').update(readFileSync(join(repo,'apps/worker/dist',name))).digest('hex')}  ${paths[index]}`);
+  if(actual.length!==pinned.length||actual.some((line,index)=>line!==pinned[index]))
+    throw Error('Local worker image contains different authoring modules; rebuild the worker image');
+}
 export function ensureLocalVolume(){
   const r=spawnSync(docker,['volume','inspect',volume],{encoding:'utf8',windowsHide:true});
   if(r.status===0){if(JSON.parse(r.stdout)[0].Labels?.[label]!==instance)throw Error('Unowned local parse volume; preserving it');}
@@ -82,7 +100,7 @@ export function refreshLocalCredential(){
 }
 export async function startLinuxWorker(launchId){
   const config=JSON.parse(readFileSync(generationConfig,'utf8'));
-  if(!/^sha256:[a-f0-9]{64}$/.test(config.imageId))throw Error('Pinned local worker image required');
+  verifyLocalWorkerImage(config.imageId);
   if(config.credentialFile!==refreshLocalCredential())throw Error('Unexpected local credential path');
   const existing=containerStatus();
   if(existing?.running)throw Error('A local worker container is already running; preserve it and inspect its launch receipt');
