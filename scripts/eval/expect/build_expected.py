@@ -18,7 +18,7 @@ ROOT = EVAL_DIR.parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-EXTRACTOR_VERSION = "eval-expect-4"
+EXTRACTOR_VERSION = "eval-expect-5"
 DIMENSIONS = {"number": "N", "text": "T", "structure": "S", "format": "F"}
 NUMERIC = {"table_cell", "narrative_number"}
 PRESERVE_STRUCTURE = {"heading", "toc_entry", "table_shape", "formula_note"}
@@ -189,15 +189,26 @@ def make_expected(case_id, sources, target, comparison, *, source_index, format_
         raise ExpectedError("EXPECT_ALIGNMENT_LOW")
     alignment = dict(historical_paragraphs=total, aligned=aligned, rate=rate,
                      accepted_low_reason=reason.strip() if low and accept_low else None)
+    observations = comparison["observations"]
+    # Older saved/intermediate comparisons have only masked sentence observations.
+    # Current document comparisons keep the raw text separately from scoreable requirements.
+    if "text_blocks" in comparison:
+        from scripts.eval.scorers.update import disclosure, text_review
+        observations = text_review.mechanical_rows(observations, disclosure.unverified_tenure_slots(comparison))
     items, deviations = project_observations(
-        comparison["observations"], cutoff=target["stock"], has_gold=sources["gold_sha256"] is not None,
+        observations, cutoff=target["stock"], has_gold=sources["gold_sha256"] is not None,
         source_index=source_index, format_equal=format_equal)
     counts = dict.fromkeys(COUNT_KEYS, 0)
     for item in items:
         counts[item["expect"]] += 1
         counts[item["strength"]] += 1
+    if "text_blocks" not in comparison and extractor_version == EXTRACTOR_VERSION:
+        extractor_version = "eval-expect-4"
     expected = dict(version="expected-changes-v1", case_id=case_id, extractor_version=extractor_version,
                     sources=sources, target=target, alignment=alignment, counts=counts, items=items)
+    if "text_blocks" in comparison:
+        expected["text_changes"] = text_review.freeze_text_changes(comparison["text_blocks"])
+        expected["text_locations"] = text_review.reference_locations(comparison["text_blocks"])
     return expected, deviations
 
 
@@ -255,6 +266,7 @@ def build_case(case_id, *, case_directory=None, home=None, freeze=False, accept_
     for item in expected["items"]:
         dimensions[item["dimension"]] += 1
     return {**receipt, "dimensions": dimensions, "counts": expected["counts"],
+            "text_blocks_changed": len(expected.get("text_changes", [])),
             "alignment_rate": expected["alignment"]["rate"], "gold_deviations": len(deviations),
             "elapsed_seconds": round(time.monotonic() - start, 3)}
 

@@ -83,8 +83,10 @@ class DocumentPipelineTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(content).hexdigest(), second["sha256"])
         document = json.loads(content)
         self.assertGreaterEqual(first["alignment_rate"], 0.9)
-        self.assertGreater(min(first["dimensions"].values()), 0)
-        self.assertGreater(min(first["counts"].values()), 0)
+        self.assertTrue(all(first["dimensions"][key] > 0 for key in ("number", "structure", "format")))
+        self.assertEqual(first["dimensions"]["text"], 0)
+        self.assertEqual(first["counts"]["reword"], 0)
+        self.assertTrue(all(value > 0 for key, value in first["counts"].items() if key != "reword"))
         self.assertEqual(first["gold_deviations"], 0)
         items = document["items"]
         self.assertEqual(len(items), len({i["id"] for i in items}))
@@ -94,8 +96,14 @@ class DocumentPipelineTest(unittest.TestCase):
         self.assertTrue(any(i["expect"] == "retain" and i["history"] for i in assets))
         self.assertTrue(any(i["kind"] == "narrative_number" and i.get("source") == "unknown" and
                             i["strength"] == "soft" and i["new"].get("value") == "9.87" for i in items))
-        self.assertEqual({i["expect"] for i in items if i["kind"] == "sentence"},
-                         {"retain", "reword", "insert", "delete"})
+        self.assertFalse(any(i["kind"] == "sentence" for i in items))
+        raw = document["text_changes"]
+        self.assertEqual(len(raw), first["text_blocks_changed"])
+        self.assertEqual(len({r["id"] for r in raw}), len(raw))
+        self.assertTrue(all(r["old"] != r["new"] for r in raw))
+        self.assertTrue(any(r["old"] is None for r in raw))
+        self.assertTrue(any(r["new"] is None for r in raw))
+        self.assertTrue(any(r["old"] and r["new"] and r["old"] != r["new"] for r in raw))
         self.assertEqual({i["expect"] for i in items if i["kind"] == "period_column"}, {"insert", "delete"})
 
     def test_independent_case_contexts_honor_structural_and_format_deviations(self):

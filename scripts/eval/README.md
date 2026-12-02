@@ -1,6 +1,6 @@
 # 募集更新评测
 
-第一期通过两份成对文稿建立应改清单，并从同期财务材料建立核心指标表。旧稿与目标稿的差异描述应改内容，评分时用同一算法提取旧稿与任意成果的差异，再按数字、文字、结构、格式四个维度逐项核对。金额和比率按原始财务来源核验。
+第一期通过基础稿、目标稿和同期材料建立应改清单与核心指标表。评分时用同一算法提取基础稿到成果的差异。金额和比率按财务材料核验，文字事实按可定位的独立证据核验，结构和格式按章节、表头、期间列与显示要求核验。
 
 工程环境为 Node 22、Python 3.11。运行 `npm ci` 和 `python -m pip install -r python/requirements-dev.txt` 后用 `npm run test:eval` 执行合成测试、schema 校验及数据护栏。在 Windows 上可用 `BB_EVAL_PYTHON` 指定 Python 解释器的绝对路径。合成 DOCX/XLSX 由 `python scripts/eval/fixtures/synthetic/make_fixture.py --out <临时目录>` 动态生成。
 
@@ -52,6 +52,8 @@ npm run eval:expect -- --case upd-synthetic-001 --freeze
 
 草案按本案基础稿和目标稿生成，记录数字、文字、结构、格式四个维度。标准稿与原结构、原显示精度或相邻历史列要求冲突时，附带的私有偏离明细保留原始位置。草案与冻结版本均可在本地 `expect/<case_id>/` 查看。
 
+`eval-expect-5` 将可机械核验的要求放在 `items`。两稿显示文字的差异放在 `text_changes`，每条带原文、Word 定位和角色语境。文字相同但位置或角色语境变化的记录放在 `text_locations`。同一案例可另冻新版本，旧版文件可继续回查。用 `eval-update-scorer-10` 读取旧冻结件时，评分器从该案例登记的原始目标稿校验 SHA-256 并重建文字证据。
+
 目标稿新增或改动的期间若缺少可解析的定义，或目标金额为空白、写法无法解析，清单保留该项。偏离明细按项目 ID 记录两稿位置及观察到的原值，供复核参照缺口。
 
 低于 90% 段落对齐率时，操作员可先核对应改清单及偏离明细。经确认后，以 `--freeze --accept-low-alignment --reason "<本案具体理由>"` 保存带说明的版本。
@@ -67,6 +69,39 @@ npm run eval:score -- --case upd-synthetic-001 --docx /private/example/gold.docx
 成绩单写入私有 `scores/debug/<case_id>/<label>/scorecard.json`。其中的 `changes_ref` 和 `core_verdicts_ref` 指向本次逐项结果。同目录的 `evidence.json` 保留各维度的分母、逐节对齐、未解析表述、全文扫描和门槛依据。重复使用标签时，成绩单原子指向一套完整明细。
 
 评分已封存的运行可使用 `--run <id>`。提供 `--case <id>` 或 `--split holdout` 可选择相应运行分区。评分前核对每份成果的 SHA-256。私有 `ignore/<case_id>.jsonl` 中的勘误和逐项人工决定在每次评分时重放。
+
+### 阅读和核实文字差异
+
+打开成绩单的 `text_audit_ref`。该文件每行对应一个 Word 段落或表格单元格。用 `old`、`reference`、`new` 对照基础稿、目标稿、成果，用三侧的 `*_locator` 回查原稿。`reference_edits` 和 `edits` 分别给出两组逐字差异，偏移按原始显示字符串的 Unicode 码点计算。审计范围包括短字段和表头。图片或扫描件里的字没有 Word 文本坐标。相同文字换到不同职务时，`role_context_changes` 会列出识别到的角色变化。
+
+| 文字状态 | 评分方式 |
+| --- | --- |
+| `audit_only` | 保留措辞、纯显示差异及已核等义写法，内容分母增加 0。这个状态也包含规则未识别出具体事实要求的自由文本。 |
+| `pending_review` | 姓名、机构名、角色、任期、评级、结论方向或财务口径发生可疑变化，或存在待核的来源或表达。未决事实进复核队列。 |
+| `verified` / `incorrect` | 有效决定绑定独立来源、案例、报告日期、角色语境和具体字段后，对该要求计一次保留正确、改对、漏改或改错。 |
+
+`text_review` 按文字块计数，`changes_ref` 中的 `disclosure_fact` 按已判定的事实要求计数。同一块可以有两个独立事实。核实其中一个后，另一个仍可能待核。没有可计分的文字要求时，文字维度的相应比率为 `null`。硬门槛 `disclosure_facts` 在有已证实错误时为 `fail`，有待核块时为 `pending_human`。普通润色保存逐字证据。表中 `1.5` 与 `1.50` 由显示精度检查处理，金额落到错期列仍按该期间的财务要求核对。
+
+**登记一项人工核验**。在本案材料中找到任免决议、评级报告等独立原件，记录页码、条款或表格位置。已登记的财务材料可直接使用 SHA-256。补充原件放入本案私有 `source-evidence/<case_id>/disclosure-sources/<原件SHA-256>`，文件保留其原始字节。评分时重新核对文件内容。
+
+在私有 `ignore/<case_id>.jsonl` 追加一行，然后用同一条 `eval:score` 命令重评。以下为虚构示意，哈希占位符须从**本案**清单、审计行和独立原件填入。JSONL 的每条记录实际占一行。
+
+```json
+{
+  "version": "ignore-v1", "case_id": "upd-synthetic-001", "decision": "fact_requirement",
+  "item_id": "D-issuer-representative", "output_form_sha256": null,
+  "reviewer": "复核人", "reviewed_at": "2026-07-01T10:00:00+08:00", "compare_id": null, "note": "已核任职文件第一条",
+  "fact": {
+    "block_id": "<审计行 id>", "ruler_sha256": "<冻结应改清单文件 SHA-256>",
+    "context_sha256": "<适用角色语境 SHA-256>", "source_sha256": "<任免决议原件 SHA-256>",
+    "source_locator": "第 2 页第一条", "report_date": "2026-06-30", "role": "发行人法定代表人",
+    "selector": {"prefix": "法定代表人为", "suffix": "。"},
+    "reviewed_reasons": ["person_name"], "accepted_forms": ["张青"], "rejected_forms": ["张清"]
+  }
+}
+```
+
+完整姓名单元格可以省略 `selector`。段落中有多个人名或陈述时，用原文中唯一的一组前后文选中这一个字段。如原件也能证明整项缺失应判错，在 `rejected_forms` 中写入 `null`。未列过的新写法、找不到唯一位置或材料哈希失配时继续待核。两个相同字段的有效决定会触发冲突校验。对已确认等义的措辞，使用 `assessment: "equivalent"` 并将两种表述都登记到 `accepted_forms`，该项保留核验记录且内容分母增加 0。撤销时按相同案例和 `item_id` 追加 `decision: "revoked"`、`output_form_sha256: null` 以及复核人、时间和说明。
 
 页数使用本案绑定稿件 SHA-256 的 LibreOffice 回执，缺少有效回执时调用本机 Writer 与 Poppler。Windows 可将 `BB_EVAL_RENDER_WSL` 设置为已安装这两个工具的 WSL 发行版。`npm run test:eval` 用虚构文稿实际另存并核对逐页像素与格式评分。
 

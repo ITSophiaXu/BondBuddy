@@ -12,7 +12,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
-from . import align, changes, config, core, docx_model, gates
+from . import align, changes, config, core, disclosure, docx_model, gates, text_review
 
 
 def _encoded(value):
@@ -213,6 +213,7 @@ def score_document(job, *, metrics, issuer_disclosure):
         raise ValueError("SCORE_RULER_MISMATCH")
     decisions = job.get("decisions", [])
     effective, errata = changes.merge_errata(expected, decisions)
+    effective_hash = _digest(_encoded(effective)) if effective != expected else job["expected"]["sha256"]
     base = docx_model.read_docx(base_path)
     try:
         output = docx_model.read_docx(output_path)
@@ -222,7 +223,38 @@ def score_document(job, *, metrics, issuer_disclosure):
     actual = output if output is not None else empty
     glossary = (table or {}).get("periods", {}).get("glossary_terms", {})
     comparison = align.compare_documents(base, actual, target=effective["target"], glossary_terms=glossary, metrics=metrics)
-    rows = changes.evaluate_changes(effective, comparison, decisions=decisions, errata=errata)
+    reference_changes = effective.get("text_changes")
+    reference_tenure = set()
+    if reference_changes is None:
+        # A v4 ruler froze only normalized long sentences. Reconstruct its raw
+        # reference from the same registered bytes, without mutating that ruler.
+        reference_changes = []
+        gold_hash = expected["sources"].get("gold_sha256")
+        if gold_hash:
+            path = job.get("gold_path")
+            if not path or file_hash(path) != gold_hash:
+                raise ValueError("SCORE_TEXT_REFERENCE_TAMPERED")
+            reference = docx_model.read_docx(path)
+            prior = align.compare_documents(base, reference, target=effective["target"],
+                                            glossary_terms=reference["glossary_terms"], metrics=metrics)
+            reference_changes = text_review.freeze_text_changes(prior["text_blocks"])
+            effective = {**effective, "text_locations": text_review.reference_locations(prior["text_blocks"])}
+            reference_tenure = disclosure.unverified_tenure_slots(prior)
+    mechanical = {**effective, "items": text_review.mechanical_rows(effective["items"], reference_tenure)}
+    real_slots = {align.slot_key(r["dimension"], r["kind"], r["anchor"])
+                  for r in mechanical["items"] if r["dimension"] == "number"}
+    observed_tenure = disclosure.unverified_tenure_slots(comparison) - real_slots
+    observations = {**comparison, "observations": text_review.mechanical_rows(comparison["observations"], observed_tenure)}
+    mechanical_errata = {key: value for key, value in errata.items() if value["kind"] != "sentence"}
+    rows = changes.evaluate_changes(mechanical, observations, decisions=decisions, errata=mechanical_errata)
+    output_hash = file_hash(output_path)
+    audit, facts, text_summary = [], [], dict.fromkeys(text_review.STATUSES, 0)
+    if output is not None:
+        audit, facts, text_summary = text_review.evaluate(
+            effective, reference_changes, comparison["text_blocks"], decisions=decisions,
+            ruler_sha256=job["expected"]["sha256"], entities=(table or {}).get("entities", {}),
+            source_directories=job.get("fact_source_directories"), output_sha256=output_hash)
+    rows.extend(facts)
     core_result = (core.evaluate_core(case, table, base, actual, metrics=metrics, decisions=decisions,
                                        issuer_disclosure=issuer_disclosure) if table else
                    {"verdicts": [], "unresolved_metrics": [], "unparsed_stale": [], "stale_hits": []})
@@ -232,6 +264,12 @@ def score_document(job, *, metrics, issuer_disclosure):
                                    run=run, output_paths=paths, review=job.get("review"), rendered_pages=pages,
                                    temp_root=stage)
     status = checked["hard_gates"]
+    text_gate = ("not_run" if output is None else "fail" if text_summary["incorrect"] else
+                 "pending_human" if text_summary["pending_review"] else "pass")
+    status["disclosure_facts"] = text_gate
+    checked["codes"]["disclosure_facts"] = {
+        "fail": ["GATE_DISCLOSURE_FACT_WRONG"], "pending_human": ["GATE_DISCLOSURE_FACT_REVIEW"],
+        "pass": [], "not_run": ["GATE_DISCLOSURE_TEXT_UNAVAILABLE"]}[text_gate]
     verdict = next((v for s, v in (("fail", "fail"), ("not_run", "incomplete"), ("pending_human", "pending_human"))
                     if s in status.values()), "pass")
     first_pass = run.get("first_pass") if run and run["arm"] == "bondbuddy" else None
@@ -255,23 +293,24 @@ def score_document(job, *, metrics, issuer_disclosure):
                 "scores_by_dimension": dimensions, "denominators": totals,
                 "alignment_by_section": comparison["alignment_by_section"],
                 **{k: core_result[k] for k in ("unresolved_metrics", "unparsed_stale", "stale_hits")}}
-    output_hash = file_hash(output_path)
+    evidence["text_review"] = text_summary
     evidence["output_sha256"] = output_hash
     (stage / "evidence.json").write_bytes(_encoded(evidence) + b"\n")
-    for name, records in (("changes.jsonl", rows), ("core.jsonl", core_result["verdicts"])):
+    for name, records in (("changes.jsonl", rows), ("core.jsonl", core_result["verdicts"]), ("text-audit.jsonl", audit)):
         with (stage / name).open("wb") as stream:
             for record in records:
                 stream.write(_encoded(record) + b"\n")
-    version = _digest(_encoded([file_hash(stage / f) for f in ("changes.jsonl", "core.jsonl", "evidence.json")]))
+    version = _digest(_encoded([file_hash(stage / f) for f in ("changes.jsonl", "core.jsonl", "evidence.json", "text-audit.jsonl")]))
     ref = job["scores_ref"] + "/" + version + "/"
     card = {"version": "eval-scorecard-v1", "run_id": run["run_id"] if run else job["debug_id"],
             "case_id": case["case_id"], "arm": run["arm"] if run else "debug",
             "purpose": run["purpose"] if run else "debug", "scorer_version": config.SCORER_VERSION,
-            "expected_sha256": _digest(_encoded(effective)) if effective != expected else job["expected"]["sha256"],
+            "expected_sha256": effective_hash,
             "core_metrics_sha256": job["core"]["sha256"] if table else None,
             "ignore_list_sha256": job["ignore_sha256"], "hard_gates": status, "states": states, "core": summary,
             "scores": stats, "flags": flags, "alignment": comparison["alignment"], "verdict": verdict,
-            "changes_ref": ref + "changes.jsonl", "core_verdicts_ref": ref + "core.jsonl"}
+            "changes_ref": ref + "changes.jsonl", "core_verdicts_ref": ref + "core.jsonl",
+            "text_review": text_summary, "text_audit_ref": ref + "text-audit.jsonl"}
     return {"scorecard": card, "generation": version}
 
 

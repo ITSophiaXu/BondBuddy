@@ -80,6 +80,12 @@ test('a frozen synthetic ruler scores gold and the historical manuscript through
     const card = await json(cardPath);
     const changes = await lines(resolvePrivate(card.changes_ref, home));
     const core = await lines(resolvePrivate(card.core_verdicts_ref, home));
+    const audit = await lines(resolvePrivate(card.text_audit_ref, home));
+    assert.ok(audit.length > 0);
+    assert.equal(audit.length, Object.values(card.text_review).reduce((a, b) => a + b, 0));
+    assert.equal(card.text_review.verified + card.text_review.incorrect, 0);
+    assert.equal(card.states.text.extra_change + card.states.text.covered, 0);
+    assert.equal(card.hard_gates.disclosure_facts, card.text_review.pending_review ? 'pending_human' : 'pass');
     assert.equal(card.arm, 'debug');
     assert.equal(card.purpose, 'debug');
     assert.equal(card.expected_sha256, expectedSha);
@@ -101,7 +107,7 @@ test('a frozen synthetic ruler scores gold and the historical manuscript through
       assert.equal(card.scores.extra_addition_count + card.scores.extra_change_count, 0);
       assert.equal(card.hard_gates.no_cross_entity_facts, 'pass');
       const snapshots = [await readFile(cardPath)];
-      const files = [card.changes_ref, card.core_verdicts_ref].map(ref => resolvePrivate(ref, home));
+      const files = [card.changes_ref, card.core_verdicts_ref, card.text_audit_ref].map(ref => resolvePrivate(ref, home));
       const details = await Promise.all(files.map(file => hashFile(file)));
       for (let i = 0; i < 2; i++) {
         score(path, label);
@@ -113,7 +119,8 @@ test('a frozen synthetic ruler scores gold and the historical manuscript through
       await atomicWriteJson(join(home, 'reviews', 'synthetic.json'), { reviewer_id: 'fixture-reviewer',
         generated_by_model: false, reviewed_at: '2000-01-01T00:00:00Z', clean_sha256: await hashFile(gold), findings: [] });
       score(path, 'with-review', ['--review', 'private://reviews/synthetic.json']);
-      assert.equal((await json(join(directory, 'with-review', 'scorecard.json'))).verdict, 'pass');
+      assert.equal((await json(join(directory, 'with-review', 'scorecard.json'))).verdict,
+        card.text_review.pending_review ? 'pending_human' : 'pass');
     }
   }
 });
@@ -192,6 +199,74 @@ test('parallel reruns retain a matching complete set of private details', async 
   const evidence = await json(join(dirname(core), 'evidence.json'));
   assert.equal(card.scores.change_accuracy, evidence.output_sha256 === await hashFile(gold) ? 1 : 0);
   assert.ok((await lines(core)).length > 0 && (await lines(changes)).length > 0);
+});
+
+test('a case-specific source and reviewer decide a fact through the score CLI', async () => {
+  const first = score(gold, 'source-bound');
+  const cardPath = resolvePrivate(first.scorecard_ref, home);
+  const original = await json(cardPath);
+  const audit = await lines(resolvePrivate(original.text_audit_ref, home));
+  const disclosure = audit.find(row => row.old?.startsWith('发行人依托经营活动安排偿债资金。'));
+  assert.ok(disclosure?.new && disclosure.reference === disclosure.new);
+  const proof = Buffer.from('虚构发行人同期偿债安排决议，正文第一条。');
+  const sourceSha = sha256(proof);
+  const proofs = join(home, 'source-evidence', id, 'disclosure-sources');
+  const ledger = join(home, 'ignore', id + '.jsonl');
+  await mkdir(proofs, { recursive: true });
+  await mkdir(dirname(ledger), { recursive: true });
+  await writeFile(join(proofs, sourceSha), proof);
+  const common = { version: 'ignore-v1', case_id: id, item_id: 'D-synthetic-arrangement', output_form_sha256: null,
+    reviewer: 'synthetic-reviewer', reviewed_at: '2026-06-30T12:00:00Z', compare_id: null, note: '合成证据' };
+  const fact = { block_id: disclosure.id, ruler_sha256: expectedSha, context_sha256: disclosure.context_sha256,
+    source_sha256: sourceSha, source_locator: '第一条', role: '发行人偿债安排', report_date: '2026-06-30',
+    reviewed_reasons: ['other'], accepted_forms: [disclosure.new], rejected_forms: [disclosure.old] };
+  await appendFile(ledger, JSON.stringify({ ...common, decision: 'fact_requirement', fact }) + '\n');
+  try {
+    for (const [file, state] of [[gold, 'changed_ok'], [base, 'missed']]) {
+      score(file, 'source-bound');
+      const card = await json(cardPath);
+      const facts = (await lines(resolvePrivate(card.changes_ref, home))).filter(row => row.kind === 'disclosure_fact');
+      assert.deepEqual(facts.map(row => [row.id, row.state]), [[common.item_id, state]]);
+      if (state === 'missed') assert.equal(card.hard_gates.disclosure_facts, 'fail');
+    }
+    await writeFile(join(proofs, sourceSha), 'synthetic changed source');
+    score(gold, 'source-bound');
+    const changed = await json(cardPath);
+    const waiting = (await lines(resolvePrivate(changed.text_audit_ref, home))).find(row => row.id === disclosure.id);
+    assert.equal(waiting.status, 'pending_review');
+    assert.equal(waiting.decisions[0].reason, 'source_or_period_unverified');
+  } finally {
+    await appendFile(ledger, JSON.stringify({ ...common, decision: 'revoked' }) + '\n');
+  }
+});
+
+test('a legacy ruler reconstructs traceable text only from its bound reference bytes', async () => {
+  const registryPath = join(registry, id + '.json');
+  const descriptor = await json(registryPath);
+  const current = await json(resolvePrivate(descriptor.expected_changes.ref, home));
+  const { text_changes, text_locations, ...legacy } = current;
+  assert.ok(text_changes.length);
+  legacy.extractor_version = 'eval-expect-4';
+  const ref = 'private://expect/' + id + '/expected-v90.json';
+  await atomicWriteJson(resolvePrivate(ref, home), legacy);
+  const sha = await hashFile(resolvePrivate(ref, home));
+  const boundGold = resolvePrivate(descriptor.gold.ref, home);
+  const originalBytes = await readFile(boundGold);
+  try {
+    await atomicWriteJson(registryPath, { ...descriptor, expected_changes: { ...descriptor.expected_changes,
+      ref, sha256: sha, extractor_version: 'eval-expect-4' } });
+    const receipt = score(base, 'legacy-source');
+    const card = await json(resolvePrivate(receipt.scorecard_ref, home));
+    assert.equal(card.expected_sha256, sha);
+    const audit = await lines(resolvePrivate(card.text_audit_ref, home));
+    assert.deepEqual(audit.map(row => row.id).sort(), text_changes.map(row => row.id).sort());
+    await writeFile(boundGold, 'synthetic tamper');
+    await assert.rejects(() => scoreCase({ case: id, home, 'case-dir': registry, docx: base, label: 'legacy-source' }),
+      /SCORE_TEXT_REFERENCE_TAMPERED/u);
+  } finally {
+    await writeFile(boundGold, originalBytes);
+    await atomicWriteJson(registryPath, descriptor);
+  }
 });
 
 test('a holdout run reads its own seal in the explicitly selected partition', async () => {

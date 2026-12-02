@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { atomicWriteJson, caseDirectory, evalPython } from './lib/case-store.mjs';
@@ -9,7 +9,7 @@ import { evalHome, resolvePrivate, safeId } from './lib/paths.mjs';
 import { assertValid, loadSchema } from './lib/schema.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const details = ['changes.jsonl', 'core.jsonl', 'evidence.json'];
+const details = ['changes.jsonl', 'core.jsonl', 'evidence.json', 'text-audit.jsonl'];
 const validate = (version, value) => assertValid(loadSchema(version), value);
 
 async function optional(path) {
@@ -134,6 +134,11 @@ export async function scoreCase(options) {
     const result = await scorePython({ case: descriptor, debug_id: run ? null : 'debug-' + id + '-' + label,
       run: qualityRun, base_path: base, base_sha256: historical[0].sha256, output_paths: outputPaths,
       core, expected, review, decisions, ignore_sha256: sha256(rawDecisions), page_receipts: receipts,
+      gold_path: descriptor.gold ? resolvePrivate('private://' + prefix + 'cases/' + id + '/gold/updated.docx', home) : null,
+      fact_source_directories: {
+        materials: dirname(base),
+        disclosure: resolvePrivate('private://' + prefix + 'source-evidence/' + id + '/disclosure-sources', home),
+      },
       stage, scores_ref: scoresRef });
     const card = validate('eval-scorecard-v1', result.scorecard);
     if (card.case_id !== id || !card.changes_ref.startsWith(scoresRef + '/' + result.generation + '/')) {

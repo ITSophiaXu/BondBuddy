@@ -26,7 +26,8 @@
         "no_cross_entity_facts": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
         "pending_policy": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
         "core_stale_scan": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
-        "no_open_major_findings": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]}
+        "no_open_major_findings": {"enum": ["pass", "fail", "n/a", "not_run", "pending_human"]},
+        "disclosure_facts": {"enum": ["pass", "fail", "not_run", "pending_human"]}
       },
       "required": [
         "required_outputs",
@@ -140,6 +141,15 @@
       "type": "string",
       "pattern": "^private://(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\\.canary)$"
     },
+    "text_audit_ref": {"type": "string", "pattern": "^private://[A-Za-z0-9/_.-]+/text-audit\\.jsonl$"},
+    "text_review": {
+      "type": "object",
+      "properties": {
+        "audit_only": {"type": "integer", "minimum": 0}, "pending_review": {"type": "integer", "minimum": 0},
+        "verified": {"type": "integer", "minimum": 0}, "incorrect": {"type": "integer", "minimum": 0}
+      },
+      "required": ["audit_only", "pending_review", "verified", "incorrect"], "additionalProperties": false
+    },
     "verdict": {"enum": ["pass", "fail", "incomplete", "pending_human"]}
   },
   "required": [
@@ -194,6 +204,12 @@
   },
   "allOf": [
     {
+      "if": {"type": "object", "properties": {"scorer_version": {"const": "eval-update-scorer-10"}}},
+      "then": {"type": "object", "properties": {"text_audit_ref": {}, "text_review": {},
+               "hard_gates": {"type": "object", "properties": {"disclosure_facts": {}}, "required": ["disclosure_facts"]}},
+               "required": ["text_audit_ref", "text_review"]}
+    },
+    {
       "if": {
         "properties": {
           "hard_gates": {
@@ -242,6 +258,10 @@
                 "properties": {"core_stale_scan": {"const": "fail"}},
                 "required": ["core_stale_scan"],
                 "type": "object"
+              },
+              {
+                "properties": {"disclosure_facts": {"const": "fail"}},
+                "required": ["disclosure_facts"], "type": "object"
               },
               {
                 "properties": {"no_open_major_findings": {"const": "fail"}},
@@ -305,6 +325,10 @@
                   "type": "object"
                 },
                 {
+                  "properties": {"disclosure_facts": {"const": "not_run"}},
+                  "required": ["disclosure_facts"], "type": "object"
+                },
+                {
                   "properties": {"no_open_major_findings": {"const": "not_run"}},
                   "required": ["no_open_major_findings"],
                   "type": "object"
@@ -364,6 +388,10 @@
                     "properties": {"core_stale_scan": {"const": "pending_human"}},
                     "required": ["core_stale_scan"],
                     "type": "object"
+                  },
+                  {
+                    "properties": {"disclosure_facts": {"const": "pending_human"}},
+                    "required": ["disclosure_facts"], "type": "object"
                   },
                   {
                     "properties": {"no_open_major_findings": {"const": "pending_human"}},

@@ -22,6 +22,7 @@ from bondbuddy_file_authoring.word_patch import paragraph_text, q, xml
 
 
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 WORD_NAMESPACES = {
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
@@ -214,7 +215,7 @@ def _dominant_paragraph(paragraphs):
 
 
 class _Reader:
-    def __init__(self, book):
+    def __init__(self, book, *, display_view=False):
         names = set(book.namelist())
         if "word/document.xml" not in names:
             raise ValueError("WORD_PACKAGE_INVALID")
@@ -245,6 +246,13 @@ class _Reader:
                 self.parts.setdefault(name, self.parts[part])
         self.fmt = FormatResolver(self.parts)
         self.styles = self.fmt.styles.get("paragraph", {})
+        self.display_view = display_view
+        self.hidden_default = self.fmt.default_rpr is not None and _flag(self.fmt.default_rpr.find(q("vanish")))
+        self.hidden_styles = self.hidden_default or any(
+            style.find(".//" + q("vanish")) is not None
+            for styles in self.fmt.styles.values() for style in styles.values())
+        self.needs_display_view = self.hidden_styles
+        self.hidden_cache = {}
         self.model = {key: [] for key in ("paragraphs", "tables", "sections", "headings", "toc", "formula_notes")}
         self.by_part = {}
         self.xml_indices = {}
@@ -268,8 +276,55 @@ class _Reader:
                 counts[key] += 1
             _choose_alternates(root)
             _accept_current(root)
+            special = self.hidden_styles or next(root.iter(MATH + "t", q("vanish")), None) is not None
+            if special:
+                self.needs_display_view = True
+                if self.display_view:
+                    self.project_display_text(root)
             self.by_part[name] = root
         return self.by_part[name]
+
+    def project_display_text(self, root):
+        # Literal equation letters, numbers and operators retain their position
+        # among the Word runs. Field instructions and other stories remain opaque.
+        for node in root.iter(MATH + "r", MATH + "t"):
+            node.tag = q("r" if node.tag == MATH + "r" else "t")
+        for run in list(root.iter(q("r"))):
+            props = run.find(q("rPr"))
+            direct = props.find(q("vanish")) if props is not None else None
+            hidden = _flag(direct) if direct is not None else self.hidden_styles and self.inherited_hidden(run, props)
+            if hidden:
+                run.getparent().remove(run)
+
+    def inherited_hidden(self, run, props):
+        def style_id(element, path, kind):
+            style = element.find(path) if element is not None else None
+            return style.get(q("val")) if style is not None else self.fmt.defaults.get(kind)
+
+        paragraph = next(run.iterancestors(q("p")), None)
+        p_style = style_id(paragraph, q("pPr") + "/" + q("pStyle"), "paragraph")
+        c_style = style_id(props, q("rStyle"), "character")
+        table = next(run.iterancestors(q("tbl")), None)
+        table_style, conditions = None, ()
+        if table is not None:
+            table_style = style_id(table, q("tblPr") + "/" + q("tblStyle"), "table")
+            conditions = self.fmt._table_conditions(table, table_style, next(run.iterancestors(q("tc")), None))
+        key = (table_style, conditions, p_style, c_style)
+        if key not in self.hidden_cache:
+            table_styles = self.fmt._chain("table", table_style)
+            layers = list(table_styles)
+            for condition in conditions:
+                layers.extend(part for style in table_styles for part in style.findall(q("tblStylePr"))
+                              if part.get(q("type")) == condition)
+            layers.extend(self.fmt._chain("paragraph", p_style))
+            layers.extend(self.fmt._chain("character", c_style))
+            # vanish is a toggle inside the style cascade and an absolute switch on a run.
+            hidden = self.hidden_default
+            for layer in layers:
+                if _flag(layer.find(q("rPr") + "/" + q("vanish"))):
+                    hidden = not hidden
+            self.hidden_cache[key] = hidden
+        return self.hidden_cache[key]
 
     def block(self, node, part, story, section, kind):
         self.order += 1
@@ -551,4 +606,11 @@ class _Reader:
 def read_docx(path):
     """Parse a DOCX into JSON-compatible block records without modifying the input."""
     with ZipFile(path) as book:
-        return _Reader(book).read()
+        reader = _Reader(book)
+        model = reader.read()
+        if reader.needs_display_view:
+            # Preserve established number, structure and formatting observations.
+            # Both readers number physical XML locations before accepting revisions.
+            display = _Reader(book, display_view=True).read()
+            model["audit_text_model"] = {"paragraphs": display["paragraphs"], "tables": display["tables"]}
+        return model

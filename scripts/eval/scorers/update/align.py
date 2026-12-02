@@ -9,11 +9,12 @@ from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from difflib import SequenceMatcher
 from itertools import groupby
+import hashlib
 import json
 import re
 import unicodedata
 
-from . import docx_format, numbers, periods
+from . import disclosure, docx_format, numbers, periods
 from .config import MIN_SENTENCE_CHARS, PARAGRAPH_THRESHOLD, SECTION_THRESHOLD, TABLE_THRESHOLD
 
 
@@ -112,6 +113,10 @@ def _steps(left, right, matches):
     for j, current in enumerate(right):
         if j not in used:
             yield None, current
+
+
+def _index_steps(left, right, matches):
+    return _steps(range(len(left)), range(len(right)), matches)
 
 
 def _anchor(story, section, **fields):
@@ -391,10 +396,14 @@ def _narrative_tokens(text, glossary, names, unit=None, *, section=(), core_acco
     result = []
     section_owner = _block_scope("", section) or "consolidated"
     for offset, _, sentence in _sentences(text):
-        date_spans = periods.scan_periods(sentence, glossary_terms=glossary)
+        all_dates = periods.scan_periods(sentence, glossary_terms=glossary)
         parsed = [n for n in numbers.scan_numbers(sentence, context="narrative")
                   if n["status"] in ("value", "marker", "unsupported")
-                  and not any(p["start"] < n["end"] and n["start"] < p["end"] for p in date_spans)]
+                  and not any(p["start"] < n["end"] and n["start"] < p["end"] for p in all_dates)]
+        # A tenure date still shields its digits from number parsing. Only a
+        # financial period may bind a reported amount in the same sentence.
+        tenure = disclosure.tenure_date_spans(sentence) if all_dates and parsed else set()
+        date_spans = [p for p in all_dates if (p["start"], p["end"]) not in tenure] if tenure else all_dates
         labels = _narrative_mentions(sentence, names, core_accounts=core_accounts)
         series = _series_bindings(sentence, parsed, date_spans, labels, core_accounts=core_accounts)
         for number in parsed:
@@ -545,6 +554,15 @@ def _column_anchors(columns):
     return anchors
 
 
+def _column_matches(old, new, cache):
+    pair = (id(old), id(new))
+    if pair not in cache:
+        before = [_column_key(c) for c in (old or {}).get("columns", [])]
+        after = [_column_key(c) for c in (new or {}).get("columns", [])]
+        cache[pair] = before, after, _pairs(before, after, 1)
+    return cache[pair]
+
+
 def _cells(row):
     return {cell["col_start"]: cell for cell in (row or {}).get("cells", [])}
 
@@ -596,7 +614,7 @@ def _nearest_column(j, column_map, old_cols, new_cols):
     return min(choices)[2] if choices else None
 
 
-def _table_items(old, new, section, glossary, names):
+def _table_items(old, new, section, glossary, names, column_cache):
     base_anchor = _table_anchor(old, new, section)
     old_loc, new_loc = _location(old), _location(new)
     old_shape, new_shape = _table_shape(old), _table_shape(new)
@@ -605,10 +623,8 @@ def _table_items(old, new, section, glossary, names):
     left_columns = (old or {}).get("columns", [])
     right_columns = (new or {}).get("columns", [])
     old_column_anchors, new_column_anchors = _column_anchors(left_columns), _column_anchors(right_columns)
-    column_map = _pairs([_column_key(c) for c in left_columns], [_column_key(c) for c in right_columns], 1)
-    inverse = {j: i for i, j in column_map.items()}
-    col_steps = [(i, column_map.get(i)) for i in range(len(left_columns))]
-    col_steps.extend((None, j) for j in range(len(right_columns)) if j not in inverse)
+    _, _, column_map = _column_matches(old, new, column_cache)
+    col_steps = list(_index_steps(left_columns, right_columns, column_map))
     period_changed = False
     for i, j in col_steps:
         a = left_columns[i] if i is not None else None
@@ -705,17 +721,19 @@ def _groups(doc):
         while depth < min(len(previous), prefix_limit) and previous[depth][0] == section[depth]:
             depth += 1
         path = previous[:depth]
-        result.setdefault((story, ()), {"paragraphs": [], "tables": []})
+        result.setdefault((story, ()), {"paragraphs": [], "all_paragraphs": [], "tables": []})
         for i in range(depth, len(section)):
             occurrences[story, section[:i + 1]] += 1
             path += ((section[i], occurrences[story, section[:i + 1]]),)
-            result[(story, path)] = {"paragraphs": [], "tables": []}
+            result[(story, path)] = {"paragraphs": [], "all_paragraphs": [], "tables": []}
         active[story] = path
         group = result[(story, path)]
         if "rows" in block:
             group["tables"].append(block)
-        elif block["text"].strip():
-            group["paragraphs"].append(block)
+        else:
+            group["all_paragraphs"].append(block)
+            if block["text"].strip():
+                group["paragraphs"].append(block)
     return result
 
 
@@ -886,7 +904,7 @@ def _paragraph_matches(old, new, glossary, names):
     return _pairs([key(x) for x in old], [key(x) for x in new], PARAGRAPH_THRESHOLD)
 
 
-def _section_observations(old, new, story, section, matches, glossary, names):
+def _section_observations(old, new, story, section, matches, table_map, glossary, names, column_cache):
     a, b = old["paragraphs"], new["paragraphs"]
     for i, paragraph in enumerate(a):
         j = matches.get(i)
@@ -904,9 +922,287 @@ def _section_observations(old, new, story, section, matches, glossary, names):
         anchor = _anchor(story, section, after_old_paragraph=previous, insertion_ordinal=gap_counts[previous])
         yield from _paragraph_items(None, paragraph, anchor, glossary, names)
     a, b = old["tables"], new["tables"]
-    table_map = _pairs([_norm(t["caption"]) for t in a], [_norm(t["caption"]) for t in b], TABLE_THRESHOLD)
     for before, after in _steps(a, b, table_map):
-        yield from _table_items(before, after, section, glossary, names)
+        yield from _table_items(before, after, section, glossary, names, column_cache)
+
+
+def _gaps(size, matched):
+    """Report unmatched indexes between neighboring historical positions."""
+    seen = sorted(matched)
+    for i in range(size):
+        if i not in matched:
+            cut = bisect_left(seen, i)
+            yield i, (matched[seen[cut - 1]] if cut else None,
+                      matched[seen[cut]] if cut < len(seen) else None)
+
+
+def _gap_members(left, right, matches):
+    before, after = defaultdict(list), defaultdict(list)
+    for i, gap in _gaps(len(left), {i: i for i in matches}):
+        before[gap].append(i)
+    for j, gap in _gaps(len(right), {j: i for i, j in matches.items()}):
+        after[gap].append(j)
+    return before, after
+
+
+def _single_replacements(left, right, matches, compatible):
+    before, after = _gap_members(left, right, matches)
+    pairs = dict(matches)
+    for gap, old in before.items():
+        new = after.get(gap, ())
+        if len(old) == len(new) == 1 and compatible(left[old[0]], right[new[0]]):
+            pairs[old[0]] = new[0]
+    return pairs
+
+
+def _text_pairs(left_keys, right_keys, usual, left_witnesses, right_witnesses):
+    """Use unique matched-column or table-body evidence to distinguish repeated labels."""
+    left_counts, right_counts = Counter(left_keys), Counter(right_keys)
+    pairs = {i: j for i, j in usual.items()
+             if left_keys[i] and left_keys[i] == right_keys[j]
+             and left_counts[left_keys[i]] == right_counts[right_keys[j]] == 1}
+
+    def owners(free, witnesses):
+        seen = {}
+        for index in free:
+            for value in set(witnesses(index)):
+                seen[value] = index if value not in seen else None
+        return seen
+
+    before = owners(set(range(len(left_keys))) - pairs.keys(), left_witnesses)
+    after = owners(set(range(len(right_keys))) - set(pairs.values()), right_witnesses)
+    votes = Counter((i, after[value]) for value, i in before.items()
+                    if i is not None and after.get(value) is not None)
+    choices, reverse = defaultdict(Counter), defaultdict(Counter)
+    for (i, j), count in votes.items():
+        choices[i][j] = reverse[j][i] = count
+
+    def unique_best(options):
+        top = options.most_common(2)
+        return top[0][0] if top and (len(top) == 1 or top[0][1] > top[1][1]) else None
+
+    for i, options in choices.items():
+        j = unique_best(options)
+        if j is not None and unique_best(reverse[j]) == i:
+            pairs[i] = j
+    used = set(pairs.values())
+    pairs.update((i, j) for i, j in usual.items() if i not in pairs and j not in used)
+    return pairs
+
+
+def _insert_ids(values, pairs, identity, *, historical_neighbors=False):
+    result, counts = {}, Counter()
+    for j, gap in _gaps(len(values), {j: i for i, j in pairs.items()}):
+        signature = hashlib.sha256(_json(identity(j)).encode("utf-8")).hexdigest()
+        scope = gap if historical_neighbors else ()
+        counts[scope, signature] += 1
+        result[j] = {"inserted": signature, "occurrence": counts[scope, signature]}
+        if historical_neighbors:
+            result[j]["between_old"] = list(gap)
+    return result
+
+
+def _text_context(fields):
+    return "\n".join(label + "：" + value for label, value in fields if value)
+
+
+_FIELD_LABEL = re.compile(
+    r"(?:.*[：:]|.*(?:姓名|名称|简称|法定代表人|法人代表|董事长|董事|监事|经理|负责人|经办人|联系人|签字人|签署人|评级机构|信用评级|职务|岗位|职称|角色|身份))$")
+_ROLE_COLUMN = re.compile(r"(?:职务|岗位|职称|角色|身份|与发行人的关系)$")
+_ROW_HEADER = {"项目", "科目", "指标", "类别", "类型", "职务", "岗位", "身份", "角色", "职称", "事项", "字段", "称谓"}
+
+
+def _paragraph_context(paragraphs, index):
+    if index is None:
+        return ""
+    block = paragraphs[index]
+    fields = [("章节", " / ".join(block["section"]))]
+    for label, i in (("前置标签", index - 1), ("后置标签", index + 1)):
+        if 0 <= i < len(paragraphs):
+            neighbor = paragraphs[i]
+            value = neighbor["text"].strip()
+            if (abs(block["order"] - neighbor["order"]) == 1 and neighbor.get("role") != "heading"
+                    and len(value) <= 40 and _FIELD_LABEL.fullmatch(value)):
+                fields.append((label, value))
+                break
+    return _text_context(fields)
+
+
+def _cell_context(table, row, cell):
+    if cell is None:
+        return ""
+    columns = table["columns"]
+    first_header = _norm(columns[0].get("header"))
+    row_title = row["label"].strip()
+    fields = [("章节", " / ".join(table["section"])), ("表题", table.get("title") or table["caption"]),
+              ("列标题", columns[cell["col_start"]]["header"])]
+    if not row["is_header"]:
+        if row_title and (first_header in _ROW_HEADER or len(row_title) <= 40 and _FIELD_LABEL.fullmatch(row_title)):
+            fields.append(("行标题", row_title))
+        for neighbor in row["cells"]:
+            header = columns[neighbor["col_start"]]["header"]
+            if neighbor is not cell and _ROLE_COLUMN.search(_norm(header)) and len(neighbor["text"]) <= 80:
+                fields.append(("岗位", neighbor["text"].strip()))
+    return _text_context(fields)
+
+
+def _raw_block(anchor, old, new, old_context, new_context):
+    return {"anchor": anchor, "old": old["text"] if old is not None else None,
+            "new": new["text"] if new is not None else None,
+            "old_locator": _location(old), "new_locator": _location(new),
+            "old_context": old_context, "new_context": new_context,
+            "context": old_context if old is not None else new_context}
+
+
+def _audit_rows(old_rows, new_rows, column_map):
+    """Pair rows using the same original label column even when it moved."""
+    left = [_cells(r) for r in old_rows]
+    right = [_cells(r) for r in new_rows]
+    label_column = column_map.get(0, 0)
+
+    def row_key(row, cells, col):
+        label = (cells.get(col) or {}).get("text", row["label"])
+        return row["is_header"], _label(label)
+
+    def tokens(row, cells, indices):
+        return [(row["is_header"], i, value) for i, j in indices
+                if (value := _norm((cells.get(j) or {}).get("text")))]
+
+    old_keys = [row_key(row, cells, 0) for row, cells in zip(old_rows, left)]
+    new_keys = [row_key(row, cells, label_column) for row, cells in zip(new_rows, right)]
+    usual = _pairs(old_keys, new_keys, 1)
+    pairs = _text_pairs(old_keys, new_keys, usual,
+                        lambda i: tokens(old_rows[i], left[i], ((c, c) for c in column_map)),
+                        lambda j: tokens(new_rows[j], right[j], column_map.items()))
+    return _single_replacements(old_rows, new_rows, pairs, lambda x, y: x["is_header"] == y["is_header"])
+
+
+def _column_tokens(rows):
+    tokens = defaultdict(set)
+    for row in rows:
+        if not row["is_header"]:
+            for cell in row["cells"]:
+                value = _norm(cell["text"])
+                if value:
+                    tokens[cell["col_start"]].add(value)
+    return tokens
+
+
+def _audit_cells(old, new, table_id, scope, column_cache):
+    old_columns, new_columns = (old or {}).get("columns", []), (new or {}).get("columns", [])
+    old_rows, new_rows = (old or {}).get("rows", []), (new or {}).get("rows", [])
+    old_keys, new_keys, usual = _column_matches(old, new, column_cache)
+    before_tokens, after_tokens = _column_tokens(old_rows), _column_tokens(new_rows)
+    # A coincident value cannot join columns from different financial periods.
+    matches = _text_pairs(old_keys, new_keys, usual,
+                          lambda i: () if old_columns[i].get("period") else before_tokens[i],
+                          lambda j: () if new_columns[j].get("period") else after_tokens[j])
+    column_map = _single_replacements(old_columns, new_columns, matches,
+                                      lambda c, d: not c.get("period") and not d.get("period"))
+    column_steps = list(_index_steps(old_columns, new_columns, column_map))
+    key_counts = Counter(new_keys)
+
+    def column_signature(j):
+        return [new_keys[j], sorted(after_tokens[j]) if key_counts[new_keys[j]] > 1 else None]
+
+    def row_signature(j):
+        row = new_rows[j]
+        return [row["is_header"], sorted((new_keys[c["col_start"]], c["text"]) for c in row["cells"])]
+
+    row_map = _audit_rows(old_rows, new_rows, column_map)
+    added_columns = _insert_ids(new_columns, column_map, column_signature)
+    added_rows = _insert_ids(new_rows, row_map, row_signature)
+    for old_index, new_index in _index_steps(old_rows, new_rows, row_map):
+        old_row = old_rows[old_index] if old_index is not None else None
+        new_row = new_rows[new_index] if new_index is not None else None
+        old_cells, new_cells = _cells(old_row), _cells(new_row)
+        for i, j in column_steps:
+            before, after = old_cells.get(i), new_cells.get(j)
+            if not any(cell and cell["text"] for cell in (before, after)):
+                continue
+            anchor = {**scope, "block_kind": "table_cell"}
+            if before is not None:
+                anchor["historical_locator"] = _location(before)
+            else:
+                anchor.update(table_identity=table_id,
+                              row_identity={"old": old_index} if old_index is not None else added_rows[new_index],
+                              column_identity={"old": i} if i is not None else added_columns[j])
+            yield _raw_block(anchor, before, after, _cell_context(old, old_row, before),
+                             _cell_context(new, new_row, after))
+
+
+def _audit_paragraph_pairs(old, new, matches):
+    """Map nonempty paragraph matches into all physical paragraphs, including whitespace."""
+    old_text, new_text = old["paragraphs"], new["paragraphs"]
+    same_role = lambda x, y: x.get("role") == y.get("role")
+    pairs = _single_replacements(old_text, new_text, matches, same_role)
+    left, right = old["all_paragraphs"], new["all_paragraphs"]
+    if len(left) == len(old_text) and len(right) == len(new_text):
+        return pairs
+    old_indexes = {id(p): i for i, p in enumerate(left)}
+    new_indexes = {id(p): i for i, p in enumerate(right)}
+    pairs = {old_indexes[id(old_text[i])]: new_indexes[id(new_text[j])] for i, j in pairs.items()}
+    old_gaps, new_gaps = _gap_members(left, right, pairs)
+    for gap, old_indexes in old_gaps.items():
+        new_indexes = new_gaps.get(gap, ())
+        same_spacing = defaultdict(deque)
+        for j in new_indexes:
+            if not right[j]["text"].strip():
+                same_spacing[right[j]["text"]].append(j)
+        for i in old_indexes:
+            if same_spacing.get(left[i]["text"]):
+                pairs[i] = same_spacing[left[i]["text"]].popleft()
+    # Inside a shared boundary, equal-sized remaining sequences let an actual
+    # empty paragraph carry its counterpart's text and both physical addresses.
+    old_gaps, new_gaps = _gap_members(left, right, pairs)
+    for gap, old_indexes in old_gaps.items():
+        new_indexes = new_gaps.get(gap, ())
+        if len(old_indexes) == len(new_indexes):
+            for i, j in zip(old_indexes, new_indexes):
+                if same_role(left[i], right[j]) and not (left[i]["text"].strip() and right[j]["text"].strip()):
+                    pairs[i] = j
+    return pairs
+
+
+def _section_text_blocks(old, new, scope, matches, usual_tables, column_cache):
+    left, right = old["all_paragraphs"], new["all_paragraphs"]
+    pairs = _audit_paragraph_pairs(old, new, matches)
+    inserted = _insert_ids(right, pairs, lambda j: right[j]["text"], historical_neighbors=True)
+    for i, j in _index_steps(left, right, pairs):
+        before = left[i] if i is not None else None
+        after = right[j] if j is not None else None
+        if not any(p and p["text"] for p in (before, after)):
+            continue
+        anchor = {**scope, "block_kind": "paragraph"}
+        if before is not None:
+            anchor["historical_locator"] = _location(before)
+        else:
+            insertion = inserted[j]
+            anchor["insertion"] = {**insertion, "between_old": [_location(left[k]) if k is not None else None
+                                                                for k in insertion["between_old"]]}
+        yield _raw_block(anchor, before, after, _paragraph_context(left, i), _paragraph_context(right, j))
+
+    def witnesses(table):
+        return (_norm(c["text"]) for row in table["rows"] for c in row["cells"] if c["text"].strip())
+
+    def caption(table):
+        return _norm(table.get("title") or table["caption"])
+
+    old_tables, new_tables = old["tables"], new["tables"]
+    table_map = _text_pairs([caption(t) for t in old_tables], [caption(t) for t in new_tables], usual_tables,
+                            lambda i: witnesses(old_tables[i]), lambda j: witnesses(new_tables[j]))
+
+    def table_signature(j):
+        table = new_tables[j]
+        return [caption(table), sorted(_column_key(c) for c in table["columns"]),
+                sorted(_norm(r["label"]) for r in table["rows"] if not r["is_header"])]
+
+    added_tables = _insert_ids(new_tables, table_map, table_signature)
+    for i, j in _index_steps(old_tables, new_tables, table_map):
+        before = old_tables[i] if i is not None else None
+        after = new_tables[j] if j is not None else None
+        table_id = {"old": _location(before)} if before is not None else added_tables[j]
+        yield from _audit_cells(before, after, table_id, scope, column_cache)
 
 
 def _outline_items(base, other):
@@ -958,16 +1254,10 @@ def _outline_items(base, other):
                            same=av == bv or bool(left and right and docx_format.equivalent("section_format", av, bv)))
 
 
-def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
-    """Return all observations in deterministic order for either reference or output."""
-    glossary = glossary_terms or {}
-    names = _metric_names(metrics)
+def _comparison_sections(base, other, glossary, names):
     left, right = _groups(base), _groups(other)
     section_map = _sections(left, right)
-    empty = {"paragraphs": [], "tables": []}
-    aligned, total = 0, 0
-    by_section = []
-    observations = []
+    empty = {"paragraphs": [], "all_paragraphs": [], "tables": []}
     used = set(section_map.values())
     groups = [(key, section_map.get(key)) for key in left] + [(None, key) for key in right if key not in used]
     for key, counterpart in groups:
@@ -976,18 +1266,42 @@ def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
         section = [title for title, _ in path]
         occurrences = [number for _, number in path]
         matches = _paragraph_matches(a["paragraphs"], b["paragraphs"], glossary, names)
+        table_map = _pairs([_norm(t["caption"]) for t in a["tables"]],
+                           [_norm(t["caption"]) for t in b["tables"]], TABLE_THRESHOLD)
+        scope = _anchor(story, section, section_occurrences=occurrences)
+        if key is None:
+            scope["inserted_section"] = True
+        yield a, b, scope, matches, table_map
+
+
+def compare_documents(base, other, *, target, glossary_terms=None, metrics=()):
+    """Return both the established observations and the raw, locally bound display text."""
+    glossary = glossary_terms or {}
+    names = _metric_names(metrics)
+    shared_view = "audit_text_model" not in base and "audit_text_model" not in other
+    aligned, total = 0, 0
+    by_section, observations, text_blocks = [], [], []
+    for a, b, scope, matches, table_map in _comparison_sections(base, other, glossary, names):
+        story, section, occurrences = scope.get("story", "body"), scope["section"], scope["section_occurrences"]
         aligned += len(matches)
         total += len(a["paragraphs"])
         if a["paragraphs"]:
             by_section.append({"story": story, "section": section, "section_occurrences": occurrences,
                                "historical_paragraphs": len(a["paragraphs"]), "aligned": len(matches)})
-        for observation in _section_observations(a, b, story, section, matches, glossary, names):
+        column_cache = {}
+        for observation in _section_observations(a, b, story, section, matches, table_map, glossary, names, column_cache):
             if any(n > 1 for n in occurrences) and "after_old_paragraph" in observation["anchor"]:
                 observation["anchor"]["section_occurrences"] = occurrences
             observations.append(observation)
+        if shared_view:
+            text_blocks.extend(_section_text_blocks(a, b, scope, matches, table_map, column_cache))
+    if not shared_view:
+        visible = base.get("audit_text_model", base), other.get("audit_text_model", other)
+        for a, b, scope, matches, table_map in _comparison_sections(*visible, glossary, names):
+            text_blocks.extend(_section_text_blocks(a, b, scope, matches, table_map, {}))
     observations.extend(_outline_items(base, other))
     return {"alignment": {"historical_paragraphs": total, "aligned": aligned, "rate": aligned / total if total else 0.0},
-            "alignment_by_section": by_section, "observations": observations}
+            "alignment_by_section": by_section, "observations": observations, "text_blocks": text_blocks}
 
 
 def _section_fit(actual, wanted):
