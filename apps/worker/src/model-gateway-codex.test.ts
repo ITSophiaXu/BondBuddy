@@ -205,8 +205,8 @@ test('real Codex: enforcement blocks a scan-expanded request before the provider
   assert.equal(result.usage.total_tokens, null);
 });
 
-test('real Codex: a bounded-image control result retains its structured text content', { skip: !codex && 'set BB_TEST_CODEX_BIN', timeout: 120000 }, async t => {
-  const marker = 'BB_AUTHORING_IMAGE_BUDGET_EXCEEDED';
+test('real Codex: a skipped image remains a text-only tool result and the authoring turn continues', { skip: !codex && 'set BB_TEST_CODEX_BIN', timeout: 120000 }, async t => {
+  const marker = 'BB_AUTHORING_IMAGE_SKIPPED';
   const upstream = await provider((call, body) => {
     if (call > 1) return { status: 200, item: done };
     const tool = boundedImageTool(body);
@@ -222,7 +222,7 @@ for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity}
  let result={};
  if(request.method==='initialize')result={protocolVersion:request.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'synthetic-bb-images',version:'1'}};
  else if(request.method==='tools/list')result={tools:[{name:'view_image',description:'Synthetic bounded-image control response; no image bytes.',inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path']},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}}]};
- else if(request.method==='tools/call')result={isError:false,content:[{type:'text',text:${JSON.stringify(marker + '. Synthetic saved-work context rotation signal.')}}]};
+ else if(request.method==='tools/call')result={isError:false,content:[{type:'text',text:${JSON.stringify(marker + '. Synthetic image omitted; continue text work.')}}]};
  process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n');
 }
 `);
@@ -253,8 +253,8 @@ child.on('error',()=>process.exit(1));child.on('close',code=>process.exit(code??
   assert.ok(content.some(block => block.type === 'text' && block.text?.startsWith(marker)),
     'the adapter can inspect item.result.content without scraping an error string');
   assert.ok(!content.some(block => block.type === 'image'));
-  assert.equal(result.stop,'context_rotation');
-  assert.equal(classifyCodexResult(result,()=>({ok:true,value:{}})).error_code,'MODEL_CONTEXT_ROTATION_REQUIRED');
+  assert.equal(result.stop,null);
+  assert.equal(result.turn_completed,true);
   assert.ok(upstream.received.every(request => !JSON.stringify(request.body).includes('data:image/')));
 });
 
