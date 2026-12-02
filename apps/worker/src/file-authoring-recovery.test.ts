@@ -207,7 +207,9 @@ test('identical prepared files are reused, while changed files and links cannot 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('authoring failure checkpoints work and the next authorized stage prepares a fresh context with the saved edits', async () => {
+for (const direct of [false, true]) test(direct
+  ? 'phase one direct stage locks 150 minutes on preparation and restores the original workspace deadline'
+  : 'authoring failure checkpoints work and the next authorized stage prepares a fresh context with the saved edits', async () => {
   const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-file-recovery-stage-'));
   try {
     const source = Buffer.from('synthetic pinned original'); f.objects.set('source', source);
@@ -215,6 +217,11 @@ test('authoring failure checkpoints work and the next authorized stage prepares 
     const input: UnifiedInput = { requirements: [], materials: [{ pin, filename: 'source.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', objectKey: 'source', records: [], pending: [] }],
       manifest: { issuer_name: 'Synthetic issuer', market: 'sse', offering: 'private', materials: [pin], update_details: { ...emptyUpdateDetails(), authoring_mode: 'unified_v1' },
         authoring: { version: 'unified_v1', requirements: [], source_prospectuses: [], knowledge: [], knowledge_status: 'authoring_reference_not_compliance_approval' } } };
+    if (direct) {
+      input.manifest.authoring.direct_rule_list_version = 'direct-docx-rules-v2';
+      input.manifest.authoring.format_policy = {version:'direct-docx-v1',mode:'preserve_docx',selection:'explicit',
+        template:{kind:'material',material_id:pin.material_id,material_version:pin.material_version,sha256:pin.sha256}};
+    }
     const config = { command: [process.execPath], model_id: 'synthetic', model_provider: 'synthetic', base_url: 'http://localhost', wire_api: 'responses' as const,
       model_config_version: 'test', reasoning_effort: null, credential: { kind: 'env' as const, name: 'SYNTHETIC_TOKEN' }, work_root: root,
       timeout_ms: 10000, kill_grace_ms: 100, max_output_bytes: 4096, max_schema_reasks: 0, disabled_features: [], path_env: '' };
@@ -224,7 +231,14 @@ test('authoring failure checkpoints work and the next authorized stage prepares 
       beginStage:async(_pool,_lease,stage)=>{if(stage==='recovery_capture')throw Error('synthetic stage outage');progressStages.push(stage);},
       model: options => ({ name: 'model_generation', run: async () => {
       turns++; const cwd = join(root, `attempt-${turns}`); await mkdir(cwd);
+      const beforePrepare = Date.now();
       await options.fileWorkspace!.prepare(cwd);
+      if (direct && turns === 1) {
+        const deadline = Date.parse(options.fileWorkspace!.deadlineAt!);
+        assert.ok(deadline >= beforePrepare + 9_000_000 && deadline <= Date.now() + 9_000_000,
+          'first direct workspace must lock the 150-minute deadline');
+        assert.ok('directDocx' in options.fileWorkspace! && options.fileWorkspace.directDocx);
+      }
       assert.equal(typeof options.config,'object');
       const guarded=options.config as typeof config & {model_gateway:string;model_max_request_bytes:number};
       assert.equal(guarded.model_gateway,'enforce');assert.equal(guarded.model_max_request_bytes,2*1024*1024);
@@ -239,6 +253,11 @@ test('authoring failure checkpoints work and the next authorized stage prepares 
         assert.match(options.name, /^file_authoring_v1_resume_[a-f0-9]{12}$/);
         assert.equal(options.fileWorkspace!.recovery, true);
         assert.equal(options.fileWorkspace!.deadlineAt,(f.ctx.lease.checkpoint.stages as Record<string,FileAuthoringRecovery>)[FILE_AUTHORING_RECOVERY_STAGE].deadline_at);
+        if (direct) {
+          assert.ok('directDocx' in options.fileWorkspace! && options.fileWorkspace.directDocx);
+          assert.deepEqual('timeBudget' in options.fileWorkspace! && options.fileWorkspace.timeBudget,
+            {limitMs:90*60_000,source:'legacy_capture'});
+        }
         assert.equal(await readFile(join(cwd, 'output/operations.json'), 'utf8'), '{"saved":true}');
         assert.equal(await readFile(join(cwd, 'scratch/工作记录.md'), 'utf8'), 'already extracted data');
         assert.deepEqual(await readFile(join(cwd, 'materials/m0.docx')), source);
@@ -251,9 +270,17 @@ test('authoring failure checkpoints work and the next authorized stage prepares 
     assert.deepEqual(progressStages,['recovery_finalize'],'a stage update outage does not block the durable snapshot');
     const snapshot = (f.ctx.lease.checkpoint.stages as Record<string, unknown>)[FILE_AUTHORING_RECOVERY_STAGE] as FileAuthoringRecovery;
     assert.ok(snapshot.deadline_at);
+    if (direct) {
+      // The original job used a 90-minute cap. Its capture predates storage of the cap itself.
+      const firstIntent = Date.now() - 50 * 60_000;
+      snapshot.deadline_at = new Date(firstIntent + 90 * 60_000).toISOString();
+      f.ctx.lease.checkpoint.file_authoring_recovery_captures = {first:{
+        logical_call_id:intent.logical_call_id,prepared_at:new Date(firstIntent).toISOString(),deadline_at:snapshot.deadline_at}};
+    }
     f.authorize(snapshot); f.ctx.checkpoint = {};
     assert.equal((await stage().run(f.ctx)).kind, 'stopped'); assert.equal(turns, 2); assert.equal(f.writes(), 1);
     const expired={...snapshot,deadline_at:new Date(Date.now()-1000).toISOString()};
+    if (direct) f.ctx.lease.checkpoint.file_authoring_recovery_captures = {};
     (f.ctx.lease.checkpoint.stages as Record<string,FileAuthoringRecovery>)[FILE_AUTHORING_RECOVERY_STAGE]=expired;f.authorize(expired,'file_authoring_context_rotation');
     assert.deepEqual(await stage().run(f.ctx),{kind:'fail',code:'MODEL_TIMEOUT'});
     assert.equal(turns,3,'the expired deadline is checked during preparation before any new provider call');

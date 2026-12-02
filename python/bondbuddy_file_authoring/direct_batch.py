@@ -9,12 +9,13 @@ import argparse
 import json
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 
 try:  # workspace copy and package test both use this module
-    from .word_patch import Patcher, paragraph_text, q, serialized, xml
+    from .word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
 except ImportError:
-    from word_patch import Patcher, paragraph_text, q, serialized, xml
+    from word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
 
 
 MAX_INDEX_BYTES = 64 * 1024 * 1024
@@ -141,14 +142,83 @@ def search(root: Path, terms: list[str], per_term: int):
     print(rendered)
 
 
+class InvalidPlan(ValueError):
+    def __init__(self, checked, errors):
+        super().__init__(errors[0]['hint'])
+        self.report = {'ok': False, 'checked': checked, 'errors': errors}
+
+
+def _edit_target(body, location, used):
+    match = re.fullmatch(r'docx/(p|t)/(\d+)(?:/(\d+)/(\d+))?', location) if len(location) <= 128 else None
+    if not match or (match[1] == 't') != (match[3] is not None):
+        raise PatchError('BAD_LOCATION', '请使用原稿的段落位置或物理单元格位置。')
+    block = int(match[2])
+    indices = (block,) if match[1] == 'p' else (block, int(match[3]), int(match[4]))
+    key = (match[1], *indices)
+    if key in used:
+        raise PatchError('DUPLICATE_LOCATION', '同一位置须合并为一次修改。')
+    used.add(key)
+    if block >= len(body):
+        raise PatchError('OUT_OF_RANGE', '原稿正文位置超出范围。')
+    node = body[block]
+    if node.tag != q('p' if match[1] == 'p' else 'tbl'):
+        raise PatchError('BAD_LOCATION', '原稿位置类型不匹配。')
+    if match[1] == 'p':
+        return node
+    _, row, col = indices
+    rows = node.findall(q('tr'))
+    cells = rows[row].findall(q('tc')) if row < len(rows) else []
+    if col >= len(cells):
+        raise PatchError('OUT_OF_RANGE', '原稿表格物理单元格超出范围。')
+    target = cells[col]
+    vertical = target.find(q('tcPr') + '/' + q('vMerge'))
+    if vertical is not None and vertical.get(q('val'), 'continue') == 'continue':
+        raise PatchError('VMERGE_CONTINUATION', '请使用 read_material 返回的 anchor 修改纵向合并起始单元格。')
+    if target.find('.//' + q('tbl')) is not None:
+        raise PatchError('NESTED_TABLE', '此位置含嵌套表，请列为待人工确认。')
+    return target
+
+
+def _apply_operations(body, patcher, operations, plan_path):
+    used, errors = set(), []
+    for i, operation in enumerate(operations):
+        location = operation.get('location') if isinstance(operation, dict) else None
+        target = None
+        try:
+            if not isinstance(operation, dict) or set(operation) != {'location', 'old', 'new'}:
+                raise PatchError('BAD_OPERATION', '每项修改只接受 location、old、new。')
+            old, new = operation['old'], operation['new']
+            if not isinstance(location, str):
+                raise PatchError('BAD_LOCATION', '原稿位置应为字符串。')
+            if not all(isinstance(s, str) and len(s) <= 100_000 for s in (old, new)) or old == new:
+                raise PatchError('BAD_OPERATION', '修改文字无效或过长。')
+            target = _edit_target(body, location, used)
+            patcher.patch(target, old, new)
+        except ValueError as exc:
+            code = exc.code if isinstance(exc, PatchError) else 'UNSUPPORTED_CONTENT'
+            error = {'i': i, 'plan': plan_path, 'location': location[:128] if isinstance(location, str) else None,
+                     'code': code, 'hint': str(exc)}
+            if code == 'OLD_MISMATCH':
+                error.update(expected=old[:120], actual='\n'.join(paragraph_text(p) for p in paragraphs(target))[:120])
+            errors.append(error)
+    if errors:
+        raise InvalidPlan(len(operations), errors)
+
+
 def apply(root: Path, plan_path: str):
     data = json.loads((root / 'input.json').read_text(encoding='utf-8'))
-    plan = json.loads(_workspace_path(root, plan_path).read_text(encoding='utf-8'))
-    if plan.get('version') != 'direct-batch-v1' or not isinstance(plan.get('operations'), list):
-        raise ValueError('编辑计划须为 direct-batch-v1 operations 数组')
+    path = _workspace_path(root, plan_path)
+    if not path.is_file():
+        raise InvalidPlan(0, [{'plan':plan_path, 'code':'PLAN_MISSING', 'hint':'找不到编辑计划。'}])
+    try:
+        plan = json.loads(path.read_text(encoding='utf-8'))
+    except (ValueError, UnicodeError) as exc:
+        raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划不是有效的 UTF-8 JSON。'}]) from exc
+    if not isinstance(plan, dict) or plan.get('version') != 'direct-batch-v1' or not isinstance(plan.get('operations'), list):
+        raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划须为 direct-batch-v1 operations 数组。'}])
     operations = plan['operations']
     if not operations or len(operations) > MAX_OPERATIONS:
-        raise ValueError('编辑计划须包含 1–5000 项修改')
+        raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划须包含 1–5000 项修改。'}])
     source = _workspace_path(root, data['baseline_path'])
     if source.suffix.lower() != '.docx':
         raise ValueError('直接编辑基线必须是 DOCX')
@@ -158,37 +228,11 @@ def apply(root: Path, plan_path: str):
         if body is None:
             raise ValueError('原稿缺少 Word 正文')
         patcher = Patcher(document, revision=True, author=data['revision_author'])
-        used = set()
-        for operation in operations:
-            if not isinstance(operation, dict) or set(operation) != {'location', 'old', 'new'}:
-                raise ValueError('每项修改只接受 location、old、new')
-            location, old, new = (operation[key] for key in ('location', 'old', 'new'))
-            if not all(isinstance(value, str) for value in (location, old, new)) or old == new or len(old) > 100_000 or len(new) > 100_000:
-                raise ValueError('修改文字无效或过长')
-            if location in used:
-                raise ValueError('同一位置须合并为一次修改')
-            used.add(location)
-            match = re.fullmatch(r'docx/(p|t)/(\d+)(?:/(\d+)/(\d+))?', location)
-            if not match or int(match[2]) >= len(body):
-                raise ValueError(f'原稿位置无效：{location}')
-            node = body[int(match[2])]
-            if match[1] == 'p' and match[3] is None and node.tag == q('p'):
-                target = node
-            elif match[1] == 't' and match[3] is not None and node.tag == q('tbl'):
-                row, col = int(match[3]), int(match[4])
-                rows = node.findall(q('tr'))
-                if row >= len(rows):
-                    raise ValueError(f'原稿表格位置无效：{location}')
-                cells = rows[row].findall(q('tc'))
-                if col >= len(cells):
-                    raise ValueError(f'原稿表格位置无效：{location}')
-                target = cells[col]
-            else:
-                raise ValueError(f'原稿位置类型不匹配：{location}')
-            patcher.patch(target, old, new)
+        _apply_operations(body, patcher, operations, plan_path)
         output = root / 'output' / 'tracked.docx'
         output.parent.mkdir(exist_ok=True)
-        temporary = output.with_suffix('.tmp')
+        with NamedTemporaryFile(dir=output.parent, suffix='.tmp', delete=False) as temp:
+            temporary = Path(temp.name)
         try:
             with ZipFile(temporary, 'w') as result:
                 for member in package.infolist():
@@ -215,7 +259,11 @@ def main():
             parser.error('--per-term must be 1–10')
         search(root, json.loads(args.terms or '[]'), args.per_term)
     else:
-        apply(root, args.plan)
+        try:
+            apply(root, args.plan)
+        except InvalidPlan as exc:
+            print(json.dumps(exc.report, ensure_ascii=False))
+            raise SystemExit(1)
 
 
 if __name__ == '__main__':
