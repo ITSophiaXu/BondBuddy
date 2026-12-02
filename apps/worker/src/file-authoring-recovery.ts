@@ -245,8 +245,21 @@ export async function restoreFileAuthoringWork(ctx: StageContext, cwd: string, s
       parent = join(parent, part); await mkdir(parent, { recursive: false, mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
       const stat = await lstat(parent); if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(parent) !== resolve(parent)) throw unsafe();
     }
-    // prepare() creates the directories, never mutable files at the recovery paths.
-    await writeFile(target, bytes, { mode: 0o600, flag: 'wx' });
+    try { await writeFile(target, bytes, { mode: 0o600, flag: 'wx' }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      // A trusted preparation step may recreate an immutable recovery file.
+      // Reuse it only when the on-disk bytes exactly match the saved snapshot.
+      const stat = await lstat(target);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== bytes.length
+        || await realpath(target) !== resolve(target)) throw unsafe();
+      const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const opened = await handle.stat();
+        if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== stat.dev || opened.ino !== stat.ino
+          || opened.size !== bytes.length || !(await handle.readFile()).equals(bytes)) throw unsafe();
+      } finally { await handle.close(); }
+    }
   }
 }
 

@@ -3,6 +3,11 @@ import {copyFileSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {repo,runtime,workerImage} from './config.mjs';
+const compiler=join(repo,'node_modules/typescript/bin/tsc');
+for(const project of ['packages/contracts','packages/domain','packages/rule-pack-registry','packages/rule-applicability-context','apps/api','apps/worker']){
+ const built=spawnSync(process.execPath,[compiler,'-p',join(repo,project,'tsconfig.json')],{cwd:repo,encoding:'utf8',windowsHide:true});
+ if(built.status!==0)throw Error(`Local worker source build failed (${project}): ${built.stdout||built.stderr||built.error?.message}`);
+}
 const dir=join(runtime,'linux-worker-build');mkdirSync(dir,{recursive:true});
 const codexArchive=join(dir,'codex-npm-linux-x64-0.167.0.tgz');
 const codexBytes=existsSync(codexArchive)?readFileSync(codexArchive):Buffer.from(await (await fetch(
