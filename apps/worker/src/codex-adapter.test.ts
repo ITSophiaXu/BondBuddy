@@ -17,7 +17,7 @@ import { MemoryCodexJournal } from './codex-memory-journal.js';
 import {ModelResultStoreFailure} from './durable-probe-journal.js';
 import { PerformanceTraceRuntime, type PerformanceSpanRecord } from '@bondbuddy/api/performance-trace';
 test('phase one rejects invalid direct DOCX time limits at configuration load', () => {
-  for (const value of ['5399999','10800001','9000000.5','9e6','wrong']) {
+  for (const value of ['5399999','7200001','10800001','9000000.5','9e6','wrong']) {
     assert.throws(() => loadCodexAdapterConfig({BB_DIRECT_DOCX_TIME_LIMIT_MS:value}), /MODEL_ADAPTER_CONFIG_INVALID/);
   }
 });
@@ -26,7 +26,7 @@ test('direct DOCX limit and minimal hook override keep other routes and recovery
   const normal = loadCodexAdapterConfig({});
   assert.equal(normal.direct_docx_time_limit_ms, 7_200_000);
   assert.equal(normal.authoring_timeout_ms, 7_200_000);
-  for (const ms of [5_400_000,9_000_000,10_800_000]) {
+  for (const ms of [5_400_000,6_000_000,7_200_000]) {
     const config = loadCodexAdapterConfig({BB_DIRECT_DOCX_TIME_LIMIT_MS:String(ms), BB_CODEX_AUTHORING_TIMEOUT_MS:'550000'});
     assert.equal(config.direct_docx_time_limit_ms, ms);
     assert.equal(config.authoring_timeout_ms, 550000);

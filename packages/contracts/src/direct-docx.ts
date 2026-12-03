@@ -7,8 +7,8 @@ export const STANDARD_AUTHORING_LIMIT_MS = 7_200_000;
 export function directDocxTimeLimitMs(value?: string): number {
   if (value === undefined || value === '') return DIRECT_DOCX_TIME_LIMIT_MS;
   const ms = Number(value);
-  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(ms) || ms < 5_400_000 || ms > 10_800_000)
-    throw new RangeError('BB_DIRECT_DOCX_TIME_LIMIT_MS must be an integer from 5400000 to 10800000');
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(ms) || ms < 5_400_000 || ms > STANDARD_AUTHORING_LIMIT_MS)
+    throw new RangeError('BB_DIRECT_DOCX_TIME_LIMIT_MS must be an integer from 5400000 to 7200000');
   return ms;
 }
 
