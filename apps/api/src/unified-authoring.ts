@@ -50,19 +50,16 @@ export async function assertOwnedFormatTemplate(client: Pick<PoolClient, 'query'
 }
 /** A pin can only refer to selected, already owner-checked materials. */
 export function lockSourceFormatPolicy(details: UpdateDetails, materials: readonly FormatMaterial[], adoptedSource?: FormatTemplatePin): SourceFormatPolicy {
-  const explicit = details.format_template;
   const adopted = adoptedSource ? materials.find(m => sameFormatTemplate(m, adoptedSource)) : undefined;
   if (adoptedSource && (!adopted || !['historical', 'reference'].includes(adopted.role) || ![DOCX, 'application/pdf'].includes(adopted.media_type ?? '')))
     throw conflict('INPUT_REVISION_CONFLICT', '已采用原稿未包含在本次材料中，或其版本已经变化，请刷新后重新开始。');
-  if (adoptedSource && explicit && !sameFormatTemplate(explicit, adoptedSource))
-    throw conflict('INPUT_REVISION_CONFLICT', '格式模板与当前已采用原稿不同，请清除旧格式选择，或改用对应原稿后重新开始。');
-  const selected = adopted ?? (explicit ? materials.find(m => sameFormatTemplate(m, explicit)) : recommendFormatTemplate(materials, details.source_prospectuses));
-  if (explicit && (!selected || !['historical', 'reference'].includes(selected.role) || ![DOCX, 'application/pdf'].includes(selected.media_type ?? '')))
-    throw conflict('INPUT_REVISION_CONFLICT', '所选格式模板未包含在本次材料中，或其版本已经变化。');
+  // Legacy draft format_template choices are no longer user-facing. The adopted
+  // manuscript (or the current automatic recommendation) is authoritative.
+  const selected = adopted ?? recommendFormatTemplate(materials, details.source_prospectuses);
   if (!selected) return { version: 'source-format-v1', mode: 'new_document', template: null, selection: 'automatic' };
   return { version: 'source-format-v1', mode: selected.media_type === DOCX ? 'preserve_docx' : 'reconstruct_pdf',
     template: { kind: 'material', material_id: selected.material_id, material_version: selected.material_version, sha256: selected.sha256 },
-    selection: explicit ? 'explicit' : 'automatic' };
+    selection: 'automatic' };
 }
 /** The selected clean result remains both the editing base and the inherited format reference. */
 export function inheritPreviousOutputFormat(authoring: UnifiedAuthoringInput): void {

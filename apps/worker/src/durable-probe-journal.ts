@@ -1,3 +1,4 @@
+import type { DirectDocxBudgetHistory } from '@bondbuddy/contracts';
 import type { Pool, QueryConfig } from 'pg';
 import {randomUUID} from 'node:crypto';
 import { recordPotentialCall, type Lease } from '@bondbuddy/api/queue';
@@ -146,6 +147,19 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
     }));
   }
 
+  async priorDirectDocxBudget(intent: ProviderCallIntent): Promise<DirectDocxBudgetHistory> {
+    const {rows:[row]} = await this.codexInput.pool.query(`SELECT
+      COALESCE(SUM((direct_docx_budget->>'model_requests')::bigint),0) requests,
+      COALESCE(SUM((direct_docx_budget->>'tool_calls')::bigint),0) calls,
+      COALESCE(SUM((direct_docx_budget->>'tool_output_bytes')::bigint),0) bytes,
+      COALESCE(SUM((direct_docx_budget->>'compactions')::bigint),0) compactions,
+      COALESCE(BOOL_OR((direct_docx_budget->'crossings') ? 'time_warning'),false) warned
+      FROM bb_model_call_attempt_runtime WHERE owner_user_id=$1 AND job_id=$2 AND run_id=$3
+      AND attempt_id<>$4 AND direct_docx_budget IS NOT NULL`,
+      [intent.owner_user_id,intent.job_id,intent.run_id,intent.call_id]);
+    return {model_requests:Number(row.requests),tool_calls:Number(row.calls),tool_output_bytes:Number(row.bytes),
+      compactions:Number(row.compactions),time_warned:row.warned};
+  }
   async recordRuntime(intent: ProviderCallIntent, runtime: ModelAttemptRuntime): Promise<void> {
     await recordModelAttemptRuntime(this.codexInput.pool,this.codexInput.lease,intent,runtime);
   }

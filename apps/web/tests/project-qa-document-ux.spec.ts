@@ -64,9 +64,9 @@ test('document QA: PDF source upload saves the checklist and waits for the requi
   await page.locator('#qa-upload').setInputFiles({name:'合成问题清单.PDF',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 synthetic browser transport fixture')});
   await expect.poll(()=>s.drafts.length).toBe(1);
   expect(s.uploads[0].media_type).toBe('application/pdf');
-  expect(s.drafts[0].draft.source?.pin.sha256).toBe(s.uploads[0].sha256);
-  expect(s.answers).toEqual([]);expect(s.prepares).toEqual([]);
-  await expect(page.locator('#project-qa-status')).toContainText('本轮尚未选入项目当前募集说明书');
+  expect(s.prepares[0].source.pin.sha256).toBe(s.uploads[0].sha256);
+  expect(s.answers).toEqual([]);expect(s.drafts).toEqual([]);
+  await expect(page.locator('.qa-preparation-status')).toContainText('尚未开始回答');
   await expect(page.locator('.qa-page progress')).toHaveCount(0);
   await expect(page.locator('#qa-download')).toHaveCount(0);
   await expect(page.locator('.qa-missing-list')).toHaveCount(0);

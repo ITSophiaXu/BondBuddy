@@ -14,10 +14,17 @@ if(input.includes('SCENARIO:file_hang')){
   console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',id:'synthetic-sleep'}}));
   await new Promise(resolve=>child.on('exit',resolve));process.exit(0);
 }
-if(input.includes('SCENARIO:file_done')||input.includes('SCENARIO:file_no_prose')){
+const measured = input.includes('SCENARIO:file_measured');
+if(measured || input.includes('SCENARIO:file_done')||input.includes('SCENARIO:file_no_prose')){
+  if(measured) for(let i=0;i<401;i++){
+    const item={type:'command_execution',id:'synthetic-'+i};
+    console.log(JSON.stringify({type:'item.started',item}));
+    console.log(JSON.stringify({type:'item.completed',item:{...item,aggregated_output:'已完成',exit_code:0}}));
+  }
   writeFileSync(cwd+'/output/fixture.txt','synthetic file');
   if(!input.includes('SCENARIO:file_no_prose'))console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'普通文字；文件保存在 output。'}}));
-  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:10,output_tokens:5}}));process.exit(0);
+  await new Promise(resolve=>process.stdout.write(JSON.stringify({type:'turn.completed',usage:{input_tokens:10,output_tokens:5}})+'\n',resolve));
+  process.exit(0);
 }
 const program=`import json,sys,shutil
 from pathlib import Path

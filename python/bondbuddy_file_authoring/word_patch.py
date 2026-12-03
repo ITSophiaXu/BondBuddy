@@ -12,6 +12,7 @@ from lxml import etree as ET
 
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 NS = {'w': W}
+has_tracked_changes = ET.XPath('boolean(.//w:ins | .//w:del | .//w:moveFrom | .//w:moveTo)', namespaces=NS)
 
 
 def q(name):
@@ -123,6 +124,12 @@ def text_diff(old, new):
             for tag, a, b, c, d in SequenceMatcher(None, old, new, autojunk=False).get_opcodes()]
 
 
+class PatchError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 class Patcher:
     def __init__(self, root, revision, author="BondBuddy"):
         self.author = author
@@ -189,9 +196,9 @@ class Patcher:
         ps = paragraphs(node)
         before = '\n'.join(paragraph_text(p) for p in ps)
         if before != old:
-            raise ValueError('原 Word 文字与修改位置不一致，已停止导出，避免覆盖错误位置。')
-        if ET.XPath('.//w:ins | .//w:del | .//w:moveFrom | .//w:moveTo', namespaces=NS)(node):
-            raise ValueError('拟修改位置含原有未处理修订，请先在 Word 中处理旧修订。')
+            raise PatchError('OLD_MISMATCH', '原 Word 文字与修改位置不一致，已停止导出，避免覆盖错误位置。')
+        if has_tracked_changes(node):
+            raise PatchError('HAS_TRACKED_CHANGES', '拟修改位置含原有未处理修订，请先在 Word 中处理旧修订。')
         ranges, cursor = [], 0
         for p in ps:
             length = len(paragraph_text(p))
@@ -205,10 +212,10 @@ class Patcher:
                 continue
             target = next(((p, lo, hi) for p, lo, hi in ranges if lo <= a <= b <= hi), None)
             if target is None:
-                raise ValueError('修改跨越了原 Word 的段落边界。为保留段落格式，请逐段修改。')
+                raise PatchError('CROSS_PARAGRAPH', '修改跨越了原 Word 的段落边界。为保留段落格式，请逐段修改。')
             p, lo, _ = target
             if '\n' in diff['new'] and '\n' not in diff['old']:
-                raise ValueError('修改新增了换行。为保留原稿段落和表格格式，请在原段落内修改。')
+                raise PatchError('NEWLINE_ADDED', '修改新增了换行。为保留原稿段落和表格格式，请在原段落内修改。')
             operations.append((p, a-lo, b-lo, diff['new']))
         for p, start, end, text in reversed(operations):
             self.replace(p, start, end, text)

@@ -1,5 +1,6 @@
 // Uses the SYNTHETIC fake codex in test-fixtures/codex; no real provider is called.
 import test from 'node:test';
+import { FILE_AUTHORING_HOST_RENDER_HANDOFF } from './file-authoring-instructions.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -15,6 +16,39 @@ import { historicalGenerationSchema } from './historical-generation-schema.js';
 import { MemoryCodexJournal } from './codex-memory-journal.js';
 import {ModelResultStoreFailure} from './durable-probe-journal.js';
 import { PerformanceTraceRuntime, type PerformanceSpanRecord } from '@bondbuddy/api/performance-trace';
+test('phase one rejects invalid direct DOCX time limits at configuration load', () => {
+  for (const value of ['5399999','10800001','9000000.5','9e6','wrong']) {
+    assert.throws(() => loadCodexAdapterConfig({BB_DIRECT_DOCX_TIME_LIMIT_MS:value}), /MODEL_ADAPTER_CONFIG_INVALID/);
+  }
+});
+
+test('direct DOCX limit and minimal hook override keep other routes and recovery settings intact', () => {
+  const normal = loadCodexAdapterConfig({});
+  assert.equal(normal.direct_docx_time_limit_ms, 7_200_000);
+  assert.equal(normal.authoring_timeout_ms, 7_200_000);
+  for (const ms of [5_400_000,9_000_000,10_800_000]) {
+    const config = loadCodexAdapterConfig({BB_DIRECT_DOCX_TIME_LIMIT_MS:String(ms), BB_CODEX_AUTHORING_TIMEOUT_MS:'550000'});
+    assert.equal(config.direct_docx_time_limit_ms, ms);
+    assert.equal(config.authoring_timeout_ms, 550000);
+  }
+  const base = {cwd:'/tmp/job',schemaFile:null,ephemeral:true,resumeThreadId:null,fileAuthoring:true,fileCompletion:true};
+  const enabled = loadCodexAdapterConfig({BB_DIRECT_DOCX_FIX_HOOKS:'1'});
+  const direct = {...base,directDocx:true};
+  assert.deepEqual(buildCodexArgs(normal, direct), buildCodexArgs(enabled, base));
+  for (const recovery of [true,false]) {
+    const common = buildCodexArgs(enabled,{...base,fileRecovery:recovery});
+    const actual = buildCodexArgs(enabled,{...direct,fileRecovery:recovery});
+    const prompt = (args:string[], key:string) => JSON.parse(args.find(arg=>arg.startsWith(key+'='))!.slice(key.length+1));
+    for (const key of ['developer_instructions','compact_prompt'])
+      assert.equal(prompt(actual,key)+'\n'+FILE_AUTHORING_HOST_RENDER_HANDOFF,prompt(common,key));
+    assert.ok(actual.includes('model_auto_compact_token_limit=128000'));
+    assert.ok(actual.includes(`tool_output_token_limit=${recovery ? 2048 : 4096}`));
+    assert.match(actual.find(a=>a.startsWith('hooks='))!,/--mode=direct/);
+    assert.doesNotMatch(common.find(a=>a.startsWith('hooks='))!,/--mode=direct/);
+  }
+  assert.throws(()=>loadCodexAdapterConfig({BB_DIRECT_DOCX_BUDGET_MODE:'enforce'}), /MODEL_ADAPTER_CONFIG_INVALID/);
+});
+
 
 const fake = fileURLToPath(new URL('../test-fixtures/codex/fake-codex.mjs', import.meta.url));
 const validateRecord = new Ajv({ strict: true }).compile(schemas.ModelAdapterAttemptRecord);
@@ -320,8 +354,8 @@ test('authoring permits only fixed run-local material tools; default adapter sti
 test('authoring deadline is independently configurable and rejects invalid timers', () => {
   const defaults = loadCodexAdapterConfig({ BB_CODEX_TIMEOUT_MS: '600000' });
   assert.equal(defaults.timeout_ms, 600000);
-  assert.equal(defaults.authoring_timeout_ms, 5400000);
-  assert.equal(loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: '18000000' }).authoring_timeout_ms, 5400000);
+  assert.equal(defaults.authoring_timeout_ms, 7200000);
+  assert.equal(loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: '18000000' }).authoring_timeout_ms, 7200000);
   assert.equal(loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: '3600000' }).authoring_timeout_ms, 3600000);
   for (const value of ['0', '-1', 'abc', '1.5', '2147483648'])
     assert.throws(() => loadCodexAdapterConfig({ BB_CODEX_AUTHORING_TIMEOUT_MS: value }), { code: 'MODEL_ADAPTER_CONFIG_INVALID' });

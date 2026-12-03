@@ -10,14 +10,11 @@ const a = { material_id: 'a-source', material_version: 1, sha256: 'a'.repeat(64)
 const b = { ...a, material_id: 'b-template', sha256: 'b'.repeat(64), role: 'reference' };
 const explicit = { material_id: b.material_id, material_version: b.material_version, sha256: b.sha256 };
 
-test('explicit template overrides recommendation but cannot refer to unselected or stale bytes', () => {
+test('legacy draft template choices cannot override the current recommendation', () => {
   const details = { ...emptyUpdateDetails(), format_template: explicit };
-  assert.deepEqual(lockSourceFormatPolicy(details, [a, b]), { version: 'source-format-v1', mode: 'preserve_docx',
-    template: { kind: 'material', ...explicit }, selection: 'explicit' });
-  for (const materials of [[a], [a, { ...b, sha256: 'c'.repeat(64) }], [a, { ...b, material_version: 2 }],
-    [a, { ...b, role: 'financial' }], [a, { ...b, media_type: 'text/plain' }]])
-    assert.throws(() => lockSourceFormatPolicy(details, materials), /格式模板/);
-  assert.equal(lockSourceFormatPolicy({ ...details, format_template: null }, [a, b]).selection, 'automatic');
+  assert.deepEqual(lockSourceFormatPolicy(details, [a, b]), lockSourceFormatPolicy(emptyUpdateDetails(), [a, b]));
+  assert.deepEqual(lockSourceFormatPolicy(details, [a]), lockSourceFormatPolicy(emptyUpdateDetails(), [a]));
+  assert.equal(lockSourceFormatPolicy(details, [a, b]).selection, 'automatic');
 });
 
 test('an adopted update original wins DOCX preference and equal-rank reference order', () => {
@@ -26,19 +23,19 @@ test('an adopted update original wins DOCX preference and equal-rank reference o
     version: 'source-format-v1', mode: 'preserve_docx', template: { kind: 'material', ...adopted }, selection: 'automatic' });
   assert.deepEqual(lockSourceFormatPolicy(emptyUpdateDetails(), [b, { ...a, media_type: 'application/pdf' }], adopted), {
     version: 'source-format-v1', mode: 'reconstruct_pdf', template: { kind: 'material', ...adopted }, selection: 'automatic' });
-  assert.equal(lockSourceFormatPolicy({ ...emptyUpdateDetails(), format_template: adopted }, [b, a], adopted).selection, 'explicit');
+  assert.equal(lockSourceFormatPolicy({ ...emptyUpdateDetails(), format_template: explicit }, [b, a], adopted).selection, 'automatic');
 });
 
-test('adopted source pins fail closed on absent/stale input or a different explicit format', () => {
+test('adopted source pins fail closed on absent or stale input but ignore legacy format choice', () => {
   const adopted = { material_id: a.material_id, material_version: a.material_version, sha256: a.sha256 };
   for (const materials of [[b], [b, { ...a, material_version: 2 }], [b, { ...a, sha256: 'c'.repeat(64) }],
     [b, { ...a, role: 'financial' }], [b, { ...a, media_type: 'text/plain' }]])
     assert.throws(() => lockSourceFormatPolicy(emptyUpdateDetails(), materials, adopted), /已采用原稿/);
-  assert.throws(() => lockSourceFormatPolicy({ ...emptyUpdateDetails(), format_template: explicit }, [a, b], adopted),
-    (error: any) => error.status === 409 && error.code === 'INPUT_REVISION_CONFLICT' && /清除旧格式选择/.test(error.message));
+  assert.deepEqual(lockSourceFormatPolicy({ ...emptyUpdateDetails(), format_template: explicit }, [a, b], adopted).template,
+    { kind: 'material', ...adopted });
 });
 
-test('new update authoring locks an immutable adopted format while unbound authoring retains explicit selection', async () => {
+test('new update authoring locks an immutable adopted format and ignores old draft selection', async () => {
   const adopted = { material_id: a.material_id, material_version: a.material_version, sha256: a.sha256 };
   const project = { market: null, offering: null, update_details: emptyUpdateDetails() };
   const messages = { version: 0, content_sha256: '0'.repeat(64), members: [], message_ids: [] };
@@ -49,7 +46,7 @@ test('new update authoring locks an immutable adopted format while unbound autho
   adopted.sha256 = 'c'.repeat(64);
   assert.equal(locked.format_policy.template?.sha256, a.sha256);
   const unbound = await lockUnifiedAuthoring({ ...project, update_details: { ...project.update_details, format_template: explicit } }, [a, b], messages);
-  assert.deepEqual(unbound.format_policy.template, { kind: 'material', ...explicit });
+  assert.deepEqual(unbound.format_policy, (await lockUnifiedAuthoring(project, [a, b], messages)).format_policy);
 });
 
 test('empty, PDF-only and exact DOCX inputs lock distinct modes and do not mutate inputs', async () => {
@@ -58,7 +55,7 @@ test('empty, PDF-only and exact DOCX inputs lock distinct modes and do not mutat
   const locked = await lockUnifiedAuthoring(project, [a, b], messages);
   assert.ok(Value.Check(SourceFormatPolicySchema, locked.format_policy));
   project.update_details.format_template.sha256 = 'c'.repeat(64);
-  assert.equal(locked.format_policy.template?.sha256, 'b'.repeat(64));
+  assert.equal(locked.format_policy.selection, 'automatic');
   assert.equal(lockSourceFormatPolicy(emptyUpdateDetails(), []).mode, 'new_document');
   assert.equal(lockSourceFormatPolicy(emptyUpdateDetails(), [{ ...a, media_type: 'application/pdf' }]).mode, 'reconstruct_pdf');
 });
