@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {decodeDecisions,evidencePackets,evidenceSchema,type EvidenceGroup} from './direct-evidence-packets.js';
 import {assertCodexConfig,loadCodexAdapterConfig} from './codex-adapter.js';
-import {evidencePacketConfig,packetStages} from './direct-bounded-authoring.js';
+import {evidencePacketConfig,judge,packetStages,repairableIssueIds} from './direct-bounded-authoring.js';
+import type {codexModelStage,StageContext} from './run-pipeline.js';
 
 test('default runtime can send a bounded judgment using the enforced request-size limit',()=>{
   const config=evidencePacketConfig(loadCodexAdapterConfig({}),120_000,false);
@@ -38,6 +39,50 @@ test('resume reuses only an identical versioned prompt and packet schema',()=>{
   assert.equal(packetStages(packets,['different instructions'],true,checkpoint),null);
   assert.equal(packetStages(packets,[],true,{bounded_repair_0_prompt:{snapshot_id:'old'}}),null);
   assert.equal(packetStages([],[],true,checkpoint),null);
+});
+
+for(const repair of [false,true])test('only actionable groups reach the model in '+(repair?'repair':'initial judgment'),async()=>{
+  const forced={...cell(3),allowed_actions:['unresolved'],reason:'ambiguous_denominator',
+    unbound_fields:{share:'denominator_not_bound'}};
+  const editable=cell(8);
+  if(repair){
+    const groups=[forced,editable];
+    const blocked={id:forced.id,code:'disclosure_unverified'};
+    const fixable={id:editable.id,code:'WORD_PROTECTION_CONTENT_LOSS'};
+    assert.deepEqual([...repairableIssueIds(groups,[blocked])],[]);
+    assert.deepEqual([...repairableIssueIds(groups,[blocked,fixable])],[editable.id]);
+    assert.deepEqual([...repairableIssueIds(groups,[blocked,fixable,{code:'unknown'}])],[editable.id,undefined]);
+  }
+  const ctx={signal:new AbortController().signal,checkpoint:{},
+    lease:{checkpoint:{direct_deadline_at:new Date(Date.now()+60*60_000).toISOString()}}} as unknown as StageContext;
+  const sent:string[][]=[];
+  const model:typeof codexModelStage=options=>({name:options.name,run:async()=>{
+    const schema=options.schema as ReturnType<typeof evidenceSchema>;
+    const ids=schema.properties.decisions.items.properties.id.enum;
+    sent.push(ids);
+    const decisions=ids.map(id=>id===forced.id
+      ? {id,action:'unresolved',text:'model copied failure',evidence:['s0']}
+      : {id,action:'replace',text:'240',evidence:['s0']});
+    assert.ok(options.validate({decisions}));
+    return {kind:'done',value:{decisions}};
+  }});
+  const config=loadCodexAdapterConfig({});
+  const only=await judge(ctx,[forced],config,[],model,repair);
+  assert.deepEqual(sent,[]);
+  assert.ok('answers' in only);
+  assert.deepEqual(only.answers.operations,[]);
+  assert.deepEqual(only.answers.decisions,[{obligation_id:forced.id,action:'unresolved',reason:forced.reason,
+    decided_by:'host',evidence:forced.evidence,unbound_fields:forced.unbound_fields}]);
+  const mixed=await judge(ctx,[forced,editable],config,[],model,repair);
+  assert.deepEqual(sent,[[editable.id]]);
+  assert.ok('answers' in mixed);
+  assert.deepEqual(mixed.answers.operations.map(op=>op.obligation_id),[editable.id]);
+  assert.deepEqual(mixed.answers.decisions,only.answers.decisions);
+  const old=packetStages(evidencePackets([forced]),[],repair,{})![0]!;
+  const resumed=await judge({...ctx,checkpoint:{[old.id+'_prompt']:{snapshot_id:'pinned'}}},[forced],config,[],model,repair);
+  assert.deepEqual(resumed,{outcome:{kind:'fail',code:'INPUT_REVISION_CONFLICT'}});
+  assert.deepEqual(sent,[[editable.id]]);
+  await assert.rejects(judge(ctx,[forced,{...editable,id:forced.id}],config,[],model,repair),/INPUT_REVISION_CONFLICT/);
 });
 
 for(const size of [256,512])test(size+' copies retain their locations and reuse one judgment',()=>{

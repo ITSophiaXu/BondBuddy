@@ -110,12 +110,34 @@ export function packetStages(packets:ReturnType<typeof evidencePackets>,requirem
   return stale?null:stages;
 }
 
-async function judge(ctx:StageContext,groups:EvidenceGroup[],config:CodexAdapterConfig,requirements:string[],
+function hostUnresolved(group:EvidenceGroup):boolean {
+  return group.allowed_actions.length===1 && group.allowed_actions[0]==='unresolved';
+}
+
+/** A host-only decision stays in the ledger when another failing ID is repaired. */
+export function repairableIssueIds(groups:EvidenceGroup[],issues:Check['issues']){
+  const ids=new Set(issues.map(issue=>issue.id));
+  for(const group of groups)if(hostUnresolved(group))ids.delete(group.id);
+  return ids;
+}
+
+export async function judge(ctx:StageContext,groups:EvidenceGroup[],config:CodexAdapterConfig,requirements:string[],
   model:typeof codexModelStage,repair=false):Promise<{answers:Answers}|{outcome:StageOutcome}>{
-  const packets=evidencePackets(groups,repair?1:MAX_PACKETS);
+  if(new Set(groups.map(group=>group.id)).size!==groups.length)throw Error('INPUT_REVISION_CONFLICT');
+  const answers:Answers={operations:[],decisions:[]};
+  const open:EvidenceGroup[]=[];
+  for(const group of groups){
+    if(hostUnresolved(group)){
+      answers.decisions.push({obligation_id:group.id,action:'unresolved',decided_by:'host',
+        reason:group.reason??'no_verified_action',evidence:group.evidence,
+        ...(group.unbound_fields?{unbound_fields:group.unbound_fields}:{})});
+    }else{
+      open.push(group);
+    }
+  }
+  const packets=evidencePackets(open,repair?1:MAX_PACKETS);
   const stages=packetStages(packets,requirements,repair,ctx.checkpoint);
   if(!stages)return {outcome:{kind:'fail',code:'INPUT_REVISION_CONFLICT'}};
-  const answers:Answers={operations:[],decisions:[]};
   // The durable journal and pause/reconciliation paths are shared per lease. A stopped
   // packet must never leave a sibling running against a released lease.
   for(const {id,packet,schema,prompt} of stages){
@@ -183,7 +205,9 @@ export async function boundedDirectAuthoring(ctx:StageContext,input:UnifiedInput
     }
     let checked=await applyAndCheck();
     if(!checked.ok){
-      const ids=new Set(checked.issues.map(i=>i.id));
+      const ids=repairableIssueIds(groups,checked.issues);
+      if(!ids.size && !packetStages([],input.requirements,true,ctx.checkpoint))
+        return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
       const previous=new Map(answers.operations.map(op=>[op.obligation_id,op]));
       const decisions=new Map(answers.decisions.map(d=>[String(d.obligation_id),d.action]));
       const retry=groups.filter(g=>ids.has(g.id)).map(group=>{
