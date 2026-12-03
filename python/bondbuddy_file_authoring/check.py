@@ -52,7 +52,8 @@ def resolve_revisions(root, accept, only_new=False):
     selected_grids = set()
     for table in root.iter(Q('tbl')):
         cells = [cell for row in table.findall(Q('tr')) for cell in row.findall(Q('tc'))]
-        markers = [marker for cell in cells for marker in cell.findall(Q('tcPr')+'/'+Q('cellIns'))]
+        markers = [marker for cell in cells for tag in ('cellIns', 'cellDel')
+                   for marker in cell.findall(Q('tcPr')+'/'+Q(tag))]
         if any(selected(marker) for marker in markers):
             grid = table.find(Q('tblGrid'))
             changes = grid.findall(Q('tblGridChange')) if grid is not None else []
@@ -61,8 +62,8 @@ def resolve_revisions(root, accept, only_new=False):
                 fail('WORD_REVISION_UNSUPPORTED')
             selected_grids.update(changes)
     for cell in list(root.iter(Q('tc'))):
-        markers = cell.findall(Q('tcPr')+'/'+Q('cellIns'))
-        if not accept and any(selected(marker) for marker in markers) and cell.getparent() is not None:
+        markers = cell.findall(Q('tcPr')+'/'+Q('cellDel' if accept else 'cellIns'))
+        if any(selected(marker) for marker in markers) and cell.getparent() is not None:
             cell.getparent().remove(cell)
     # Structural row/paragraph insertions/deletions must be resolved before run wrappers.
     for container,prop in [('tr','trPr'),('p','pPr/rPr')]:
@@ -85,7 +86,7 @@ def resolve_revisions(root, accept, only_new=False):
                 for child in list(parent):parent.remove(child)
                 for child in list(old):parent.append(copy.deepcopy(child))
             else:node.getparent().remove(node)
-        elif local == 'cellIns':
+        elif local in ('cellIns', 'cellDel'):
             if node.getparent().tag != Q('tcPr'):fail('WORD_REVISION_INVALID')
             node.getparent().remove(node)
         elif local in ('ins','moveTo','del','moveFrom'):
@@ -98,7 +99,7 @@ def resolve_revisions(root, accept, only_new=False):
                 unwrap(node)
             else:node.getparent().remove(node)
         else:
-            # Cell deletion/merge semantics still require explicit support.
+            # Cell merges still require explicit support.
             fail('WORD_REVISION_UNSUPPORTED')
     return root
 
