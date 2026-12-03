@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {decodeDecisions,evidencePackets,evidenceSchema,type EvidenceGroup} from './direct-evidence-packets.js';
 import {assertCodexConfig,loadCodexAdapterConfig} from './codex-adapter.js';
-import {evidencePacketConfig} from './direct-bounded-authoring.js';
+import {evidencePacketConfig,packetStages} from './direct-bounded-authoring.js';
 
 test('default runtime can send a bounded judgment using the enforced request-size limit',()=>{
   const config=evidencePacketConfig(loadCodexAdapterConfig({}),120_000,false);
@@ -28,6 +28,16 @@ test('a targeted repair advertises its precise IDs, permitted actions and row co
   assert.equal(decodeDecisions(packet,{decisions:[{id:'item7',action:'replace',text:'amount',evidence:['invalid-ref']}]},
     reason=>counts.push(reason)),null);
   assert.deepEqual(counts,['evidence']);
+});
+
+test('resume reuses only an identical versioned prompt and packet schema',()=>{
+  const packets=evidencePackets([cell(7)]);
+  const [first]=packetStages(packets,[],true,{})!;
+  const checkpoint={[first!.id+'_prompt']:{snapshot_id:'pinned'}};
+  assert.equal(packetStages(packets,[],true,checkpoint)?.[0]?.id,first!.id);
+  assert.equal(packetStages(packets,['different instructions'],true,checkpoint),null);
+  assert.equal(packetStages(packets,[],true,{bounded_repair_0_prompt:{snapshot_id:'old'}}),null);
+  assert.equal(packetStages([],[],true,checkpoint),null);
 });
 
 for(const size of [256,512])test(size+' copies retain their locations and reuse one judgment',()=>{

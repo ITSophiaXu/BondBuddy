@@ -21,7 +21,7 @@ const XLSX='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const MAX=100*1024*1024;
 const ledgerDir='scratch/financial-obligations/';
 const minute=60_000;
-type Check={ok:boolean;checked:number;issues:{id?:string;code:string}[];
+type Check={ok:boolean;checked:number;documentary_gap_count?:number;required_unresolved_count?:number;issues:{id?:string;code:string}[];
   pending:{id?:string;location?:string;action?:string;reason?:string}[];source_issues:{source?:string;location?:string;reason?:string;code?:string}[]};
 
 async function runPython(module:string,args:string[],signal:AbortSignal,allowCheckFailure=false){
@@ -97,20 +97,34 @@ const makePrompt=(data:unknown,requirements:string[],repair:boolean)=>[
   JSON.stringify({requirements,packet:data}),
 ].join('\n');
 
+/** Recovered work may reuse only the same prompt and response contract for this phase. */
+export function packetStages(packets:ReturnType<typeof evidencePackets>,requirements:string[],repair:boolean,checkpoint:StageContext['checkpoint']){
+  const prefix=repair?'bounded_repair_':'bounded_packet_';
+  const stages=packets.map((packet,index)=>{
+    const schema=evidenceSchema(packet),prompt=makePrompt(packet.data,requirements,repair);
+    const signature=digest(JSON.stringify([schema,prompt])).slice(0,20);
+    return {packet,schema,prompt,id:prefix+index+'_v2_'+signature};
+  });
+  const expected=new Set(stages.map(stage=>stage.id+'_prompt'));
+  const stale=Object.keys(checkpoint).some(key=>key.startsWith(prefix)&&key.endsWith('_prompt')&&!expected.has(key));
+  return stale?null:stages;
+}
+
 async function judge(ctx:StageContext,groups:EvidenceGroup[],config:CodexAdapterConfig,requirements:string[],
   model:typeof codexModelStage,repair=false):Promise<{answers:Answers}|{outcome:StageOutcome}>{
   const packets=evidencePackets(groups,repair?1:MAX_PACKETS);
+  const stages=packetStages(packets,requirements,repair,ctx.checkpoint);
+  if(!stages)return {outcome:{kind:'fail',code:'INPUT_REVISION_CONFLICT'}};
   const answers:Answers={operations:[],decisions:[]};
   // The durable journal and pause/reconciliation paths are shared per lease. A stopped
   // packet must never leave a sibling running against a released lease.
-  for(const [index,packet] of packets.entries()){
-    const id=(repair?'bounded_repair_':'bounded_packet_')+index;
+  for(const {id,packet,schema,prompt} of stages){
     const remaining=Date.parse(String(ctx.lease.checkpoint.direct_deadline_at))-Date.now()-(repair?5:10)*minute;
     if(remaining<=0)return {outcome:{kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'}};
     const phaseSignal=AbortSignal.timeout(Math.ceil(remaining));
-    const result=await model({name:id,logicalCallId:id.replaceAll('_','-')+'-v1',config:evidencePacketConfig(config,remaining,repair),
-      schema:evidenceSchema(packet),resultSchemaVersion:'direct-evidence-decisions-v1',templateVersion:'direct-evidence-packet-v2',
-      buildPrompt:async()=>makePrompt(packet.data,requirements,repair),validate:value=>!!decodeDecisions(packet,value,reason=>{
+    const result=await model({name:id,logicalCallId:id.replaceAll('_','-'),config:evidencePacketConfig(config,remaining,repair),
+      schema,resultSchemaVersion:'direct-evidence-decisions-v1',templateVersion:'direct-evidence-packet-v2',
+      buildPrompt:async()=>prompt,validate:value=>!!decodeDecisions(packet,value,reason=>{
         startPerformanceSpan('direct.packet.validation',{logical_call_id:id,error_code:reason,item_count:packet.groups.length}).end('failed');
       })})
       .run({...ctx,signal:AbortSignal.any([ctx.signal,phaseSignal])});
@@ -213,7 +227,8 @@ export async function boundedDirectAuthoring(ctx:StageContext,input:UnifiedInput
     const pending=[...new Set([...answers.decisions.map(d=>String(d.obligation_id)+' '+String(d.reason)),
       ...checked.pending.map(p=>[p.location,p.id,p.reason??p.action].filter(Boolean).join(' ')),
       ...checked.source_issues.map(s=>[s.source??s.location,s.reason??s.code].filter(Boolean).join(' ')).filter(Boolean)])];
-    const note=`## 自查\n已在清洁稿核验 ${checked.checked} 项。主表勾稽完成 ${finance.compared} 次。接受修订与清洁稿一致，拒绝本轮修订可还原原稿。\n\n## 待人工确认\n${pending.map(p=>'- '+p).join('\n')||'核对范围内未登记待确认事项。'}\n`;
+    const gaps=checked.documentary_gap_count??checked.pending.length;
+    const note=`## 自查\n已检查清洁稿中的 ${checked.checked} 个业务位置，登记 ${gaps} 个材料缺口。逐项状态见覆盖检查。主表勾稽完成 ${finance.compared} 次。接受修订与清洁稿一致，拒绝本轮修订可还原原稿。\n\n## 待人工确认\n${pending.map(p=>'- '+p).join('\n')||'核对范围内未登记待确认事项。'}\n`;
     const files:FileAuthoringResult['files']={};
     for(const [name,bytes] of [['tracked.docx',trackedBytes],['clean.docx',rendered.clean],['delivery.md',Buffer.from(note)],
       ['operations.json',await readFile(planFile)],['ledger.json',await readFile(join(root,ledgerDir+'ledger.json'))]] as const)files[name]=await persist(ctx,name,bytes);
@@ -223,7 +238,8 @@ export async function boundedDirectAuthoring(ctx:StageContext,input:UnifiedInput
       direct_authoring_version:'bounded-v1',format_execution:'bounded-v1',baseline_kind:'uploaded_source',source_sha256:source.pin.sha256,
       effective_baseline_sha256:source.pin.sha256,direct_checks:{page_check:rendered.pages,financial_check:finance},
       authoring_summary:[note.slice(0,12000)],coverage_report:reportRef,operations:files['operations.json'],
-      obligation_count:checked.checked,indexed:info.version??1,decision_count:groups.length}};
+      obligation_count:checked.checked,documentary_gap_count:gaps,required_unresolved_count:checked.required_unresolved_count??0,
+      indexed:info.version??1,decision_count:groups.length}};
     return {kind:'done',value:result,checkpoint:{bounded_result:result}};
   }catch(error){
     if(ctx.signal.aborted)throw error;
