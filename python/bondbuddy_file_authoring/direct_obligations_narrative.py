@@ -508,6 +508,16 @@ def build(builder, block, context):
     if not due or dates and not any(d in due for d,_,_ in dates) and not (RELATIVE.search(old) and old.count('分别')>=2):
         return
     loc = f'docx/p/{block["index"]}'
+    remaining=old
+    component=builder.facts.component_shares.prove(loc)
+    if component:
+        builder.add('ready','narrative',loc,old,'current_note_component_share',refs=component['evidence'],
+                    new=component['text'],op='insert_after',extra=dict(issuer=builder.facts.issuer,
+                    component_share=builder.facts.component_shares.summary(component),fact_bindings=[],
+                    documentary_gaps=component['gaps'],suggested_insert=component['text']))
+        for gap in component['gaps']:
+            builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
+        remaining=component['remaining']
     anchor = f'{builder.data["baseline_path"]}#{loc}'
     scope_refs = []
     scope = None
@@ -516,7 +526,7 @@ def build(builder, block, context):
         scope_refs.append(builder.document_scope['source'])
     history = {label:[*builder.facts.by_key[label],*builder.statement_history[label],*builder.historical[label]] for label in matched}
     discovery = discover(builder,block)
-    slots,unbound,excluded = _positions(builder,old,history,scope,due,context,names)
+    slots,unbound,excluded = _positions(builder,remaining,history,scope,due,context,names)
     if not discovery:
         # A newly located missing amount still needs a labeled monetary position
         # and a historical source. A keyword alone cannot create a new judgment.
@@ -578,6 +588,9 @@ def build(builder, block, context):
 
 
 def verifies(group,op,text,index):
+    if group.get('reason')=='current_note_component_share':
+        return bool(group.get('issuer')==index.issuer and hasattr(index,'component_shares') and
+                    index.component_shares.verifies(group,op,text))
     if (op.get('kind') not in ('insert_after','replace') or not group.get('suggested_insert') or op.get('new')!=text
             or group.get('issuer')!=index.issuer or not set(op.get('evidence',()))<=set(group['evidence'])):
         return False

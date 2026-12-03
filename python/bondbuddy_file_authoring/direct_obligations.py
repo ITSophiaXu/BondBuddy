@@ -603,6 +603,8 @@ def prepare(root):
             builder.table(table,context,continued)
         from .direct_narrative_series import StatementSeries
         builder.facts.statement_series=StatementSeries(data,builder.facts,pairs,blocks)
+        from .direct_component_share import ComponentShares
+        builder.facts.component_shares=ComponentShares(root,data,builder.facts.statement_series,blocks)
         builder.excluded_statement_refs=defaultdict(set)
         for issue in issues:
             for label in issue.get('excluded_statement_labels',()):
@@ -769,6 +771,11 @@ def verify(root,document,decisions=None):
         base=next(m for m in data['materials'] if m['path']==data['baseline_path'])
         pairs,_=reporting_pairs(data,base.get('source_information') or {})
         indexed.statement_series=StatementSeries(data,indexed,pairs,anchors.blocks.values())
+        if any(item.get('reason')=='current_note_component_share' for item in anchored):
+            from .direct_component_share import ComponentShares
+            physical,_=index_sources(root,data,indexed.issuer)
+            series=StatementSeries(data,Facts(physical,indexed.issuer),pairs,anchors.blocks.values())
+            indexed.component_shares=ComponentShares(root,data,series,anchors.blocks.values())
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
         op=by_id.get(ident)
