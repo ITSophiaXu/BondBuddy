@@ -92,6 +92,11 @@ export async function unifiedInputGate(pool: Pool, run: RunRow, input: InputRevi
   if (!Value.Check(UpdateDetailsSchema, m.update_details) || m.update_details.authoring_mode !== 'unified_v1' ||
       !Array.isArray(m.materials) || !Array.isArray(m.authoring.source_prospectuses) || !Array.isArray(m.authoring.knowledge) || !Array.isArray(m.authoring.requirements)) return fail;
   const format=m.authoring.format_policy;
+  if(Object.hasOwn(m.authoring,'direct_authoring_version') && (m.authoring.direct_authoring_version!=='bounded-v1' ||
+      format?.version!=='direct-docx-v1' || m.authoring.direct_rule_list_version!=='direct-docx-rules-v2' ||
+      m.authoring.requirements.length>0 || m.authoring.review_result || m.authoring.review_revision ||
+      !m.authoring.source_prospectuses.some(item=>item.relation==='same_issuer' && sameFormatTemplate(item,format.template))))
+    return fail;
   if(Object.hasOwn(m.authoring,'format_policy')){
     if(!Value.Check(SourceFormatPolicySchema,format))return fail;
     if(format.version==='direct-docx-v1'){

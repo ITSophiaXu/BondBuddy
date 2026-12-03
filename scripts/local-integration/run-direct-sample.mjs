@@ -93,11 +93,13 @@ try{
   const pool=new Pool({connectionString:databaseURL});
   try{
     const row=(await pool.query(`SELECT j.job_type,i.manifest#>>'{authoring,format_policy,version}' AS policy,
-      i.manifest#>>'{authoring,direct_rule_list_version}' AS rule_list_version
+      i.manifest#>>'{authoring,direct_rule_list_version}' AS rule_list_version,
+      i.manifest#>>'{authoring,direct_authoring_version}' AS direct_authoring_version
       FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id JOIN bb_input_revisions i
       ON i.owner_user_id=r.owner_user_id AND i.project_id=r.project_id AND i.revision=r.input_revision WHERE r.id=$1`,[evidence.runId])).rows[0];
     evidence.jobType=row?.job_type;evidence.policy=row?.policy;evidence.ruleListVersion=row?.rule_list_version;
-    if(row?.job_type!=='update_direct'||row?.policy!=='direct-docx-v1')throw Error('Direct DOCX policy was not admitted');
+    const expectedKind=row?.direct_authoring_version==='bounded-v1'?'update_direct_bounded':'update_direct';
+    if(row?.job_type!==expectedKind||row?.policy!=='direct-docx-v1')throw Error('Direct DOCX policy was not admitted');
   }finally{await pool.end();}
   evidence.submittedAt=new Date().toISOString();save();
   console.log(JSON.stringify({runId:evidence.runId,jobType:evidence.jobType,policy:evidence.policy,evidencePath}));

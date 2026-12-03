@@ -81,7 +81,7 @@ import { isTestIssuerCandidate, loadTestIssuerCandidate, testIssuerCandidateMatc
 import { classifyPreflightReadiness } from './preflight-readiness.js';
 import { assertAuditPdfQuality } from './audit-pdf-quality.js';
 import { isUnifiedInput, lockUnifiedAuthoring, assertAuthoringSourceInformation, assertAuthoringSourceRequired, assertOwnedFormatTemplate, inheritPreviousOutputFormat, lockProspectusEditBase } from './unified-authoring.js';
-import {directDocxEligible,directDocxWorkerAvailable,enableDirectDocx} from './direct-docx-admission.js';
+import {directDocxEligible,directDocxJobKind,directDocxWorkerAvailable,enableDirectDocx} from './direct-docx-admission.js';
 import { lockTestRuleApplicabilityRef } from './test-rule-applicability-pin.js';
 import { installIssuerAnnualProfileReviewRoutes } from './issuer-annual-profile-reviews.js';
 import { runEventPayloadDto } from './run-event-dto.js';
@@ -929,9 +929,9 @@ export function createServer(settings: Settings = {}) {
         inheritPreviousOutputFormat(authoring);
         if(directDocxEligible({kind:p.kind,market:p.market,offering:p.offering,
           issuerName:p.issuer_name,authoring,materials:formatMaterials})) {
-          if(!await directDocxWorkerAvailable(client,process.env))
+          enableDirectDocx(authoring,{enabled:process.env.BB_DIRECT_DOCX_BOUNDED==='1',market:p.market,offering:p.offering,materials:formatMaterials});
+          if(!await directDocxWorkerAvailable(client,process.env,directDocxJobKind(authoring)))
             throw new Problem(503,'CAPABILITY_NOT_READY','直接编辑 worker 暂不可用，请稍后重试。');
-          enableDirectDocx(authoring);
         }
         try {
           const snapshot=await lockNoneBaseline(client,{owner:user,projectId:id},p.kind,resolved,authoring,b.first_draft_confirmation,new Date().toISOString());
@@ -1509,7 +1509,11 @@ export function createServer(settings: Settings = {}) {
       if(!input.rows[0])throw missing();
       if(input.rows[0].input_hash.trim()!==b.input_hash)throw conflict('INPUT_REVISION_CONFLICT','Input hash changed');
       const directPolicy=input.rows[0].manifest?.authoring?.format_policy?.version==='direct-docx-v1';
-      if(directPolicy && !await directDocxWorkerAvailable(client,process.env))
+      const lockedVersion=input.rows[0].manifest?.authoring?.direct_authoring_version;
+      if(lockedVersion!==undefined && (!directPolicy || lockedVersion!=='bounded-v1'))
+        throw conflict('INPUT_REVISION_CONFLICT','固定执行版本与直接编辑模式不匹配。');
+      const directJob=directPolicy?directDocxJobKind(input.rows[0].manifest.authoring):undefined;
+      if(directJob && !await directDocxWorkerAvailable(client,process.env,directJob))
         throw new Problem(503,'CAPABILITY_NOT_READY','直接编辑 worker 暂不可用。请刷新输入以使用当前可用流程。');
       if(paidReview&&currentProject.kind==='review')throw new Problem(409,'QUOTE_REQUIRED','请从复核项目确认本次报价后执行。');
       const lockedKind=input.rows[0].manifest?.kind;
@@ -1551,7 +1555,7 @@ export function createServer(settings: Settings = {}) {
       if(prepared)await prepared.register(client,{kind:'run_execute',runId,inputRevision:b.input_revision,inputHash:b.input_hash,materialVersions:input.rows[0].material_versions});
       await recordOperation(client,{owner:user,projectId:b.project_id,runId,requestId:request.id,traceId:runId,kind:'execute',status:'submitted',inputRevision:b.input_revision,inputHash:b.input_hash});
       if(queueEnabled) {
-        await enqueue(client,q.rows[0],runRuntime?RUN_PIPELINE_SUBTYPE:'default',directPolicy?'update_direct':undefined);
+        await enqueue(client,q.rows[0],runRuntime?RUN_PIPELINE_SUBTYPE:'default',directJob);
         return runDto({...q.rows[0],state:'queued',stage:'queued',event_cursor:1,updated_at:new Date()});
       }
       await client.query("UPDATE bb_runs SET event_cursor=1 WHERE id=$1",[runId]);

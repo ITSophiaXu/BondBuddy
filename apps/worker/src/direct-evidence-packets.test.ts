@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {decodeDecisions,evidencePackets,type EvidenceGroup} from './direct-evidence-packets.js';
+import {assertCodexConfig,loadCodexAdapterConfig} from './codex-adapter.js';
+import {evidencePacketConfig} from './direct-bounded-authoring.js';
+
+test('default runtime can send a bounded judgment using the enforced request-size limit',()=>{
+  const config=evidencePacketConfig(loadCodexAdapterConfig({}),120_000,false);
+  assert.doesNotThrow(()=>assertCodexConfig(config));
+  assert.equal(config.timeout_ms,120_000);
+  assert.equal(config.model_max_request_bytes,2*1024*1024);
+});
+
+function cell(i:number,scope='consolidated'):EvidenceGroup{
+  const location='docx/t/'+i+'/1/2';
+  return {id:'item'+i,kind:'table_cell',location,old:'300',scope,evidence:['baseline#'+location,'book#Sheet1!C4'],
+    facts:[{source:'book#Sheet1!C4',value:'240'}],knowledge:[],allowed_actions:['replace','unresolved']};
+}
+
+for(const size of [256,512])test(size+' copies retain their locations and reuse one judgment',()=>{
+  const packets=evidencePackets(Array.from({length:size},(_,i)=>cell(i)));
+  assert.equal(packets.length,1);const packet=packets[0]!;
+  assert.equal(packet.groups.length,1);
+  const answers=decodeDecisions(packet,{decisions:[{id:'item0',action:'replace',text:'240',evidence:['s0']}]});
+  assert.equal(answers?.operations.length,size);
+  assert.equal(answers?.operations.at(-1)?.location,cell(size-1).location);
+  assert.deepEqual(answers?.operations.at(-1)?.evidence,['book#Sheet1!C4']);
+});
+
+test('scope, authorized actions, evidence and a complete response bind every operation',()=>{
+  const packet=evidencePackets([cell(0),cell(1,'parent')])[0]!;
+  assert.equal(packet.groups.length,2);
+  const good=packet.groups.map(g=>({id:g.id,action:'replace',text:'240',evidence:['s0']}));
+  assert.equal(decodeDecisions(packet,{decisions:good})?.operations.length,2);
+  for(const bad of [[good[0]],[good[0],good[0]],[good[0],{...good[1],action:'delete'}],[good[0],{...good[1],evidence:['other']}]]){
+    assert.equal(decodeDecisions(packet,{decisions:bad}),null);
+  }
+});
+
+test('a short model choice expands only to the host-indexed wording and locked sources',()=>{
+  const group={...cell(8),kind:'narrative',allowed_actions:['insert_after'],suggested_insert:'本期合并短期借款为20万元。'};
+  const p=evidencePackets([group])[0]!;
+  const row={id:group.id,action:'insert_after',text:'@suggested_insert',evidence:['@bound']};
+  assert.deepEqual(decodeDecisions(p,{decisions:[row]})?.operations[0]?.evidence,group.evidence);
+  assert.equal(decodeDecisions(p,{decisions:[row]})?.operations[0]?.new,group.suggested_insert);
+  assert.equal(decodeDecisions(p,{decisions:[{...row,text:'擅自新增',evidence:['@bound']}]}),null);
+});

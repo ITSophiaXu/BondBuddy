@@ -329,8 +329,14 @@ export const inputLockStage: RunStage = {
     if(isIntegrityInput(manifest))return (await integrityInputGate(pool,run,input))??{kind:'done',value:{integrity_mode:manifest.operation}};
     if(isProjectFileInput(manifest))return (await projectFileInputGate(pool,run,input))??{kind:'done',value:{project_file_mode:manifest.operation}};
     if (hasM4Manifest(manifest)) return (await m4InputGate(pool,run,input)) ?? {kind:'done',value:{m4_mode:manifest?.kind}};
-    if (isUnifiedInput(manifest)) return (await unifiedInputGate(pool, run, input)) ?? { kind: 'done', value: {
-      authoring_mode: 'unified_v1', review_revision: !!(manifest as {authoring?:{review_revision?:unknown}}).authoring?.review_revision } };
+    if (isUnifiedInput(manifest)) {
+      const gate=await unifiedInputGate(pool,run,input);
+      if(gate)return gate;
+      const bounded=manifest.authoring.direct_authoring_version;
+      const value={authoring_mode:'unified_v1',review_revision:!!manifest.authoring.review_revision,
+        ...(bounded?{direct_authoring_version:bounded}:{})};
+      return {kind:'done',value,...(bounded?{checkpoint:value}:{})};
+    }
     if (isReviewInput(manifest)) return (await reviewInputGate(pool, run, input)) ?? { kind: 'done', value: { review_mode: 'review_v1', ...(manifest.review.file_delivery ? { file_delivery: manifest.review.file_delivery.version } : {}) } };
     const identityGate = await verifyUpdateIssuerIdentityBinding(pool, run, manifest);
     if (identityGate) return identityGate;
@@ -657,6 +663,10 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
     } };
     for (const stage of deps.stages) {
       currentStage = stage.name;
+      if(typeof lease.checkpoint.direct_deadline_at==='string' && Date.parse(lease.checkpoint.direct_deadline_at)<=Date.now()){
+        await finish(pool,lease,'failed',{errorCode:'TASK_EXECUTION_TIME_LIMIT',failedStage:stage.name});
+        return 'failed';
+      }
       if(run.channel==='non_production_test' && stage.name!=='input_lock'){
         const input=await currentRunInput(pool,run);
         const gate=input
