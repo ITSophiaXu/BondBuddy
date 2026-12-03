@@ -7,7 +7,7 @@ import {withPerformanceSpan} from './performance-trace.js';
 import { Value } from '@sinclair/typebox/value';
 import { date, missing, Problem, run, runDto, transaction, uid, type PrivateBlobs, digest } from './data.js';
 import { emitInternal, internalEvent, recordOperation } from './observability.js';
-import { AuthoringActivitySchema, type AuthoringActivity, ERROR_CODES, RUN_PAUSE_STAGES, TASK_KINDS, ReviewActionSchema, type ReviewAction, type M4AssistantReply, type ERROR_CATEGORIES, type ErrorCode } from '@bondbuddy/contracts';
+import { directDocxTimeLimitMs, STANDARD_AUTHORING_LIMIT_MS, AuthoringActivitySchema, type AuthoringActivity, ERROR_CODES, RUN_PAUSE_STAGES, TASK_KINDS, ReviewActionSchema, type ReviewAction, type M4AssistantReply, type ERROR_CATEGORIES, type ErrorCode } from '@bondbuddy/contracts';
 import { assertGateOpen, ensureExternalCallsAllowed, guardEvidenceWrite } from './evidence-gate.js';
 import { assertModelCallAllowed, reportTrialRejection, trialGuardConfig } from './trial-guard.js';
 import { DOCX_LIMITS, inspectDocx, inspectGeneratedWord, GENERATED_WORD_DELIVERY_VERSION, WORD_MEDIA_TYPE, type DocxInspection } from './docx-inspector.js';
@@ -53,21 +53,24 @@ async function billingContractRecoverable(client:PoolClient,r:any,j:any){
   return false;
 }
 export type Lease = { jobId:string; runId:string; owner:string; token:string; checkpoint:Record<string,unknown>; attempts:number };
-export const RUN_ACTIVE_EXECUTION_LIMIT_MS = 90 * 60 * 1000;
+export const RUN_ACTIVE_EXECUTION_LIMIT_MS = STANDARD_AUTHORING_LIMIT_MS;
+const directExecutionLimitMs = directDocxTimeLimitMs(process.env.BB_DIRECT_DOCX_TIME_LIMIT_MS);
 
 /** Remaining execution time for a leased job; queued and paused time never enters the sum. */
 export async function remainingJobExecutionMs(pool:Pool|PoolClient, jobId:string, token:string):Promise<number> {
-  const row=(await pool.query(`SELECT active_execution_ms + CASE WHEN state='running' AND active_started_at IS NOT NULL
+  const row=(await pool.query(`SELECT job_type, active_execution_ms + CASE WHEN state='running' AND active_started_at IS NOT NULL
       THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (LEAST(clock_timestamp(),COALESCE(lease_until,clock_timestamp()))-active_started_at))*1000)::bigint)
       ELSE 0 END AS used_ms
     FROM bb_jobs WHERE id=$1 AND lease_token=$2`,[jobId,token])).rows[0];
   if(!row)throw new Problem(409,'ALREADY_TERMINAL','Worker lease is no longer active');
-  return Math.max(0,RUN_ACTIVE_EXECUTION_LIMIT_MS-Number(row.used_ms));
+  const limit = row.job_type === 'update_direct' ? directExecutionLimitMs : RUN_ACTIVE_EXECUTION_LIMIT_MS;
+  return Math.max(0,limit-Number(row.used_ms));
 }
 export const remainingRunExecutionMs=(pool:Pool,lease:Lease)=>remainingJobExecutionMs(pool,lease.jobId,lease.token);
-export type RunKind = typeof TASK_KINDS[number];
+/** Internal job kind. It is intentionally absent from the public task-kind contract. */
+export type RunKind = typeof TASK_KINDS[number] | 'update_direct';
 export function checkedRunKinds(kinds: readonly RunKind[] = TASK_KINDS): RunKind[] {
-  if (!kinds.length || kinds.some(kind => !(TASK_KINDS as readonly string[]).includes(kind)) || new Set(kinds).size !== kinds.length)
+  if (!kinds.length || kinds.some(kind => ![...TASK_KINDS,'update_direct'].includes(kind)) || new Set(kinds).size !== kinds.length)
     throw new Error('Invalid worker run kinds');
   return [...kinds];
 }
@@ -122,8 +125,9 @@ async function providerCallNeedsReconciliation(client:PoolClient, jobId:string) 
   return !!q.rowCount;
 }
 
-export async function enqueue(client:PoolClient, r:any, subtype='default') {
-  await client.query("INSERT INTO bb_jobs(id,owner_user_id,run_id,job_type,subtype,state,stage,channel,test_grant_id) VALUES($1,$2,$3,$4,$5,'queued','queued',$6,$7)",[uid(),r.owner_user_id,r.id,r.task_kind,subtype,r.channel ?? 'production',r.test_grant_id ?? null]);
+export async function enqueue(client:PoolClient, r:any, subtype='default', jobType?:RunKind) {
+  if(jobType==='update_direct' && r.task_kind!=='update')throw new Error('Direct DOCX job requires an update run');
+  await client.query("INSERT INTO bb_jobs(id,owner_user_id,run_id,job_type,subtype,state,stage,channel,test_grant_id) VALUES($1,$2,$3,$4,$5,'queued','queued',$6,$7)",[uid(),r.owner_user_id,r.id,jobType??r.task_kind,subtype,r.channel ?? 'production',r.test_grant_id ?? null]);
   await event(client,{...r,event_cursor:0},'queued','queued','submitted');
 }
 
@@ -257,7 +261,7 @@ export async function checkpoint(pool:Pool, lease:Lease, stage:string, value:Rec
 export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:string, attemptNo:number, metadata:{callId?:string;modelId?:string;promptSnapshotId?:string;fileAuthoringRecoveryCapture?:boolean;fileAuthoringDeadlineAt?:string}={}) {
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(logicalCallId)||!Number.isSafeInteger(attemptNo)||attemptNo<1)throw new Problem(422,'VALIDATION_FAILED','Invalid provider call identity');
   const attemptId=metadata.callId??uid();
-  if(metadata.fileAuthoringRecoveryCapture===true&&!/^file-authoring-(?:v1|size-repair-[1-9]\d*)$/.test(logicalCallId))
+  if(metadata.fileAuthoringRecoveryCapture===true&&!/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(logicalCallId))
     throw new Problem(422,'VALIDATION_FAILED','Invalid file recovery capture identity');
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(attemptId))throw new Problem(422,'VALIDATION_FAILED','Invalid provider call identity');
   if(metadata.fileAuthoringDeadlineAt!==undefined&&(!metadata.fileAuthoringRecoveryCapture||!isFileAuthoringDeadline(metadata.fileAuthoringDeadlineAt)))
@@ -269,9 +273,9 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
     await assertGateOpen(client);
     const {r,j}=await lockedLease(client,lease);
     // The limit gates a NEW provider attempt only. Completed results, checkpoints and
-    // document delivery remain usable after the 90-minute mark.
+    // document delivery remain usable after the job's active execution limit.
     if(await remainingJobExecutionMs(client,j.id,lease.token)<=0)
-      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached 90 minutes');
+      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached its time limit');
     // The first host intent binds this logical call even across ordinary operator
     // retries. A later attempt cannot remove, extend, or replace its deadline.
     const deadlines=Object.values(j.checkpoint?.file_authoring_recovery_captures??{}) as FileAuthoringCapture[];
@@ -302,7 +306,9 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
       const capture:FileAuthoringCapture={version:FILE_AUTHORING_CAPTURE_VERSION,owner_user_id:lease.owner,project_id:r.project_id,run_id:r.id,job_id:j.id,
         input_revision:Number(r.input_revision),input_hash:String(r.input_hash).trim(),attempt_id:attemptId,logical_call_id:logicalCallId,
         prepared_at:new Date().toISOString(),state:'prepared',failure_code:null,
-        ...(metadata.fileAuthoringDeadlineAt!==undefined?{deadline_at:metadata.fileAuthoringDeadlineAt}:{})};
+        ...(metadata.fileAuthoringDeadlineAt!==undefined?{deadline_at:metadata.fileAuthoringDeadlineAt}:{}),
+        ...(metadata.fileAuthoringDeadlineAt!==undefined && j.job_type==='update_direct' && attemptNo===1
+          ? {time_limit_ms:directExecutionLimitMs} : {})};
       recordedCheckpoint={...j.checkpoint,file_authoring_recovery_captures:{...j.checkpoint?.file_authoring_recovery_captures,[attemptId]:capture}};
       await client.query('UPDATE bb_jobs SET checkpoint=$2::jsonb,updated_at=now() WHERE id=$1',[j.id,JSON.stringify(recordedCheckpoint)]);
     }
@@ -951,7 +957,8 @@ export async function fileAuthoringPayloadRecoveryCandidates(pool:Pool,limit=20,
   if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid recovery batch size');
   const q=await pool.query(`SELECT j.id AS job_id,j.run_id,j.owner_user_id FROM bb_jobs j JOIN bb_runs r ON r.id=j.run_id
     WHERE j.state='paused' AND j.stage='provider_reconcile' AND r.state='paused' AND r.stage='provider_reconcile'
-    AND r.task_kind='update' AND ($2::text[] IS NULL OR r.task_kind=ANY($2::text[])) AND ($3::text IS NULL OR j.id>$3)
+    AND r.task_kind='update' AND j.job_type IN ('update','update_direct')
+    AND ($2::text[] IS NULL OR j.job_type=ANY($2::text[])) AND ($3::text IS NULL OR j.id>$3)
     AND EXISTS(SELECT 1 FROM bb_model_call_attempts a JOIN bb_model_call_attempt_runtime t ON t.attempt_id=a.id
       WHERE a.job_id=j.id AND a.owner_user_id=j.owner_user_id AND a.status='pending_reconcile'
       AND t.error_code=ANY($4::text[])
@@ -1027,7 +1034,7 @@ export async function recordProviderReconcileUnknown(
         !['prepared','saved'].includes(j.checkpoint?.file_authoring_recovery_captures?.[a.id]?.state))));
     const [attempt]=attempts;
     const knownOutputLimit=!inactive&&r.task_kind==='update'&&attempts.length===1&&attempt.adapter==='codex_exec'&&attempt.adapter_version==='codex-file-authoring-2'&&
-      /^file-authoring-(?:v1|size-repair-[1-9]\d*)$/.test(attempt.logical_call_id)&&isTerminatedProviderOutputLimit(attempt)&&
+      /^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(attempt.logical_call_id)&&isTerminatedProviderOutputLimit(attempt)&&
       attempt.observed_failure&&!attempt.conflicting&&!attempt.has_result;
     const fail=inactive||unrecoverable||transition.exhausted;
     if(fail)transition.state.exhausted=true;
@@ -1177,7 +1184,7 @@ async function fileAuthoringRetryEvidence(client:PoolClient,r:any,j:any,a:any) {
 function fileAuthoringJobMatchesInput(r:any,j:any):boolean {
   // Run-backed jobs bind input through run_id; the optional copied fields also
   // serve parse/preflight jobs and are normally null for an authoring enqueue.
-  return j.job_type==='update'&&j.owner_user_id===r.owner_user_id&&j.run_id===r.id&&
+  return ['update','update_direct'].includes(j.job_type)&&j.owner_user_id===r.owner_user_id&&j.run_id===r.id&&
     (j.project_id==null||j.project_id===r.project_id)&&(j.input_revision==null||j.input_revision===r.input_revision)&&
     (j.input_hash==null||String(j.input_hash).trim()===String(r.input_hash).trim());
 }
@@ -1199,7 +1206,7 @@ export async function recoverFileAuthoringPayload(pool:Pool,owner:string,runId:s
       WHERE a.job_id=$1 AND a.owner_user_id=$2 AND ${needsProviderReconciliation}`,[jobId,owner]);
     if(unresolved.rows.length!==1)return false;
     const a=unresolved.rows[0];
-    if(a.status!=='pending_reconcile' || !/^file-authoring-(?:v1|size-repair-[1-9]\d*)$/.test(a.logical_call_id) ||
+    if(a.status!=='pending_reconcile' || !/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(a.logical_call_id) ||
       a.adapter!=='codex_exec' || a.adapter_version!=='codex-file-authoring-2' ||
       a.observed_usage!=='unknown' || a.conflicting_measurements>0 ||
       !fileAuthoringRecoveryErrors.includes(a.error_code) ||

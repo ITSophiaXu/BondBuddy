@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { callAuthoringImageTool, authoringImageToolDefinitions, authoringImageToolDefinitionsFor, createAuthoringImageBudget,
   AUTHORING_IMAGE_HISTORY_MAX_BYTES, AUTHORING_IMAGE_MAX_BYTES } from './authoring-image-tools.js';
-import { AUTHORING_IMAGE_BUDGET_SIGNAL } from './authoring-image-tools.js';
+import { AUTHORING_IMAGE_BUDGET_SIGNAL, AUTHORING_IMAGE_SKIPPED_SIGNAL } from './authoring-image-tools.js';
 
 const fakePreview={mime_type:'image/jpeg' as const,data:'/9j/',byte_size:2,source_width:200,source_height:100,
   region:[0,0,200,100] as [number,number,number,number],preview_width:200,preview_height:100,scaled:false,jpeg_quality:95,note:'synthetic'};
@@ -65,7 +65,7 @@ test('directory links, hardlinks, nonregular files and oversized files are rejec
   }finally{await rm(outside,{recursive:true,force:true});}
 }));
 
-test('cumulative image history counts emitted base64 and emits a precise text-only host continuation signal',()=>fixture(async root=>{
+test('cumulative image history counts emitted base64 and skips further images without stopping text work',()=>fixture(async root=>{
   await writeFile(join(root,'scratch','a.png'),'synthetic source');
   const budget=createAuthoringImageBudget(),data=Buffer.alloc(AUTHORING_IMAGE_MAX_BYTES,7).toString('base64');
   let renders=0,emittedBytes=0;
@@ -79,10 +79,11 @@ test('cumulative image history counts emitted base64 and emits a precise text-on
     }else{
       assert.equal(images.length,0);
       assert.equal('isError' in result&&result.isError,false,'the host control signal remains a normal MCP result, not a flattened tool error');
-      assert.ok((result.content[0] as {text:string}).text.startsWith(AUTHORING_IMAGE_BUDGET_SIGNAL+'.'));
-      assert.match((result.content[0] as {text:string}).text,/pdf_pages/);
-      assert.match((result.content[0] as {text:string}).text,/fresh context within the recovery limits/);
-      assert.match((result.content[0] as {text:string}).text,/uncertain financial digits/);
+      assert.ok((result.content[0] as {text:string}).text.startsWith(AUTHORING_IMAGE_SKIPPED_SIGNAL+'.'));
+      assert.equal((result.content[0] as {text:string}).text.includes(AUTHORING_IMAGE_BUDGET_SIGNAL),false);
+      assert.match((result.content[0] as {text:string}).text,/scratch\/a\.png/);
+      assert.match((result.content[0] as {text:string}).text,/pending visual verification/);
+      assert.match((result.content[0] as {text:string}).text,/Continue with readable text/);
     }
   }
   assert.ok(emittedBytes<=AUTHORING_IMAGE_HISTORY_MAX_BYTES);
@@ -90,6 +91,7 @@ test('cumulative image history counts emitted base64 and emits a precise text-on
   const later=await callAuthoringImageTool(root,'view_image',{path:'scratch/a.png'},async()=>{renders++;return fakePreview;},budget);
   assert.ok(later.content.every(item=>item.type==='text'));
   assert.equal(renders,3,'a budget-exhausted context does not decode more images or emit smaller retries');
+  assert.ok((later.content[0] as {text:string}).text.startsWith(AUTHORING_IMAGE_SKIPPED_SIGNAL+'.'));
 }));
 
 test('image budget accepts its exact boundary, latches excess and rendering failures do not spend it',()=>fixture(async root=>{
@@ -125,5 +127,5 @@ test('nonrecoverable file routes can read four bounded images without the low ro
   assert.equal(budget.remaining(),null);
   assert.match(authoringImageToolDefinitionsFor(false)[0].description,/does not support automatic context rotation/);
   assert.doesNotMatch(authoringImageToolDefinitionsFor(false)[0].description,/exhaustion asks the host/);
-  assert.match(authoringImageToolDefinitionsFor(true)[0].description,/exhaustion asks the host/);
+  assert.match(authoringImageToolDefinitionsFor(true)[0].description,/exhaustion skips further image previews/);
 }));

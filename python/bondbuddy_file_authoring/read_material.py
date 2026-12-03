@@ -1,10 +1,11 @@
 """On-demand original-file reader, also available as a tool inside a Codex task.
 
 No invocation of this module is made during upload. Locations are zero-based
-for DOCX body/grid indices, one-based for PDF pages and text lines.
+for DOCX body/physical cell indices in direct authoring, one-based for PDF pages and text lines.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -12,9 +13,62 @@ from urllib.parse import unquote
 from zipfile import ZipFile
 
 
+def _physical_cells(row):
+    from docx.oxml.ns import qn
+    before = row.find(qn('w:trPr') + '/' + qn('w:gridBefore'))
+    gc = int(before.get(qn('w:val'))) if before is not None else 0
+    for physical, cell in enumerate(row.findall(qn('w:tc'))):
+        span_node = cell.find(qn('w:tcPr') + '/' + qn('w:gridSpan'))
+        span = int(span_node.get(qn('w:val'))) if span_node is not None else 1
+        vertical = cell.find(qn('w:tcPr') + '/' + qn('w:vMerge'))
+        merge = vertical.get(qn('w:val'), 'continue') if vertical is not None else None
+        yield physical, gc, span, merge, cell
+        gc += span
+
+
+def _direct_word_text(node):
+    try:
+        from .word_patch import paragraph_text, paragraphs
+    except ImportError:  # standalone direct workspace
+        from word_patch import paragraph_text, paragraphs
+    return '\n'.join(paragraph_text(p) for p in paragraphs(node))
+
+
+def _physical_cell(table, block, row, col):
+    from docx.oxml.ns import qn
+    try:
+        from .word_patch import has_tracked_changes
+    except ImportError:  # standalone direct workspace
+        from word_patch import has_tracked_changes
+    rows = table.findall(qn('w:tr'))
+    cells = list(_physical_cells(rows[row])) if row < len(rows) else []
+    if col >= len(cells):
+        raise ValueError('Word 表格位置不存在。')
+    _, gc, span, merge, cell = cells[col]
+    meta = dict(row=row, col=col, gc=gc, span=span, vmerge=merge, native_cell=True,
+                editable=merge != 'continue' and cell.find('.//' + qn('w:tbl')) is None and not has_tracked_changes(cell))
+    if merge == 'continue':
+        meta['anchor'] = None
+        for r in range(row - 1, -1, -1):
+            above = next((entry for entry in _physical_cells(rows[r]) if entry[1] <= gc < entry[1] + entry[2]), None)
+            if above is None or above[3] is None:
+                break
+            if above[3] == 'restart':
+                meta['anchor'] = f'docx/t/{block}/{r}/{above[0]}'
+                break
+    def row_text(tr):
+        return ' | '.join(_direct_word_text(tc) for tc in tr.findall(qn('w:tc')))
+    meta['source_context'] = '表头：' + row_text(rows[0]) + '；本行：' + row_text(rows[row])
+    return _direct_word_text(cell), meta
+
+
 class MaterialReader:
-    def __init__(self):
+    def __init__(self, *, physical_docx_cells=None):
         self.cache = {}
+        # Only the direct authoring workspace installs direct_batch beside the reader.
+        # Standalone review callers, including imports, retain their grid-based citations.
+        self.physical_docx_cells = (Path(__file__).with_name('direct_batch.py').is_file()
+                                    if physical_docx_cells is None else physical_docx_cells)
 
     def close(self):
         for value in self.cache.values():
@@ -76,9 +130,15 @@ class MaterialReader:
             node = d.element.body[index]
             extra['body_index'] = index
             if m[1] == 'p' and m[3] is None and node.tag == qn('w:p'):
-                text = Paragraph(node, d).text
+                text = _direct_word_text(node) if self.physical_docx_cells else Paragraph(node, d).text
                 label = f'正文位置 {index + 1}'
                 location = f'docx/p/{index}'
+            elif m[1] == 't' and m[3] is not None and node.tag == qn('w:tbl') and self.physical_docx_cells:
+                row, col = int(m[3]), int(m[4])
+                text, meta = _physical_cell(node, index, row, col)
+                location = f'docx/t/{index}/{row}/{col}'
+                label = f'正文位置 {index + 1} 的表格 · 第 {row + 1} 行 · 第 {col + 1} 个物理单元格'
+                extra.update(meta)
             elif m[1] == 't' and m[3] is not None and node.tag == qn('w:tbl'):
                 table = Table(node, d)
                 row, col = int(m[3]), int(m[4])
@@ -96,6 +156,8 @@ class MaterialReader:
                 extra['source_context'] = '表头：' + ' | '.join(c.text for c in grid[:columns]) + '；本行：' + ' | '.join(c.text for c in grid[row*columns:(row+1)*columns])
             else:
                 raise ValueError('Word 位置类型与原文件不符。')
+            if self.physical_docx_cells:
+                extra['sha'] = hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
         elif ext == '.xlsx':
             from openpyxl.utils.cell import range_boundaries
             m = re.fullmatch(r'xlsx/([^/]+)/([A-Z]+[1-9]\d*(?::[A-Z]+[1-9]\d*)?)', location)
@@ -146,7 +208,14 @@ class MaterialReader:
             from docx.table import Table
             for index, node in enumerate(d.element.body):
                 if node.tag == qn('w:p'):
-                    yield {'location': f'docx/p/{index}', 'text': Paragraph(node, d).text}
+                    yield {'location': f'docx/p/{index}', 'text': _direct_word_text(node) if self.physical_docx_cells else Paragraph(node, d).text}
+                elif node.tag == qn('w:tbl') and self.physical_docx_cells:
+                    rows = node.findall(qn('w:tr'))
+                    first = rows[0].findall(qn('w:tc')) if rows else []
+                    yield {'location': f'docx/t/{index}/ROW/COL', 'rows': len(rows),
+                           'columns': max((len(tr.findall(qn('w:tc'))) for tr in rows), default=0),
+                           'column_basis': 'physical_per_row', 'first_row': [_direct_word_text(tc) for tc in first],
+                           'first_row_locations': [f'docx/t/{index}/0/{c}' for c in range(len(first))]}
                 elif node.tag == qn('w:tbl'):
                     table = Table(node, d)
                     yield {'location': f'docx/t/{index}/ROW/COL', 'rows': len(table.rows),

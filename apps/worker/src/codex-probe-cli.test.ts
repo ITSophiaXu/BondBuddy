@@ -72,7 +72,9 @@ test('schema-file probe enforces original uniqueItems after provider schema norm
           },
         });
         assert.equal(child.status, uniqueItems ? 1 : 0, child.stderr);
-        const output = JSON.parse(child.stdout);
+        const reportStart = child.stdout.lastIndexOf('{\n  "label": "bb-codex-probe');
+        assert.ok(reportStart >= 0, child.stdout);
+        const output = JSON.parse(child.stdout.slice(reportStart));
         assert.equal(output.status, uniqueItems ? 'failed' : 'completed');
         assert.equal(output.error_code, uniqueItems ? 'MODEL_OUTPUT_SCHEMA_INVALID' : null);
         assert.equal(output.attempts.length, 1);

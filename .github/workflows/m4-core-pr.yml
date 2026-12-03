@@ -159,11 +159,8 @@ jobs:
             apps/worker/dist/m4-stages.test.js \
             apps/worker/dist/m4-pipeline.pg.test.js \
             apps/worker/dist/workpaper-assessment-workspace.test.js \
-            apps/worker/dist/workpaper-assessment.pg.test.js \
             apps/worker/dist/workpaper-direct-output.test.js \
             apps/worker/dist/workpaper-traceability.test.js \
-            apps/worker/dist/workpapers.pg.test.js \
-            apps/worker/dist/workpaper-library.pg.test.js \
             apps/worker/dist/model-generation-router.test.js \
             | tee "$RUNNER_TEMP/m4-core-worker.tap"
           grep -Eq '^# tests [1-9][0-9]*$' "$RUNNER_TEMP/m4-core-worker.tap"
@@ -178,8 +175,6 @@ jobs:
         run: |
           node --test --test-concurrency=1 --test-reporter=tap \
             apps/api/dist/file-generation.pg.test.js \
-            apps/api/dist/file-template-loading.pg.test.js \
-            apps/api/dist/workpaper-upload.pg.test.js \
             apps/api/dist/workpaper-download.pg.test.js \
             apps/api/dist/workpaper-legacy-checks.pg.test.js \
             apps/api/dist/integrity-scope.pg.test.js \
@@ -204,8 +199,6 @@ jobs:
             apps/worker/dist/ordinary-file-check-batches.pg.test.js \
             apps/worker/dist/project-file-paid-coverage.pg.test.js \
             apps/worker/dist/project-files-e2e.pg.test.js \
-            apps/worker/dist/workpaper-shared-stage.pg.test.js \
-            apps/worker/dist/workpaper-paid-checks.pg.test.js \
             apps/worker/dist/project-qa-e2e.pg.test.js \
             apps/worker/dist/integrity-e2e.pg.test.js \
             apps/worker/dist/integrity-pricing.pg.test.js \

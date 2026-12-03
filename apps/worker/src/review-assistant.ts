@@ -333,7 +333,7 @@ export class ReviewAssistantJournal implements CodexJournal {
         GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (LEAST(clock_timestamp(),COALESCE(lease_until,clock_timestamp()))-active_started_at))*1000)::bigint)
         END AS used_ms FROM bb_review_messages WHERE id=$1`,[this.options.lease.id])).rows[0];
       if(Number(active.used_ms)>=RUN_ACTIVE_EXECUTION_LIMIT_MS)
-        throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached 90 minutes');
+        throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached 120 minutes');
       await assertModelCallAllowed(client,trialGuardConfig(),intent.owner_user_id);
       if((await client.query('SELECT 1 FROM bb_review_assistant_attempts WHERE message_id=$1 AND logical_call_id<>$2 LIMIT 1',
         [this.options.lease.id,this.protocol.logicalCallId])).rowCount)fail('ASSISTANT_PROTOCOL_CHANGED');

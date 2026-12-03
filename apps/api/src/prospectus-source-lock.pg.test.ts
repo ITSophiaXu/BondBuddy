@@ -173,7 +173,7 @@ test('an adopted authoring DOCX or PDF remains the input baseline beside an earl
   }
 });
 
-test('a conflicting explicit reference format creates no input until the old format choice is cleared', { skip: !connection }, async () => {
+test('a legacy explicit reference format cannot override the adopted source', { skip: !connection }, async () => {
   const f = await fixture();
   try {
     const reference = await f.addMaterial(`ordinary-reference-${randomUUID()}`, 1, 'reference', 'd'.repeat(64));
@@ -182,14 +182,7 @@ test('a conflicting explicit reference format creates no input until the old for
     assert.equal(saved.statusCode, 200, saved.body);
     const payload = { draft_revision: saved.json().draft_revision, prospectus_selection_revision: f.selectionRevision,
       material_versions: [f.ref(reference), f.ref(f.source)], requirement_message_ids: [] };
-    const rejected = await f.send('POST', `${f.base}/input-revisions`, payload);
-    assert.equal(rejected.statusCode, 409, rejected.body);
-    assert.equal(rejected.json().code, 'INPUT_REVISION_CONFLICT');
-    assert.match(rejected.json().message, /清除旧格式选择/);
-    await f.assertNoInput();
-    const cleared = await f.send('PATCH', f.base, { update_details: { ...saved.json().update_details, format_template: null } }, saved.json().draft_revision);
-    assert.equal(cleared.statusCode, 200, cleared.body);
-    const locked = await f.send('POST', `${f.base}/input-revisions`, { ...payload, draft_revision: cleared.json().draft_revision });
+    const locked = await f.send('POST', `${f.base}/input-revisions`, payload);
     assert.equal(locked.statusCode, 201, locked.body);
     const input = (await f.pool.query('SELECT manifest FROM bb_input_revisions WHERE project_id=$1 AND revision=$2',
       [f.projectId, locked.json().input_revision])).rows[0].manifest;

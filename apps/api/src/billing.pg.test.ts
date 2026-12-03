@@ -17,6 +17,8 @@ import { persistProviderResultObject,recordProviderCallObservation,readCheckpoin
 const connection=await isolatedTestDatabase(undefined,'m2-credits');
 test('paid API: insufficient funds, recharge, concurrent execution, settlement, failed/cancelled release and price changes', {skip:!connection,timeout:180000},async()=>{
   const pool=new Pool({connectionString:connection}),owner=`credit-${randomUUID()}`;let actor=owner;
+  const priorDirectGroup=process.env.BB_DIRECT_DOCX_WORKER_GROUP;
+  process.env.BB_DIRECT_DOCX_WORKER_GROUP='billing';
   const bytes=new Map<string,Buffer>();
   const blobs:PrivateBlobs={put:async(k,b)=>{bytes.set(k,Buffer.from(b));},get:async k=>{const v=bytes.get(k);assert.ok(v);return v;},
     getIfExists:async k=>bytes.get(k)??null,getIfExistsBounded:async(k,n)=>{const b=bytes.get(k);if(b&&b.length>n)throw Error('bound');return b??null;},exists:async k=>bytes.has(k),delete:async k=>{bytes.delete(k);}};
@@ -56,6 +58,8 @@ test('paid API: insufficient funds, recharge, concurrent execution, settlement, 
   const count=async(table:string)=>Number((await pool.query(`SELECT count(*) n FROM ${table} WHERE owner_user_id=$1`,[owner])).rows[0].n);
   try{
     await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'synthetic_billing']);
+    // Same-issuer DOCX now selects the direct route; advertise a synthetic worker for this billing fixture.
+    await pool.query("INSERT INTO bb_worker_heartbeats(worker_id,started_at,last_seen_at,kinds,concurrency,run_kinds) VALUES('billing_synthetic',now(),now(),ARRAY['run'],1,ARRAY['update_direct'])");
     await publishPrices(pool,{id:'test-v1',prices:INITIAL_FIXED_PRICES,effectiveAt:'2026-01-01T00:00:00Z',actor:'synthetic-test',reason:'synthetic-only'});
     const i=await newInput(),q=await quote(i),P=159900;
     assert.equal((await send('POST',`/api/v1/projects/${i.project_id}/credit-quote`,{input_revision:i.input_revision,input_hash:i.input_hash,points:1})).statusCode,422);
@@ -196,5 +200,9 @@ test('paid API: insufficient funds, recharge, concurrent execution, settlement, 
     assert.equal((await send('POST',`/api/v1/projects/${i.project_id}/credit-quote`,{input_revision:1,input_hash:i.input_hash})).statusCode,404);
     assert.deepEqual((await send('GET','/api/v1/credits/balance')).json(),{enabled:true,available:'0',frozen:'0'});
     await assert.rejects(()=>pool.query("UPDATE bb_credit_events SET reason='changed' WHERE owner_user_id=$1",[owner]),/append only/);
-  }finally{await app.close();await pool.end();}
+  }finally{
+    if(priorDirectGroup===undefined)delete process.env.BB_DIRECT_DOCX_WORKER_GROUP;
+    else process.env.BB_DIRECT_DOCX_WORKER_GROUP=priorDirectGroup;
+    await app.close();await pool.end();
+  }
 });

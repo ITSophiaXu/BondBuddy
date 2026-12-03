@@ -12,6 +12,8 @@ export type FileAuthoringCapture = {
   prepared_at:string;
   /** Host deadline fixed by the first modern intent for this logical call. */
   deadline_at?:string;
+  /** Original direct workspace window, recorded with its first deadline. Older captures only have prepared_at. */
+  time_limit_ms?:number;
 } & ({state:'prepared'; failure_code:null} | FileAuthoringCaptureOutcome);
 
 /** Format validation only: an expired deadline remains valid durable evidence. */

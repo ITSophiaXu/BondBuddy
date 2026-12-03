@@ -27,6 +27,8 @@ const periods = [{start:'2025-01-01',end:'2025-12-31',period_kind:'annual' as co
 test(`single CLI original files → ${live?'real provider on synthetic materials':'synthetic CLI'} → real Word pair, immutable requirements, previous output and owner isolation`,
   {skip:!database || !connection,timeout:live?900000:180000},async()=>{
     const pool = new Pool({connectionString:database});
+    const previousDirectGroup=process.env.BB_DIRECT_DOCX_WORKER_GROUP;
+    process.env.BB_DIRECT_DOCX_WORKER_GROUP='fileauthoring';
     const container = `bb-unified-${randomUUID().replaceAll('-','')}`;
     const blobs = azureBlobs(connection!,container);
     const owner = `unified-${randomUUID()}`;
@@ -36,6 +38,7 @@ test(`single CLI original files → ${live?'real provider on synthetic materials
       headers:{origin,...headers},payload:payload as any});
     try {
       await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,`unified_${randomUUID().slice(0,8)}`]);
+      await pool.query("INSERT INTO bb_worker_heartbeats(worker_id,started_at,last_seen_at,kinds,concurrency,run_kinds) VALUES('fileauthoring_synthetic',now(),now(),ARRAY['run'],1,ARRAY['update_direct'])");
       for(const scenario of (live?['same_issuer']:[null,'same_issuer','parent','subsidiary','similar_business','absent_metadata','partial_metadata']) as (null|'same_issuer'|'parent'|'subsidiary'|'similar_business'|'absent_metadata'|'partial_metadata')[]){
         const missingMetadata=scenario==='absent_metadata'||scenario==='partial_metadata';
         const relation=missingMetadata?null:scenario;
@@ -139,7 +142,7 @@ test(`single CLI original files → ${live?'real provider on synthetic materials
           await promoteWordArtifact(pool,ctx.lease,Buffer.from('synthetic legacy baseline rejection'),blobs);
           return {kind:'fail' as const,code:'WORD_QUALITY_REJECTED'};
         }};
-        const execute=async()=>runPipelineOnce({pool,blobs,stages:[inputLockStage,materialsReadyStage,model,rejectLegacy?legacyRejection:fileAuthoringDeliveryStage()],
+        const execute=async()=>runPipelineOnce({pool,blobs,runKinds:['update','update_direct'],stages:[inputLockStage,materialsReadyStage,model,rejectLegacy?legacyRejection:fileAuthoringDeliveryStage()],
           onUnexpectedError:error=>assert.fail(JSON.stringify(error))});
         if(rejectLegacy){
           assert.equal(await execute(),'failed');
@@ -184,14 +187,18 @@ test(`single CLI original files → ${live?'real provider on synthetic materials
         }
         if(relation || missingMetadata){
           const diagnostic=async()=>(await pool.query("SELECT checkpoint #> '{stages,word_delivery_pair,format_diagnostic}' AS report FROM bb_jobs WHERE run_id=$1",[run.run_id])).rows[0].report;
-          // Downloads already succeeded before the independent diagnostic is claimed.
-          assert.equal((await diagnostic()).status,'pending');
-          for(let i=0;i<20 && (await diagnostic()).status==='pending';i++)
-            await Promise.all([runFormatDiagnosticOnce({pool,blobs}),runFormatDiagnosticOnce({pool,blobs})]);
-          const completed=await diagnostic();
-          assert.equal(completed.status,'passed',JSON.stringify(completed));
-          const bytes=await blobs.getIfExistsBounded(completed.report.key,32*1024*1024);
-          assert.ok(bytes);assert.equal(digest(bytes),completed.report.sha256);
+          if(manifest.authoring.format_policy?.version==='direct-docx-v1'){
+            assert.equal((await diagnostic()).status,'not_run');
+          }else{
+            // Downloads already succeeded before the independent diagnostic is claimed.
+            assert.equal((await diagnostic()).status,'pending');
+            for(let i=0;i<20 && (await diagnostic()).status==='pending';i++)
+              await Promise.all([runFormatDiagnosticOnce({pool,blobs}),runFormatDiagnosticOnce({pool,blobs})]);
+            const completed=await diagnostic();
+            assert.equal(completed.status,'passed',JSON.stringify(completed));
+            const bytes=await blobs.getIfExistsBounded(completed.report.key,32*1024*1024);
+            assert.ok(bytes);assert.equal(digest(bytes),completed.report.sha256);
+          }
           assert.equal((await send('GET',`/api/v1/runs/${run.run_id}`)).json().state,'succeeded');
           assert.equal((await pool.query('SELECT count(*)::int n FROM bb_model_call_attempts WHERE job_id=(SELECT id FROM bb_jobs WHERE run_id=$1)',[run.run_id])).rows[0].n,1);
         }
@@ -225,5 +232,6 @@ test(`single CLI original files → ${live?'real provider on synthetic materials
         assert.equal((await send('GET',`/api/v1/artifacts/${delivered.artifact_id}`)).statusCode,404);
         active=owner;
       }
-    }finally{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(connection!).getContainerClient(container).deleteIfExists();}
+    }finally{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(connection!).getContainerClient(container).deleteIfExists();
+      if(previousDirectGroup===undefined)delete process.env.BB_DIRECT_DOCX_WORKER_GROUP;else process.env.BB_DIRECT_DOCX_WORKER_GROUP=previousDirectGroup;}
   });

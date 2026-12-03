@@ -8,7 +8,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const dir = mkdtempSync(join(root, '.split-test-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 const base = { BB_IMAGE_TAG: 'synthetic', POSTGRES_PASSWORD: 'synthetic', BB_MAIN_DATABASE_URL:'postgresql://bondbuddy:synthetic@postgres:5432/bondbuddy', BB_PUBLIC_ORIGIN: 'https://bondbuddy.test', BB_TERMS_VERSION: 'synthetic',
- BB_TRIAL_SOURCE_SALT: 'synthetic', AZURE_STORAGE_CONNECTION_STRING: 'synthetic', BB_PARSE_CACHE_OCR_VERSION: 'synthetic', BB_PARSE_CACHE_BASIS_VERSION: 'synthetic',
+ BB_TRIAL_SOURCE_SALT: 'synthetic', BB_STORAGE_PROVIDER:'azure', AZURE_STORAGE_CONNECTION_STRING: 'synthetic', BB_PARSE_CACHE_OCR_VERSION: 'synthetic', BB_PARSE_CACHE_BASIS_VERSION: 'synthetic',
  BB_EXECUTION_DATABASE_URL: 'postgresql://bondbuddy:synthetic@pg-tunnel:5432/bondbuddy', BB_PG_SSH_HOST: 'synthetic.test', BB_PG_SSH_USER: 'tunnel',
  BB_PG_SSH_KEY_FILE: '/dev/null', BB_PG_SSH_KNOWN_HOSTS_FILE: '/dev/null', BB_FILE_TEMPLATE_HOST_DIR: dir, BB_PAYMENT_SECRETS_DIR: dir, BB_INTEGRITY_MODE: 'beijing',BB_INTEGRITY_BEIJING_HOST:'synthetic.test',BB_INTEGRITY_SSH_DIR:dir };
 const configProcessEnv = {...process.env};
@@ -26,7 +26,7 @@ test('roles have disjoint local services; internal execution containers use only
  for(const name of ['worker','worker-review','worker-parse']) {
   const s=execution.services[name]; assert.deepEqual(Object.keys(s.networks),['backend']); assert.ok(s.depends_on['pg-tunnel']);
   assert.equal(s.depends_on.postgres,undefined); assert.equal(s.depends_on.migrate,undefined);
-  assert.equal(new URL(s.environment.DATABASE_URL).hostname,'pg-tunnel'); assert.equal(s.environment.BB_WORKER_CONCURRENCY,'1');
+  assert.equal(new URL(s.environment.DATABASE_URL).hostname,'pg-tunnel'); assert.equal(s.environment.BB_WORKER_CONCURRENCY,name==='worker'?'2':'1');
  }
  assert.equal(execution.networks.backend.internal,true);
  assert.deepEqual(Object.keys(execution.services['pg-tunnel'].networks).sort(),['backend','edge']);
@@ -40,6 +40,10 @@ test('roles have disjoint local services; internal execution containers use only
  assert.equal(execution.services['integrity-egress'],undefined);
  assert.equal(execution.services['worker-parse'].environment.BB_WORKER_JOB_KINDS,'parse');
  assert.equal(execution.services['worker-review'].environment.BB_WORKER_RUN_KINDS,'review');
+ assert.equal(main.services.api.environment.BB_DIRECT_DOCX_WORKER_GROUP,'authoring');
+ assert.equal(execution.services.worker.environment.BB_WORKER_GROUP,'authoring');
+ assert.equal(execution.services.worker.environment.BB_WORKER_RUN_KINDS,'update,generation,qa,update_direct');
+ assert.equal(execution.services.worker.environment.BB_WORKER_DIRECT_UPDATE_SLOTS,'1');
 });
 test('execution lease defaults and overrides reach all three groups without local database dependencies', () => {
  for(const lease of [undefined, '', '180']) {
@@ -48,7 +52,7 @@ test('execution lease defaults and overrides reach all three groups without loca
   for(const name of ['worker','worker-review','worker-parse']) {
    const s=services[name];
    assert.equal(s.environment.BB_WORKER_LEASE_SECONDS,lease || '120',name);
-   assert.equal(s.environment.BB_WORKER_CONCURRENCY,'1',name);
+   assert.equal(s.environment.BB_WORKER_CONCURRENCY,name==='worker'?'2':'1',name);
    assert.equal(new URL(s.environment.DATABASE_URL).hostname,'pg-tunnel',name);
    assert.ok(s.depends_on['pg-tunnel'],name);
    assert.equal(s.depends_on.postgres,undefined,name); assert.equal(s.depends_on.migrate,undefined,name);

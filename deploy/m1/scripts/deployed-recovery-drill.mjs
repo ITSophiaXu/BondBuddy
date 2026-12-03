@@ -55,7 +55,21 @@ function checkServices() {
   const value = (container, key) => container.Config.Env.find(item => item.startsWith(`${key}=`))?.slice(key.length + 1);
   if (!value(ops, 'BB_LOG_SINK_FILE') || ['0', 'false', 'off', 'no'].includes((value(ops, 'BB_OPS_LOG_FORWARD') ?? '').toLowerCase()))
     throw new Error('Deployed log forwarder is disabled');
-  if (!value(api, 'AZURE_STORAGE_CONNECTION_STRING') || !value(worker, 'AZURE_STORAGE_CONNECTION_STRING')) throw new Error('Blob configuration missing');
+  const provider = value(api, 'BB_STORAGE_PROVIDER');
+  if (!['azure', 'cos'].includes(provider) || [ops, worker].some(service => value(service, 'BB_STORAGE_PROVIDER') !== provider))
+    throw new Error('Storage provider mismatch');
+  if (provider === 'azure') {
+    if ([api, ops, worker].some(service => !value(service, 'AZURE_STORAGE_CONNECTION_STRING')))
+      throw new Error('Azure Blob configuration missing');
+  } else {
+    for (const service of [api, ops, worker]) {
+      if (value(service, 'AZURE_STORAGE_CONNECTION_STRING')) throw new Error('COS runtime still has Azure Blob credentials');
+      for (const key of ['BB_COS_SECRET_ID', 'BB_COS_SECRET_KEY', 'BB_COS_BUCKET', 'BB_COS_REGION'])
+        if (!value(service, key)) throw new Error(`COS runtime missing ${key}`);
+    }
+    for (const key of ['BB_COS_BACKUP_BUCKET', 'BB_COS_BACKUP_REGION'])
+      if (!value(ops, key)) throw new Error(`COS operations service missing ${key}`);
+  }
   if (value(api, 'BB_ALLOWED_ORIGIN') !== required('BB_DRILL_ORIGIN')) throw new Error('API origin mismatch');
   const migrations = rows('SELECT filename FROM bb_schema_migrations ORDER BY filename').map(row => row[0]);
   const requiredMigrations = ['0021_m1_log_operations.sql', '0028_m1_ops_scheduler.sql', '0074_m1_storage_inventory.sql'];
