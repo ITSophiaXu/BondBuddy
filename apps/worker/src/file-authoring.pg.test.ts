@@ -187,14 +187,18 @@ test(`single CLI original files → ${live?'real provider on synthetic materials
         }
         if(relation || missingMetadata){
           const diagnostic=async()=>(await pool.query("SELECT checkpoint #> '{stages,word_delivery_pair,format_diagnostic}' AS report FROM bb_jobs WHERE run_id=$1",[run.run_id])).rows[0].report;
-          // Downloads already succeeded before the independent diagnostic is claimed.
-          assert.equal((await diagnostic()).status,'pending');
-          for(let i=0;i<20 && (await diagnostic()).status==='pending';i++)
-            await Promise.all([runFormatDiagnosticOnce({pool,blobs}),runFormatDiagnosticOnce({pool,blobs})]);
-          const completed=await diagnostic();
-          assert.equal(completed.status,'passed',JSON.stringify(completed));
-          const bytes=await blobs.getIfExistsBounded(completed.report.key,32*1024*1024);
-          assert.ok(bytes);assert.equal(digest(bytes),completed.report.sha256);
+          if(manifest.authoring.format_policy?.version==='direct-docx-v1'){
+            assert.equal((await diagnostic()).status,'not_run');
+          }else{
+            // Downloads already succeeded before the independent diagnostic is claimed.
+            assert.equal((await diagnostic()).status,'pending');
+            for(let i=0;i<20 && (await diagnostic()).status==='pending';i++)
+              await Promise.all([runFormatDiagnosticOnce({pool,blobs}),runFormatDiagnosticOnce({pool,blobs})]);
+            const completed=await diagnostic();
+            assert.equal(completed.status,'passed',JSON.stringify(completed));
+            const bytes=await blobs.getIfExistsBounded(completed.report.key,32*1024*1024);
+            assert.ok(bytes);assert.equal(digest(bytes),completed.report.sha256);
+          }
           assert.equal((await send('GET',`/api/v1/runs/${run.run_id}`)).json().state,'succeeded');
           assert.equal((await pool.query('SELECT count(*)::int n FROM bb_model_call_attempts WHERE job_id=(SELECT id FROM bb_jobs WHERE run_id=$1)',[run.run_id])).rows[0].n,1);
         }

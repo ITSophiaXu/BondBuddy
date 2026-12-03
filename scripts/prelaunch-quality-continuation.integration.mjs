@@ -79,8 +79,7 @@ test('combined candidate continuation, first-draft history staleness and host qu
         name: 'Synthetic continuation integration', issuer_name: 'Synthetic issuer', market: 'sse', offering: 'private',
         update_details: { ...contracts.emptyUpdateDetails(), authoring_mode: 'unified_v1', reporting_cutoff: '2026-09-30',
           target_reporting_periods: contracts.reportingWindow('sse', 'private', '2026-09-30') } });
-      // Meet the real input gate's issuer-material prerequisite through public upload.
-      // No historical source is adopted; worker/input/quality functions remain unchanged.
+      // Meet the current update input gate with an adopted synthetic historical source.
       const bytes = makeSyntheticDocxFixture({ text: 'Synthetic issuer audit: 2026 net assets 120; all figures are synthetic.' });
       const declaration = { byte_size: bytes.length, sha256: data.digest(bytes) };
       const upload = await ok('POST', `${path(project.project_id)}/materials/uploads`, {
@@ -89,7 +88,30 @@ test('combined candidate continuation, first-draft history staleness and host qu
       const uploaded = await send('PUT', upload.upload_url, bytes, { 'content-type': 'application/octet-stream' });
       assert.equal(uploaded.statusCode, 204, uploaded.body);
       const material = await ok('POST', `${path(project.project_id)}/materials/uploads/${upload.upload_id}/complete`, declaration);
-      issuerMaterials.set(project.project_id, [{ material_id: material.material_id, material_version: material.material_version }]);
+      const historical = await ok('POST', `${path(project.project_id)}/materials/uploads`, {
+        ...declaration, filename: 'synthetic-historical.docx',
+        media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', role: 'historical' });
+      const historicalPut = await send('PUT', historical.upload_url, bytes, { 'content-type': 'application/octet-stream' });
+      assert.equal(historicalPut.statusCode, 204, historicalPut.body);
+      const sourceMaterial = await ok('POST', `${path(project.project_id)}/materials/uploads/${historical.upload_id}/complete`, declaration);
+      issuerMaterials.set(project.project_id, [
+        { material_id: material.material_id, material_version: material.material_version },
+        { material_id: sourceMaterial.material_id, material_version: sourceMaterial.material_version }]);
+      const versions = await ok('GET', `${path(project.project_id)}/prospectus-versions`);
+      const selected = versions.versions.find(version => version.material_id === sourceMaterial.material_id);
+      assert.ok(selected);
+      await ok('POST', `${path(project.project_id)}/prospectus-versions/current`, {
+        request_id: randomUUID(), version_id: selected.version_id,
+        expected_selection_revision: versions.selection_revision });
+      const current = await ok('GET', path(project.project_id));
+      const source = { material_id: sourceMaterial.material_id, material_version: sourceMaterial.material_version,
+        sha256: declaration.sha256, issuer_name: 'Synthetic reference issuer', relation: 'similar_business',
+        market: 'sse', offering: 'private', reporting_periods: contracts.reportingWindow('sse', 'private', '2026-09-30'),
+        status: 'user_asserted' };
+      const patched = await send('PATCH', path(project.project_id), {
+        update_details: { ...current.update_details, source_prospectuses: [source] }
+      }, { 'if-match': String(current.draft_revision) });
+      assert.equal(patched.statusCode, 200, patched.body);
       return project;
     };
     const execute = async (project, input) => {
