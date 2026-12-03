@@ -5,7 +5,8 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {digest} from '@bondbuddy/api/data';
-import {withPerformanceSpan} from '@bondbuddy/api/performance-trace';
+import {startPerformanceSpan,withPerformanceSpan} from '@bondbuddy/api/performance-trace';
+import {checkpointStage} from '@bondbuddy/api/queue';
 import type {CodexAdapterConfig} from './codex-adapter.js';
 import {codexModelStage,type StageContext,type StageOutcome} from './run-pipeline.js';
 import {acceptAndRenderDirectDocx} from './direct-docx-delivery.js';
@@ -92,7 +93,7 @@ const makePrompt=(data:unknown,requirements:string[],repair:boolean)=>[
   '保留原段内无关条款和有有效历史时点的事实。先辨主体、合并或母公司、期间、单位和来源。新增分析须有适用知识和财务证据。未取得证据时只用允许的 unresolved 或 retain 说明具体原因。',
   '禁止编造贷款合同、金额或规则。核实收入和风险文字中的金额、占比和时点。只引用本项 evidence 中的 s 编号。数值为零也必须有来源。',
   '含 suggested_replace 或 suggested_insert 的正文项，判断应当更新原句还是在历史原文后补充本期披露。选择 replace 时 text 填 @suggested_replace，选择 insert_after 时 text 填 @suggested_insert。这两种引用在 evidence 填单元素数组 ["@bound"]，宿主自动绑定该建议原有的全部证据。只有存在且有充分依据的建议可选。',
-  ...(repair?['上一次独立重读未通过，请按 validation_errors 有针对性修复。']:[]),
+  ...(repair?['请根据本包的 previous_action、same_value 和 validation_errors 修复。只使用本包分配的 s 编号。replace 必须有本期证据且实际改动字段；不得通过改变空格或小数位制造修改。材料仍不足时按允许的动作如实登记。']:[]),
   JSON.stringify({requirements,packet:data}),
 ].join('\n');
 
@@ -108,8 +109,10 @@ async function judge(ctx:StageContext,groups:EvidenceGroup[],config:CodexAdapter
     if(remaining<=0)return {outcome:{kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'}};
     const phaseSignal=AbortSignal.timeout(Math.ceil(remaining));
     const result=await model({name:id,logicalCallId:id.replaceAll('_','-')+'-v1',config:evidencePacketConfig(config,remaining,repair),
-      schema:evidenceSchema,resultSchemaVersion:'direct-evidence-decisions-v1',templateVersion:'direct-evidence-packet-v1',
-      buildPrompt:async()=>makePrompt(packet.data,requirements,repair),validate:value=>!!decodeDecisions(packet,value)})
+      schema:evidenceSchema(packet),resultSchemaVersion:'direct-evidence-decisions-v1',templateVersion:'direct-evidence-packet-v2',
+      buildPrompt:async()=>makePrompt(packet.data,requirements,repair),validate:value=>!!decodeDecisions(packet,value,reason=>{
+        startPerformanceSpan('direct.packet.validation',{logical_call_id:id,error_code:reason,item_count:packet.groups.length}).end('failed');
+      })})
       .run({...ctx,signal:AbortSignal.any([ctx.signal,phaseSignal])});
     if(phaseSignal.aborted && result.kind!=='stopped' && result.kind!=='pause')return {outcome:{kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'}};
     if(result.kind!=='done')return {outcome:result};
@@ -167,8 +170,18 @@ export async function boundedDirectAuthoring(ctx:StageContext,input:UnifiedInput
     let checked=await applyAndCheck();
     if(!checked.ok){
       const ids=new Set(checked.issues.map(i=>i.id));
-      const retry=groups.filter(g=>ids.has(g.id)).map(g=>({...g,validation_errors:checked.issues.filter(i=>i.id===g.id).map(i=>i.code)}));
+      const previous=new Map(answers.operations.map(op=>[op.obligation_id,op]));
+      const decisions=new Map(answers.decisions.map(d=>[String(d.obligation_id),d.action]));
+      const retry=groups.filter(g=>ids.has(g.id)).map(group=>{
+        const op=previous.get(group.id);
+        return {...group,previous_action:op?.kind??decisions.get(group.id),same_value:op?.kind==='replace'&&op.new===op.old,
+          validation_errors:checked.issues.filter(i=>i.id===group.id).map(i=>i.code)};
+      });
       if(retry.length && !ids.has(undefined) && retry.length===ids.size && Date.now()<deadline-8*minute){
+        // A provider failure can terminalize the job before the stage regains its lease.
+        // Keep the original errors available even if that repair never returns a decision.
+        const coverage=await persist(ctx,'pre-repair-check.json',Buffer.from(JSON.stringify(checked)));
+        await checkpointStage(ctx.pool,ctx.lease,'bounded_repair_input',{coverage,issue_count:checked.issues.length},false);
         const repair=await judge(scoped,retry,config,input.requirements,model,true);
         if('outcome' in repair)return repair.outcome;
         answers={operations:[...answers.operations.filter(op=>!ids.has(op.obligation_id)),...repair.answers.operations],

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {decodeDecisions,evidencePackets,type EvidenceGroup} from './direct-evidence-packets.js';
+import {decodeDecisions,evidencePackets,evidenceSchema,type EvidenceGroup} from './direct-evidence-packets.js';
 import {assertCodexConfig,loadCodexAdapterConfig} from './codex-adapter.js';
 import {evidencePacketConfig} from './direct-bounded-authoring.js';
 
@@ -16,6 +16,19 @@ function cell(i:number,scope='consolidated'):EvidenceGroup{
   return {id:'item'+i,kind:'table_cell',location,old:'300',scope,evidence:['baseline#'+location,'book#Sheet1!C4'],
     facts:[{source:'book#Sheet1!C4',value:'240'}],knowledge:[],allowed_actions:['replace','unresolved']};
 }
+
+test('a targeted repair advertises its precise IDs, permitted actions and row count',()=>{
+  const packet=evidencePackets([cell(7)])[0]!;
+  const schema=evidenceSchema(packet).properties.decisions;
+  assert.equal(schema.minItems,1);
+  assert.equal(schema.maxItems,1);
+  assert.deepEqual(schema.items.properties.id.enum,['item7']);
+  assert.deepEqual(schema.items.properties.action.enum,['replace','unresolved']);
+  const counts:string[]=[];
+  assert.equal(decodeDecisions(packet,{decisions:[{id:'item7',action:'replace',text:'amount',evidence:['invalid-ref']}]},
+    reason=>counts.push(reason)),null);
+  assert.deepEqual(counts,['evidence']);
+});
 
 for(const size of [256,512])test(size+' copies retain their locations and reuse one judgment',()=>{
   const packets=evidencePackets(Array.from({length:size},(_,i)=>cell(i)));

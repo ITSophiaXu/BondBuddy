@@ -1126,7 +1126,10 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
             return output.validate(value) ? { ok: true, value } : { ok: false };
           } catch { return { ok: false }; }
         });
-        if (cls.error_code === 'MODEL_OUTPUT_SCHEMA_INVALID') await retainInvalidCodexOutput(c, input, intent, raw, invalidCategory, reviewTraceJson);
+        if (cls.error_code === 'MODEL_OUTPUT_SCHEMA_INVALID') {
+          attemptSpan.annotate({fallback_reason:invalidCategory});
+          await retainInvalidCodexOutput(c, input, intent, raw, invalidCategory, reviewTraceJson);
+        }
         if (['MODEL_PROVIDER_PAYLOAD_TOO_LARGE','MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_TIMEOUT','MODEL_CONTEXT_ROTATION_REQUIRED'].includes(cls.error_code ?? '') && input.fileWorkspace?.onFailure &&
             !executionSignal?.aborted && (raw.exit_code !== null || ['SIGTERM','SIGKILL'].includes(raw.exit_signal ?? ''))) {
           try { await input.fileWorkspace.onFailure(cwd,intent); } catch { /* No complete checkpoint can authorize continuation. */ }
