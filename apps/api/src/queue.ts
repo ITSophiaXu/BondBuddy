@@ -56,7 +56,7 @@ export type Lease = { jobId:string; jobType?:string; runId:string; owner:string;
 export const RUN_ACTIVE_EXECUTION_LIMIT_MS = STANDARD_AUTHORING_LIMIT_MS;
 const directExecutionLimitMs = directDocxTimeLimitMs(process.env.BB_DIRECT_DOCX_TIME_LIMIT_MS);
 
-/** Remaining execution time for a leased job; queued and paused time never enters the sum. */
+/** Bounded updates use elapsed wall time. Other jobs charge only active lease time. */
 export async function remainingJobExecutionMs(pool:Pool|PoolClient, jobId:string, token:string):Promise<number> {
   const row=(await pool.query(`SELECT job_type, CASE WHEN checkpoint ? 'direct_deadline_at' THEN
       FLOOR(EXTRACT(EPOCH FROM ((checkpoint->>'direct_deadline_at')::timestamptz-clock_timestamp()))*1000) END AS wall_remaining,
@@ -951,6 +951,35 @@ export async function resumePausedRun(pool:Pool,owner:string,runId:string,reason
 }
 
 /** Paused runs at a stage, oldest first; the runtime sweeps them after their blocker may have cleared. */
+/** A job can spend its whole budget in the queue or in provider reconciliation, without a lease. */
+export async function expireBoundedDirectRuns(pool:Pool):Promise<number> {
+  let expired=0;
+  while(expired<20){
+    const closed=await transaction(pool,async client=>{
+      // Take the run lock before its job lock, as in claim and finish. Comparing against
+      // the original acceptance also bounds jobs recovered from an incomplete checkpoint.
+      const {rows:[run]}=await client.query(`SELECT r.*,j.id AS job_id,j.stage AS expired_stage
+        FROM bb_jobs j JOIN bb_runs r ON r.id=j.run_id AND r.owner_user_id=j.owner_user_id
+        WHERE j.job_type='update_direct_bounded' AND j.state IN ('queued','running','paused')
+          AND r.state NOT IN ('failed','cancelled','succeeded','test_completed','rejected')
+          AND LEAST((j.checkpoint->>'direct_deadline_at')::timestamptz,
+            r.created_at+$1::bigint*interval '1 millisecond')<=clock_timestamp()
+        ORDER BY r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[BOUNDED_DIRECT_WALL_MS]);
+      if(!run)return false;
+      const job=await client.query(`UPDATE bb_jobs SET state='failed',stage='failed',lease_token=NULL,lease_until=NULL,
+        updated_at=now() WHERE id=$1 AND state IN ('queued','running','paused') RETURNING id`,[run.job_id]);
+      if(!job.rowCount)return false;
+      // Delivery has expired; any unknown upstream usage stays available for reconciliation.
+      await recordRunFailure(client,run,run.job_id,'TASK_EXECUTION_TIME_LIMIT',run.expired_stage);
+      await event(client,run,'failed','failed','direct_deadline_expired','TASK_EXECUTION_TIME_LIMIT');
+      return true;
+    });
+    if(!closed)break;
+    expired++;
+  }
+  return expired;
+}
+
 export async function pausedRuns(pool:Pool,stage:typeof RUN_PAUSE_STAGES[number],limit=20,runKinds?:readonly RunKind[]) {
   const q=await pool.query(`SELECT j.id AS job_id,j.run_id,j.owner_user_id FROM bb_jobs j JOIN bb_runs r ON r.id=j.run_id
     WHERE j.job_type<>'parse' AND j.state='paused'

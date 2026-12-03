@@ -12,7 +12,7 @@ import type { PrivateBlobs } from '@bondbuddy/api/data';
 import { privateBlobsFromEnv } from '@bondbuddy/api/storage-provider';
 import { forwardLogs, ndjsonFileSink, ndjsonSizeCapFromEnv, type LogSink } from '@bondbuddy/api/log-ops';
 import { releaseMaterialParse, requeueAwaitingOcrParseJobs, type MaterialParseLease } from '@bondbuddy/api/material-jobs';
-import { reconcilePausedCall, recoverUnifiedTimeout, recoverFileAuthoringPayload, fileAuthoringPayloadRecoveryCandidates, releaseLease, pausedRuns, resumePausedRun, checkedRunKinds, type RunKind, type Lease } from '@bondbuddy/api/queue';
+import { reconcilePausedCall, recoverUnifiedTimeout, recoverFileAuthoringPayload, fileAuthoringPayloadRecoveryCandidates, expireBoundedDirectRuns, releaseLease, pausedRuns, resumePausedRun, checkedRunKinds, type RunKind, type Lease } from '@bondbuddy/api/queue';
 import { assertModelCallAllowed, defaultWorkerId, recordWorkerHeartbeat, TrialLimitProblem, trialGuardConfig } from '@bondbuddy/api/trial-guard';
 import { reconcilePausedProviderCall, type ProviderCallObservation } from '@bondbuddy/api/provider-results';
 import { runMaterialParseOnce, type MaterialParseJobDependencies } from './material-parse-job.js';
@@ -298,6 +298,7 @@ export class WorkerRuntime {
     const { pool } = this.o;
     this.counters.sweeps++;
     if (this.o.kinds.includes('run')) {
+      await expireBoundedDirectRuns(pool);
       const payloads=await fileAuthoringPayloadRecoveryCandidates(pool,20,this.o.runKinds,this.fileAuthoringRecoveryCursor);
       this.fileAuthoringRecoveryCursor=payloads.length===20?payloads.at(-1)!.job_id:undefined;
       for(const r of payloads)await recoverFileAuthoringPayload(pool,r.owner_user_id,r.run_id,r.job_id);
