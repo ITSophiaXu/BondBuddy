@@ -81,9 +81,10 @@ class DisclosureObligations(unittest.TestCase):
         self.assertTrue(any(op['old']=='2.00' and op['new']=='2.50' for op in ops))
         self.assertTrue(any(op.get('cells')==['乙类融资','1.60'] and op['kind']=='insert_row' for op in ops))
         self.assertTrue(all(op['evidence'] and op['obligation_id'] for op in ops))
-        narratives=[g for g in result['groups']['groups'] if '还款安排' in g['old']]
+        narratives=[g for g in result['ledger']['obligations'] if '还款安排' in g['old']]
         self.assertEqual(len(narratives),1)
-        self.assertTrue(narratives[0]['knowledge'] and narratives[0]['facts'])
+        self.assertTrue(any(ref.startswith('knowledge.md#') for ref in narratives[0]['evidence']))
+        self.assertTrue(narratives[0]['fact_bindings'])
 
     def test_verifier_rejects_stale_output_even_if_the_author_reports_completion(self):
         from bondbuddy_file_authoring.direct_obligations import verify
@@ -103,6 +104,8 @@ class DisclosureObligations(unittest.TestCase):
         word=list(original.element.body)
         inserts=[]
         for op in result['plan']['operations']:
+            if op['kind']=='insert_after':
+                continue
             _,kind,idx,r,c=op['location'].split('/')
             table=word[int(idx)]
             row=table.findall(qn('w:tr'))[int(r)]
@@ -115,15 +118,14 @@ class DisclosureObligations(unittest.TestCase):
             for idx,value in enumerate(values):
                 _Cell(copied.tc_lst[idx],original).text=value
             row.addnext(copied)
-        narrative=result['groups']['groups'][0]
-        changed=narrative['old'].replace('6月末','9月末').replace('7.00','8.50')
-        p=Paragraph(word[int(narrative['location'].split('/')[-1])],original)
-        for updated,valid in [(changed,True),(changed.replace('8.50','7.00'),False)]:
+        narrative=next(op for op in result['plan']['operations'] if op['kind']=='insert_after')
+        anchor=Paragraph(word[int(narrative['location'].split('/')[-1])],original)
+        p=original.add_paragraph()
+        anchor._p.addnext(p._p)
+        for updated,valid in [(narrative['new'],True),(narrative['new'].replace('8.50','7.00'),False)]:
             p.text=updated
             original.save(self.root/'final.docx')
-            op=dict(kind='replace',old=narrative['old'],new=updated,location=narrative['location'],
-                    obligation_id=narrative['id'],evidence=narrative['evidence'])
-            dump(self.root/'response.json',{'operations':[op]})
+            dump(self.root/'response.json',{'operations':result['plan']['operations']})
             report=verify(self.root,self.root/'final.docx',self.root/'response.json')
             self.assertEqual(report['ok'],valid,report['issues'])
 
@@ -160,7 +162,7 @@ class DisclosureObligations(unittest.TestCase):
         (self.root/'knowledge.md').write_text(rule,encoding='utf-8')
         self.data['knowledge'][0]['sha256']=hashlib.sha256(rule.encode()).hexdigest()
         dump(self.root/'input.json',self.data)
-        gap=[g for g in self.prepare()['groups']['groups'] if g['kind'].startswith('knowledge_disclosure')]
+        gap=[g for g in self.prepare()['ledger']['obligations'] if g['kind'].startswith('knowledge_disclosure')]
         self.assertEqual([g['kind'] for g in gap],['knowledge_disclosure_gap'])
         sheet.append(['地方政府补贴',12000])
         book.save(self.root/'statement.xlsx')
@@ -275,23 +277,26 @@ class DisclosureObligations(unittest.TestCase):
                             for issue in limits))
 
     def test_scoped_narrative_requires_each_amount_at_its_own_label_and_preserves_creditor_clause(self):
-        from bondbuddy_file_authoring.direct_obligations import reviewed_value
+        from bondbuddy_file_authoring.direct_obligations import Facts,OUT
+        from bondbuddy_file_authoring.direct_obligations_narrative import verifies
         doc=Document(self.root/'baseline.docx')
         original='截至2030年6月末，合并短期借款为7.00万元，流动资产合计为40.00万元，债权人有权提前要求偿付。'
         doc.add_paragraph(original)
         doc.save(self.root/'baseline.docx')
         self.data['baseline_sha256']=self.data['materials'][0]['sha256']=hashlib.sha256((self.root/'baseline.docx').read_bytes()).hexdigest()
         dump(self.root/'input.json',self.data)
-        g=next(g for g in self.prepare()['groups']['groups'] if g['old']==original)
-        good=original.replace('6月末','9月末').replace('7.00','8.50').replace('40.00','42.10')
-        def verify(text,evidence=None,action='replace'):
-            return reviewed_value(g,dict(kind=action,new=text,evidence=g['evidence'] if evidence is None else evidence),text)
-        self.assertTrue(verify(good))
-        self.assertFalse(verify(good.replace('8.50','999').replace('42.10','8.50').replace('999','42.10')))
-        self.assertFalse(verify(good,[]))
-        self.assertFalse(verify(good,[e for e in g['evidence'] if e.startswith('baseline.docx#')]))
-        self.assertFalse(verify(good.replace('，债权人有权提前要求偿付','')))
-        self.assertTrue(verify(g['suggested_insert'],action='insert_after'))
+        g=next(g for g in self.prepare()['ledger']['obligations'] if g['old']==original)
+        source_index=json.loads((self.root/OUT/'sources.json').read_text(encoding='utf-8'))
+        index=Facts(source_index['facts'],self.issuer,source_index['printed_empty'])
+        good=g['expected']
+        def verify_text(text,evidence=None,action='insert_after'):
+            return verifies(g,dict(kind=action,new=text,evidence=g['evidence'] if evidence is None else evidence),text,index)
+        self.assertTrue(verify_text(good))
+        self.assertFalse(verify_text(good.replace('8.50','999').replace('42.10','8.50').replace('999','42.10')))
+        self.assertFalse(verify_text(good,[]))
+        self.assertFalse(verify_text(good,[e for e in g['evidence'] if e.startswith('baseline.docx#')]))
+        self.assertFalse(verify_text(good,action='replace'))
+        self.assertIn('债权人有权提前要求偿付',g['old'])
 
     def test_reported_ratios_use_format_and_same_denominator_without_a_total(self):
         def make_doc():

@@ -13,7 +13,8 @@ from tempfile import NamedTemporaryFile
 
 from .direct_source_facts import (
     DATE, HEADERS, PRIMARY, TOTALS, UNIT, UNIT_SCALE, amount, checked_path, compact,
-    headers, index_sources, label_key, metadata, periods, scopes, word_content,ratio_basis,
+    component_labels, continues_table, headers, index_sources, label_key, measure_sections, metadata, periods,
+    scopes, topic_of, word_content,ratio_basis,
 )
 
 OUT = Path('scratch/financial-obligations')
@@ -41,7 +42,7 @@ def term_match(text,key):
 def shown(fact,unit,sample):
     if unit not in UNIT_SCALE or fact['unit'] not in UNIT_SCALE:
         return None
-    sample=sample.strip()
+    sample=compact(sample)
     places = len(sample.split('.')[-1]) if '.' in sample else 0
     places = places if amount(sample) is not None else 2
     value = Decimal(fact['value'])*UNIT_SCALE[fact['unit']]/UNIT_SCALE[unit]
@@ -115,6 +116,7 @@ class Facts:
         self.by_topic=defaultdict(list)
         self.by_source={f['source']:f for f in facts}
         self.percentages=defaultdict(list)
+        self.section_headings=defaultdict(set)
         self.empty=defaultdict(list)
         for cell in printed_empty:
             if cell['issuer']==issuer and cell['scope'] and cell['unit']:
@@ -126,6 +128,9 @@ class Facts:
                 continue
             self.by_key[fact['key']].append(fact)
             self.by_topic[fact['topic']].append(fact)
+            if fact.get('axis') and self.bound(fact,fact['scope'],fact['period'],fact['period_kind']):
+                index=(fact['key'],fact['topic'],fact['scope'],fact['period'],fact['period_kind'])
+                self.section_headings[index].add(fact['axis_source'])
         keys=sorted((k for k in self.by_key if len(k)>=2 and k not in TOTALS),key=len,reverse=True)
         self.mentions=re.compile('|'.join(map(re.escape,keys))) if keys else None
 
@@ -134,10 +139,12 @@ class Facts:
                 and fact['period']==period and fact['period_kind']==kind and fact['unit'] in UNIT_SCALE
                 and fact['unique_column'])
 
-    def lookup(self,key,topic,scope,period,kind):
-        candidates=[f for f in self.by_key[key] if self.bound(f,scope,period,kind)]
+    def lookup(self,key,topic,scope,period,kind,axis=None):
+        if not axis and (key,topic,scope,period,kind) in self.section_headings:
+            return []
+        candidates=[f for f in self.by_key[key] if self.bound(f,scope,period,kind) and f.get('axis')==axis]
         specific=[f for f in candidates if f['topic']==topic and topic]
-        if specific:
+        if specific or axis:
             return specific
         terms=('账龄','款项性质','坏账准备','减值准备','受限','受限制','融资租赁','种类','分类','账面余额','账面价值')
         detailed=[f for f in candidates if f['topic'] and f['topic'] not in PRIMARY_TOPICS
@@ -146,15 +153,40 @@ class Facts:
             return detailed
         return []
 
-    def ratio(self,key,topic,scope,period,kind,basis):
+    def ratio(self,key,topic,scope,period,kind,basis,axis=None):
         if not (topic and scope and basis):
             return []
         return [f for f in self.percentages.get((key,topic,scope,period,kind,basis),[])
-                if f['issuer']==self.issuer and f['unique_column']]
+                if f['issuer']==self.issuer and f['unique_column'] and f.get('axis')==axis]
 
 
 def unique(facts):
     return bool(facts) and len({Decimal(f['value'])*UNIT_SCALE[f['unit']] for f in facts})==1
+
+
+def schedule_title(caption):
+    title=re.sub(r'^最近[一二两三四五六七八九十\d]+年(?:(?:及|又|和)?[一二两三四五六七八九十\d]+期)?末?', '', topic_of(caption))
+    return re.sub(r'(?:分类列示|分类披露|明细列示|明细|情况|分类|构成)$','',title)
+
+
+def schedule_topic_matches(fact,title):
+    return not title or not fact.get('subtopic') or title==schedule_title(fact['subtopic'])
+
+
+def matched_schedule_total(candidates, members, title):
+    if not members or not candidates or any(not f.get('component_labels') for f in candidates):
+        return []
+    target=set(members)
+    matching=[]
+    for f in candidates:
+        source=set(f['component_labels'])
+        if schedule_topic_matches(f,title) and (source==target or (source<target and title and f.get('subtopic_source'))):
+            matching.append(f)
+        elif source & target:
+            return []
+    if not unique(matching) or any(not f.get('component_sources') for f in matching):
+        return []
+    return matching
 
 
 def percentage(dividend,divisor,sample):
@@ -204,6 +236,7 @@ class Builder:
         self.historical=defaultdict(list)
         self.statement_history=defaultdict(list)
         self.document_scope=None
+        self.last_section=None
 
     def index_historical(self,table,context):
         meta=metadata(context,self.facts.issuer)
@@ -233,6 +266,7 @@ class Builder:
     def add(self,status,kind,loc,old,reason,refs=(),facts=(),rules=(),new=None,op='replace',extra=None,
             allowed=None,checks=None):
         refs=list(dict.fromkeys([*refs,*(f['source'] for f in facts),
+                                 *(f[k] for f in facts for k in ('axis_source','column_source') if f.get(k)),
                                  *(operand for f in facts for operand in f.get('operands',[])),*(k['source'] for k in rules)]))
         ident='ob-'+hashlib.sha256(json.dumps([kind,loc,reason,(extra or {}).get('row_label')],ensure_ascii=False).encode()).hexdigest()[:20]
         obligation=dict(id=ident,status=status,kind=kind,location=loc,old=old,evidence=refs,reason=reason)
@@ -265,7 +299,7 @@ class Builder:
                 continue
             relevant=[f for f in g['facts'] if
                       self.facts.bound(f,g['scope'],g['period'],g['period_kind']) and
-                      f['topic']==g['topic']]
+                      f['topic']==g['topic'] and f.get('axis')==g.get('axis')]
             if relevant and not g.get('ratio'):
                 # Contradictory sources require a judgment; the author cannot present
                 # one of two different figures as a verified amount.
@@ -283,7 +317,9 @@ class Builder:
                                     obligation_id=g['id'],evidence=g['evidence']))
         self.groups=remaining
 
-    def table(self,block,context):
+    def table(self,block,context,continued=False):
+        carried=self.last_section if continued else None
+        self.last_section=None
         rows=block['rows']
         if not rows:
             return
@@ -294,14 +330,18 @@ class Builder:
         h,first,cols,ratios=layout
         scope,unit,topic=meta['scope'],meta['unit'],meta['topic']
         caption=next((v for v in reversed(context) if v and not UNIT.search(v)), '')
+        members=component_labels(rows,first) if topic not in PRIMARY_TOPICS else []
+        named_detail=bool(re.search(r'(?:明细|分类|构成)(?:表|情况|列示|披露)?$',compact(caption)))
+        title=schedule_title(caption) if members or named_detail and topic not in PRIMARY_TOPICS else ''
         keys=[label_key(r[0]) for r in rows[first:] if r]
         scope_evidence=[]
-        if not scope and self.document_scope and not re.search('母公司|子公司|担保人|其他主体',caption):
+        different_issuer=meta['issuer'] not in (None,self.facts.issuer)
+        if not scope and self.document_scope and not different_issuer and not re.search('母公司|子公司|担保人|其他主体',caption):
             scope=self.document_scope['scope']
             scope_evidence.append(self.document_scope['source'])
         # A source statement can identify an unlabeled analysis schedule only through
         # independent historical amounts in that schedule, at the same displayed precision.
-        if unit and not re.search('子公司|担保人|其他主体',caption) and (not scope or topic not in self.facts.by_topic):
+        if unit and not different_issuer and not re.search('子公司|担保人|其他主体',caption) and (not scope or topic not in self.facts.by_topic):
             matches=defaultdict(set)
             match_refs=defaultdict(set)
             for row in rows[first:]:
@@ -315,7 +355,7 @@ class Builder:
                         continue
                     history=() if re.search('有息|带息|受限|担保|质押',topic) else self.statement_history[k]
                     for f in [*self.facts.by_key[k],*history]:
-                        if (self.facts.bound(f,f['scope'],old_end,kind) and (not scope or f['scope']==scope)
+                        if (schedule_topic_matches(f,title) and self.facts.bound(f,f['scope'],old_end,kind) and (not scope or f['scope']==scope)
                                 and (not topic or topic not in self.facts.by_topic or topic==f['topic'])
                                 and amount(shown(f,unit,row[c]))==amount(row[c])):
                             matches[f['scope'],f['topic']].add(k)
@@ -326,6 +366,14 @@ class Builder:
                 scope_evidence=sorted(match_refs[compatible[0]])
         local=lambda r,c: f'docx/t/{block["index"]}/{r}/{block["coords"][r][c]}' if (
             c<len(block['coords'][r]) and block['coords'][r][c] is not None) else None
+        def heading_address(r,c):
+            physical=block['source_coords'][r][c]
+            return f'{self.data["baseline_path"]}#docx/t/{block["index"]}/{r}/{physical}' if physical is not None else None
+        sections,self.last_section=measure_sections(rows,first,0,topic,heading_address,carried)
+        if sections or topic in PRIMARY_TOPICS:
+            members,title=[], ''
+        if different_issuer:
+            scope=None
         details_by_col={}
         common_header={}
         for c in cols:
@@ -348,12 +396,15 @@ class Builder:
                 continue
             shared=common_header[header_addr]
             candidate_col=next((x for x in shared if x not in ratios),c)
-            meaningful=any(self.facts.lookup(k,topic,scope,end,kind) for k in keys)
+            meaningful=any(schedule_topic_matches(f,title) for r,row in enumerate(rows[first:],first) if row
+                           for f in self.facts.lookup(label_key(row[0]),topic,scope,end,kind,sections.get(r,(None,None))[0]))
             basis=ratio_basis(rows,h,first,c,topic) if c in ratios else None
-            direct_ratio=any(self.facts.ratio(k,topic,scope,end,kind,basis) for k in keys) if basis else False
+            direct_ratio=basis and any(self.facts.ratio(label_key(row[0]),topic,scope,end,kind,basis,sections.get(r,(None,None))[0])
+                                       for r,row in enumerate(rows[first:],first) if row)
             structural_safe=all(not row or candidate_col>=len(row) or not compact(row[candidate_col])
                                 or local(r,candidate_col) is not None for r,row in enumerate(rows[first:],first))
-            keep=not ((meaningful and unit or direct_ratio) and end and scope and structural_safe)
+            unique_period=not sections or sum(p==(old_end,kind) and (i in ratios)==(c in ratios) for i,p in cols.items())==1
+            keep=not ((meaningful and unit or direct_ratio) and end and scope and structural_safe and unique_period)
             if keep and header_addr not in processed_headers:
                 self.limits.append(dict(location=header_addr,reason='historic_column_without_verified_mapping'))
             header_refs=[f'{self.data["baseline_path"]}#{header_addr}','input.json#target/details/target_reporting_periods',*scope_evidence]
@@ -373,18 +424,42 @@ class Builder:
                     continue
                 if not old.strip() and key.endswith(('资产','负债','权益')) and all(not compact(v) for v in row[1:]):
                     continue
-                proven=self.facts.lookup(key,topic,scope,end,kind)
-                choices=[f for f in self.facts.by_key[key] if f['period']==end and f['issuer'] in (None,self.facts.issuer)]
+                axis,marker=sections.get(r,(None,None))
+                candidates=self.facts.lookup(key,topic,scope,end,kind,axis)
+                proven=[f for f in candidates if schedule_topic_matches(f,title)]
+                conflicting_title=len(proven)!=len(candidates)
+                unbound_headings=self.facts.section_headings.get((key,topic,scope,end,kind),()) if not axis else ()
+                choices=proven if axis or unbound_headings or conflicting_title else [f for f in self.facts.by_key[key] if f['period']==end and
+                                             f['issuer'] in (None,self.facts.issuer) and not f.get('axis')]
                 info={**key_meta,'label':key,'ratio':c in ratios}
+                section_refs=[marker,header_refs[0],f'{self.data["baseline_path"]}#{loc}'] if marker else sorted(unbound_headings)
+                if (r==len(rows)-1 and c not in ratios and candidates and (conflicting_title or not unique(candidates))
+                        and all(f['topic']==topic for f in candidates)):
+                    selected=matched_schedule_total(candidates,members,title)
+                    if selected:
+                        proven=selected
+                        section_refs.extend([header_refs[0],f'{self.data["baseline_path"]}#{loc}'])
+                        section_refs.extend(heading_address(i,0) for i in range(first,r))
+                        section_refs.extend(p for f in selected for p in f['component_sources'])
+                        section_refs.extend(f['subtopic_source'] for f in selected if f.get('subtopic_source'))
+                        if block.get('caption_source'):
+                            section_refs.append(block['caption_source'])
+                        info['schedule_total_verified']=True
+                    elif conflicting_title:
+                        proven=[]
+                if axis:
+                    info['axis']=axis
+                if unbound_headings:
+                    info['unverified_measure']=True
                 empty=self.facts.empty.get((key,topic,scope,end,kind),[])
-                reported=self.facts.ratio(key,topic,scope,end,kind,basis)
+                reported=self.facts.ratio(key,topic,scope,end,kind,basis,axis)
                 direct_values={Decimal(f['value']) for f in reported}
                 if scope and unit and c not in ratios and amount(old) is not None:
                     self.historical[key].append(dict(source=f'{self.data["baseline_path"]}#{loc}',scope=scope,
                         value=str(amount(old)),unit=unit,period=old_end,period_kind=kind,topic=topic))
-                derived=ratio_proof(rows,c,r,denominator_key,self.facts,key_meta)
+                derived=ratio_proof(rows,c,r,denominator_key,self.facts,key_meta) if not sections else None
                 if keep:
-                    self.add('review','table_cell',loc,old,'historic_column_preserved',refs=header_refs,
+                    self.add('review','table_cell',loc,old,'historic_column_preserved',refs=header_refs+section_refs,
                              facts=choices,extra={**info,'retain_verified':True},new=old)
                 elif len(direct_values)>1 or (direct_values and derived and
                         percentage(next(iter(direct_values)),Decimal(100),old)!=derived[0]):
@@ -411,12 +486,16 @@ class Builder:
                                  refs=empty,extra={**info,'gap_permitted':True})
                 elif c not in ratios and unique(proven) and unit and (amount(old) is not None or not old.strip() or old.strip() in ('—','-')):
                     new=shown(proven[0],unit,old)
+                    if amount(old) is not None and amount(old)==amount(new):
+                        new=old
                     self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'locked_source_amount',
-                             facts=proven,refs=scope_evidence,new=new,extra=info)
+                             facts=proven,refs=scope_evidence+section_refs,new=new,extra=info)
                     by_row[r]=proven
                 else:
+                    conflict=bool(c not in ratios and (conflicting_title or proven and not unique(proven)))
                     self.add('review','table_cell',loc,old,'ratio_or_evidence_requires_review',
-                             refs=header_refs,facts=choices,extra={**info,'gap_permitted':not unique(proven) or c in ratios})
+                             refs=header_refs+section_refs,facts=choices,allowed=['unresolved'] if conflict else None,
+                             extra={**info,'gap_permitted':not conflict and (not unique(proven) or c in ratios)})
             if header_addr:
                 details_by_col[c]=by_row
                 old=str(rows[h][c] or '')
@@ -427,7 +506,7 @@ class Builder:
                     elif new and new!=old:
                         self.add('ready','period_header',header_addr,old,'reporting_column',refs=header_refs,new=new,extra=key_meta)
                     processed_headers.add(header_addr)
-        if not details_by_col or not topic or topic in PRIMARY_TOPICS:
+        if not details_by_col or not topic or topic in PRIMARY_TOPICS or sections:
             return
         # Only a self-contained detail schedule with a reconciled sum is safe to extend.
         labels={key for key in keys if key and key not in TOTALS}
@@ -472,48 +551,8 @@ class Builder:
                      facts=proof or facts,new=row_label,op='insert_row',extra=extra,allowed=['insert_row','unresolved'])
 
     def narrative(self,block,context):
-        old=block['text']
-        if not old or len(old)<8 or not re.search(r'[。；，,]|(?:余额|金额)为',old):
-            return
-        matched=list(dict.fromkeys(self.facts.mentions.findall(compact(old)))) if self.facts.mentions else []
-        if not matched:
-            return
-        scope_info=scopes(old)
-        scope=next(iter(scope_info)) if len(scope_info)==1 else None
-        dates=periods(old)
-        relative=bool(re.search(r'报告期(?:内|各期|末)|最近[一二三四五]+年(?:及|又|和)一期|最近一期(?:末)?',old))
-        if not dates and not relative:
-            return
-        if re.search(r'担保人|担保方|被担保人|子公司|关联方',old) and not scope:
-            return
-        amounts=list(re.finditer(r'([-−]?\d[\d,，]*(?:\.\d+)?)\s*(亿元|万元|千元|元)',old))
-        history=[f for k in matched for f in self.historical[k] if
-                 any(amount(shown(f,m[2],m[1]))==amount(m[1]) for m in amounts)
-                 and not (scope and f['scope']!=scope)]
-        if not scope and len({f['scope'] for f in history})==1:
-            scope=history[0]['scope']
-        if not dates:
-            dates=list({(f['period'],f['period_kind'],'') for f in history if f['scope']==scope})
-        if not dates:
-            return
-        candidates=[(end,kind,self.pairs.get((scope,end))) for end,kind,_ in dates]
-        changes=[(end,kind,new) for end,kind,new in candidates if new and end!=new]
-        if not changes and scope is None:
-            changes=[(end,kind,n) for end,kind,_ in dates for (_,o),n in self.pairs.items() if o==end and n!=end]
-        if not changes:
-            return
-        relevant=[f for k in matched for f in self.facts.by_key[k] if f['issuer']==self.facts.issuer and
-                  (scope is None or f['scope']==scope) and any(f['period']==new and f['period_kind']==kind for _,kind,new in changes)]
-        if not relevant:
-            return
-        from .direct_obligations_narrative import render
-        prepared=render(self,old,scope,changes,matched,relevant,[f['source'] for f in relevant])
-        loc=f'docx/p/{block["index"]}'
-        rules=self.rules(matched)
-        self.add('review','narrative',loc,old,'cross_reference_and_disclosure',
-                 refs=[f'{self.data["baseline_path"]}#{loc}',*(f['source'] for f in history)],
-                 facts=relevant,rules=rules,extra={'labels':matched,'scope':scope,'context':context[-2:],**prepared},
-                 allowed=prepared['allowed_actions'],checks=dict(required_periods=sorted({n for _,_,n in changes})))
+        from .direct_obligations_narrative import build
+        build(self,block,context)
 
 
 def prepare(root):
@@ -542,17 +581,32 @@ def prepare(root):
         if claims:
             builder.document_scope=claims[0]
         narrative,tables=[],[]
+        paragraph_positions={}
         for block in blocks:
             if 'rows' in block:
-                tables.append((block,context))
+                continued=bool(tables and continues_table(tables[-1][0],block,context,previous_topic))
+                if continued:
+                    context=tables[-1][1]
+                caption=next((v for v in reversed(context) if v and not UNIT.search(v)), '')
+                if caption in paragraph_positions:
+                    block['caption_source']=f'{data["baseline_path"]}#docx/p/{paragraph_positions[caption]}'
+                tables.append((block,context,continued))
+                previous_topic=metadata(context,issuer)['topic']
                 builder.index_historical(block,context)
                 context=[]
             else:
                 narrative.append((block,context[-2:]))
                 if block['text'].strip():
                     context.append(block['text'])
-        for table,context in tables:
-            builder.table(table,context)
+                    paragraph_positions[block['text']]=block['index']
+        for table,context,continued in tables:
+            builder.table(table,context,continued)
+        from .direct_narrative_series import StatementSeries
+        builder.facts.statement_series=StatementSeries(data,builder.facts,pairs,blocks)
+        builder.excluded_statement_refs=defaultdict(set)
+        for issue in issues:
+            for label in issue.get('excluded_statement_labels',()):
+                builder.excluded_statement_refs[label].update(issue['evidence'])
         for block,context in narrative:
             builder.narrative(block,context)
         from .direct_obligations_subsidy import build
@@ -626,7 +680,7 @@ class FinalLocations:
         return data[pos][physical.index(col)] if col in physical else None
 
 
-def reviewed_value(group,op,actual):
+def reviewed_value(group,op,actual,index=None):
     if actual is None:
         return False
     if group['kind'].startswith('debt_'):
@@ -639,7 +693,7 @@ def reviewed_value(group,op,actual):
         return False
     if group['kind']=='narrative':
         from .direct_obligations_narrative import verifies
-        return verifies(group,op,actual)
+        return bool(index and group.get('fact_bindings') is not None and verifies(group,op,actual,index))
     if group['kind'] in ('knowledge_disclosure','knowledge_disclosure_gap'):
         from .direct_obligations_subsidy import verifies
         return (op['kind']=='insert_after' and verifies(group,actual)
@@ -654,7 +708,7 @@ def reviewed_value(group,op,actual):
     if group['kind']=='table_cell':
         eligible=[f for f in group['facts'] if f['period']==group['period'] and f['scope']==group['scope']
                   and f['period_kind']==group['period_kind'] and f['issuer']==group['issuer'] and f['unit'] in UNIT_SCALE
-                  and f['unique_column'] and f['topic']==group['topic']]
+                  and f['unique_column'] and f['topic']==group['topic'] and f.get('axis')==group.get('axis')]
         return (not group.get('ratio') and group.get('unit') in UNIT_SCALE and unique(eligible)
                 and any(f['source'] in op['evidence'] for f in eligible) and amount(actual) is not None
                 and amount(actual)==amount(shown(eligible[0],group['unit'],group['old'])))
@@ -694,23 +748,61 @@ def verify(root,document,decisions=None):
             reported[ident]=decision
     reader=FinalLocations(root/document,list(by_id.values()))
     replaced={op['location']:op['new'] for op in by_id.values() if op['kind']=='replace'}
+    indexed=None
+    anchored=[item for item in ledger['obligations'] if item['id'] in by_id and
+              item['kind'] in ('narrative','knowledge_disclosure_gap')]
+    if anchored:
+        # Recheck the locked physical inputs. The source index belongs to the host;
+        # an author's proposed values and the edited Word cannot supply evidence.
+        from .direct_source_facts import FINANCIAL_ROLES
+        for material in data['materials']:
+            if material.get('role') in FINANCIAL_ROLES:
+                checked_path(root,material['path'],material.get('sha256'))
+        for rule in data.get('knowledge',[]):
+            checked_path(root,rule['local_path'],rule.get('sha256'))
+        source_index=load(root/OUT/'sources.json')
+        if source_index.get('input_hash')!=data['input_hash']:
+            raise ValueError('financial_verification_binding')
+        indexed=Facts(source_index['facts'],compact(data['target']['issuer_name']),source_index['printed_empty'])
+        anchors=FinalLocations(root/data['baseline_path'],[])
+        from .direct_narrative_series import StatementSeries
+        base=next(m for m in data['materials'] if m['path']==data['baseline_path'])
+        pairs,_=reporting_pairs(data,base.get('source_information') or {})
+        indexed.statement_series=StatementSeries(data,indexed,pairs,anchors.blocks.values())
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         if item['status']=='unchanged' or item.get('retain_verified'):
             ok=actual==item['expected']
+            if ok and item.get('unverified_measure'):
+                pending.append(dict(id=ident,location=loc,action='historical_measure_unverified',
+                                    old_period=item['old_period'],period=item['period']))
         elif item['status']=='ready':
             ok=actual==(op['cells'] if op['kind']=='insert_row' else op['new'])
-            if item.get('disclosed_gap') and ok:
+            if item['kind'] in ('narrative','knowledge_disclosure_gap'):
+                from .direct_obligations_narrative import verifies as verify_narrative
+                from .direct_obligations_subsidy import verifies_gap
+                validator=verify_narrative if item['kind']=='narrative' else verifies_gap
+                ok=(ok and op.get('location')==loc and op.get('old')==item['old']==anchors.read(loc)
+                    and reader.read(loc)==item['old'] and validator(item,op,actual,indexed))
+                if ok:
+                    pending.extend(dict(id=ident,location=loc,action='disclosed_source_gap',**g)
+                                   for g in item.get('documentary_gaps',[]))
+            elif item.get('disclosed_gap') and ok:
                 pending.append({'id':ident,'location':loc,'action':'disclosed_source_gap','reason':item['reason']})
         elif op:
-            ok=reviewed_value(groups[ident],op,actual)
+            ok=reviewed_value(groups[ident],op,actual,indexed)
             if op['kind']=='insert_after':
                 ok=ok and reader.read(loc)==replaced.get(loc,item['old'])
             if ok and (groups[ident].get('gap_permitted') and PLACEHOLDER.search(actual) or
                        groups[ident]['kind']=='knowledge_disclosure_gap'):
                 pending.append({'id':ident,'location':loc,'action':'disclosed_source_gap','reason':item['reason']})
+            if ok and groups[ident]['kind']=='narrative':
+                ok=anchors.read(loc)==item['old'] and (op['kind']!='insert_after' or reader.read(loc)==item['old'])
+            if ok and groups[ident]['kind']=='narrative':
+                pending.extend(dict(id=ident,location=loc,action='disclosed_source_gap',**g)
+                               for g in item.get('documentary_gaps',[]))
         else:
             # A reported gap remains pending and cannot satisfy an applicable disclosure.
             pending.append({'id':ident,'location':loc,'action':reported.get(ident,{}).get('action','missing')})
@@ -722,6 +814,8 @@ def verify(root,document,decisions=None):
     if ledger['applicable'] and not any(op['kind'] in ('replace','insert_row','insert_after') for op in by_id.values()):
         issues.append({'code':'no_verified_current_period_edits'})
     return dict(ok=not issues,checked=len(ledger['obligations']),issues=issues,pending=pending,
+                required_unresolved_count=len({i['id'] for i in issues if i.get('code')=='disclosure_unverified'}),
+                documentary_gap_count=sum(p.get('action')=='disclosed_source_gap' for p in pending),
                 source_issues=ledger['source_issues'])
 
 

@@ -35,9 +35,12 @@ ALIASES = {'资产合计':'资产总计','股东权益合计':'所有者权益�
            '经营活动现金流量净额':'经营活动产生的现金流量净额','投资活动现金流量净额':'投资活动产生的现金流量净额',
            '筹资活动现金流量净额':'筹资活动产生的现金流量净额'}
 FOREIGN = re.compile(r'美元|港[币元]|欧元|日元|英镑|美金|USD|HKD|EUR|GBP|JPY',re.I)
-SUBJECT = re.compile(r'(?:编制单位|编报单位|报表主体|核算主体|公司名称)\s*[:：]\s*([^，,；;。]*?)(?=\s*(?:单位[:：]|$))')
+SUBJECT_LABELS = ('编制单位','编报单位','报表主体','核算主体','公司名称')
+SUBJECT = re.compile(r'(?:'+'|'.join(SUBJECT_LABELS)+r')\s*[:：]\s*([^，,；;。]*?)(?=\s*(?:单位[:：]|$))')
+SUBJECT_COLUMNS = frozenset((*SUBJECT_LABELS,'报表口径'))
 COMPANY = re.compile(r'(?:有限责任公司|有限公司|股份公司|集团公司|合伙企业)$')
 NUMBER = re.compile(r'^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$')
+SCOPE_LABEL = re.compile(r'(?:合并|母公司|公司本部|发行人本部|本公司本级|单体)(?:口径|范围|报表|财务报表)?')
 
 
 def compact(value):
@@ -180,6 +183,91 @@ NOTE_CHAPTER=re.compile(r'^[一二三四五六七八九十]+[、.．]')
 NOTE_ITEM=re.compile(r'^[(]([一二三四五六七八九十百]+)[)](.+)')
 NOTE_PERIOD=re.compile(r'[“"]?(期末|本期)[”"]?(?:指|为|是)[:：]?(?:自)?([^，,。；;]+)')
 
+ASSET_NOTES = {'固定资产','无形资产','投资性房地产','使用权资产','生产性生物资产','油气资产','在建工程'}
+MEASUREMENT = {
+    '原价':'gross_cost', '原值':'gross_cost', '账面原值':'gross_cost', '账面原价':'gross_cost',
+    '累计摊销':'accumulated_amortization', '累计折旧':'accumulated_depreciation', '折旧':'depreciation',
+    '累计折旧(摊销)':'accumulated_depreciation_amortization',
+    '累计折旧和累计摊销':'accumulated_depreciation_amortization',
+    '减值准备':'impairment', '账面净值':'net_before_impairment', '账面价值':'carrying_value',
+}
+CONTINUATION = re.compile(r'(?:\((?:续|续表|接上表)\)|续表|续上表|接上表)[:：]?')
+
+
+def measure_name(label, topic):
+    if topic not in ASSET_NOTES:
+        return None
+    key = label_key(label).removeprefix(topic)
+    name = re.sub(r'(?:金额|余额|总额|额|数)?(?:合计|总计)?$', '', key)
+    return MEASUREMENT.get(name)
+
+
+def continues_table(previous, block, context, previous_topic):
+    """A split must repeat the header and have a continuation mark or an unfinished section heading."""
+    if not previous or not previous['rows'] or not block['rows'] or previous_topic not in ASSET_NOTES:
+        return False
+    if list(map(compact,previous['rows'][0])) != list(map(compact,block['rows'][0])):
+        return False
+    lines = [compact(v) for v in context if compact(v)]
+    if lines:
+        return all(CONTINUATION.fullmatch(v) for v in lines)
+    # A title left on the last line followed immediately by the first asset class
+    # on the next page identifies its parent. Two complete adjacent schedules do not.
+    last=previous['rows'][-1]
+    return bool(last and measure_name(last[0],previous_topic) and len(block['rows'])>1
+                and block['rows'][1] and not measure_name(block['rows'][1][0],previous_topic))
+
+
+def measure_sections(rows, first, label_column, topic, address, carried=None):
+    """Bind the physical heading that governs each asset class in this rollforward."""
+    active = carried
+    sections = {}
+    if topic not in ASSET_NOTES:
+        return sections, None
+    for r in range(first,len(rows)):
+        if label_column >= len(rows[r]):
+            continue
+        raw = compact(rows[r][label_column])
+        name = measure_name(raw,topic)
+        if name:
+            marker = address(r,label_column)
+            active = (name,marker) if marker else None
+        elif NOTE_CHAPTER.match(raw) or label_key(raw).endswith(('合计','总计')):
+            active = None
+        if active:
+            sections[r] = active
+    return sections, active
+
+
+def component_labels(rows, first):
+    """Only a flat schedule ending in one total can establish component membership."""
+    if len(rows)-first<3 or not rows[-1] or label_key(rows[-1][0]) not in ('合计','总计'):
+        return []
+    labels=[label_key(row[0]) if row else '' for row in rows[first:-1]]
+    if len(set(labels))!=len(labels) or any(not k or k.endswith(('小计','合计','总计')) for k in labels):
+        return []
+    return labels
+
+
+def total_witnesses(rows,first,columns,ratios,address,facts):
+    members=component_labels(rows,first)
+    if not members:
+        return
+    physical={f['source']:f for f in facts}
+    for c in columns.keys()-ratios:
+        if c>=len(rows[-1]):
+            continue
+        total=physical.get(address(len(rows)-1,c))
+        if not total or not total['unique_column'] or not total['issuer'] or total.get('axis'):
+            continue
+        total['component_labels']=members
+        cells=[physical.get(address(r,c)) if c<len(rows[r]) else None for r in range(first,len(rows)-1)]
+        dimensions=('issuer','scope','period','period_kind','unit','topic')
+        if all(f and f['key']==key and f['unique_column'] and not f.get('axis')
+               and all(f[d]==total[d] for d in dimensions) for key,f in zip(members,cells)):
+            if sum(Decimal(f['value']) for f in cells)==Decimal(total['value']):
+                total['component_sources']=[f['source'] for f in cells]
+
 
 def note_tables(blocks,issuer):
     cover=None
@@ -199,6 +287,7 @@ def note_tables(blocks,issuer):
     section,subject,heading,context='','','',[]
     declared={}
     global_unit=section_unit=None
+    previous_block=previous_meta=None
     for block in blocks:
         if 'text' in block:
             line=compact(block['text'])
@@ -214,6 +303,7 @@ def note_tables(blocks,issuer):
                 context=[]
             elif re.match(r'^(?:\d+[、.]|[(]\d+[)])',line):
                 heading=line
+                heading_index=block['index']
             matches=NOTE_PERIOD.findall(line)
             for name,phrase in matches:
                 dates={d for d,_,_ in periods(phrase)}
@@ -238,6 +328,11 @@ def note_tables(blocks,issuer):
         if subject:
             active['topic']=topic_of(subject)
             active['subtopic']=topic_of(heading) if heading else ''
+            if heading:
+                active['subtopic_index']=heading_index
+        if continues_table(previous_block, block, context, previous_meta['topic'] if previous_meta else None):
+            active={**previous_meta,'continued_from':previous_block['index']}
+        previous_block,previous_meta=block,active
         yield block,active
         context=[]
 
@@ -304,7 +399,7 @@ def ratio_value(raw,formatted,heading):
     return n if '%' in compact(heading) else None
 
 
-def facts_in_grid(rows,meta,address,issues,percent_cells=None):
+def facts_in_grid(rows,meta,address,issues,percent_cells=None,carried=None,heading_address=None):
     header = headers(rows,meta)
     if not header:
         return []
@@ -312,14 +407,29 @@ def facts_in_grid(rows,meta,address,issues,percent_cells=None):
     labels = [i for i,v in enumerate(rows[top]) if compact(v) in HEADERS] or [0]
     facts=[]
     for label_col in labels:
+        sections,last_section=measure_sections(rows,first,label_col,meta['topic'],heading_address or address,
+                                               carried.get(label_col) if carried is not None else None)
+        if carried is not None:
+            carried[label_col]=last_section
         last = next((i for i in labels if i>label_col),len(rows[top]))
         valid = {c:p for c,p in columns.items() if label_col<c<last}
         duplicate_periods = Counter((p,c in ratios,ratio_basis(rows,top,first,c,meta['topic']) if c in ratios else '') for c,p in valid.items())
-        subject_cols = [i for i,v in enumerate(rows[top]) if compact(v) in ('报表主体','核算主体','编制单位','报表口径')]
+        subject_cols = [i for i,v in enumerate(rows[top]) if compact(v).rstrip(':') in SUBJECT_COLUMNS]
         for r in range(first,len(rows)):
             row=rows[r]
             name=compact(row[label_col]) if label_col<len(row) else ''
             if not name or len(name)>100 or amount(name) is not None:
+                continue
+            row_issuer=meta['issuer']
+            for s in subject_cols:
+                qualifier=compact(row[s]) if s<len(row) else ''
+                if qualifier and qualifier==meta['issuer']:
+                    continue
+                scope_label=qualifier.removeprefix(meta['issuer'] or '').strip('()')
+                if not SCOPE_LABEL.fullmatch(scope_label) or scopes(scope_label)!={meta['scope']}:
+                    row_issuer=None
+                    break
+            if subject_cols and not row_issuer:
                 continue
             for c,(end,kind) in valid.items():
                 raw=row[c] if c<len(row) else None
@@ -335,22 +445,27 @@ def facts_in_grid(rows,meta,address,issues,percent_cells=None):
                     if (compact(raw) in ('','-','—','–','－') and meta['topic'] in PRIMARY.values()
                             and not is_ratio and c<len(row) and unique_period and address(r,c)):
                         issues.append(dict(reason='printed_empty_cell',source=address(r,c),key=label_key(name),
-                                           topic=meta['topic'],scope=meta['scope'],issuer=meta['issuer'],
+                                           topic=meta['topic'],scope=meta['scope'],issuer=row_issuer,
                                            period=end,period_kind=kind,unit=meta['unit']))
                     continue
-                local=dict(meta)
-                for s in subject_cols:
-                    qualifier=compact(row[s]) if s<len(row) else ''
-                    if qualifier != meta['issuer'] and scopes(qualifier)!={meta['scope']}:
-                        local['issuer']=None
                 source=address(r,c)
                 if not source:
                     continue
+                witnesses={}
+                if r in sections:
+                    axis,marker=sections[r]
+                    witnesses=dict(axis=axis,axis_source=marker,column_source=(heading_address or address)(top,c))
                 facts.append(dict(source=source,label=name,key=label_key(name),period=end,period_kind=kind,
-                                  scope=local['scope'],issuer=local['issuer'],unit='%' if is_ratio else local['unit'],value=str(val),
-                                  topic=local['topic'],subtopic=local.get('subtopic',''),
+                                  scope=meta['scope'],issuer=row_issuer,unit='%' if is_ratio else meta['unit'],value=str(val),
+                                  topic=meta['topic'],subtopic=meta.get('subtopic',''),
                                   measure='ratio' if is_ratio else 'amount',ratio_basis=basis,
-                                  unique_column=unique_period))
+                                  unique_column=unique_period,**witnesses))
+    if labels==[0] and meta['topic'] and meta['topic'] not in PRIMARY.values():
+        total_witnesses(rows,first,columns,ratios,address,facts)
+        if meta.get('subtopic_source'):
+            for f in facts:
+                if f.get('component_labels'):
+                    f['subtopic_source']=meta['subtopic_source']
     return facts
 
 
@@ -388,7 +503,22 @@ def index_sources(root,data,issuer):
                         meta['topic']=printed.pop()
                     def address(r,c):
                         return f'{rel}#xlsx/{quote(sheet.title,safe="")}/{get_column_letter(c+1)}{r+start+1}'
+                    authority=[]
+                    if meta['topic'] in PRIMARY.values():
+                        from .direct_narrative_series import sheet_authority
+                        preamble=[(v,address(r-start,c)) for r,row in enumerate(rows[:start])
+                                  for c,v in enumerate(row) if v is not None]
+                        excluded,authority=sheet_authority(sheet.title,preamble,issuer,meta['topic'])
+                        if excluded:
+                            names=sorted({label_key(row[0]) for row in subset if row and row[0] and
+                                          len(re.findall(r'[\u3400-\u9fff]',label_key(row[0])))>=2})
+                            issues.append(dict(reason='non_issuer_or_pro_forma_statement',source=excluded[0],evidence=excluded,
+                                               excluded_statement_labels=names))
+                            continue
                     printed=facts_in_grid(subset,meta,address,issues,{(r-start,c) for r,c in percent_at if r>=start})
+                    if authority:
+                        for fact in printed:
+                            fact['issuer_statement_evidence']=authority
                     from .direct_source_equity import reconcile
                     reconcile(subset,meta,address,printed,issues)
                     facts.extend(printed)
@@ -397,12 +527,19 @@ def index_sources(root,data,issuer):
             finally:
                 book.close()
         elif path.suffix.lower()=='.docx':
+            carried={}
             for block,active in note_tables(word_content(path),issuer):
                 coords=block['coords']
+                if 'subtopic_index' in active:
+                    active['subtopic_source']=f'{rel}#docx/p/{active["subtopic_index"]}'
                 def address(r,c):
                     return f'{rel}#docx/t/{block["index"]}/{r}/{coords[r][c]}' if coords[r][c] is not None else None
-                facts.extend(facts_in_grid(block['rows'],active,address,issues))
-                context=[]
+                def heading_address(r,c):
+                    coord=block['source_coords'][r][c]
+                    return f'{rel}#docx/t/{block["index"]}/{r}/{coord}' if coord is not None else None
+                if 'continued_from' not in active:
+                    carried={}
+                facts.extend(facts_in_grid(block['rows'],active,address,issues,carried=carried,heading_address=heading_address))
         elif path.suffix.lower()=='.pdf':
             import pdfplumber
             with pdfplumber.open(path) as pdf:

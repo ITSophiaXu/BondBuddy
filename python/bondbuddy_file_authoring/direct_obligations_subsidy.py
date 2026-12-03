@@ -3,6 +3,7 @@ import re
 from decimal import Decimal
 
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods
+from .direct_obligations_narrative import SCOPE, TARGET, dated, evidence_positions, numeric
 
 
 LOCAL = re.compile(r'地方(?:政府|财政)(?:的)?(?:财政)?(?:补贴|补助)|(?:省|市|县|区)(?:人民政府|财政局)(?:拨付的|的|拨付)?(?:补贴|补助)')
@@ -13,9 +14,57 @@ PERCENT = re.compile(r'([-−]?\d+(?:\.\d+)?)\s*[%％]')
 MONEY = re.compile(r'([-−]?\d[\d,，]*(?:\.\d+)?)\s*(亿元|万元|千元|元)')
 
 
-def equivalent(items):
-    values={Decimal(f['value'])*UNIT_SCALE[f['unit']] for f in items}
-    return next(iter(values)) if len(values)==1 else None
+def period_fields(index,scope,end,anchor_refs):
+    local = [f for f in index.by_source.values() if index.bound(f,scope,end,'flow') and not f.get('axis') and
+             ((LOCAL.fullmatch(f['key']) and f['topic']=='income') or
+              (LOCAL.fullmatch(f['topic']) and f['key'] in ('合计','总计')))]
+    profit = [f for f in index.by_key.get('净利润',()) if index.bound(f,scope,end,'flow') and f['topic']=='income']
+    values,refs,gaps = [],[],[]
+    for label,items in [('地方政府补贴金额',local),('净利润',profit)]:
+        physical = sorted({f['source'] for f in items})
+        amounts = {numeric(f) for f in items}
+        value = next(iter(amounts)) if len(amounts)==1 else None
+        values.append(value)
+        refs.append(physical)
+        if value is not None and (label!='净利润' or value!=0):
+            continue
+        if not physical:
+            empty = [ref for (key,topic,s,d,k),positions in index.empty.items() if (s,d,k)==(scope,end,'flow')
+                     and (LOCAL.fullmatch(key) if label=='地方政府补贴金额' else key=='净利润' and topic=='income')
+                     for ref in positions]
+            physical = empty or evidence_positions(index,scope,end,'flow','income')
+        reason = 'conflicting_current_sources' if len(amounts)>1 else (
+            'net_profit_is_zero' if value==0 else 'current_field_unverified')
+        gaps.append(dict(label=label,scope=scope,period=end,period_kind='flow',reason=reason,
+                         evidence=list(dict.fromkeys([*physical,*anchor_refs,TARGET]))))
+    if gaps:
+        numerator=values[0]
+        partial=(dict(period=end,amount_yuan=str(numerator),sources=refs[0]) if numerator is not None else None)
+        return None,gaps,partial
+    numerator,denominator = values
+    return dict(period=end,amount_yuan=str(numerator),profit_yuan=str(denominator),
+                share_percent=str(numerator*100/denominator),numerator_sources=refs[0],denominator_sources=refs[1]),[],None
+
+
+def gap_text(scope,gaps,partial):
+    sentences = []
+    for end in sorted({g['period'] for g in gaps}):
+        fields = []
+        known=next((x for x in partial if x['period']==end),None)
+        if known:
+            fields.append(f'地方政府补贴金额为{known["amount_yuan"]}元')
+        for g in gaps:
+            if g['period']!=end:
+                continue
+            if g['reason']=='net_profit_is_zero':
+                fields.append('同期净利润为零')
+            else:
+                detail = '来源金额不一致' if g['reason']=='conflicting_current_sources' else '现有材料未能核实'
+                fields.append(g['label']+detail)
+        zero=any(g['period']==end and g['reason']=='net_profit_is_zero' for g in gaps)
+        qualification='因分母为零无法计算' if zero else '无法核实'
+        sentences.append(f'{dated(end,"flow")}，{SCOPE[scope]}{"、".join(fields)}，地方政府补贴占同期净利润的比例{qualification}。')
+    return ''.join(sentences)
 
 
 def build(builder,blocks):
@@ -25,55 +74,70 @@ def build(builder,blocks):
         return
     paragraphs=[b for b in blocks if b.get('text','').strip()]
     def evidence(pattern):
-        return [p for p in paragraphs if pattern.search(compact(p['text'])) and not re.search('应当披露|应披露|如属于|担保人|担保方',p['text'])]
+        return [p for p in paragraphs if pattern.search(compact(p['text'])) and not re.search(
+            r'应当披露|应披露|如属于|若属于|非地方国有|不属于|不涉及|担保人|担保方|子公司|关联方',p['text'])]
     nature,business=evidence(NATURE),evidence(BUSINESS)
     if not nature or not business:
         builder.limits.append(dict(source=rules[0]['source'],reason='local_subsidy_applicability_not_established'))
         return
-    # A previous subsidy paragraph is a valid insertion anchor; its old amounts never prove the new period.
-    anchors=evidence(LOCAL) or [p for p in paragraphs if '补' in p['text'] and RISK.search(p['text'])]
+    anchors=evidence(LOCAL) or [p for p in evidence(RISK) if '补' in p['text']]
     if not anchors:
-        anchors=[p for p in paragraphs if re.search('盈利能力|利润构成|财务风险',p['text'])]
+        anchors=evidence(re.compile('盈利能力|利润构成|财务风险'))
     if not anchors:
         builder.limits.append(dict(source=rules[0]['source'],reason='local_subsidy_disclosure_anchor_unidentified'))
         return
     anchor=anchors[0]
     reference=lambda p:f'{builder.data["baseline_path"]}#docx/p/{p["index"]}'
-    refs=[reference(nature[0]),reference(business[0]),reference(anchor)]
-    checked=[]
-    sources=[]
+    refs=list(dict.fromkeys([reference(nature[0]),reference(business[0]),reference(anchor),*(r['source'] for r in rules)]))
     scope='consolidated' if builder.targets.get('consolidated') else 'parent'
+    checked,gaps,partial=[],[],[]
     for end in sorted(builder.targets.get(scope,set())):
-        local=[f for f in builder.facts.by_source.values() if builder.facts.bound(f,scope,end,'flow') and
-               (LOCAL.fullmatch(f['key']) or (LOCAL.search(f['topic']) and f['key'] in ('合计','总计')))]
-        profit=[f for f in builder.facts.by_key['净利润'] if builder.facts.bound(f,scope,end,'flow') and f['topic']=='income']
-        numerator,denominator=equivalent(local),equivalent(profit)
-        if numerator is None or denominator is None or denominator==0:
-            builder.limits.append(dict(source=rules[0]['source'],period=end,reason='local_subsidy_or_profit_unverified'))
-            continue
-        checked.append(dict(period=end,amount_yuan=str(numerator),profit_yuan=str(denominator),
-                            share_percent=str(numerator*100/denominator),
-                            numerator_sources=[f['source'] for f in local],denominator_sources=[f['source'] for f in profit]))
-        sources.extend([*local,*profit])
+        calculation,missing,known = period_fields(builder.facts,scope,end,refs)
+        if calculation:
+            checked.append(calculation)
+        gaps.extend(missing)
+        if known:
+            partial.append(known)
     loc=f'docx/p/{anchor["index"]}'
     if checked:
+        financial_refs = [s for c in checked for s in [*c['numerator_sources'],*c['denominator_sources']]]
         builder.add('review','knowledge_disclosure',loc,anchor['text'],'local_subsidy_profit_composition',
-                    refs=refs,facts=sources,rules=rules,allowed=['insert_after','unresolved'],
+                    refs=refs,facts=[builder.facts.by_source[s] for s in financial_refs],rules=rules,allowed=['insert_after','unresolved'],
                     extra={'scope':scope,'calculations':checked,'required_periods':[item['period'] for item in checked],
                            'instruction':'补充已核期间的地方政府补贴金额和占同期同口径净利润的比例，结合已提供证据分析持续性及对盈利的风险。在锚段后新增段落。'})
-    else:
-        builder.add('review','knowledge_disclosure_gap',loc,anchor['text'],'local_subsidy_evidence_missing',
-                    refs=refs,rules=rules,allowed=['insert_after','unresolved'],
-                    extra={'scope':scope,'required_periods':sorted(builder.targets.get(scope,set())),
-                           'instruction':'注明地方政府补贴明细或对应净利润材料的具体缺口，保留风险提示，不将其他收益认定为地方政府补贴。'})
+    if gaps:
+        text=gap_text(scope,gaps,partial)
+        builder.add('ready','knowledge_disclosure_gap',loc,anchor['text'],'local_subsidy_evidence_missing',
+                    refs=[*refs,*(r for g in gaps for r in g['evidence']),*(r for x in partial for r in x['sources'])],
+                    rules=rules,op='insert_after',new=text,
+                    extra=dict(scope=scope,issuer=builder.facts.issuer,anchor_sources=refs,documentary_gaps=gaps,
+                               partial_subsidies=partial,required_periods=sorted({g['period'] for g in gaps})))
+        for g in gaps:
+            builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**g))
+
+
+def verifies_gap(group,op,text,index):
+    scope=group['scope']
+    refs=set(op.get('evidence',()))
+    if (group['issuer']!=index.issuer or op.get('kind')!='insert_after' or text!=op.get('new') or
+            not refs<=set(group['evidence']) or not set(group['anchor_sources'])<=refs):
+        return False
+    gaps,partial=[],[]
+    for end in group['required_periods']:
+        _,period_gaps,known=period_fields(index,scope,end,group['anchor_sources'])
+        gaps.extend(period_gaps)
+        if known:
+            partial.append(known)
+    return (bool(gaps) and group['documentary_gaps']==gaps and all(set(g['evidence'])<=refs for g in gaps)
+            and group['partial_subsidies']==partial and all(refs.intersection(x['sources']) for x in partial)
+            and text==gap_text(scope,gaps,partial))
 
 
 def verifies(group,text):
     if not LOCAL.search(text):
         return False
-    if group['kind']=='knowledge_disclosure_gap':
-        return (bool(re.search('未披露|未提供|无法核实|待核实|待确认|未单独列示',text))
-                and '净利润' in text and not MONEY.search(text) and not PERCENT.search(text))
+    if group['kind']!='knowledge_disclosure':
+        return False
     if '净利润' not in text or not RISK.search(text):
         return False
     observed={}
