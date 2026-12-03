@@ -91,14 +91,14 @@ test('runtime evidence shares run -> job lock order with renewal and cancellatio
       }finally{await holder.query('ROLLBACK');holder.release();await writing;}
     });
 
-    await t.test('the first direct intent persists the original workspace limit for recovery',async()=>{
+    await t.test('the first direct intent persists the 120-minute cap and original workspace deadline for recovery',async()=>{
       const {lease}=await fixture();
       await observer.query("UPDATE bb_jobs SET job_type='update_direct' WHERE id=$1",[lease.jobId]);
       const deadlineAt=new Date(Date.now()+9_000_000).toISOString();
       const id=await recordPotentialCall(pool,lease,'file-authoring-v1',1,{
         fileAuthoringRecoveryCapture:true,fileAuthoringDeadlineAt:deadlineAt});
       const row=(await observer.query('SELECT checkpoint FROM bb_jobs WHERE id=$1',[lease.jobId])).rows[0];
-      assert.equal(row.checkpoint.file_authoring_recovery_captures[id].time_limit_ms,9_000_000);
+      assert.equal(row.checkpoint.file_authoring_recovery_captures[id].time_limit_ms,7_200_000);
       assert.equal(row.checkpoint.file_authoring_recovery_captures[id].deadline_at,deadlineAt);
     });
 
