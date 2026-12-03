@@ -147,7 +147,7 @@ test(`legacy record authoring with explicit parse fixtures → ${live?'real prov
               {reviewed:data.records.map((r:any)=>r.id),edits:[{record_id:data.records[0].id,after:`合成目标发行人2025年净资产120万元，第${ctx.run.input_revision}轮。`,evidence:['target'],pending:[]}],additions:[],summary:['合成更新']};
           assert.ok(options.validate(value));return {kind:'done',value};
         }})})});
-        const execute=async()=>runPipelineOnce({pool,blobs,stages:[inputLockStage,materialsReadyStage,model,unifiedWordDeliveryStage()],
+        const execute=async()=>runPipelineOnce({pool,blobs,runKinds:['update','update_direct'],stages:[inputLockStage,materialsReadyStage,model,unifiedWordDeliveryStage()],
           onUnexpectedError:error=>assert.fail(JSON.stringify(error))});
         assert.equal(await execute(),'succeeded');
         if(!live)assert.ok(modelCalls>0);

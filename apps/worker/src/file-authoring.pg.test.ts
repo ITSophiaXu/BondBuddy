@@ -142,7 +142,7 @@ test(`single CLI original files → ${live?'real provider on synthetic materials
           await promoteWordArtifact(pool,ctx.lease,Buffer.from('synthetic legacy baseline rejection'),blobs);
           return {kind:'fail' as const,code:'WORD_QUALITY_REJECTED'};
         }};
-        const execute=async()=>runPipelineOnce({pool,blobs,stages:[inputLockStage,materialsReadyStage,model,rejectLegacy?legacyRejection:fileAuthoringDeliveryStage()],
+        const execute=async()=>runPipelineOnce({pool,blobs,runKinds:['update','update_direct'],stages:[inputLockStage,materialsReadyStage,model,rejectLegacy?legacyRejection:fileAuthoringDeliveryStage()],
           onUnexpectedError:error=>assert.fail(JSON.stringify(error))});
         if(rejectLegacy){
           assert.equal(await execute(),'failed');
