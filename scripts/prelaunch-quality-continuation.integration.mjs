@@ -79,7 +79,7 @@ test('combined candidate continuation, first-draft history staleness and host qu
         name: 'Synthetic continuation integration', issuer_name: 'Synthetic issuer', market: 'sse', offering: 'private',
         update_details: { ...contracts.emptyUpdateDetails(), authoring_mode: 'unified_v1', reporting_cutoff: '2026-09-30',
           target_reporting_periods: contracts.reportingWindow('sse', 'private', '2026-09-30') } });
-      // Meet the current update input gate with an adopted synthetic historical source.
+      // Meet the current update input gate with a synthetic reference source.
       const bytes = makeSyntheticDocxFixture({ text: 'Synthetic issuer audit: 2026 net assets 120; all figures are synthetic.' });
       const declaration = { byte_size: bytes.length, sha256: data.digest(bytes) };
       const upload = await ok('POST', `${path(project.project_id)}/materials/uploads`, {
@@ -97,12 +97,6 @@ test('combined candidate continuation, first-draft history staleness and host qu
       issuerMaterials.set(project.project_id, [
         { material_id: material.material_id, material_version: material.material_version },
         { material_id: sourceMaterial.material_id, material_version: sourceMaterial.material_version }]);
-      const versions = await ok('GET', `${path(project.project_id)}/prospectus-versions`);
-      const selected = versions.versions.find(version => version.material_id === sourceMaterial.material_id);
-      assert.ok(selected);
-      await ok('POST', `${path(project.project_id)}/prospectus-versions/current`, {
-        request_id: randomUUID(), version_id: selected.version_id,
-        expected_selection_revision: versions.selection_revision });
       const current = await ok('GET', path(project.project_id));
       const source = { material_id: sourceMaterial.material_id, material_version: sourceMaterial.material_version,
         sha256: declaration.sha256, issuer_name: 'Synthetic reference issuer', relation: 'similar_business',

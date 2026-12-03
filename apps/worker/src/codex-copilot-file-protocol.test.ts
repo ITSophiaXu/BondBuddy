@@ -71,7 +71,7 @@ for (const { executable, compact, label } of [
   { executable: true, compact: false, label: 'recovery preserves 70k preparation reads and image round trips without compaction' },
   { executable: true, compact: true, label: 'recovery continues saved work after 129k compaction' },
   { executable: false, compact: false, label: 'file auth failure preserves unknown usage' },
-]) test(`real Codex 0.169: Copilot ${label}`, {
+]) test(`release-pinned Codex: Copilot ${label}`, {
   skip: !binary ? 'set BB_TEST_CODEX_BIN to the pinned Linux CLI' : process.platform !== 'linux' ? 'Linux file sandbox required' : false,
   timeout: 90000,
 }, async t => {
@@ -83,7 +83,7 @@ for (const { executable, compact, label } of [
   await mkdir(join(cwd, 'scratch'), { recursive: true }); await mkdir(join(cwd, 'output')); await mkdir(home); await mkdir(codexHome);
   t.after(() => rm(root, { recursive: true, force: true }));
   const version = await promisify(execFile)(binary!, ['--version'], { env: { ...process.env, HOME: home, CODEX_HOME: codexHome, TMPDIR: home } });
-  assert.equal(version.stdout.trim(), 'codex-cli 0.169.0', 'the wire regression must use the release-pinned CLI');
+  assert.equal(version.stdout.trim(), 'codex-cli 0.167.0', 'the wire regression must use the release-pinned CLI');
   assert.deepEqual(await readFile(packagedCatalog), await readFile(catalogUrl), 'the image must ship the exact source catalog');
   const cliRoot = join(cwd, 'codex-test-runtime'), cli = join(cliRoot, 'bin', 'codex');
   await mkdir(join(cliRoot, 'bin'), { recursive: true }); await mkdir(join(cliRoot, 'codex-resources'));
