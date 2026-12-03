@@ -27,6 +27,8 @@ const periods = [{start:'2025-01-01',end:'2025-12-31',period_kind:'annual' as co
 test(`legacy record authoring with explicit parse fixtures → ${live?'real provider on synthetic materials':'synthetic model'} → real Word pair, immutable requirements, previous output and owner isolation`,
   {skip:!database || !connection,timeout:live?900000:180000},async()=>{
     const pool = new Pool({connectionString:database});
+    const previousDirectGroup=process.env.BB_DIRECT_DOCX_WORKER_GROUP;
+    process.env.BB_DIRECT_DOCX_WORKER_GROUP='unifiedauthoring';
     const container = `bb-unified-${randomUUID().replaceAll('-','')}`;
     const blobs = azureBlobs(connection!,container);
     const owner = `unified-${randomUUID()}`;
@@ -36,6 +38,7 @@ test(`legacy record authoring with explicit parse fixtures → ${live?'real prov
       headers:{origin,...headers},payload:payload as any});
     try {
       await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,`unified_${randomUUID().slice(0,8)}`]);
+      await pool.query("INSERT INTO bb_worker_heartbeats(worker_id,started_at,last_seen_at,kinds,concurrency,run_kinds) VALUES('unifiedauthoring_synthetic',now(),now(),ARRAY['run'],1,ARRAY['update_direct'])");
       for(const scenario of (live?['same_issuer']:[null,'same_issuer','parent','subsidiary','similar_business','absent_metadata','partial_metadata']) as (null|'same_issuer'|'parent'|'subsidiary'|'similar_business'|'absent_metadata'|'partial_metadata')[]){
         const missingMetadata=scenario==='absent_metadata'||scenario==='partial_metadata';
         const relation=missingMetadata?null:scenario;
@@ -175,5 +178,6 @@ test(`legacy record authoring with explicit parse fixtures → ${live?'real prov
         assert.equal((await send('GET',`/api/v1/artifacts/${delivered.artifact_id}`)).statusCode,404);
         active=owner;
       }
-    }finally{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(connection!).getContainerClient(container).deleteIfExists();}
+    }finally{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(connection!).getContainerClient(container).deleteIfExists();
+      if(previousDirectGroup===undefined)delete process.env.BB_DIRECT_DOCX_WORKER_GROUP;else process.env.BB_DIRECT_DOCX_WORKER_GROUP=previousDirectGroup;}
   });

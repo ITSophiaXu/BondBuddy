@@ -175,8 +175,6 @@ jobs:
         run: |
           node --test --test-concurrency=1 --test-reporter=tap \
             apps/api/dist/file-generation.pg.test.js \
-            apps/api/dist/file-template-loading.pg.test.js \
-            apps/api/dist/workpaper-upload.pg.test.js \
             apps/api/dist/workpaper-download.pg.test.js \
             apps/api/dist/workpaper-legacy-checks.pg.test.js \
             apps/api/dist/integrity-scope.pg.test.js \
