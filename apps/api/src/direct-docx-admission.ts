@@ -1,13 +1,17 @@
 import type { PoolClient } from 'pg';
-import { isMarketOffering, sameFormatTemplate, type Market, type Offering, type SourceMaterialPin, type UnifiedAuthoringInput } from '@bondbuddy/contracts';
+import { isMarketOffering, sameFormatTemplate, supportsBoundedDirectInput, type BoundedDirectProject, type Market, type Offering, type SourceMaterialPin, type UnifiedAuthoringInput } from '@bondbuddy/contracts';
+import { Problem } from './data.js';
 
 const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const RULE_LIST_VERSION='direct-docx-rules-v2' as const;
 const groupPattern=/^[a-z][a-z0-9-]{0,31}$/;
 
 export type DirectDocxJobKind = 'update_direct'|'update_direct_bounded';
-export function directDocxJobKind(authoring:{direct_authoring_version?:string}):DirectDocxJobKind {
-  return authoring.direct_authoring_version==='bounded-v1'?'update_direct_bounded':'update_direct';
+export function directDocxJobKind(authoring:UnifiedAuthoringInput,project:BoundedDirectProject,userPrompt?:string):DirectDocxJobKind {
+  if(authoring.direct_authoring_version!=='bounded-v1')return 'update_direct';
+  if(userPrompt?.trim() || !supportsBoundedDirectInput(authoring,project))
+    throw new Problem(422,'INPUT_REQUIRED','请先在项目材料页保存补充要求，重新确认输入版本后再开始更新。');
+  return 'update_direct_bounded';
 }
 
 export async function directDocxWorkerAvailable(db:PoolClient,env:NodeJS.ProcessEnv,kind:DirectDocxJobKind='update_direct'):Promise<boolean> {
@@ -34,8 +38,7 @@ export function directDocxEligible(input:{kind:string;market:Market|null;offerin
     ['same_issuer','parent','subsidiary'].includes(source.relation ?? '');
 }
 
-type BoundedRollout = {enabled:boolean; market:Market|null; offering:Offering|null;
-  materials:readonly {material_id:string;role:string;media_type?:string}[]};
+type BoundedRollout = BoundedDirectProject & {enabled:boolean; materials:readonly (SourceMaterialPin & {media_type?:string})[]};
 
 export function enableDirectDocx(authoring:UnifiedAuthoringInput, rollout?:BoundedRollout):void {
   const policy=authoring.format_policy;
@@ -43,14 +46,7 @@ export function enableDirectDocx(authoring:UnifiedAuthoringInput, rollout?:Bound
     throw new Error('Direct DOCX requires a locked material');
   authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:policy.selection,template:policy.template};
   authoring.direct_rule_list_version=RULE_LIST_VERSION;
-  if (!rollout?.enabled || rollout.market!=='sse' || rollout.offering!=='private' ||
-      authoring.requirements.length!==0 || authoring.review_result || authoring.review_revision) return;
-  const source=authoring.source_prospectuses.find(item=>sameFormatTemplate(item,policy.template));
-  const updates=rollout.materials.filter(item=>item.material_id!==source?.material_id);
-  const workbook='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  const financialRoles=new Set(['audit','financial','interimFinancial','notes','accountDetails','debt','outstandingBonds']);
-  if(source?.relation==='same_issuer' && updates.some(item=>item.media_type===workbook) &&
-      updates.every(item=>(item.media_type===workbook||item.media_type===DOCX) && financialRoles.has(item.role))) {
+  if(rollout?.enabled && supportsBoundedDirectInput(authoring,rollout,rollout.materials)) {
     authoring.direct_authoring_version='bounded-v1';
   }
 }

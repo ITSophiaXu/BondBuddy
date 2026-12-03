@@ -1,5 +1,5 @@
 import { legacyAuthoringSourcePin, validateNoneBaseline, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
-import { ReviewResultPinSchema, SourceFormatPolicySchema, sameFormatTemplate, type ReviewResultPin } from '@bondbuddy/contracts';
+import { ReviewResultPinSchema, SourceFormatPolicySchema, sameFormatTemplate, supportsBoundedDirectInput, type ReviewResultPin } from '@bondbuddy/contracts';
 import { Value } from '@sinclair/typebox/value';
 import { isUnifiedInput, isMarketOffering, UpdateDetailsSchema, isReviewReport, isReviewRevisionPin, executableRevisionFinding,
   type ReviewRevisionPin, type ReviewEvidenceRef, type UnifiedAuthoringInput, type UpdateDetails, type Market, type Offering } from '@bondbuddy/contracts';
@@ -94,8 +94,7 @@ export async function unifiedInputGate(pool: Pool, run: RunRow, input: InputRevi
   const format=m.authoring.format_policy;
   if(Object.hasOwn(m.authoring,'direct_authoring_version') && (m.authoring.direct_authoring_version!=='bounded-v1' ||
       format?.version!=='direct-docx-v1' || m.authoring.direct_rule_list_version!=='direct-docx-rules-v2' ||
-      m.authoring.requirements.length>0 || m.authoring.review_result || m.authoring.review_revision ||
-      !m.authoring.source_prospectuses.some(item=>item.relation==='same_issuer' && sameFormatTemplate(item,format.template))))
+      !supportsBoundedDirectInput(m.authoring,m)))
     return fail;
   if(Object.hasOwn(m.authoring,'format_policy')){
     if(!Value.Check(SourceFormatPolicySchema,format))return fail;
@@ -153,14 +152,17 @@ export async function unifiedInputGate(pool: Pool, run: RunRow, input: InputRevi
   if (!revision && !result && (typeof m.issuer_name !== 'string' || !m.issuer_name.trim() || !isMarketOffering(m.market, m.offering) || !m.update_details.target_reporting_periods?.length))
     return { kind: 'pause', stage: 'awaiting_materials', reason: 'authoring_target_information_required' };
   if (!m.materials.length) return { kind: 'pause', stage: 'awaiting_materials', reason: 'authoring_issuer_materials_required' };
+  const boundedMaterials=m.authoring.direct_authoring_version==='bounded-v1' ? [] as (UnifiedManifest['materials'][number]&{media_type:string})[] : undefined;
   for (const pin of m.materials) {
     const material = (await pool.query('SELECT role,sha256,media_type FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2 AND id=$3 AND version=$4 AND deleted_at IS NULL', [run.owner_user_id, run.project_id, pin.material_id, pin.material_version])).rows[0];
     if (!material || material.role !== pin.role || String(material.sha256).trim() !== pin.sha256) return fail;
+    boundedMaterials?.push({...pin,media_type:material.media_type});
     if(format?.template?.kind==='material' && sameFormatTemplate(format.template,pin)){
       if(!['historical','reference'].includes(material.role) && format.selection!=='review_source')return fail;
       if(material.media_type!==(format.mode==='preserve_docx'?'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'application/pdf'))return fail;
     }
   }
+  if(boundedMaterials && !supportsBoundedDirectInput(m.authoring,m,boundedMaterials))return fail;
   if (revision && (!m.materials.some(pin => pin.material_id === revision.source_material.material_id
       && pin.material_version === revision.source_material.material_version && pin.sha256 === revision.source_material.sha256)
       || revisionEvidenceRefs(revision).some(ref => !m.materials.some(pin => pin.material_id === ref.material_id

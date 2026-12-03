@@ -929,8 +929,9 @@ export function createServer(settings: Settings = {}) {
         inheritPreviousOutputFormat(authoring);
         if(directDocxEligible({kind:p.kind,market:p.market,offering:p.offering,
           issuerName:p.issuer_name,authoring,materials:formatMaterials})) {
-          enableDirectDocx(authoring,{enabled:process.env.BB_DIRECT_DOCX_BOUNDED==='1',market:p.market,offering:p.offering,materials:formatMaterials});
-          if(!await directDocxWorkerAvailable(client,process.env,directDocxJobKind(authoring)))
+          enableDirectDocx(authoring,{enabled:process.env.BB_DIRECT_DOCX_BOUNDED==='1',market:p.market,offering:p.offering,
+            update_details:p.update_details,materials:formatMaterials});
+          if(!await directDocxWorkerAvailable(client,process.env,directDocxJobKind(authoring,p)))
             throw new Problem(503,'CAPABILITY_NOT_READY','直接编辑 worker 暂不可用，请稍后重试。');
         }
         try {
@@ -1399,7 +1400,8 @@ export function createServer(settings: Settings = {}) {
     const wideRevision=!isPgInputRevision(b.input_revision);
     const browserKey=isBrowserUpdateKey(b.execution_request_id,b.project_id,b.input_revision,b.input_hash);
     const browserTestKey=!!b.test_grant_id&&browserKey;
-    const unified = !wideRevision && isUnifiedInput((await db().query('SELECT manifest FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND revision=$3 AND input_hash=$4',[user,b.project_id,b.input_revision,b.input_hash])).rows[0]?.manifest);
+    const lockedManifest = wideRevision ? undefined : (await db().query('SELECT manifest FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND revision=$3 AND input_hash=$4',[user,b.project_id,b.input_revision,b.input_hash])).rows[0]?.manifest;
+    const unified = !wideRevision && isUnifiedInput(lockedManifest);
     const autoBrowserTestKey=!unified&&!b.test_grant_id&&workingDraftConfigured()&&browserKey;
     const storedExecutionKey=autoBrowserTestKey?autoTestExecutionKeyStorage(b.execution_request_id):rawExecutionKey;
     const logicalExecutionKey=autoBrowserTestKey?storedExecutionKey:b.execution_request_id;
@@ -1481,8 +1483,11 @@ export function createServer(settings: Settings = {}) {
       if('run' in response)return reply.code(202).send(response.run);
       throw new Problem(response.httpStatus,response.errorCode,'Execution request was rejected');
     }
-    if(b.user_prompt)await project(db(),user,b.project_id);
-    const prepared=b.user_prompt ? await (await prepareUserSubmission(db(),blob(),b.user_prompt)).write(user,b.project_id) : undefined;
+    // Bounded authoring accepts requirements only from the locked input. Validate after exact replay resolution below.
+    const promptForSnapshot = lockedManifest?.authoring?.direct_authoring_version==='bounded-v1' && b.user_prompt?.trim()
+      ? undefined : b.user_prompt;
+    if(promptForSnapshot)await project(db(),user,b.project_id);
+    const prepared=promptForSnapshot ? await (await prepareUserSubmission(db(),blob(),promptForSnapshot)).write(user,b.project_id) : undefined;
     let result;
     try {result=await transaction(db(),async client=>{
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`${user}:${executionKeyHash(b.execution_request_id)}`]);
@@ -1512,7 +1517,7 @@ export function createServer(settings: Settings = {}) {
       const lockedVersion=input.rows[0].manifest?.authoring?.direct_authoring_version;
       if(lockedVersion!==undefined && (!directPolicy || lockedVersion!=='bounded-v1'))
         throw conflict('INPUT_REVISION_CONFLICT','固定执行版本与直接编辑模式不匹配。');
-      const directJob=directPolicy?directDocxJobKind(input.rows[0].manifest.authoring):undefined;
+      const directJob=directPolicy?directDocxJobKind(input.rows[0].manifest.authoring,input.rows[0].manifest,b.user_prompt):undefined;
       if(directJob && !await directDocxWorkerAvailable(client,process.env,directJob))
         throw new Problem(503,'CAPABILITY_NOT_READY','直接编辑 worker 暂不可用。请刷新输入以使用当前可用流程。');
       if(paidReview&&currentProject.kind==='review')throw new Problem(409,'QUOTE_REQUIRED','请从复核项目确认本次报价后执行。');
