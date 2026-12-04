@@ -206,7 +206,7 @@ def match_statement(sources,scope,name,values,old,end,orders,denominator=None,ki
         refs.update(lower[1])
     else:
         value/=UNIT_SCALE[values[pos][1]]
-    return pos,value,refs
+    return pos,value,refs,topic
 
 
 def under_inception(record,samples,business,year):
@@ -299,27 +299,58 @@ def prove_clause(sources,scope,head,values,window,previous,explicit,starts,table
         aliases=[re.sub('毛利润?$','毛利率',previous)]
     candidates=[]
     for label in aliases:
+        numerator=label
+        denominator=None
         if named:
             tops,bottoms=account_names(named[1]),account_names(named[2])
             proof=match_statement(sources,scope,tops[0],values,old,end,orders,bottoms[0],kind) if tops and bottoms else None
+            if proof:
+                numerator,denominator=tops[0],bottoms[0]
         elif share:
             denominators=account_names(share[1])
             proof=match_statement(sources,scope,previous,values,old,end,orders,denominators[0],kind) if previous and denominators else None
+            if proof:
+                numerator,denominator=previous,denominators[0]
         else:
             proof=schedule_ratio(sources,table,scope,label,values,old,end,orders,kind)
+            if not proof and percent and kind!='point':
+                proof=profit_ratio(sources,scope,label,values,old,end,orders)
             if not proof and not percent:
                 proof=match_statement(sources,scope,label,values,old,end,orders,kind=kind)
             if not proof and kind!='point':
                 proof=match_segment(sources,scope,label,values,old,end,orders,starts)
         if proof:
-            pos,value,refs=proof
-            sample,_,start,stop=values[pos]
+            pos,value,refs,*topic=proof
+            sample,unit,start,stop=values[pos]
             replacement=shown(dict(value=value,unit='元'),'元',sample)
-            candidates.append((previous if share else label,(start,stop,replacement),refs))
+            field=None
+            if topic and topic[0] in ('income','cashflow'):
+                field=dict(label=numerator,denominator=denominator,topic=topic[0],scope=scope,before=old,
+                           period=end,unit=unit,printed=sample)
+            candidates.append((previous if share else label,(start,stop,replacement),refs,field))
     return candidates[0] if len(candidates)==1 else None
 
 
-def edits(builder,block,ratio_cells=None):
+def profit_ratio(sources,scope,label,values,old,end,orders):
+    from .direct_income_formulas import evaluate
+    records=getattr(sources,'_printed_profit_series',{}).get((scope,old,end,label),())
+    relevant=[(history,refs) for history,refs in records if set(history)==set(orders[0])]
+    if not relevant:
+        return None
+    matched=[order for order in orders if all(
+        all(agrees(history[day],printed) for day,(printed,*_) in zip(order,values)) for history,_ in relevant)]
+    if len(matched)!=1:
+        return None
+    position=matched[0].index(old)
+    prior=evaluate(sources,label,scope,old,current=False)
+    current=evaluate(sources,label,scope,end,current=True)
+    if not prior or not current or not agrees(prior[0],values[position][0]):
+        return None
+    refs=prior[1]|current[1]|{ref for _,witnesses in relevant for ref in witnesses}
+    return position,current[0],refs,'income'
+
+
+def edits(builder,block,ratio_cells=None,flow_fields=None):
     from .direct_obligations import relabel
     from .direct_obligations_narrative import dated
     from .direct_protection_plan import LEGAL_CLAUSE
@@ -346,6 +377,8 @@ def edits(builder,block,ratio_cells=None):
     scope=declared
     previous=None
     component=None
+    note_parents=getattr(sources,'note_flow_series',{})
+    next_note_parent=None
     result=[]
     witnesses=set()
     table=next((i for i in range(block['index']-1,-1,-1) if 'rows' in sources.blocks.get(i,{})),None)
@@ -370,6 +403,8 @@ def edits(builder,block,ratio_cells=None):
             explicit=None
         for part in CLAUSES.finditer(sentence[0]):
             phrase=part[0]
+            note_parent=next_note_parent
+            next_note_parent=None
             offset=sentence.start()+part.start()
             text=compact(phrase).replace(sources.issuer,'发行人')
             if not text:
@@ -434,6 +469,12 @@ def edits(builder,block,ratio_cells=None):
             if not scope:
                 active=False
                 continue
+            if text=='其中' and previous in note_parents:
+                # The next clause qualifies the immediately preceding, independently proved parent account.
+                next_note_parent=previous
+                continue
+            if text.startswith('其中') and previous in note_parents:
+                note_parent=previous
             subject=COMPONENT.fullmatch(text)
             if subject:
                 previous=None
@@ -468,7 +509,11 @@ def edits(builder,block,ratio_cells=None):
             calendar=dates_for(sources,scope,count,len(values))
             # A second dated assertion following the ratio may qualify the same schedule.
             witnessed_table=None if explicit and YEAR.search(sentence[0][part.end():]) else table
-            found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts,witnessed_table) if calendar else None
+            if note_parent and calendar:
+                from .direct_note_flow_narrative import prove
+                found=prove(sources,note_parent,scope,head,values,calendar,explicit)
+            else:
+                found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts,witnessed_table) if calendar else None
             if not found:
                 if explicit:
                     # Multiple facts governed by one explicit date must roll together.
@@ -479,8 +524,10 @@ def edits(builder,block,ratio_cells=None):
                     result.append((offset,offset,'按截至'+cutoff+'的原报告期披露，'))
                 previous=None
                 continue
-            label,(start,stop,value),refs=found
+            label,(start,stop,value),refs,field=found
             result.append((offset+start,offset+stop,value))
+            if flow_fields is not None and field:
+                flow_fields.append(dict(field,span=result[-1],phrase=compact(phrase)))
             if ratio_cells is not None and all(v[1] in ('','倍','次') for v in values):
                 row=getattr(sources,'_rolling_ratio_tables',{}).get(witnessed_table,{}).get(label)
                 if row and value!=phrase[start:stop]:
@@ -502,4 +549,6 @@ def edits(builder,block,ratio_cells=None):
             witnesses.add(nearby[2])
     if ratio_cells is not None:
         ratio_cells[:]=[c for c in ratio_cells if (c['start'],c['end'],c['value']) in result]
+    if flow_fields is not None:
+        flow_fields[:]=[f for f in flow_fields if f['span'] in result]
     return result,witnesses

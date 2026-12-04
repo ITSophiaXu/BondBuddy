@@ -46,16 +46,24 @@ def inventory(rel,table,scale,refs):
     refs.update(reference(rel,table,0,c,True) for c in range(1,len(rows[0])) if compact(rows[0][c]))
     entries={}
     subtotal=[0,0,0]
+    exact=True
     for r in range(2,len(rows)):
         require(len(rows[r])>max(columns))
         name=compact(rows[r][0])
         require(name and name not in entries)
         values=cells(rel,table,r,columns,refs,scale)
         gross,allowance,carrying=values
+        from .direct_closed_statement_details import exact_money
+        printed=amount(rows[r][columns[2]])
+        exact=exact and (printed is None or exact_money(printed,scale))
         if any(v is not None for v in values):
             require(gross is not None and carrying is not None and gross-(allowance or 0)==carrying)
         if name in ('合计','总计'):
             require(r==len(rows)-1 and subtotal==[v or 0 for v in values] and carrying is not None)
+            if exact and periods<=CLOSE:
+                # Inventory carrying amounts are nonnegative. Every outstanding
+                # component must be zero once the other items exhaust the total.
+                entries={k:(v if v is not None else 0) for k,v in entries.items()}
             return ('opening' if periods<=OPEN else 'closing'),carrying,entries
         require(not re.search('小计|其中',name))
         subtotal=[s+(v or 0) for s,v in zip(subtotal,values)]
@@ -108,12 +116,35 @@ def validate_fixed(sections,closing,opening):
     return {name:values[1] for name,values in carrying.items()}
 
 
+def fixed_summary(rel,b,scale,refs):
+    from .direct_closed_statement_details import exact_money
+    head=list(map(compact,b['rows'][0]))
+    matches=[(i,role) for role,labels in [('closing',{'期末账面价值'}),('opening',{'期初账面价值','年初账面价值'})]
+             for i,h in enumerate(head) if h in labels]
+    if not matches or head[0]!='项目':
+        return None
+    require(len(matches)==1)
+    col,role=matches[0];rows=b['rows'];names=[compact(row[0]) for row in rows[1:]]
+    if len(names)!=3 or set(names)!={'固定资产','固定资产清理','合计'} or names[-1]!='合计':
+        return None
+    vals={k:amount(row[col]) for k,row in zip(names,rows[1:])}
+    require(all(v is not None or compact(row[col]) in EMPTY for v,row in zip(vals.values(),rows[1:])))
+    require(all(v is None or exact_money(v,scale) for v in vals.values()) and
+            vals['合计'] is not None and vals['固定资产'] is not None)
+    residual=(vals['合计']-vals['固定资产'])*scale
+    require(residual>=0 and (vals['固定资产清理'] is None or vals['固定资产清理']*scale==residual))
+    refs.add(reference(rel,b,0,col,True))
+    refs.update(reference(rel,b,r,c) for r in range(1,len(rows)) for c in (0,col))
+    return role,vals['合计']*scale,residual
+
+
 def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
     periods={}
     sections={}
     refs=set()
     axis=None
     in_schedule=True
+    summary={};precise_net=True
     for b in blocks[start+1:]:
         if 'rows' not in b:
             line=compact(b.get('text',''))
@@ -137,6 +168,22 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
             require(role not in periods)
             periods[role]=(total,details)
         else:
+            facts=fixed_summary(rel,b,scale,local)
+            if facts:
+                date_axis,total,cleanup=facts
+                require(date_axis not in summary);summary[date_axis]=(total,cleanup)
+                refs.update(local);refs.update(f'{rel}#docx/p/{i}' for i in positions)
+                continue
+            from .direct_closed_statement_details import exact_money
+            current_axis=axis
+            hdr=list(map(compact,b['rows'][0]));ending=[i for i,v in enumerate(hdr) if v in CLOSE]
+            if len(ending)==1:
+                for row in b['rows'][1:]:
+                    short=label_key(row[0])
+                    current_axis=next((k for k,terms in SECTIONS.items() if short in terms),current_axis)
+                    if current_axis=='carrying':
+                        n=amount(row[ending[0]])
+                        precise_net=precise_net and (compact(row[ending[0]]) in EMPTY or exact_money(n,scale))
             section=fixed_asset_table(rel,b,scale,sections,axis,local)
             if section is None:
                 continue
@@ -146,4 +193,10 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
     if metric=='存货':
         require(set(periods)=={'opening','closing'} and periods['opening'][0]==opening and periods['closing'][0]==closing)
         return periods['closing'][1],refs
-    return validate_fixed(sections,closing,opening),refs
+    values=validate_fixed(sections,closing,opening)
+    if precise_net and sum(value for value in values.values() if value is not None)==closing:
+        values={name:(v if v is not None else 0) for name,v in values.items()}
+    if (set(summary)=={'closing','opening'} and summary['closing'][0]==closing and summary['opening'][0]==opening
+            and '固定资产清理' not in values):
+        values['固定资产清理']=summary['closing'][1]
+    return values,refs

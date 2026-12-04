@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import direct_investment_cash_outflow as investment_outflow
+from . import direct_closed_statement_details as closed_details
 from .direct_source_facts import (
     DATE, HEADERS, PRIMARY, TOTALS, UNIT, UNIT_SCALE, amount, checked_path, compact,
     component_labels, continues_table, headers, index_sources, label_key, measure_sections, metadata, periods,
@@ -225,7 +226,14 @@ def ratio_proof(rows,rc,r,denominator_key,facts,context):
     if not unique(numerator) or not unique(denominator):
         return None
     yuan=lambda f:Decimal(f['value'])*UNIT_SCALE[f['unit']]
-    new=percentage(yuan(numerator[0]),yuan(denominator[0]),rows[r][rc])
+    sample=rows[r][rc]
+    if (yuan(numerator[0])==0 and yuan(denominator[0])>0 and compact(sample) in ('','-','—','–','－')):
+        styles={re.sub(r'\d+','0',compact(row[rc])) if '.' not in compact(row[rc]) else
+                '0.'+'0'*len(compact(row[rc]).rstrip('%').split('.')[-1])+('%' if '%' in compact(row[rc]) else '')
+                for row in rows if len(row)>rc and amount(compact(row[rc]).rstrip('%')) not in (None,0,100)}
+        if len(styles)==1:
+            sample=styles.pop()
+    new=percentage(yuan(numerator[0]),yuan(denominator[0]),sample)
     return (new,[*numerator,*denominator]) if new is not None else None
 
 
@@ -433,6 +441,8 @@ class Builder:
                 key=label_key(row[0])
                 if not key:
                     continue
+                if closed_details.classification_heading(topic,row):
+                    continue
                 if (topic=='cashflow' and re.fullmatch(r'(?:经营|投资|筹资)活动产生的现金流量',key)
                         and all(not compact(v) for v in row[1:])):
                     continue
@@ -501,6 +511,31 @@ class Builder:
                     new,proof=cash
                     self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'verified_investment_cash_outflow',
                              refs=[*proof,*scope_evidence],new=new,extra={**info,'statement_schedule':key})
+                elif (key==closed_details.SHORT and topic==closed_details.TAX and c not in ratios
+                      and (tax:=closed_details.tax_proof(self.facts.component_shares,block,r,c,key_meta))):
+                    cells,proof=tax
+                    self.add('review','table_cell',loc,old,'tax_single_component_not_disclosed',
+                             refs=proof,extra={**info,'gap_permitted':True})
+                    self.add('ready','missing_row',local(r,0),row[0],'verified_tax_composite',refs=proof,
+                             new=cells[0],op='insert_row',extra=dict(row_label=cells[0],cells=cells,
+                             verified_note_added_row=True,period=end,old_period=old_end))
+                elif (not proven and topic=='长期借款' and c not in ratios and '借款、' in key and closed_details.security_class(key)
+                      and (loan:=closed_details.loan_proof(self.facts.component_shares,block,r,c,key_meta))):
+                    new,proof=loan
+                    if amount(old)==amount(new):
+                        new=old
+                    self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'verified_security_class',
+                             refs=proof,new=new,extra={**info,'statement_schedule':topic})
+                elif (not proven and topic=='无形资产' and c not in ratios and
+                      (intangible:=closed_details.intangible_proof(self.facts.component_shares,block,r,c,key_meta))):
+                    new,proof=intangible
+                    self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'verified_intangible_carrying_bridge',
+                             refs=proof,new=new,extra={**info,'statement_schedule':topic})
+                elif (not proven and key in ('库存股','汇率变动对现金的影响额','应付票据及应付账款') and c not in ratios
+                      and (bridge:=closed_details.primary_proof(self.facts.component_shares,block,r,c,cols,key_meta))):
+                    new,proof=bridge
+                    self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'verified_statement_bridge',
+                             refs=proof,new=new,extra={**info,'statement_schedule':topic})
                 elif not proven and empty and c not in ratios:
                     if old.strip() in ('','—','-','–','－'):
                         self.add('unchanged','table_cell',loc,old,'current_source_cell_printed_empty',
@@ -835,7 +870,18 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical['kind']=='debt_narrative':
+        if physical['kind']=='subsidy_risk_assessment':
+            from . import direct_subsidy_risk
+            group=next((g for g in actual_builder.groups if g['id']==ident),None)
+            ok=bool(group and reader.read(loc)==expected_anchor and
+                    direct_subsidy_risk.verifies(group,groups.get(ident,{}),op,reported.get(ident),actual,anchors.read(loc),
+                                                 final_anchor=expected_anchor))
+        elif physical['kind']=='knowledge_disclosure' and op:
+            group=next((g for g in actual_builder.groups if g['id']==ident),None)
+            ok=bool(group and op['location']==loc and op['old']==physical['old']==anchors.read(loc)
+                    and reader.read(loc)==expected_anchor and set(op['evidence'])<=set(group['evidence'])
+                    and reviewed_value(group,op,actual))
+        elif physical['kind']=='debt_narrative':
             ok=approved_narrative(physical,item,op,anchors.read(loc),actual)
         elif physical['kind'] in ('debt_historical_conflict','debt_scope_gap'):
             ok=approved_narrative(physical,item,op,anchors.read(loc),actual) and reader.read(loc)==expected_anchor
@@ -887,6 +933,9 @@ def verify(root,document,decisions=None):
                 and set(physical['evidence'])==set(item['evidence']))
         elif item['status']=='unchanged' or item.get('retain_verified'):
             ok=actual==item['expected']
+            if physical['reason']=='current_note_flow_at_printed_value':
+                ok=ok and not op and item.get('note_flow_fields')==physical['note_flow_fields'] and set(
+                    item.get('evidence',()))==set(physical['evidence'])
             if ok and item.get('unverified_measure'):
                 pending.append(dict(id=ident,location=loc,action='historical_measure_unverified',
                                     old_period=item['old_period'],period=item['period']))

@@ -446,6 +446,11 @@ def project_note(sources,end):
             require(list(totals)==[costs['closing'],costs['opening']] and total_key[1] is not None and
                     sum(k[1] for k in result if k[1] is not None)==total_key[1])
             require(all(sum(p[i] for p in result.values() if p[i] is not None)==totals[i] for i in (0,1)))
+            from .direct_closed_statement_details import exact_money
+            missing=[key for key,v in result.items() if v[0] is None]
+            if (len(missing)==1 and result[missing[0]][1] is not None and
+                    all(value is None or exact_money(value,scale) for _,_,row in rows for value in [amount(row[closing])])):
+                result[missing[0]]=(0,result[missing[0]][1])
             result[TOTAL,total_key[1]]=totals
             results.append((result,physical))
     require(len(results)==1)
@@ -695,7 +700,7 @@ def roll_construction_column(builder,sources,table,unit,refs,idx,title_dates,nam
 def verify_added_row(physical,item,op,actual):
     return bool(physical and item and op and physical.get('verified_note_added_row') is True
                 and item.get('verified_note_added_row') is True and op.get('kind')=='insert_row' and op.get('host_authorized') is True
-                and physical.get('reason')==item.get('reason') and physical['reason'] in ('verified_current_construction_project_missing','verified_current_lease_disclosure_missing')
+                and physical.get('reason')==item.get('reason') and physical['reason'] in ('verified_current_construction_project_missing','verified_current_lease_disclosure_missing','verified_current_investment_income_member_missing','verified_tax_composite')
                 and physical['row_label']==item.get('row_label') and physical['period']==item.get('period')
                 and physical['old_period']==item.get('old_period') and physical['location']==item.get('location')==op.get('location')
                 and physical['old']==item.get('old')==op.get('old') and physical['cells']==item.get('cells')==op.get('cells')==actual

@@ -122,7 +122,7 @@ def principal_history(sources,topic,day,refs,current_control=None):
     return numeric(cell)
 
 
-def due_values(sources,table,unit,refs,dates,before,end):
+def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes=False):
     old=[key(r[0]) for r in table['rows'][1:]]
     require(len(old)==len(set(old)))
     old_parents,old_children=hierarchy(old)
@@ -157,6 +157,36 @@ def due_values(sources,table,unit,refs,dates,before,end):
         require(same_printed(prior,row[prev],unit) if prior is not None else compact(row[prev]) in EMPTY)
     schedule.actual_sources(sources,refs)
     difference=None
+    from .direct_closed_statement_details import exact_money
+    absent=[k for k in children if values[k][0] is None]
+    if (len(absent)==1 and values[absent[0]][1] is not None and all(scale==1 for _,scale,_ in g['summary'][0])
+            and all(exact_money(values[k][0]) for k in [LOAN,*children] if values[k][0] is not None)):
+        values[absent[0]][0]=0
+    missing=[k for k in old_children if k not in children]
+    if prove_contract_classes and missing and all(scale==1 for _,scale,_ in g['summary'][0]):
+        from .direct_closed_statement_details import security_class
+        from .direct_debt_disclosures_source import loan_index
+        try:
+            formal,book_refs=current_balances(sources,'长期借款',end)
+        except AmbiguousNote:
+            formal,book_refs=None,set()
+        notes=next(blocks for path,blocks in sources.notes if path==rel)
+        loans=loan_index(notes,rel,sources.issuer,end,{'长期借款':(formal[0],list(book_refs))}) if formal else {'long':[],'verified':{'long':False}}
+        contracts=loans['long']
+        present={security_class(k):values[k][0] for k in children}
+        if (loans['verified']['long'] and contracts and None not in present and len(present)==len(children)
+                and all(v is not None and (v==0 or exact_money(v)) for v in present.values())
+                and all(security_class(loan.get('category','')) in present for loan in contracts)
+                and all(sum(loan.get('current',0) for loan in contracts if security_class(loan['category'])==k)==v
+                        for k,v in present.items())):
+            from .direct_debt_tenor import loan_headers
+            contract_refs={*book_refs,*(ref for loan in contracts for ref in loan['evidence'])}
+            schedule.actual_sources(sources,contract_refs,header_reader=loan_headers)
+            for name in missing:
+                token=security_class(name)
+                if token and token not in present:
+                    values[name]=[0,None]
+            refs.update(contract_refs)
     if cent(values[TOTAL][1])!=cent(balances[1]):
         difference=dict(published_opening_total=str(cent(values[TOTAL][1])),statement_opening_total=str(cent(balances[1])),
                         parent_opening_total=str(cent(sum_published(values[k][1] for k in parents))))
@@ -223,7 +253,31 @@ def lease_values(sources,table,unit,refs,dates,before,end):
     require(any(k in details for k in names if k!=TOTAL))
     schedule.actual_sources(sources,refs)
     values={k:details[k][0] if k in details else None for k in names}
-    added=[(k,v[0]) for k,v in details.items() if k not in names and v[0] is not None]
+    covered=set(names)
+    nearby=schedule.schedule_context(sources,table)
+    if nearby:
+        lead=sources.blocks.get(nearby[0][0]-1,{})
+        if ('text' in lead and not lead.get('heading_level') and
+                lead.get('entity_section',{}).get('name') in (None,sources.issuer)):
+            nearby=[(lead['index'],compact(lead['text'])),*nearby]
+    for r,name in enumerate(names,1):
+        complete=name+'融资租赁'
+        if not (name.endswith(('公司','集团')) and name not in details and complete in details and complete not in names
+                and len([n for n in details if n.startswith(name)])==1 and details[complete][0] is not None
+                and same_printed(details[complete][1],rows[r][dates[opening(end)]],unit)):
+            continue
+        # A nearby issuer sentence must identify this exact company's lease
+        # within the same long-term-payables schedule, without an asset subset.
+        hits=[i for i,s in nearby if '发行人长期应付款' in s.replace(sources.issuer,'发行人') and
+              '固定资产融资租赁' not in s and not schedule.PROJECTED.search(s) and
+              any(before in {d for d,_,_ in periods(clause)} and LONG in clause and
+                  re.search(r'主要系[^。;]*'+re.escape(complete)+r'(?:增加|减少)(?:所致|导致)',clause)
+                  for clause in re.split(r'[。；;]',s))]
+        if hits:
+            values[name]=details[complete][0]
+            covered.add(complete)
+            refs.update(sources.para(i) for i in hits)
+    added=[(k,v[0]) for k,v in details.items() if k not in covered and v[0] is not None]
     return values,added,None
 
 
@@ -249,7 +303,8 @@ def bind(builder,sources,table,unit,refs,idx,topic):
         col=dates[end]
         try:
             require(not conflict)
-            values,added,difference=(due_values if topic==DUE else lease_values)(sources,table,unit,refs,dates,before,end)
+            arguments=(sources,table,unit,refs,dates,before,end)
+            values,added,difference=(due_values(*arguments,prove_contract_classes=True) if topic==DUE else lease_values(*arguments))
         except AmbiguousNote:
             values={};added=[];difference=None
         mismatches=[];missing=[]
@@ -259,7 +314,8 @@ def bind(builder,sources,table,unit,refs,idx,topic):
             elif not same_printed(v,row[col],unit): mismatches.append(addr)
         schedule.verify_existing_column(builder,sources,table,idx,topic,refs,end,col,mismatches,missing)
     else:
-        values,added,difference=(due_values if topic==DUE else lease_values)(sources,table,unit,refs,dates,before,end)
+        arguments=(sources,table,unit,refs,dates,before,end)
+        values,added,difference=(due_values(*arguments,prove_contract_classes=True) if topic==DUE else lease_values(*arguments))
         col=dates[before]
         where=lambda r:reference(sources.base,table,r,col).split('#',1)[1]
         entries=[('period_header',where(0),rows[0][col],relabel(rows[0][col],before,end,'point'),None)]

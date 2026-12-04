@@ -365,6 +365,53 @@ def note_tables(blocks,issuer):
         context=[]
 
 
+BASIS_HEADERS = {'口径','报表口径','数据口径','统计口径','核算口径','报表范围','合并范围','核算范围',
+                 '数据性质','报表性质','币种','货币','单位','金额单位',*SUBJECT_LABELS}
+MEASURE_HEADERS = {'金额','余额','占比','比例','占比(%)','比例(%)','账面余额','账面价值'}
+ACTUAL_BASIS = re.compile(r'(?:本公司|本集团|发行人|合并|母公司|公司本部|发行人本部|单体|本级|历史|实际|实绩|'
+                          r'已审计|经审计|未经审计|审定|财务|报表|发生|数据|金额|数|值|口径|范围|[()])+')
+BASIS_DESCRIPTION=re.compile(r'(?:(?:数据|数字|报表|财务|编制|核算|计量|统计|披露|金额|期间|报告)'
+                             r'(?:的)?(?:来源|基础|依据|属性|性质|类型|类别|状态|层级|口径|范围|说明)|'
+                             r'说明|备注|附注|注释|数据|来源|依据|填列说明|口径说明)')
+RMB_NAMES={'人民币','RMB','CNY'}
+
+
+def basis_heading(row):
+    if not row:
+        return False
+    title=compact(row[0]).rstrip(':')
+    if title in BASIS_HEADERS:
+        return True
+    values=[compact(v) for v in row[1:] if compact(v)]
+    return ((not title or title in HEADERS or BASIS_DESCRIPTION.fullmatch(title)) and bool(values)
+            and all(amount(v) is None for v in values)
+            and any(scopes(v) or FOREIGN.search(v) or ACTUAL_BASIS.fullmatch(v) or v.upper() in RMB_NAMES
+                    or re.search('预测|预计|备考|模拟|预算|forecast',v,re.I) for v in values)
+            and not any(v in MEASURE_HEADERS for v in values))
+
+
+def admitted_column_basis(row,c,meta):
+    """A printed subordinate basis must describe an actual value in this scope and currency."""
+    from .direct_note_schedule_rollforward import header_basis_safe
+    label=compact(row[0]).rstrip(':')
+    value=compact(row[c]) if c<len(row) else ''
+    if not value:
+        return False
+    if label in {'币种','货币'}:
+        return value.upper() in RMB_NAMES
+    if label in {'单位','金额单位'}:
+        return value.removeprefix('人民币')==meta.get('unit')
+    if value.upper() in RMB_NAMES and (not label or label in HEADERS or BASIS_DESCRIPTION.fullmatch(label)):
+        return True
+    issuer=meta.get('issuer')
+    if issuer:
+        value=value.replace(issuer,'发行人')
+    if label in SUBJECT_LABELS and value not in {'发行人','本公司','本集团'} and not SCOPE_LABEL.fullmatch(value):
+        return False
+    return bool(ACTUAL_BASIS.fullmatch(value) and
+                header_basis_safe([[value]],'发行人',meta.get('scope'),meta.get('unit')))
+
+
 def headers(rows, meta):
     """Return one period per value column. Secondary ratio columns remain separate."""
     for h,row in enumerate(rows[:15]):
@@ -395,7 +442,16 @@ def headers(rows, meta):
         if fields and (compact(row[0]) in HEADERS or not compact(row[0]) or len(fields)>=2):
             first = h+1
             ratios={c for c in fields if re.search('占比|比例|比重|%',compact(row[c]))}
-            if first<len(rows) and any(compact(v) in {'金额','余额','占比','比例','占比(%)','比例(%)','账面余额','账面价值'} for v in rows[first][1:]):
+            while first<len(rows):
+                if basis_heading(rows[first]):
+                    fields={c:period for c,period in fields.items() if admitted_column_basis(rows[first],c,meta)}
+                    first+=1
+                    continue
+                row_label=compact(rows[first][0]) if rows[first] else ''
+                if ((row_label and row_label not in HEADERS)
+                        or any(amount(v) is not None for v in rows[first][1:])
+                        or not any(compact(v) in MEASURE_HEADERS for v in rows[first][1:])):
+                    break
                 for c in fields:
                     sub = compact(rows[first][c]) if c<len(rows[first]) else ''
                     if any(w in sub for w in ('占比','比例','%')):
@@ -403,7 +459,7 @@ def headers(rows, meta):
                     elif sub not in ('','金额','余额','账面余额','账面价值'):
                         ratios.add(c)
                 first+=1
-            return h,first,fields,ratios
+            return h,first,fields,ratios.intersection(fields)
     return None
 
 
@@ -432,6 +488,21 @@ def facts_in_grid(rows,meta,address,issues,percent_cells=None,carried=None,headi
     if not header:
         return []
     top,first,columns,ratios = header
+    if meta['scope']:
+        from .direct_note_schedule_rollforward import header_basis_safe
+        qualified={}
+        for c,period in columns.items():
+            headings=[row[c] for row in rows[top:first] if c<len(row)]
+            if c in ratios and not periods(headings[0]) and c-1 in columns:
+                headings.append(rows[top][c-1])
+            if header_basis_safe([headings],meta['issuer'],meta['scope'],meta['unit']):
+                qualified[c]=period
+        columns=qualified
+    basis_refs={}
+    for c in columns:
+        refs={(heading_address or address)(r,j) for r in range(top+1,first) if basis_heading(rows[r]) for j in (0,c)}
+        if refs and None not in refs:
+            basis_refs[c]=sorted(refs)
     labels = [i for i,v in enumerate(rows[top]) if compact(v) in HEADERS] or [0]
     facts=[]
     for label_col in labels:
@@ -483,6 +554,8 @@ def facts_in_grid(rows,meta,address,issues,percent_cells=None,carried=None,headi
                 if r in sections:
                     axis,marker=sections[r]
                     witnesses=dict(axis=axis,axis_source=marker,column_source=(heading_address or address)(top,c))
+                if c in basis_refs:
+                    witnesses['column_basis_sources']=basis_refs[c]
                 facts.append(dict(source=source,label=name,key=label_key(name),period=end,period_kind=kind,
                                   scope=meta['scope'],issuer=row_issuer,unit='%' if is_ratio else meta['unit'],value=str(val),
                                   topic=meta['topic'],subtopic=meta.get('subtopic',''),

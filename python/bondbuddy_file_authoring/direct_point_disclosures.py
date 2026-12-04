@@ -124,6 +124,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     old=block['text']
     sources=builder.facts.component_shares
     ratio_cells=[]
+    flow_fields=[]
     section=block.get('entity_section')
     if not old or section and section['name']!=sources.issuer:
         return
@@ -131,7 +132,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
         # The separately dated reconciliation cites the original disputed series verbatim.
         rolled,roll_refs=[],set()
     else:
-        rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None)
+        rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None,flow_fields)
     note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items)
     if not (rolled or note_edits) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
         return
@@ -217,6 +218,9 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     new=old
     for (start,end),value in sorted(spans.items(),reverse=True):
         new=new[:start]+value+new[end:]
+    note_fields=[dict(parent=f['note_parent'],label=f['label'],scope=f['scope'],period=f['period'],amount_refs=f['amount_refs'],
+                      unit=f['unit'],start=f['span'][0],end=f['span'][1],value=f['span'][2])
+                 for f in flow_fields if f.get('note_parent')]
     if new!=old:
         qualifiers=any(a==b for a,b in spans)
         other_spans=[]
@@ -236,6 +240,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             other_spans=[dict(start=a,end=b,value=v) for a,b,v in other]
         builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
                     extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[],
+                               **({'note_flow_fields':note_fields} if note_fields else {}),
                                **({'ratio_cells':ratio_cells,'other_spans':other_spans} if ratio_cells else {})))
         if qualifiers or ratio_cells:
             binding=dict(kind='historical_point_qualifiers' if qualifiers else 'verified_ratio_series',old=old,new=new)
@@ -243,6 +248,13 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
                 binding['ratio_cells']=ratio_cells
                 binding['other_spans']=other_spans
             builder.operations[-1].update(host_authorized=True,field_binding=binding)
+    elif note_fields:
+        builder.add('unchanged','narrative',loc,old,'current_note_flow_at_printed_value',refs=sorted(refs),new=old,
+                    extra=dict(note_flow_fields=note_fields))
+    if flow_fields:
+        # Every accepted span survived both the dated-window rollback and the overlap checks above.
+        from .direct_flow_reconciliation import remove_duplicates
+        remove_duplicates(builder,loc,old,flow_fields,local_items)
 
 
 def approved(physical, stored, op, baseline, actual):
@@ -255,6 +267,7 @@ def approved(physical, stored, op, baseline, actual):
             return False
     return bool(physical and physical.get('point_disclosure') and physical['reason']==REASON and op
                 and stored.get('point_disclosure') is True and physical['issuer']==stored.get('issuer')
+                and physical.get('note_flow_fields')==stored.get('note_flow_fields')
                 and physical.get('historical_qualifiers')==stored.get('historical_qualifiers')
                 and physical['old']==stored.get('old')==op.get('old')==baseline
                 and physical['location']==stored.get('location')==op.get('location') and op.get('kind')=='replace'

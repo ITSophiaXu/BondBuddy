@@ -86,7 +86,7 @@ export function decodeDecisions(packet:EvidencePacket,value:unknown,onInvalid?:(
     if(typeof row.text!=='string'||row.text.length>12000||!row.text.trim())return invalid('text');
     if(!Array.isArray(row.evidence)||!row.evidence.length)return invalid('evidence');
     groups.delete(row.id);
-    const choice=row.action==='insert_after'?'suggested_insert':row.action==='replace'?'suggested_replace':undefined;
+    const choice=({insert_after:'suggested_insert',replace:'suggested_replace',retain:'suggested_retain'} as Record<string,string>)[row.action];
     const suggested=choice && group[choice];
     const selected=typeof suggested==='string' && suggested.length>0 &&
       (row.text==='@'+choice || row.text===suggested);
@@ -98,7 +98,7 @@ export function decodeDecisions(packet:EvidencePacket,value:unknown,onInvalid?:(
     for(const member of packet.members.get(group.id)!){
       const evidence=[...new Set(refs.map(ref=>member.evidence[group.evidence.indexOf(ref)]!))];
       if(row.action==='retain'||row.action==='unresolved'){
-        decisions.push({obligation_id:member.id,action:row.action,reason:row.text,evidence});
+        decisions.push({obligation_id:member.id,action:row.action,reason:approvedText,evidence});
         continue;
       }
       if(!['replace','insert_after','insert_row'].includes(row.action))return invalid('action');

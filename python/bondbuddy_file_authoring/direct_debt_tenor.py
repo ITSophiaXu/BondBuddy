@@ -14,6 +14,8 @@ BOND='债券融资'
 CORP='公司债券'
 TOOL='债务融资工具'
 LEASE='融资租赁'
+ENTERPRISE='企业债券'
+GUARANTEED='其中担保贷款'
 
 def caption_and_unit(sources,t,pattern,*permitted_days):
     ctx=schedule.schedule_context(sources,t)
@@ -182,6 +184,23 @@ def values(builder,tables,totals,index,names,before,end,refs):
     past_short[TOTAL]=sum(past_short[k] for k in (BANK,BOND,LEASE))
     now={BANK:totals['bank'][0],BOND:totals['bonds'][0],CORP:totals[CORP][0],TOOL:totals[TOOL][0],LEASE:totals['lease'][0],TOTAL:totals['interest'][0]}
     now_short={BANK:totals['bank_current'][0],BOND:totals['bonds_current'][0],CORP:classes(short,names,CORP),LEASE:totals['lease_current'][0],TOTAL:totals['current'][0]}
+    past[ENTERPRISE]=past_short[ENTERPRISE]=now[ENTERPRISE]=now_short[ENTERPRISE]=Decimal(0)
+    past_short[TOOL]=classes(former_short,names,TOOL)
+    now_short[TOOL]=classes(short,names,TOOL)
+    from .direct_closed_statement_details import security_class
+    contracts=index.get('short',[])+index.get('long',[])
+    if contracts and all((s:=security_class(entry.get('category',''))) and '信用' not in s for entry in contracts):
+        classified=[]
+        for title in ('短期借款','长期借款'):
+            amounts={k:v for (section,k),v in index.get('line_items',{}).items() if section==title}
+            total_pair=amounts.pop('合计',[])
+            if (len(total_pair)==1 and amounts and all(len(v)==1 and v[0][0]>=0 and
+                    (not v[0][0] or (cat:=security_class(k)) and '信用' not in cat) for k,v in amounts.items())
+                    and sum(v[0][0] for v in amounts.values())==total_pair[0][0]):
+                classified.append([total_pair[0][1],*(v[0][1] for v in amounts.values())])
+        if len(classified)==2:
+            refs.update(ref for group in classified for ref in group)
+            now[GUARANTEED]=now[BANK];now_short[GUARANTEED]=now_short[BANK]
     require(past[TOTAL]>0)
     for model in (past_short,now,now_short):
         require(model[TOTAL]>0 and abs(sum(model[k] for k in (BANK,BOND,LEASE))-model[TOTAL])<Decimal('.01'))
@@ -255,21 +274,31 @@ def projection(rows,model,unit,cols,before):
     for r,row in enumerate(rows[2:],2):
         label=compact(row[0]).removeprefix('其中:')
         require(label and label not in labels);labels.append(label)
-        supported=label in model[0]
+        old_roles=dict(model[0])
+        if label==GUARANTEED and label in model[1]:
+            bank=next((v for v in rows[2:] if compact(v[0])==BANK),None)
+            if bank and all(compact(bank[c])==compact(row[c]) for c in cols):
+                old_roles[label]=old_roles[BANK]
+        supported=label in old_roles
         for pos,c in enumerate(cols):
             old=row[c]
             if supported:
-                require(amount(old) is not None)
+                suppressed=label in (ENTERPRISE,TOOL) and old_roles[label]==0 and compact(old) in EMPTY
+                require(amount(old) is not None or suppressed)
                 def measure(state):
                     return state[label]*100/state[TOTAL] if pos else state[label]/UNIT_SCALE[unit]
-                require(agrees(measure(model[0]),old))
+                require(suppressed or agrees(measure(old_roles),old))
                 from .direct_obligations import shown
                 new=shown(dict(value=measure(model[1]),unit='元'),'元',old)
                 data[r,c]=(old,new,None);verified.add(label)
             else:
                 require(amount(old) is not None or compact(old) in EMPTY or schedule.PUBLISHED_GAP.fullmatch(old))
                 data[r,c]=(old,schedule.existing_period_gap(old,before),before)
-    require(verified==set(model[0]))
+    optional={ENTERPRISE}
+    if model[0].get(TOOL)==0:
+        optional.add(TOOL)
+    require(set(model[0])-optional<=verified)
+    require((set(model[0]) & set(labels))<=verified)
     return data
 
 

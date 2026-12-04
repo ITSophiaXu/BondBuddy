@@ -3,7 +3,7 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 
 from .direct_narrative_series import OTHER_COMPANY, agrees, parse as paired_share, sequence
-from .direct_narrative_subjects import cites_actual_statement, issuer_named
+from .direct_narrative_subjects import cites_actual_statement, following_basis_matches, issuer_named
 from .direct_obligations_narrative import CLAUSES, CONDITIONAL, MONEY, SCOPE, TARGET, THIRD_PARTY, dated, numeric
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods, scopes
 
@@ -132,6 +132,7 @@ def prove(sources,block,remaining,default_scope,names):
     section=block.get('entity_section')
     issuer=sources.issuer
     claims=[]
+    claim_phrases=[]
     checks=[]
     spans=[]
     refs=set()
@@ -172,8 +173,18 @@ def prove(sources,block,remaining,default_scope,names):
             result=prove_series(sources,keys,*spec,local_scope,explicit) if spec else None
             if result:
                 claim,evidence=result
+                original=compact(block['text'])
+                if original==old:
+                    tail=original[sentence.start()+piece.end():]
+                elif original.count(piece[0])==1:
+                    tail=original.split(piece[0],1)[1]
+                else:
+                    continue
+                if not following_basis_matches(sources,block,tail,claim['scope'],[claim['label']]):
+                    continue
                 local_scope=claim['scope']
                 claims.append(claim)
+                claim_phrases.append(piece[0])
                 refs.update(evidence)
             else:
                 marker=OLD_TREND.fullmatch(piece[0].replace(issuer,'发行人'))
@@ -189,13 +200,18 @@ def prove(sources,block,remaining,default_scope,names):
             spans.append((sentence.start()+piece.start(),sentence.start()+piece.end()))
     if not claims:
         return None
+    for a,b in reversed(spans):
+        old=old[:a]+old[b:]
+    return dict(claims=claims,checks=checks,text=disclosure(claims,checks),remaining=old,evidence=sorted(refs),
+                claim_phrases=claim_phrases)
+
+
+def disclosure(claims,checks):
     sentences=[f'{dated(c["period"],"flow")}，{SCOPE[c["scope"]]}{c["label"]}为{c["value"]}{c["unit"]}。' for c in claims]
     for c in checks:
         if not c['verified']:
             sentences.append(f'原文所列{c["period"][:4]}年度{c["label"]}较{c["base_period"][:4]}年度的变动方向与两期报表不符，待人工确认。')
-    for a,b in reversed(spans):
-        old=old[:a]+old[b:]
-    return dict(claims=claims,checks=checks,text=''.join(sentences),remaining=old,evidence=sorted(refs))
+    return ''.join(sentences)
 
 
 def bind(builder,block,remaining,scope,names):
@@ -217,6 +233,7 @@ def bind(builder,block,remaining,scope,names):
     if not hasattr(builder.facts,'income_series_witnesses'):
         builder.facts.income_series_witnesses={}
     builder.facts.income_series_witnesses[loc]=(block['text'],proof['text'],proof['claims'],proof['checks'],gaps,refs)
+    builder.facts.__dict__.setdefault('income_series_phrases',{})[loc]=proof['claim_phrases']
     return proof['remaining']
 
 

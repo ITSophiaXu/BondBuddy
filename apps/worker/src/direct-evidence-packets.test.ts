@@ -133,3 +133,15 @@ test('a verbatim host choice and its shorthand bind the same evidence for that a
     }
   }
 });
+
+test('a risk reviewer can sign only the bound retain reason with its locked sources',()=>{
+  const group={...cell(3),kind:'subsidy_risk_assessment',allowed_actions:['retain','insert_after'],
+    suggested_retain:'核对补助及同期利润后，原文已说明补助减少对盈利的风险。',suggested_insert:'新增风险分析。'};
+  const packet=evidencePackets([group])[0]!;
+  const row={id:group.id,action:'retain',text:'@suggested_retain',evidence:['@bound']};
+  const approved=decodeDecisions(packet,{decisions:[row]});
+  assert.deepEqual(approved?.decisions,[{obligation_id:group.id,action:'retain',reason:group.suggested_retain,evidence:group.evidence}]);
+  assert.deepEqual(approved?.operations,[]);
+  assert.equal(decodeDecisions(packet,{decisions:[{...row,text:'任意结论'}]}),null);
+  assert.equal(decodeDecisions(packet,{decisions:[{...row,action:'insert_after'}]}),null);
+});

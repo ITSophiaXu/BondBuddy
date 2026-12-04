@@ -1,5 +1,6 @@
 """Reconcile a note's product breakdown to its enclosing segment and signed income statement."""
 import re
+from decimal import Decimal
 from itertools import takewhile
 
 from .direct_component_note import AmbiguousNote, EMPTY, reference, require
@@ -14,6 +15,19 @@ PRODUCT = re.compile(r'(.+?业务)(?:营业)?收入(?:和|及|、|与)(?:营业)
 AXIS = re.compile(r'(本期|上期)(?:金额|发生额)?(?:营业)?(收入|成本)')
 AXES = [('本期', '收入'), ('本期', '成本'), ('上期', '收入'), ('上期', '成本')]
 TOTAL = {'合计', '总计'}
+
+
+def exact_currency_columns(table, scale):
+    """Only printed nonnegative amounts exposing the RMB fen can prove an exact residual."""
+    result = set()
+    for c, text in enumerate(table['rows'][0][1:], 1):
+        axis = AXIS.fullmatch(compact(text)).groups()
+        numbers = [number for row in table['rows'][1:] if (number := amount(row[c])) is not None]
+        if numbers and all(value >= 0 and value*scale % Decimal('0.01') == 0 and value.as_tuple().exponent <= 0
+                           and Decimal(1).scaleb(value.as_tuple().exponent) * scale <= Decimal('0.01')
+                           for value in numbers):
+            result.add(AXES.index(axis))
+    return result
 
 
 def read_table(rel, table, scale, refs):
@@ -120,13 +134,24 @@ def read_section(rel, blocks, start, item, sources, day, refs):
         require(key not in sections)
         scale, positions = note_item_authority(blocks, block['index'], item, sources.issuer, day)
         refs.update(f'{rel}#docx/p/{i}' for i in positions)
-        sections[key] = read_table(rel, block, scale, refs)
+        details, total = read_table(rel, block, scale, refs)
+        sections[key] = details, total, scale, exact_currency_columns(block, scale)
     require(('summary', None) in sections)
-    groups, totals = sections.pop(('summary', None))
+    groups, totals, summary_scale, exact_summary = sections.pop(('summary', None))
     require(totals == section_controls(sources, day, refs))
     children = {}
-    for (_, name), (rows, subtotal) in sections.items():
+    for (_, name), (rows, subtotal, scale, exact_child) in sections.items():
         require(name in groups and groups[name] == subtotal)
+        # A printed product with a known comparative can be the sole missing
+        # current component of a closed breakdown. Each measure closes independently.
+        for axis in (0,1):
+            gaps=[key for key,amounts in rows.items() if amounts[axis] is None]
+            if (scale == summary_scale and axis in exact_summary & exact_child and len(gaps)==1
+                    and rows[gaps[0]][axis+2] is not None and rows[gaps[0]][axis+2] >= 0):
+                key=gaps[0]
+                amounts=list(rows[key])
+                amounts[axis]=subtotal[axis]-sum(row[axis] for other,row in rows.items() if other!=key)
+                rows[key]=tuple(amounts)
         children[name] = rows
     return groups, children
 
@@ -140,6 +165,8 @@ def verified_rows(sources, day, labels):
         refs = set()
         try:
             groups, children = read_section(rel, blocks, i, item, sources, day, refs)
+            from .direct_note_schedule_rollforward import actual_sources
+            actual_sources(sources, refs)
         except AmbiguousNote:
             continue
         accepted.append((row_bindings(labels, groups, children), refs))

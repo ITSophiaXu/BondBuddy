@@ -265,7 +265,88 @@ def profitability_cells(sources,table,first,columns,col,scope,before,day):
                   *(sources.para(pos) for pos,_ in notes)}
             number=format(value,',f' if ',' in compact(parsed[2]) else 'f')
             result[r]=(parsed[1]+number+parsed[3],refs,label)
+            remember_profit_series(sources,table,r,first-1,scope,before,day,label,refs)
     return result
+
+
+RATE_AXIS={'','项目','项目名称','指标','主要财务指标','期间','报告期','口径','报表口径','数据口径','单位'}
+RATE_QUALIFIER=re.compile(r'(?:[():,%]|单位|百分比|发行人|本集团|本公司|母公司|合并|口径|实际数?|'
+                          r'实际值|经审计|未经审计|数值|数据|报表|本部|单体)*')
+
+
+def rate_header_levels(rows,header,row):
+    """Find declarations attached to this band; a preceding band ends at its last numeric row."""
+    def data_line(line):
+        return (compact(line[0]) not in RATE_AXIS and
+                any(amount(compact(v).removesuffix('%')) is not None for v in line[1:]))
+    start=header
+    while start and not data_line(rows[start-1]):
+        start-=1
+    return [*range(start,header+1),*(i for i in range(header+1,row) if not data_line(rows[i]))]
+
+
+def rate_column_date(sources,table,levels,col,scope):
+    from .direct_note_schedule_rollforward import header_basis_safe
+    headers=[table['rows'][i][col] for i in levels]
+    if not header_basis_safe([headers],sources.issuer,scope,unit='%'):
+        return None
+    days=set()
+    for cell in headers:
+        text=compact(cell).replace(sources.issuer,'发行人')
+        dates=periods(text)
+        if dates:
+            if len(dates)!=1 or dates[0][1]!='flow':
+                return None
+            stamp,_,token=dates[0]
+            days.add(stamp)
+            text=text.replace(token,'',1)
+        if not RATE_QUALIFIER.fullmatch(text):
+            return None
+    return days.pop() if len(days)==1 else None
+
+
+def remember_profit_series(sources,table,row,header,scope,before,day,label,refs):
+    """Attest the legal person, period, percentage, and physical cells of the entire historic series."""
+    rows=table['rows']
+    if not table.get('simple') or row_label(rows[row][0])!=(label,'%'):
+        return
+    levels=rate_header_levels(rows,header,row)
+    if any(compact(rows[i][0]) not in RATE_AXIS for i in levels):
+        return
+    samples=rows[row][1:]
+    days=[rate_column_date(sources,table,levels,c,scope) for c in range(1,len(samples)+1)]
+    if None in days or len(set(days))!=len(days) or before not in days or day in days:
+        return
+    positions={sources.cell(table,idx,c) for idx in [*levels,row] for c in range(len(samples)+1)}
+    if None in positions:
+        return
+    history={}
+    for stamp,cell in zip(days,samples):
+        sample=compact(cell).removesuffix('%')
+        value=amount(sample)
+        if value is None or sources.series.pairs.get((scope,stamp))!=(day if stamp==before else stamp):
+            return
+        calculated=profit.evaluate(sources,label,scope,stamp,current=False)
+        if calculated:
+            if not agrees(calculated[0],sample):
+                return
+            positions.update(calculated[1])
+        else:
+            # Only the earliest average can lack the previous opening balance. Recheck the two available operands.
+            if label=='营业毛利率' or stamp!=min(days) or stamp==before:
+                return
+            balance='资产总计' if label=='平均总资产收益率' else profit.EQUITY
+            opening=str(int(stamp[:4])-1)+'-12-31'
+            try:
+                if profit.read_fact(sources,balance,scope,opening,stamp,False,positions,optional=True):
+                    return
+                profit.read_fact(sources,'净利润',scope,stamp,stamp,False,positions)
+                profit.read_fact(sources,balance,scope,stamp,stamp,False,positions)
+            except AmbiguousNote:
+                return
+        history[stamp]=value
+    book=sources.__dict__.setdefault('_printed_profit_series',{})
+    book.setdefault((scope,before,day,label),[]).append((history,set(refs)|positions))
 
 
 def series_shape(table,row,h):
@@ -428,6 +509,8 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
                                        period=before,evidence=row['refs']))
         elif row['label'] in TURNOVER or row['label'] in SOLVENCY:
             witnessed[row['label']]=dict(**row,scope=scope,day=day,before=before,kind=kind)
+        elif row['label'] in profit.FORMULAS and row['unit']=='%':
+            remember_profit_series(sources,table,row['row'],head,scope,before,day,row['label'],row['refs'])
     sources.__dict__.setdefault('_rolling_ratio_tables',{}).setdefault(table['index'],{}).update(witnessed)
 
 

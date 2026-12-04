@@ -41,6 +41,45 @@ class SegmentSchedules(unittest.TestCase):
             with self.subTest(rows=rows),self.assertRaises(AmbiguousNote):
                 self.table(block(8,rows))
 
+    def test_only_one_blank_current_product_is_proved_by_an_independently_controlled_parent(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        source=SimpleNamespace(issuer='合成公司')
+        def proof(details,scale=Decimal(1),main=None):
+            reference=set()
+            blocks=[dict(text='（一）营业收入及营业成本'),main or self.parent,
+                    dict(index=3,text='主营业务收入及成本（分产品）'),details]
+            with patch.object(self.module,'note_item_authority',return_value=(scale,[])), \
+                 patch.object(self.module,'section_controls',return_value=tuple(Decimal(v)*scale for v in (100,63,80,51))):
+                return self.module.read_section('notes.docx',blocks,0,'营业收入及营业成本',source,'2030-09-30',reference)[1]['主营业务']
+        head=self.child['rows'][0]
+        rows=[head,['零售','50','30','35','22'],['批发','30','18','30','17'],
+              ['其他产品','','','5','3'],['合计','80','48','70','42']]
+        exact=lambda rows: [rows[0],*[[row[0],*[f'{Decimal(value):.2f}' if value else '' for value in row[1:]]] for row in rows[1:]]]
+        fine_parent=block(2,exact(self.parent['rows']))
+        product=proof(block(4,exact(rows)),main=fine_parent)['其他产品']
+        self.assertEqual(product,(0,0,5,3))
+        self.assertEqual(self.module.value_for(product,'营业毛利润及毛利率','amount',100),0)
+        self.assertEqual(self.module.value_for(product,'营业收入','share',100),0)
+        self.assertIsNone(self.module.value_for(product,'营业毛利润及毛利率','margin',100))
+        rounded=[[row[0],*[f'{Decimal(v):.1f}' if v else '' for v in row[1:]]] for row in rows[1:]]
+        self.assertEqual(proof(block(4,[head,*rounded]),scale=Decimal(10000))['其他产品'][:2],(None,None))
+        negative=exact(rows)
+        negative[1][1],negative[2][1]='-1.00','81.00'
+        self.assertIsNone(proof(block(4,negative),main=fine_parent)['其他产品'][0])
+        rows.insert(-1,['另一产品','','','0','0'])
+        self.assertEqual(proof(block(4,exact(rows)),main=fine_parent)['其他产品'][:2],(None,None))
+        with self.assertRaises(AmbiguousNote):
+            proof(block(4,[*rows[:-1],['合计','81','48','70','42']]))
+
+    def test_zero_amount_with_suppressed_share_does_not_decide_the_denominator(self):
+        from bondbuddy_file_authoring.direct_statement_schedules import share_denominator
+        rows=[['主营业务','80','','40',''],['其他','0.00','','8','10.00'],['合计','100','','80','']]
+        dates={'2030-06-30':{'amount':1,'share':2},'2029-12-31':{'amount':3,'share':4}}
+        self.assertEqual(share_denominator(rows,1,[0,2],dates),2)
+        rows[1][1]='1.00'
+        self.assertIsNone(share_denominator(rows,1,[0,2],dates))
+
     def test_unqualified_member_and_foreign_child_cannot_inherit_a_matching_name(self):
         groups,_=self.table(self.parent)
         children,_=self.table(self.child)

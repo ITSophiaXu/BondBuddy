@@ -154,7 +154,10 @@ def proof_of_members(rel,blocks,start,sources,metric,end,total):
     signed=Decimal(0)
     prior_sum=Decimal(0)
     details={}
+    previous_amounts={}
+    current_cells={}
     refs=set()
+    exact=True
     for table in first_tables(blocks,start):
         scale,positions=note_item_authority(blocks,table['index'],metric,sources.issuer,end)
         refs.update(f'{rel}#docx/p/{i}' for i in positions)
@@ -178,13 +181,21 @@ def proof_of_members(rel,blocks,start,sources,metric,end,total):
             require(len(row)==len(head))
             label=compact(row[0])
             value=amount(row[col])
+            if metric=='营业外收入' and value is not None:
+                from .direct_closed_statement_details import exact_money
+                exact=exact and exact_money(value,scale)
             prior=amount(row[p])
             refs.update(reference(rel,table,r,k) for k in (0,col,p))
             if label in TOTAL:
                 require(r==len(rows)-1 and value is not None and signed==value*scale and abs(signed-total)<Decimal('.005'))
                 other=statement_comparator(sources,metric,end,'point' if metric in ASSETS else 'flow',refs)
                 require(prior is not None and prior_sum==prior*scale and abs(prior_sum-other)<Decimal('.005') and prior_sum!=signed)
-                return details,refs
+                missing=[k for k,v in details.items() if v is None]
+                if metric=='营业外收入' and exact and len(missing)==1 and all(not k.startswith('减:') for k in details):
+                    from .direct_note_schedule_rollforward import actual_sources
+                    actual_sources(sources,refs)
+                    details[missing[0]]=Decimal(0)
+                return details,refs,previous_amounts,current_cells
             if metric=='货币资金' and label=='现金':
                 label='库存现金'
             require(label and label not in details and not re.search('其中|小计|合计',label))
@@ -192,13 +203,16 @@ def proof_of_members(rel,blocks,start,sources,metric,end,total):
             require(prior is not None or compact(row[p]) in DASH)
             if value is not None:
                 signed+=(-value if label.startswith('减:') else value)*scale
+                current_cells[label]=(reference(rel,table,r,col),)
             if prior is not None:
                 prior_sum+=(-prior if label.startswith('减:') else prior)*scale
             details[label]=None if value is None else value*scale
+            if prior is not None:
+                previous_amounts[label]=prior*scale
     raise AmbiguousNote()
 
 
-def note_members(sources,metric,day,total):
+def note_members(sources,metric,day,total,*,amount_refs=None):
     matches=[]
     for rel,blocks in sources.notes:
         for i,b in enumerate(blocks):
@@ -209,12 +223,17 @@ def note_members(sources,metric,day,total):
                         refs=set()
                         previous=statement_comparator(sources,metric,day,'point',refs)
                         detail,evidence=carrying_members(rel,blocks,i,sources.issuer,metric,day,total,previous)
-                        matches.append((detail,refs|evidence))
+                        matches.append((detail,refs|evidence,{},{}))
                     else:
                         matches.append(proof_of_members(rel,blocks,i,sources,metric,day,total))
                 except AmbiguousNote:
                     continue
-    return matches[0] if len(matches)==1 else ({},set())
+    if len(matches)!=1:
+        return {},set(),{}
+    details,refs,previous,cells=matches[0]
+    if amount_refs is not None:
+        amount_refs.update(cells)
+    return details,refs,previous
 
 
 def identify(sources,block,metric,meta,unit,periods_by_col):
@@ -269,7 +288,7 @@ def share_denominator(rows, row, candidates, dates):
             numerator=amount(rows[row][fields['amount']])
             raw=compact(rows[row][fields['share']]).rstrip('%')
             denominator=amount(rows[candidate][fields['amount']])
-            if numerator is None and raw in DASH:
+            if numerator in (None,0) and raw in DASH:
                 continue
             if numerator is None or not denominator or amount(raw) is None or not agrees(numerator*100/denominator,raw):
                 break
@@ -443,6 +462,14 @@ def bind(builder,block,context):
         meta['scope']=None
     unit=units[0][1]
     h,first,dates=plan
+    if metric in direct_segment_note.METRICS|{'存货','固定资产','营业外收入'}:
+        from .direct_financial_ratio_schedules import attached_basis
+        from .direct_note_schedule_rollforward import header_basis_safe
+        attached=list(attached_basis(sources,block,through_section=True))
+        local_refs.update(sources.para(n) for n,_ in attached)
+        if not header_basis_safe([*block['rows'][:first],*[[s] for _,s in (*nearby,*attached)]],
+                                 sources.issuer,meta['scope'],unit):
+            return preserve_schedule(builder,block,metric,plan,local_refs)
     if metric==LIABILITIES:
         from .direct_note_schedule_rollforward import header_basis_safe
         if not header_basis_safe(block['rows'][:first],sources.issuer,meta['scope'],unit):
@@ -458,7 +485,8 @@ def bind(builder,block,context):
                compact(rows[r][c]) not in DASH for r in range(first,len(rows))):
             return False
     segments=None
-    members,detail_refs={},set()
+    members,detail_refs,previous_amounts={},set(),{}
+    current_cells={}
     if metric==LIABILITIES:
         try:
             history={d:cols for d,cols in dates.items() if d!=end}
@@ -480,7 +508,7 @@ def bind(builder,block,context):
             labels=[row[0] for row in rows[first:-1]]
             segments,detail_refs=direct_segment_note.verified_rows(sources,end,labels)
         else:
-            members,detail_refs=note_members(sources,metric,end,total)
+            members,detail_refs,previous_amounts=note_members(sources,metric,end,total,amount_refs=current_cells)
     refs.update(local_refs)
     coords=block['coords']
     prefix=f'docx/t/{block["index"]}'
@@ -544,7 +572,13 @@ def bind(builder,block,context):
                     new=old
                 builder.add('unchanged' if new==old else 'ready','table_cell',loc,old,'matched_statement_schedule_fact',
                             refs=sorted(evidence),new=new,extra=dict(statement_schedule=metric))
+    if metric=='投资收益' and scope=='consolidated' and detail_refs:
+        from .direct_closed_statement_details import add_investment_rows
+        add_investment_rows(builder,sources,block,first,dates,before,end,unit,members,refs|detail_refs)
     if metric in direct_segment_note.METRICS:
         from .direct_segment_disclosure_records import register
         register(sources,block,metric,unit,plan,witness,segments,detail_refs)
+    elif scope=='consolidated' and metric not in POINT_METRICS and previous_amounts:
+        from .direct_note_flow_narrative import register
+        register(sources,block,metric,unit,plan,witness,members,previous_amounts,current_cells,detail_refs)
     return True

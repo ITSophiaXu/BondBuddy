@@ -182,7 +182,7 @@ def read_fact(sources,key,scope,period,day,current,refs,*,optional=False,topic=N
     return numeric(f),f
 
 
-def equity_rollforward(sources,rel,scope,day,refs):
+def equity_rollforward(sources,rel,scope,day,refs,component=None):
     from .direct_note_schedule_rollforward import header_basis_safe
     prefix_scope='合并' if scope=='consolidated' else '母公司'
     title=re.compile(r'(?:表?\d+(?:[-.]\d+)*[.:、]?)?(?:发行人)?'+prefix_scope+r'(?:所有者|股东)?权益变动表(?:\(续\))?')
@@ -215,15 +215,21 @@ def equity_rollforward(sources,rel,scope,day,refs):
                         if label_key(r[c])==EQUITY]
                 require(len(totals)==1)
                 ti,total=totals[0]
+                selected=total
+                if component:
+                    hits=[(i,c) for i in range(h+1,min(ti+4,len(rows)))
+                          for c in range(col+1,min(total,len(rows[i]))) if compact(rows[i][c])==component]
+                    require(len(hits)==1)
+                    cr,selected=hits[0];refs.add(cell(prefix,cr,selected))
                 pairs=[]
                 for names in [('本年年初余额','本期期初余额','期初余额'),('本年年末余额','本期期末余额','本期末余额','期末余额')]:
                     candidates=[(i,r) for i,r in enumerate(rows[ti+1:],ti+1) if len(r)>total and label_key(r[col]) in names]
                     require(len(candidates)==1)
                     i,r=candidates[0]
-                    value=amount(r[total])
+                    value=amount(r[selected])
                     require(value is not None)
                     pairs.append(value*UNIT_SCALE[next(iter(currency))])
-                    refs.update((cell(prefix,i,col),cell(prefix,i,total)))
+                    refs.update((cell(prefix,i,col),cell(prefix,i,total),cell(prefix,i,selected)))
                 refs.update(cell(prefix,i,c) for i,c,t in [*owners,*units,*dates,*titles])
                 refs.update((cell(prefix,h,current[0]),cell(prefix,ti,total)))
                 matches.append(pairs)
