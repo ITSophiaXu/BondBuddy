@@ -186,11 +186,11 @@ def _columns(table, actions, patcher):
                 row.remove(cell)
 
 
-def _edit_document(root, ops, author, tracked, revision_start=1):
+def _edit_document(root, ops, author, tracked, revision_start=1, ranked_fields=None):
     body = root.find(q('body'))
     if body is None:
         fail('BODY')
-    changes, actions = bind(body, ops)
+    changes, actions = bind(body, ops, ranked_fields)
     patcher = ReplayPatcher(root, author, None) if tracked else Patcher(root, False, author)
     patcher.next_id = max(patcher.next_id, revision_start)
     for p, spans in changes.items():
@@ -276,7 +276,7 @@ def _meaning(root):
     return canonical(root)
 
 
-def _verified(original, revised, clean, author, ops):
+def _verified(original, revised, clean, author, ops, ranked_fields=None):
     if set(original) != set(revised) or set(original) != set(clean):
         fail('PACKAGE_PARTS')
     for part, raw in original.items():
@@ -302,7 +302,7 @@ def _verified(original, revised, clean, author, ops):
         if _meaning(_resolved(revised[part], False, author)) != _meaning(copy.deepcopy(baseline)):
             fail('REJECT_MISMATCH')
         if part == DOCUMENT:
-            _edit_document(baseline, ops, author, False)
+            _edit_document(baseline, ops, author, False, ranked_fields=ranked_fields)
         if any(n.tag in REV for n in baseline.iter()):
             resolve_revisions(baseline, True)
         if _meaning(_resolved(revised[part], True)) != _meaning(copy.deepcopy(delivered)):
@@ -318,17 +318,21 @@ def _author(author):
 
 
 def verify_protected_edits(baseline, tracked, clean, author, operations):
+    from .direct_other_receivable_schedules import writer_authority
     _author(author)
-    return _verified(package(Path(baseline)), package(Path(tracked)), package(Path(clean)), author, operations)
+    return _verified(package(Path(baseline)), package(Path(tracked)), package(Path(clean)), author, operations,
+                     writer_authority(baseline,operations))
 
 
 def bind_protected_edits(baseline, author, operations):
     """Dry-apply on a fresh XML tree; return a bounded, actionable diagnostic."""
     _author(author)
+    from .direct_other_receivable_schedules import writer_authority
+    ranked_fields=writer_authority(baseline,operations) if isinstance(operations,list) else {}
     original=package(Path(baseline))[DOCUMENT]
     def problem(ops):
         try:
-            _edit_document(xml(original),ops,author,False)
+            _edit_document(xml(original),ops,author,False,ranked_fields=ranked_fields)
         except ValueError as exc:
             return str(exc) if re.fullmatch(r'WORD_[A-Z_]+',str(exc)) else 'WORD_PROTECTION_UNSUPPORTED'
         return None
@@ -367,6 +371,7 @@ def bind_protected_edits(baseline, author, operations):
 
 
 def apply_protected_edits(baseline, tracked, clean, author, operations):
+    from .direct_other_receivable_schedules import writer_authority
     _author(author)
     baseline, tracked, clean = map(Path, (baseline, tracked, clean))
     if len({p.resolve() for p in (baseline, tracked, clean)}) != 3:
@@ -376,14 +381,15 @@ def apply_protected_edits(baseline, tracked, clean, author, operations):
     revision_start = 1 + max((int(n.get(q('id'))) for part, raw in original.items()
                               if STORY.fullmatch(part) and part != DOCUMENT for n in xml(raw).iter()
                               if n.tag in REV and (n.get(q('id')) or '').isdigit()), default=0)
-    revised[DOCUMENT] = serialized(_edit_document(xml(original[DOCUMENT]), operations, author, True, revision_start))
+    ranked_fields=writer_authority(baseline,operations)
+    revised[DOCUMENT] = serialized(_edit_document(xml(original[DOCUMENT]), operations, author, True, revision_start, ranked_fields))
     accepted = revised.copy()
     for part, raw in revised.items():
         if STORY.fullmatch(part):
             root = xml(raw)
             if any(n.tag in REV for n in root.iter()):
                 accepted[part] = serialized(resolve_revisions(root, True))
-    result = _verified(original, revised, accepted, author, operations)
+    result = _verified(original, revised, accepted, author, operations,ranked_fields)
     for p in (tracked, clean):
         p.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=tracked.parent) as a, tempfile.TemporaryDirectory(dir=clean.parent) as b:

@@ -107,6 +107,7 @@ def header_matches(v,f,day,kind):
 
 
 def book_proof(sources,f,key,day,kind,topic=None):
+    from .direct_note_schedule_rollforward import header_basis_safe
     rel,suffix = f['source'].split('#xlsx/')
     sheet,address = suffix.rsplit('/',1)
     rows = workbook_rows(sources,rel,unquote(sheet)).get(unquote(sheet))
@@ -129,6 +130,7 @@ def book_proof(sources,f,key,day,kind,topic=None):
     top,tc,title=headings[-1]
     require(scopes(title)=={f['scope']} and re.fullmatch(r'(?:发行人)?(?:合并|母公司)(?:财务)?'+statement+
             r'(?:\(续(?:表)?\))?',title.replace(sources.issuer,'发行人')))
+    require(header_basis_safe([*rows[top:h],[rows[h][label],rows[h][c]]],sources.issuer,f['scope'],f['unit']))
     refs.add(cell(prefix,top,tc))
     units,dates=set(),set()
     owners=[]
@@ -181,6 +183,7 @@ def read_fact(sources,key,scope,period,day,current,refs,*,optional=False,topic=N
 
 
 def equity_rollforward(sources,rel,scope,day,refs):
+    from .direct_note_schedule_rollforward import header_basis_safe
     prefix_scope='合并' if scope=='consolidated' else '母公司'
     title=re.compile(r'(?:表?\d+(?:[-.]\d+)*[.:、]?)?(?:发行人)?'+prefix_scope+r'(?:所有者|股东)?权益变动表(?:\(续\))?')
     matches=[]
@@ -197,6 +200,7 @@ def equity_rollforward(sources,rel,scope,day,refs):
                     continue
                 require(len(current)==1)
                 header=[(i,c,compact(v)) for i,r in enumerate(rows[:h]) for c,v in enumerate(r[col:stop],col) if compact(v)]
+                require(header_basis_safe([[text] for _,_,text in header]+[[row[col],row[current[0]]]],sources.issuer,scope))
                 owners=[(i,c,t) for i,c,t in header if SUBJECT.search(t)]
                 units=[(i,c,t) for i,c,t in header if UNIT.search(t)]
                 dates=[(i,c,t) for i,c,t in header if periods(t)]

@@ -19,11 +19,15 @@ AP='其他应付款'
 TOTAL='合计'
 ALLOWANCE='坏账准备'
 CAPTIONS={AR+'账龄情况':(AR,'aging'),OTHER_AR+'账龄情况':(OTHER_AR,'aging'),
+          '采用其他组合方法计提坏账准备的其他应收款':(OTHER_AR,'other_combinations'),
+          '主要其他应收款前五大客户构成情况':(OTHER_AR,'other_ranked'),
+          '其他应收款前五名欠款方情况':(OTHER_AR,'other_ranked'),
           '按款项性质列示的'+AP+'情况':(AP,'nature'),AP+'情况':(AP,'component'),
           '开发成本构成情况':('存货','projects'),'前五名应收账款情况':(AR,'ranked'),
           '在建工程构成情况':('在建工程','construction'),
           '一年内到期的非流动负债构成情况':('一年内到期的非流动负债','liability_detail'),
-          '长期应付款情况':('长期应付款','liability_detail'),'长期应付款分类情况':('长期应付款','liability_component')}
+          '长期应付款情况':('长期应付款','liability_detail'),'长期应付款分类情况':('长期应付款','liability_component'),
+          '合同负债明细':('合同负债','caption_balance'),'存续债券情况':('应付债券','outstanding_bonds')}
 CLOSE={'期末余额','期末数','期末'}
 OPEN={'年初数','年初余额','期初数','期初余额','年初','期初'}
 PROJECTED=re.compile(r'预测|预估|备考|模拟|假设|情景测算|预计(?:数|值|数据|报表)|(?:预算|计划)(?:数|值|数据|报表)|forecast|proforma',re.I)
@@ -82,9 +86,13 @@ def caption(line,issuer):
     head=SCHEDULE_PREFIX.sub('',text,count=1)
     head=DATE.sub('',head,count=1)
     head=REPORT_WINDOW.sub('',head,count=1)
+    if CAPTIONS.get(head)==(OTHER_AR,'other_combinations'):
+        return CAPTIONS[head]
     match=re.match(r'(?:发行人|本集团|本公司)(?:的)?(?:合并(?:口径)?)?',head)
     if not match:
-        return None
+        # A dated caption can supply the entire period axis. The unqualified issuer
+        # is independently checked against the historical statement and its document scope.
+        return CAPTIONS.get(head) if head=='合同负债明细' and len(periods(text))==1 else None
     head=REPORT_WINDOW.sub('',head[match.end():],count=1)
     return CAPTIONS.get(head)
 
@@ -137,7 +145,7 @@ def simple_sum(values):
         require(sum(p[col] for name,p in values.items() if name!=TOTAL and p[col] is not None)==printed)
 
 
-def actual_sources(sources,refs):
+def actual_sources(sources,refs,header_reader=None):
     """Check basis declarations at the relevant sheet and attachment sections."""
     from .direct_income_formulas import workbook_rows
     sheets={ref.rsplit('/',1)[0] for ref in refs if '#xlsx/' in ref}
@@ -162,7 +170,7 @@ def actual_sources(sources,refs):
         for block in blocks:
             if block['index'] in tables:
                 require(not (global_policy or chapter_policy or item_policy))
-                require(header_basis_safe(schedule_headers(block),sources.issuer,'consolidated'))
+                require(header_basis_safe((header_reader or schedule_headers)(block),sources.issuer,'consolidated'))
             line=compact(block.get('text',''))
             if NOTE_CHAPTER.match(line):
                 chapter,item=True,False
@@ -279,9 +287,9 @@ def historical_context(sources,table,check_columns=True):
     return topic,kind,units[0][1],{*refs,*scopes_proof,TARGET},pos
 
 
-def historical_receivable_balances(sources,before,refs):
+def historical_receivable_balances(sources,before,refs,topic=AR):
     results=[]
-    statement=sources.principal(AR,before,True)
+    statement=sources.principal(topic,before,True)
     require(statement)
     primary=sources.historical_statement_refs(statement)
     require(primary)
@@ -290,10 +298,10 @@ def historical_receivable_balances(sources,before,refs):
         if not table.get('rows') or not table['rows'][0] or compact(table['rows'][0][0])!='账龄':
             continue
         try:
-            topic,kind,unit,local,_=historical_context(sources,table)
+            table_topic,kind,unit,local,_=historical_context(sources,table)
         except AmbiguousNote:
             continue
-        if (topic,kind)!=(AR,'aging'):
+        if (table_topic,kind)!=(topic,'aging'):
             continue
         rows=table['rows']
         choices=[i for i,v in enumerate(rows[0]) if [(d,k) for d,k,_ in periods(v)]==[(before,'point')]]
@@ -700,10 +708,21 @@ def bind_one(builder,table,sources):
     topic,kind,unit,refs,caption_idx=historical_context(sources,table,check_columns=False)
     if not header_basis_safe(schedule_headers(table),sources.issuer,'consolidated',unit):
         return retain_table(builder,table,caption_idx,'note_schedule_column_basis_unverified',refs)
+    if kind=='caption_balance':
+        return captioned_balance(builder,sources,table,unit,refs,caption_idx,topic)
+    if kind=='outstanding_bonds':
+        from .direct_bond_carrying_values import bind
+        return bind(builder,sources,table,unit,refs,caption_idx)
     if kind=='projects':
         return project_table(builder,sources,table,unit,refs,caption_idx)
     if kind=='ranked':
         return ranked_table(builder,sources,table,unit,refs,caption_idx)
+    if kind in ('other_combinations','other_ranked'):
+        from .direct_other_receivable_schedules import bind
+        try:
+            return bind(builder,sources,table,unit,refs,caption_idx,kind)
+        except AmbiguousNote:
+            return retain_table(builder,table,caption_idx,'other_receivable_schedule_not_reconciled',refs)
     if kind=='liability_component':
         return
     if kind=='liability_detail':
@@ -782,6 +801,79 @@ def bind_one(builder,table,sources):
         loc=reference(sources.base,table,r,c).split('#',1)[1]
         entries.append(('table_cell',loc,old_print,printed,before if now is None else None))
     require(historical and amount(rows[-1][c]) is not None and ranked.compatible_rounded_sum(historical[:-1],historical[-1]))
+    stage(builder,topic,entries,refs)
+
+
+def balance_display(sources,table,row,column,value,unit,refs):
+    from .direct_amount_display import original_grouping
+    from .direct_obligations import shown
+    old=table['rows'][row][column]
+    new=shown(dict(value=value,unit='元'),unit,old)
+    if amount(old)==amount(new):
+        return old
+    new,style=original_grouping(table,row,column,1,{column},new,sources.base)
+    refs.update(style)
+    return re.match(r'^\s*',old)[0]+new+re.search(r'\s*$',old)[0] if old.strip() else new
+
+
+def captioned_balance(builder,sources,table,unit,refs,caption_idx,topic):
+    """Reconcile a two-column detail table whose date appears only in the caption."""
+    from .direct_liability_notes import note_groups, printed_rows, principal_history
+    from .direct_obligations import relabel
+
+    title=sources.blocks[caption_idx]['text']
+    stamp=periods(title)
+    require(len(stamp)==1 and stamp[0][1]=='point')
+    day=stamp[0][0]
+    changes=[(before,end) for (scope,before),end in sources.series.pairs.items()
+             if scope=='consolidated' and before!=end and day in (before,end)]
+    require(len(changes)==1)
+    before,end=changes[0]
+    rows=table['rows']
+    require(table['simple'] and len(rows)>=3 and [compact(x) for x in rows[0]]==['项目','账面余额']
+            and all(len(r)==2 for r in rows) and row_key(rows[-1][0])==TOTAL)
+    keys=[row_key(row[0]) for row in rows[1:]]
+    require(len(set(keys))==len(keys))
+    refs.update(reference(sources.base,table,r,c) for r in range(len(rows)) for c in (0,1))
+    missing=[reference(sources.base,table,r,1) for r in range(1,len(rows))]
+    try:
+        rel,group,note_refs=note_groups(sources,topic,end)
+        refs.update(note_refs)
+        values=printed_rows(rel,group['summary'][0],refs)
+        require(set(keys)==set(values))
+        simple_sum(values)
+        balances,book=current_balances(sources,topic,end)
+        refs.update(book)
+        require(values[TOTAL]==balances)
+        principal_history(sources,topic,opening(end),refs,current_control=balances[1])
+        actual_sources(sources,refs)
+    except AmbiguousNote:
+        if day==end:
+            verify_existing_column(builder,sources,table,caption_idx,topic,refs,end,1,[],missing)
+        else:
+            retain_table(builder,table,caption_idx,'captioned_note_detail_unverified',refs)
+        return
+    if day==end:
+        absent=[]; mismatch=[]
+        for r,key in enumerate(keys,1):
+            value=values[key][0]
+            where=reference(sources.base,table,r,1)
+            if value is None or amount(rows[r][1]) is None:
+                absent.append(where)
+            elif not agrees(value/UNIT_SCALE[unit],rows[r][1]):
+                mismatch.append(where)
+        verify_existing_column(builder,sources,table,caption_idx,topic,refs,end,1,mismatch,absent)
+        return
+    prior=principal_history(sources,topic,before,refs)
+    historical=[amount(row[1]) for row in rows[1:]]
+    require(all(v is not None and v>=0 for v in historical) and
+            ranked.compatible_rounded_sum(historical[:-1],historical[-1]) and agrees(prior/UNIT_SCALE[unit],rows[-1][1]))
+    entries=[('period_header',f'docx/p/{caption_idx}',title,relabel(title,before,end,'point'),None)]
+    for r,key in enumerate(keys,1):
+        old=rows[r][1]
+        value=values[key][0]
+        display=existing_period_gap(old,before) if value is None else balance_display(sources,table,r,1,value,unit,refs)
+        entries.append(('table_cell',reference(sources.base,table,r,1).split('#',1)[1],old,display,before if value is None else None))
     stage(builder,topic,entries,refs)
 
 

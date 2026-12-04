@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from . import direct_investment_cash_outflow as investment_outflow
 from .direct_source_facts import (
     DATE, HEADERS, PRIMARY, TOTALS, UNIT, UNIT_SCALE, amount, checked_path, compact,
     component_labels, continues_table, headers, index_sources, label_key, measure_sections, metadata, periods,
@@ -379,6 +380,10 @@ class Builder:
         for c in cols:
             common_header.setdefault(local(h,c),[]).append(c)
         processed_headers=set()
+        cash_table_safe=True
+        if topic=='cashflow':
+            cash_table_safe,note_refs=investment_outflow.attached_table_basis(self.facts.component_shares,block,scope,unit)
+            scope_evidence=[*scope_evidence,*note_refs]
         for c,(old_end,kind) in cols.items():
             end=self.pairs.get((scope,old_end))
             if not end and any(o==old_end and n!=old_end for (_,o),n in self.pairs.items()):
@@ -401,10 +406,16 @@ class Builder:
             basis=ratio_basis(rows,h,first,c,topic) if c in ratios else None
             direct_ratio=basis and any(self.facts.ratio(label_key(row[0]),topic,scope,end,kind,basis,sections.get(r,(None,None))[0])
                                        for r,row in enumerate(rows[first:],first) if row)
+            from .direct_financial_ratio_schedules import profitability_cells
+            profit_rows=profitability_cells(self.facts.component_shares,block,first,cols,c,scope,old_end,end)
             structural_safe=all(not row or candidate_col>=len(row) or not compact(row[candidate_col])
                                 or local(r,candidate_col) is not None for r,row in enumerate(rows[first:],first))
             unique_period=not sections or sum(p==(old_end,kind) and (i in ratios)==(c in ratios) for i,p in cols.items())==1
-            keep=not ((meaningful and unit or direct_ratio) and end and scope and structural_safe and unique_period)
+            keep=profit_rows is None or not ((meaningful and unit or direct_ratio or profit_rows) and end and scope
+                                              and structural_safe and unique_period)
+            if topic=='cashflow' and (not cash_table_safe or
+                any(not investment_outflow.column_basis(rows,h,first,col,self.facts.issuer,scope,unit) for col in shared)):
+                keep=True
             if keep and header_addr not in processed_headers:
                 self.limits.append(dict(location=header_addr,reason='historic_column_without_verified_mapping'))
             header_refs=[f'{self.data["baseline_path"]}#{header_addr}','input.json#target/details/target_reporting_periods',*scope_evidence]
@@ -464,6 +475,11 @@ class Builder:
                 if keep:
                     self.add('review','table_cell',loc,old,'historic_column_preserved',refs=header_refs+section_refs,
                              facts=choices,extra={**info,'retain_verified':True},new=old)
+                elif r in profit_rows and not (direct_values or derived or proven):
+                    new,proof,label=profit_rows[r]
+                    self.add('ready','table_cell',loc,old,'financial_ratio_schedule',
+                             refs=[*header_refs,*sorted(proof)],new=new,extra=dict(ratio_schedule=dict(
+                                 label=label,before=old_end,period=end,scope=scope,unverified=False)))
                 elif len(direct_values)>1 or (direct_values and derived and
                         percentage(next(iter(direct_values)),Decimal(100),old)!=derived[0]):
                     conflict_evidence=[*reported,*(derived[1] if derived else [])]
@@ -480,6 +496,11 @@ class Builder:
                     new,proof=derived
                     self.add('unchanged' if old==new else 'ready','table_ratio',loc,old,'verified_denominator',
                              facts=proof,refs=header_refs,new=new,extra=info)
+                elif (key==investment_outflow.COMBINED and topic=='cashflow' and c not in ratios
+                      and (cash:=investment_outflow.proved(self.facts.component_shares,block,r,c,first,cols,key_meta))):
+                    new,proof=cash
+                    self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'verified_investment_cash_outflow',
+                             refs=[*proof,*scope_evidence],new=new,extra={**info,'statement_schedule':key})
                 elif not proven and empty and c not in ratios:
                     if old.strip() in ('','—','-','–','－'):
                         self.add('unchanged','table_cell',loc,old,'current_source_cell_printed_empty',
@@ -790,14 +811,19 @@ def verify(root,document,decisions=None):
     if len(stored_ids)!=len(actual_items) or set(stored_ids)!=actual_items.keys() or ledger['applicable']!=applicable:
         issues.append({'code':'obligation_inventory_mismatch'})
     anchored=[item for item in ledger['obligations'] if item['id'] in by_id and
-              item['kind'] in ('narrative','knowledge_disclosure_gap')]
+              item['kind'] in ('narrative','knowledge_disclosure_gap','debt_narrative')]
     anchors=FinalLocations(root/data['baseline_path'],[])
     from . import direct_point_disclosures
+    from .direct_debt_disclosures import approved_narrative
     point_anchors={}
     for stored in anchored:
         if stored.get('point_disclosure'):
             ident,loc=stored['id'],stored['location']
             if direct_point_disclosures.approved(actual_items.get(ident),stored,by_id[ident],anchors.read(loc),reader.read(loc)):
+                point_anchors[loc]=reader.read(loc)
+        elif stored['kind']=='debt_narrative':
+            ident,loc=stored['id'],stored['location']
+            if approved_narrative(actual_items.get(ident),stored,by_id[ident],anchors.read(loc),reader.read(loc)):
                 point_anchors[loc]=reader.read(loc)
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
@@ -809,7 +835,13 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical.get('point_disclosure') or item.get('point_disclosure'):
+        if physical['kind']=='debt_narrative':
+            ok=approved_narrative(physical,item,op,anchors.read(loc),actual)
+        elif physical['kind'] in ('debt_historical_conflict','debt_scope_gap'):
+            ok=approved_narrative(physical,item,op,anchors.read(loc),actual) and reader.read(loc)==expected_anchor
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+        elif physical.get('point_disclosure') or item.get('point_disclosure'):
             ok=direct_point_disclosures.approved(physical,item,op,anchors.read(loc),actual)
         elif physical.get('historical_share_conflict') or item.get('historical_share_conflict'):
             ok=bool(op and physical.get('historical_share_conflict')==item.get('historical_share_conflict') and

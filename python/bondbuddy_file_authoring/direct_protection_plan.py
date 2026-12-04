@@ -170,13 +170,17 @@ def printed_comparative(text,day):
     return text
 
 
-def _field_binding(op,old,new,node,companion=None):
+def _field_binding(op,old,new,node,companion=None,ranked_fields=None):
     binding=op.get('field_binding')
     if binding is None:return False
     if (op.get('host_authorized') is not True or not isinstance(binding,dict) or
             binding.get('old')!=old or binding.get('new')!=new):
         fail('FIELD_AUTHORITY')
     projected=old
+    if binding.get('kind') in ('ranked_other_receivable_text','other_receivable_cell'):
+        if node.tag!=q('tc') or node_text(node)!=old or (ranked_fields or {}).get(op['location'])!=op:
+            fail('FIELD_AUTHORITY')
+        return True
     if 'ratio_cells' in binding:
         projected=_ratio_projection(op,old,node,companion or {},binding['ratio_cells'])
     if binding.get('kind')=='verified_ratio_series':
@@ -215,6 +219,24 @@ def _field_binding(op,old,new,node,companion=None):
                 or any(m['day'] not in old_days for m in qualifier.finditer(new))
                 or any(LEGAL_CLAUSE.search(claim) or '承诺' in claim for claim in qualified_claims)
                 or (projected!=kept if 'ratio_cells' in binding else _financial_signature(old)!=_financial_signature(kept))):
+            fail('FIELD_AUTHORITY')
+        return True
+    if binding.get('kind')=='retained_bond_term':
+        from .direct_bond_carrying_values import TERM_GAP,term_dates
+        from .direct_component_note import AmbiguousNote
+        row=node.getparent()
+        raw=old.removesuffix(TERM_GAP)
+        if (node.tag!=q('tc') or row.tag!=q('tr') or node_text(node)!=old or
+                not (raw==old and new==old+TERM_GAP or raw!=old and new==raw)):
+            fail('FIELD_AUTHORITY')
+        header=row.getparent().find(q('tr'))
+        col=row.findall(q('tc')).index(node)
+        heads=[node_text(c).strip() for c in header.findall(q('tc'))]
+        if col>=len(heads) or heads[col]!='发行期限' or '债券名称' not in heads or '债券净额' not in heads:
+            fail('FIELD_AUTHORITY')
+        try:
+            term_dates(raw)
+        except AmbiguousNote:
             fail('FIELD_AUTHORITY')
         return True
     if binding.get('kind')=='historical_gap':
@@ -321,11 +343,12 @@ def _structure(body, node, op):
     return Structure(kind, node, op)
 
 
-def bind(body, ops):
+def bind(body, ops, ranked_fields=None):
     if not isinstance(ops, list) or len(ops) > 5000:
         fail('OPERATION_COUNT')
     changes, structures = defaultdict(list), []
     bound_fields=set()
+    restored_terms={}
     companion={op['location']:op for op in ops if isinstance(op,dict) and isinstance(op.get('location'),str)
                and op['location'].startswith('docx/t/') and op.get('kind')=='replace'}
     for op in ops:
@@ -364,7 +387,11 @@ def bind(body, ops):
                 if '\n' in new and '\n' not in old:
                     fail('PARAGRAPH_BOUNDARY')
                 changes[p].append((start, start + len(old), new))
-                if _field_binding(op,old,new,node,companion):bound_fields.add((p,start,start+len(old),new))
+                if _field_binding(op,old,new,node,companion,ranked_fields):
+                    bound_fields.add((p,start,start+len(old),new))
+                    if op['field_binding']['kind']=='retained_bond_term' and len(new)<len(old):
+                        # The binding has verified the full cell, original dates and exact removed warning.
+                        restored_terms[p]=new
                 break
             start -= extent + 1
         else:
@@ -380,7 +407,7 @@ def bind(body, ops):
             if (p,start,end,new) not in bound_fields:
                 guarded=guarded[:start]+new+guarded[end:]
             right = start
-        check_narrative(value, after)
+        check_narrative(restored_terms.get(p,value) if len(spans)==1 else value, after)
         if (value!=guarded and not (p.getparent().tag==q('tc') and _atomic_cell(value,guarded))
                 and _financial_signature(value)!=_financial_signature(guarded)):
             fail('PROTECTED_PROSE')

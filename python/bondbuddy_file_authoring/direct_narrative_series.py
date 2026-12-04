@@ -84,6 +84,11 @@ def sheet_authority(title,intro,issuer,topic):
     scopes_seen=set().union(*(scopes(v) for v in [title,*[v for v,_ in headings]]))
     if len(scopes_seen)>1:
         bad.extend(ref for _,ref in headings)
+    if len(scopes_seen)==1:
+        from .direct_note_schedule_rollforward import header_basis_safe
+        scope=next(iter(scopes_seen))
+        bad.extend(ref for text,ref in texts if not text.startswith(('审计单位','审计机构','会计师事务所'))
+                   and not header_basis_safe([[text]],issuer,scope))
     if bad:
         return sorted(set(bad)),[]
     issuer_refs=[ref for v,ref in texts if issuer in v]

@@ -138,12 +138,12 @@ def printed_formulas(sources,table,labels):
     return attached
 
 
-def owner(sources,table,summary):
+def owner(sources,table,summary,family=FAMILY):
     section=table.get('entity_section')
     if section and section['name']!=sources.issuer:
         return None
     context=schedule_context(sources,table)
-    titles=[(p,s) for p,s in context if FAMILY.search(s) or summary and '合并报表口径主要财务指标' in s]
+    titles=[(p,s) for p,s in context if family.search(s) or summary and '合并报表口径主要财务指标' in s]
     if not titles:
         return None
     p,title=titles[-1]
@@ -188,6 +188,84 @@ def owner(sources,table,summary):
         scope='consolidated'
         refs.update(sources.scope_refs)
     return (scope,refs) if scope else None
+
+
+PROFITABILITY = re.compile(r'盈利能力(?:分析)?指标(?:情况)?表?$')
+
+
+def attached_basis(sources,table,through_section=False):
+    """Read declarations attached to this table, before and after the printed formulas."""
+    for pos in range(table['index']+1,max(sources.blocks)+1):
+        block=sources.blocks.get(pos,{})
+        if 'rows' in block or block.get('heading_level') is not None:
+            break
+        line=compact(block.get('text',''))
+        if not line or '=' in line:
+            continue
+        if re.match(r'^(?:注(?:\d+)?|说明|口径说明)[:.]|^(?:本表|上表|上述|以上|前述)',line):
+            yield pos,line
+        elif (not through_section or re.match(r'^(?:表\s*\d|第.{1,12}[章节]|[一二三四五六七八九十\d]+[、.]|[(][一二三四五六七八九十\d]+[)])',line)
+              or re.search(r'(?:资产负债表|现金流量表|利润表|所有者权益变动表)$',line)):
+            break
+
+
+def profitability_cells(sources,table,first,columns,col,scope,before,day):
+    """Return proved percentages, or None when this profitability column must retain its old basis."""
+    rows=table['rows']
+    if not table.get('simple') or first!=1 or columns.get(col)!=(before,'flow') or not day:
+        return {}
+    labels=[row_label(row[0]) for row in rows[first:]]
+    if not any(label in profit.FORMULAS and unit=='%' for label,unit in labels):
+        return {}
+    context=schedule_context(sources,table)
+    if not any(PROFITABILITY.search(text) for _,text in context):
+        return {}
+    from .direct_note_schedule_rollforward import header_basis_safe
+    subject=owner(sources,table,False,PROFITABILITY)
+    notes=list(attached_basis(sources,table))
+    field_notes={}
+    declarations=[[text] for _,text in context]
+    for pos,text in notes:
+        named=[label for label in profit.FORMULAS if label in text]
+        if named and not re.search('本表|全表|全部|其余|其他指标|所有指标',text):
+            for label in named:
+                field_notes.setdefault(label,[]).append((pos,text))
+        else:
+            declarations.append([text])
+    if (not subject or subject[0]!=scope or any(CONDITIONAL.search(s) for _,s in context)
+            or not header_basis_safe([*declarations,[rows[0][0],rows[0][col]]],sources.issuer,scope)):
+        return None
+    if len(set(columns.values()))!=len(columns) or (day,'flow') in columns.values():
+        return None
+    definitions=printed_formulas(sources,table,profit.FORMULAS)
+    names=[label for label,_ in labels]
+    result={}
+    for r,(label,unit) in enumerate(labels,first):
+        matches=definitions.get(label,[])
+        relevant=field_notes.get(label,[])
+        if (unit!='%' or names.count(label)!=1 or len(matches)!=1 or
+                not header_basis_safe([[text] for _,text in relevant],sources.issuer,scope)):
+            continue
+        expr,formula_ref=matches[0]
+        if expr.removesuffix('×100%')!=profit.FORMULAS.get(label):
+            continue
+        old=rows[r][col]
+        parsed=re.fullmatch(r'(\s*)([-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)(\s*[%％]?\s*)',old)
+        if not parsed:
+            continue
+        sample=amount(parsed[2])
+        prior=profit.evaluate(sources,label,scope,before,current=False)
+        if sample is None or not prior or not agrees(prior[0],parsed[2]):
+            continue
+        current=profit.evaluate(sources,label,scope,day,current=True)
+        if current:
+            precision=Decimal(1).scaleb(sample.as_tuple().exponent)
+            value=current[0].quantize(precision,rounding=ROUND_HALF_UP)
+            refs={*subject[1],formula_ref,*prior[1],*current[1],sources.cell(table,r,0),sources.cell(table,r,col),
+                  *(sources.para(pos) for pos,_ in notes)}
+            number=format(value,',f' if ',' in compact(parsed[2]) else 'f')
+            result[r]=(parsed[1]+number+parsed[3],refs,label)
+    return result
 
 
 def series_shape(table,row,h):
