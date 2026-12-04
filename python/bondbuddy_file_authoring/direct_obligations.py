@@ -694,6 +694,8 @@ def classify_locked_inputs(root,data):
         from .direct_debt_disclosures import bind_debt_disclosures
         bind_debt_disclosures(root,data,builder,blocks)
         builder.close_source_gaps()
+        from . import direct_table_introductions
+        direct_table_introductions.bind(builder,blocks)
     return builder,applicable,sources,issues,printed_empty
 
 
@@ -846,10 +848,11 @@ def verify(root,document,decisions=None):
     if len(stored_ids)!=len(actual_items) or set(stored_ids)!=actual_items.keys() or ledger['applicable']!=applicable:
         issues.append({'code':'obligation_inventory_mismatch'})
     anchored=[item for item in ledger['obligations'] if item['id'] in by_id and
-              item['kind'] in ('narrative','knowledge_disclosure_gap','debt_narrative')]
+              item['kind'] in ('narrative','knowledge_disclosure_gap','debt_narrative','table_introduction')]
     anchors=FinalLocations(root/data['baseline_path'],[])
     from . import direct_point_disclosures
     from .direct_debt_disclosures import approved_narrative
+    from . import direct_table_introductions
     point_anchors={}
     for stored in anchored:
         if stored.get('point_disclosure'):
@@ -859,6 +862,10 @@ def verify(root,document,decisions=None):
         elif stored['kind']=='debt_narrative':
             ident,loc=stored['id'],stored['location']
             if approved_narrative(actual_items.get(ident),stored,by_id[ident],anchors.read(loc),reader.read(loc)):
+                point_anchors[loc]=reader.read(loc)
+        elif stored['kind']=='table_introduction':
+            ident,loc=stored['id'],stored['location']
+            if direct_table_introductions.verifies(actual_items.get(ident,{}),stored,by_id[ident],reader.read(loc),anchors.read(loc),reader):
                 point_anchors[loc]=reader.read(loc)
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
@@ -870,7 +877,11 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical['kind']=='subsidy_risk_assessment':
+        if physical['kind']=='other_income_composition':
+            from . import direct_other_income_composition
+            ok=direct_other_income_composition.verifies(physical,item,op,actual,anchors.read(loc),reader.read(loc),
+                                                       replaced.get(loc,physical['old']))
+        elif physical['kind']=='subsidy_risk_assessment':
             from . import direct_subsidy_risk
             group=next((g for g in actual_builder.groups if g['id']==ident),None)
             ok=bool(group and reader.read(loc)==expected_anchor and
@@ -887,8 +898,15 @@ def verify(root,document,decisions=None):
             ok=approved_narrative(physical,item,op,anchors.read(loc),actual) and reader.read(loc)==expected_anchor
             if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+        elif physical['kind'] in ('table_introduction','table_periods_note'):
+            ok=direct_table_introductions.verifies(physical,item,op,actual,anchors.read(loc),reader)
+            if physical['kind']=='table_periods_note':
+                ok=ok and reader.read(loc)==expected_anchor
         elif physical.get('point_disclosure') or item.get('point_disclosure'):
             ok=direct_point_disclosures.approved(physical,item,op,anchors.read(loc),actual)
+            ok=ok and physical.get('table_introduction')==item.get('table_introduction')
+            if ok and physical.get('table_introduction'):
+                ok=direct_table_introductions.verifies(physical,item,op,actual,anchors.read(loc),reader)
         elif physical.get('historical_share_conflict') or item.get('historical_share_conflict'):
             ok=bool(op and physical.get('historical_share_conflict')==item.get('historical_share_conflict') and
                     op['kind']=='insert_after' and op['location']==loc and physical['expected']==op['new']==actual and

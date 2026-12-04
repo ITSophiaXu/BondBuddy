@@ -68,7 +68,7 @@ def _emit(builder, kind, loc, old, new, refs, reason, **extra):
         # A more specific independently reconciled value supersedes a generic
         # pending/review item. Two disagreeing ready values need investigation.
         if any(i['status']=='ready' and i.get('expected')!=new for i in existing):
-            if kind!='debt_overall':
+            if kind!='debt_overall' and reason!='issuer_debt_perimeter_unverified':
                 builder.limits.append(dict(location=loc,reason='debt_conflicting_verified_edit'))
                 return
             # A row in the interest-bearing schedule can exclude accrued
@@ -182,12 +182,16 @@ def _totals(index,control,names,baseline):
     if {'bank_current','bonds_current','lease_current'}<=out.keys():
         parts=[out[k] for k in ('bank_current','bonds_current','lease_current')]
         out['current']=(sum(n for n,_ in parts),[r for _,refs in parts for r in refs])
-        out['current_noncurrent']=(out['current'][0]-control['短期借款'][0],out['current'][1])
+        due_principal=out['current'][0]-control['短期借款'][0]
+        interest_payable=_one(index,one,'应付利息') or (Decimal(0),[])
+        if current_ok and due_principal+interest_payable[0]==current[0]:
+            out['current_noncurrent']=(due_principal,out['current'][1]+interest_payable[1]+current[1])
     return out
 
 
 def _overall(builder,table,totals,control,old,cutoff):
     from .direct_obligations import percentage,relabel
+    from .direct_debt_perimeter import disclose_table_gap
     b,kind,unit,_,ctx=table
     rows=b['rows']
     if len(rows)<3 or 'interest' not in totals:return
@@ -199,11 +203,22 @@ def _overall(builder,table,totals,control,old,cutoff):
             '长期应付款中有息债务':totals.get('lease_net'),'合计':totals['interest']}
     if c is None or share is None or not all(values.get(compact(row[0])) for row in rows[2:] if row):return
     denominator=totals['interest']
-    if denominator[0]<=0 or abs(sum(v[0] for k,v in values.items() if k!='合计')-denominator[0])>Decimal('0.01'):return
+    subtotal=totals.get('known_principal_subtotals',{}).get('interest',denominator[0])
+    if denominator[0]<=0 or abs(sum(v[0] for k,v in values.items() if k!='合计')-subtotal)>Decimal('0.01'):return
+    from .direct_debt_perimeter import describe_residual
+    describe_residual(builder,ctx,totals,'interest',unit,rows[-1][c],cutoff)
     for r,row in enumerate(rows[2:],2):
         if len(row)<=max(c,share) or not row:continue
         value,refs=values[compact(row[0])]
-        _emit(builder,'debt_overall',_grid_loc(b,r,c),row[c],_shown(value,unit,row[c]),refs,'balance')
+        complete='interest' not in totals.get('unverified_perimeter',())
+        is_total=compact(row[0])=='合计'
+        if not complete and is_total:
+            disclose_table_gap(builder,'debt_overall',_grid_loc(b,r,c),row[c],old,refs)
+        else:
+            _emit(builder,'debt_overall',_grid_loc(b,r,c),row[c],_shown(value,unit,row[c]),refs,'balance')
+        if not complete and not is_total and value:
+            disclose_table_gap(builder,'debt_overall',_grid_loc(b,r,share),row[share],old,refs+denominator[1])
+            continue
         new=percentage(value,denominator[0],row[share])
         if new:_emit(builder,'debt_overall',_grid_loc(b,r,share),row[share],new,refs+denominator[1],'share')
     _emit(builder,'debt_period',_grid_loc(b,0,c),rows[0][c],relabel(rows[0][c],old,cutoff,'point'),denominator[1],'date')
@@ -299,8 +314,9 @@ def _bucket(name):
     return None
 
 
-def _aggregate(builder,table,totals,baselines,old,cutoff):
+def _aggregate(builder,table,totals,baselines,old,cutoff,published):
     from .direct_obligations import percentage,relabel
+    from .direct_debt_perimeter import qualify,disclose_table_gap
     b,_,unit,_,ctx=table
     rows=b['rows']
     header=next((i for i,r in enumerate(rows[:3]) if any('占有息' in compact(v) for v in r)),None)
@@ -313,14 +329,24 @@ def _aggregate(builder,table,totals,baselines,old,cutoff):
     components=[k for k,_,_ in bucket_rows if k!='interest']
     if components and len(set(components))==len(components) and all(k in totals for k in components):
         totals['interest']=(sum(totals[k][0] for k in components),[ref for k in components for ref in totals[k][1]])
+        qualify(totals,'interest',published)
+        from .direct_debt_perimeter import describe_residual
+        describe_residual(builder,ctx,totals,'interest',unit,rows[-1][c],cutoff)
     for key,r,row in bucket_rows:
         if key not in totals or c>=len(row):continue
         value,refs=totals[key]
         baselines[key]=amount(row[c])*UNIT_SCALE[unit] if amount(row[c]) is not None else None
-        _emit(builder,'debt_composition',_grid_loc(b,r,c),row[c],_shown(value,unit,row[c]),refs,'balance')
+        complete='interest' not in totals.get('unverified_perimeter',())
+        if not complete and key=='interest':
+            disclose_table_gap(builder,'debt_composition',_grid_loc(b,r,c),row[c],old,refs)
+        else:
+            _emit(builder,'debt_composition',_grid_loc(b,r,c),row[c],_shown(value,unit,row[c]),refs,'balance')
         if 'interest' in totals and share<len(row) and amount(row[share]) is not None:
             denominator=totals['interest']
             if denominator[0]>0:
+                if not complete and key!='interest' and value:
+                    disclose_table_gap(builder,'debt_composition',_grid_loc(b,r,share),row[share],old,refs+denominator[1])
+                    continue
                 _emit(builder,'debt_composition',_grid_loc(b,r,share),row[share],percentage(value,denominator[0],row[share]),
                       refs+denominator[1],'share')
     if 'interest' in totals:
@@ -470,6 +496,25 @@ def debt_narratives(builder,blocks,tables,totals,control,before,end,maturity_sou
                     nref=PRINTED_AMOUNT.fullmatch(claim['short']);unit=nref[2]
                     if not agrees(prior*100/whole,claim['short_ratio'].strip('%％ ')):continue
                     current,inputs=totals['current'];denominator,more=totals['interest']
+                    open_axes=totals.get('unverified_perimeter',set())
+                    if open_axes:
+                        evidence=sorted({*inputs,*more,*proof,anchor,sources.base+f'#docx/p/{b["index"]}'})
+                        fields=[]
+                        if 'interest' in open_axes:fields.append('有息债务总额')
+                        if 'current' in open_axes:fields.append('一年以内到期有息债务总额')
+                        known=totals.get('known_principal_subtotals',{})
+                        text=(f'{end}，已核实的银行借款、债券和融资租赁本金合计{_shown(known.get("interest",denominator),unit,nref[1])}{unit}，'
+                              f'其中一年以内到期{_shown(known.get("current",current),unit,nref[1])}{unit}。发行人合并口径'
+                              f'{"、".join(fields)}及相关占比待核实。')
+                        if not agrees(prior/UNIT_SCALE[unit],nref[1]):
+                            prior_table=int(anchor.rsplit('#docx/t/',1)[1].split('/')[0])
+                            intervening=[sources.blocks[i] for i in range(prior_table+1,b['index']) if i in sources.blocks]
+                            if prior_table>=b['index'] or any('rows' in x or compact(x.get('text')) for x in intervening):continue
+                            text=(f'{before}的原正文列示一年以内到期债务{nref[0]}，原有息负债期限结构表'
+                                  f'列示{_shown(prior,unit,nref[1])}{unit}，两处金额不一致。'+text)
+                        builder.add('ready','debt_scope_gap',f'docx/p/{b["index"]}',s,'issuer_debt_perimeter_unverified',
+                                    refs=evidence,new=text,op='insert_after',extra=dict(disclosed_gap=True))
+                        continue
                     printed=_shown(current,unit,nref[1]);ratio=percentage(current,denominator,claim['short_ratio'])
                     if not ratio:continue
                     evidence={*inputs,*more,*proof,anchor}
@@ -495,6 +540,33 @@ def debt_narratives(builder,blocks,tables,totals,control,before,end,maturity_sou
                     if len(amounts)>1 and not re.search(r'(?:[两二三23]年|报告期)',s[slice(*stamp)]):continue
                     num=amounts[-1];unit=num[2]
                     if not agrees(baselines[key]/UNIT_SCALE[unit],num[1]):continue
+                    if key in totals.get('unverified_perimeter',()):
+                        evidence=sorted({*totals[key][1],*original[key][1],sources.base+f'#docx/p/{b["index"]}'})
+                        field='有息负债总额及其占总负债的比例' if claim['shares'] else '有息负债总额'
+                        text=f'原披露最近一期末为{before}。{end}，'
+                        if all(k in totals for k in ('bank','bonds','lease')):
+                            subtotal=sum(totals[k][0] for k in ('bank','bonds','lease'))
+                            evidence=sorted({*evidence,*(ref for k in ('bank','bonds','lease') for ref in totals[k][1])})
+                            text+=f'已核实的银行借款、债券和融资租赁本金合计{_shown(subtotal,unit,num[1])}{unit}，'
+                        text+=f'发行人合并口径{field}待核实。'
+                        if claim['shares']:
+                            label='总负债' if '占总负债' in claim[0] else '负债总额'
+                            measure=claim['account']+'占'+label+'的比例'
+                            # The same action survives as a visible, source-bound
+                            # gap. A bundled question about any other field stays.
+                            loc=f'docx/p/{b["index"]}'
+                            ids={o['id'] for o in builder.obligations if o['location']==loc and
+                                 o['reason']=='narrative_business_binding_unverified' and o.get('business_questions') and
+                                 all(q['reason']=='ratio_or_change_not_bound' and q['subject']==sources.issuer and
+                                     q['periods']==[end] and q['label']==label and
+                                     compact(q['measure']).removeprefix('发行人').removeprefix(sources.issuer)==measure
+                                     for q in o['business_questions'])}
+                            for collection,field_id in ((builder.operations,'obligation_id'),(builder.obligations,'id'),
+                                                        (builder.groups,'id'),(builder.limits,'obligation_id')):
+                                collection[:]=[entry for entry in collection if entry.get(field_id) not in ids]
+                        builder.add('ready','debt_scope_gap',f'docx/p/{b["index"]}',s,'issuer_debt_perimeter_unverified',
+                                    refs=evidence,new=text,op='insert_after',extra=dict(disclosed_gap=True))
+                        continue
                     if claim['shares']:
                         shares=list(PRINTED_RATIO.finditer(claim['shares']))
                         if (key!='interest' or '负债合计' not in control or not historical_total or
@@ -567,13 +639,14 @@ def bind_debt_disclosures(root,data,builder,blocks):
     tables,names=_tables(blocks,old,cutoff)
     if not tables:return
     control=_controls(builder,cutoff)
+    comparatives=_controls(builder,f'{int(cutoff[:4])-1}-12-31')
     selected=[]
     for item in data['materials']:
         rel=item['path']
         if rel==data['baseline_path'] or not rel.lower().endswith('.docx') or item.get('role') not in ('financial','interimFinancial','audit','notes','debt'):
             continue
         path=checked_path(root,rel,item.get('sha256'))
-        index=loan_index(word_content(path),rel,builder.facts.issuer,cutoff,control)
+        index=loan_index(word_content(path),rel,builder.facts.issuer,cutoff,control,comparatives=comparatives)
         if index['short'] or index['long']:selected.append(index)
     if len(selected)!=1:
         builder.limits.append(dict(location='debt_source',reason='loan_schedule_missing_or_ambiguous'))
@@ -582,21 +655,43 @@ def bind_debt_disclosures(root,data,builder,blocks):
                 bind_tenor(builder,table,tables,{},None,names,old,cutoff)
         return
     index=selected[0]
+    component_sources=getattr(builder.facts,'component_shares',None)
+    if component_sources:
+        from .direct_bank_type_balances import inventory,identity
+        from .direct_component_note import AmbiguousNote
+        for loan_kind in ('short','long'):
+            try:
+                evidence=inventory(component_sources,index,cutoff,loan_kind)
+                index['controls'][loan_kind]=sorted({*index['controls'][loan_kind],*evidence})
+            except AmbiguousNote:
+                index['verified'][loan_kind]=False
+                builder.limits.append(dict(location='debt_source',reason='loan_contract_inventory_unverified',term=loan_kind))
     builder.debt_source_index={'period':cutoff,'scope':'consolidated','controls':index['controls'],
+                               'complete_contract_inventory':index['complete_contract_inventory'],'inventory_sources':index['inventory_sources'],
                                'verified':index['verified'],'contracts':[
         {k:str(v) if isinstance(v,Decimal) else v for k,v in c.items() if not k.endswith('_quantum')}
         for kind in ('short','long') for c in index[kind]]}
     for issue in index['issues']:
         builder.limits.append({**issue,'independent_controls':index['controls'],'reconciled':index['verified']})
     totals=_totals(index,control,names,data['baseline_path'])
+    if component_sources:
+        try:
+            for entry in [*index['long'],*index['short']]:identity(entry.get('lender'))
+        except AmbiguousNote:
+            for key in ('bank','bank_current','current','current_noncurrent'):totals.pop(key,None)
+            builder.limits.append(dict(location='debt_source',reason='bank_creditor_perimeter_unverified'))
+    from .direct_debt_perimeter import published_totals,qualify
+    published=published_totals(component_sources,cutoff) if component_sources else {}
+    qualify(totals,'current',published)
     historical=defaultdict(set);baselines={};maturity_sources=[]
     for table in sorted(tables,key=lambda t:{'interest':0,'short':1,'long':1,'bank':2,'overall':3,'tenor':3}[t[1]]):
         b,kind,unit,fields,ctx=table
-        if kind=='interest':_aggregate(builder,table,totals,baselines,old,cutoff)
+        if kind=='interest':_aggregate(builder,table,totals,baselines,old,cutoff,published)
         elif kind=='tenor':
             prior=bind_tenor(builder,table,tables,totals,index,names,old,cutoff)
             if prior:maturity_sources.append(prior)
         elif kind=='overall':_overall(builder,table,totals,control,old,cutoff)
+        elif kind=='bank' and kind not in totals:continue
         elif not _apply_contracts(builder,table,index,totals,historical,old,cutoff):continue
         if kind in totals:
             # Captions and accompanying text describe the same scoped schedule.

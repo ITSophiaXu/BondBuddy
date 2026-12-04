@@ -57,9 +57,11 @@ def _slot(result, slot, value, ref):
     result['evidence'].append(ref)
 
 
-def loan_index(blocks, rel, issuer, cutoff, control):
+def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
     result={'short':[], 'long':[], 'verified':{'short':False,'long':False}, 'controls':{},
-            'line_items':defaultdict(list), 'bonds':[], 'lease_members':[], 'issues':[]}
+            'line_items':defaultdict(list), 'bonds':[], 'lease_members':[], 'issues':[],
+            'complete_contract_inventory':{'short':False,'long':False},'inventory_sources':{'short':[],'long':[]},
+            'inventory_bindings':{}}
     intro=[b for b in blocks[:12] if 'text' in b]
     has_issuer=any(compact(b['text'])==issuer for b in intro)
     covers=[b for b in intro if (re.match(re.escape(issuer)+r'(?:[（(]?20\d\d|财务)',compact(b['text']))
@@ -69,6 +71,8 @@ def loan_index(blocks, rel, issuer, cutoff, control):
         return result
     cover_ref=f'{rel}#docx/p/{covers[0]["index"]}'
     scope=section=category=unit=None
+    scope_ref=section_ref=None
+    inventories=defaultdict(list)
     all_loans={}
     previous={}
     summary={}
@@ -84,6 +88,7 @@ def loan_index(blocks, rel, issuer, cutoff, control):
                 elif '合并' in text:
                     scope='consolidated'
                     section=None
+                    scope_ref=f'{rel}#docx/p/{block["index"]}'
             if UNIT.search(text):
                 unit=_unit(text,None)
             for m in re.finditer(r'期末.{0,8}?(20\d\d)年(\d{1,2})月(\d{1,2})日',text):
@@ -97,6 +102,7 @@ def loan_index(blocks, rel, issuer, cutoff, control):
             if text.startswith('(') and SECTION.match(text) or bare in ('短期借款','长期借款','应付债券','长期应付款','一年内到期的非流动负债'):
                 section=bare
                 category=''
+                section_ref=f'{rel}#docx/p/{block["index"]}'
             if section in ('短期借款','长期借款') and bare not in ('短期借款','长期借款') and re.fullmatch(
                     r'(?:保证|担保|抵押|质押|信用|抵质押)(?:[、和及+](?:保证|担保|抵押|质押|信用))*借款(?:明细)?',bare):
                 category=bare.removesuffix('明细')
@@ -134,6 +140,7 @@ def loan_index(blocks, rel, issuer, cutoff, control):
                 if len(vals)==2:result['bonds'].append((name,*vals,refs))
         if section not in ('短期借款','长期借款'):continue
         kind='short' if section=='短期借款' else 'long'
+        inventories[kind].append((block,category,unit,scope_ref,section_ref))
         fields=field_map(rows[0])
         if 'borrower' not in fields or not {'gross','net','term','start','end'}.intersection(fields):
             continue
@@ -144,7 +151,7 @@ def loan_index(blocks, rel, issuer, cutoff, control):
             borrower=values.get('borrower','')
             seq=values.get('seq','')
             key=(kind,category,seq) if seq else None
-            if kind=='short' and not seq and borrower and values.get('lender'):
+            if not seq and borrower and values.get('lender'):
                 key=(kind,category,block['index'],r)
             if key is None:
                 # PDF conversion can split the last borrower's name or final
@@ -197,4 +204,11 @@ def loan_index(blocks, rel, issuer, cutoff, control):
             continue
         result['verified'][kind]=True
         result['controls'][kind]=[cover_ref,*gate[1],*([reported[1]] if reported else [])]
+        from .direct_loan_inventory import prove,inventory_signature
+        complete=prove(blocks,inventories[kind],contracts,rel,issuer,cutoff,gate,
+                       (comparatives or {}).get(name),result['issues'])
+        if complete:
+            result['complete_contract_inventory'][kind]=True
+            result['inventory_sources'][kind]=complete
+            result['inventory_bindings'][kind]=dict(issuer=issuer,period=cutoff,material=rel,signature=inventory_signature(result,kind))
     return result

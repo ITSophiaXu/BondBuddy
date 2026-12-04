@@ -145,7 +145,7 @@ def simple_sum(values):
         require(sum(p[col] for name,p in values.items() if name!=TOTAL and p[col] is not None)==printed)
 
 
-def actual_sources(sources,refs,header_reader=None):
+def actual_sources(sources,refs,header_reader=None,check_paragraphs=False):
     """Check basis declarations at the relevant sheet and attachment sections."""
     from .direct_income_formulas import workbook_rows
     sheets={ref.rsplit('/',1)[0] for ref in refs if '#xlsx/' in ref}
@@ -163,11 +163,14 @@ def actual_sources(sources,refs,header_reader=None):
                 break
     for rel,blocks in sources.notes:
         tables={int(ref.split('#docx/t/',1)[1].split('/')[0]) for ref in refs if ref.startswith(rel+'#docx/t/')}
-        if not tables:
+        paragraphs={int(ref.rsplit('/',1)[1]) for ref in refs if check_paragraphs and ref.startswith(rel+'#docx/p/')}
+        if not tables and not paragraphs:
             continue
         global_policy=chapter_policy=item_policy=False
         chapter=item=False
         for block in blocks:
+            if block['index'] in paragraphs:
+                require(not (global_policy or chapter_policy or item_policy))
             if block['index'] in tables:
                 require(not (global_policy or chapter_policy or item_policy))
                 require(header_basis_safe((header_reader or schedule_headers)(block),sources.issuer,'consolidated'))

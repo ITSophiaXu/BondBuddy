@@ -177,7 +177,7 @@ def _field_binding(op,old,new,node,companion=None,ranked_fields=None):
             binding.get('old')!=old or binding.get('new')!=new):
         fail('FIELD_AUTHORITY')
     projected=old
-    if binding.get('kind') in ('ranked_other_receivable_text','other_receivable_cell'):
+    if binding.get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate'):
         if node.tag!=q('tc') or node_text(node)!=old or (ranked_fields or {}).get(op['location'])!=op:
             fail('FIELD_AUTHORITY')
         return True

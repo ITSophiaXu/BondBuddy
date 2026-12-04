@@ -248,6 +248,8 @@ def build(builder,blocks):
     reference=lambda p:f'{builder.data["baseline_path"]}#docx/p/{p["index"]}'
     scope='consolidated' if builder.targets.get('consolidated') else 'parent'
     trigger_refs=[reference(nature[0]),reference(business[0]),*(r['source'] for r in rules)]
+    from . import direct_other_income_composition
+    direct_other_income_composition.build(builder,blocks,scope,rules,trigger_refs)
     from . import direct_subsidy_risk
     direct_subsidy_risk.build(builder,blocks,scope,rules,trigger_refs)
     related={p['index'] for p in evidence(SUBSIDY,anchor=True)}

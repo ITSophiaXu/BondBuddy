@@ -202,8 +202,10 @@ def values(builder,tables,totals,index,names,before,end,refs):
             refs.update(ref for group in classified for ref in group)
             now[GUARANTEED]=now[BANK];now_short[GUARANTEED]=now_short[BANK]
     require(past[TOTAL]>0)
-    for model in (past_short,now,now_short):
-        require(model[TOTAL]>0 and abs(sum(model[k] for k in (BANK,BOND,LEASE))-model[TOTAL])<Decimal('.01'))
+    known=totals.get('known_principal_subtotals',{})
+    for model,subtotal in ((past_short,past_short[TOTAL]),(now,known.get('interest',now[TOTAL])),
+                           (now_short,known.get('current',now_short[TOTAL]))):
+        require(model[TOTAL]>0 and abs(sum(model[k] for k in (BANK,BOND,LEASE))-subtotal)<Decimal('.01'))
     schedule.actual_sources(sources,refs,header_reader=loan_headers)
     return ((past,now),(past_short,now_short))
 
@@ -292,7 +294,7 @@ def projection(rows,model,unit,cols,before):
                 new=shown(dict(value=measure(model[1]),unit='元'),'元',old)
                 data[r,c]=(old,new,None);verified.add(label)
             else:
-                require(amount(old) is not None or compact(old) in EMPTY or schedule.PUBLISHED_GAP.fullmatch(old))
+                require(readable_debt_cell(old))
                 data[r,c]=(old,schedule.existing_period_gap(old,before),before)
     optional={ENTERPRISE}
     if model[0].get(TOOL)==0:
@@ -302,6 +304,12 @@ def projection(rows,model,unit,cols,before):
     return data
 
 
+def readable_debt_cell(raw):
+    from .direct_bank_type_balances import APPROXIMATE
+    clean=compact(raw)
+    return (amount(clean.removeprefix(APPROXIMATE)) is not None or clean in EMPTY or
+            bool(schedule.PUBLISHED_GAP.fullmatch(raw)))
+
 def existing(rows,model,unit,cols,end):
     data={}
     for r,row in enumerate(rows[2:],2):
@@ -309,7 +317,7 @@ def existing(rows,model,unit,cols,end):
         for pos,c in enumerate(cols):
             old=row[c]
             safe=label in model and (agrees(model[label]*100/model[TOTAL] if pos else model[label]/UNIT_SCALE[unit],old))
-            require(amount(old) is not None or compact(old) in EMPTY or schedule.PUBLISHED_GAP.fullmatch(old))
+            require(readable_debt_cell(old))
             data[r,c]=(old,old,None) if safe else (old,schedule.existing_period_gap(old,end),end)
     return data
 
@@ -356,7 +364,7 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
             # denominator. Keep it intact and audit the already-present target.
             try:
                 require(before in pairs)
-                (old_all,new_all),(_,new_due)=values(builder,tables,totals,index,names,before,end,refs)
+                (old_all,new_all),(old_due,new_due)=values(builder,tables,totals,index,names,before,end,refs)
                 projection(rows,(old_all,old_all),unit,pairs[before],before)
             except AmbiguousNote:
                 new_all,new_due={},{}
@@ -379,6 +387,31 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
             title=sources.blocks[caption_idx]['text']
             if periods(title):
                 entries.append(('period_header',f'docx/p/{caption_idx}',title,relabel(title,before,end,'point'),None))
+        if new_all and new_due:
+            from .direct_bank_type_balances import enrich,preserve_unnamed_template
+            enrich(sources,t,tables,index,pairs,before,end,unit,old_all,old_due,new_all,new_due,data,refs,caption_day)
+            for axis,role in (('interest',end if end in pairs else before),('current','short')):
+                if axis not in totals.get('unverified_perimeter',()):continue
+                if role=='short' and end in pairs and caption_day==before:continue
+                ac,sc=pairs[role]
+                for r in range(2,len(rows)):
+                    label=compact(rows[r][0])
+                    # The whole divided by itself is 100%. A verified zero
+                    # numerator and a positive known subtotal imply 0% even
+                    # if the full denominator contains additional principal.
+                    col=ac if label==TOTAL else sc
+                    _,share,missing=data[r,sc]
+                    if label!=TOTAL and missing is None and amount(compact(share).rstrip('%'))==0:
+                        # A rounded 0.00% for the known positive lower bound
+                        # can only decrease as more principal is identified.
+                        continue
+                    raw=rows[r][col]
+                    date=end if end in pairs else before
+                    data[r,col]=(raw,schedule.existing_period_gap(raw,date),date)
+            preserve_unnamed_template(sources,t,data,refs)
+            if 'current' in totals.get('known_principal_subtotals',{}):
+                from .direct_debt_perimeter import describe_residual
+                describe_residual(builder,schedule.schedule_context(sources,t),totals,'current',unit,rows[-1][pairs['short'][0]],end)
         for (r,c),(old,new,limit) in sorted(data.items()):
             refs.update((physical(sources,t,r,0),physical(sources,t,r,c)))
             entries.append(('table_cell',where(r,c),old,new,limit))
@@ -386,6 +419,11 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
             schedule.retain_table(builder,t,caption_idx,'note_existing_target_verified',refs,
                                   replace_locations={entry[1] for entry in entries})
         schedule.stage(builder,'有息负债期限结构',entries,refs,gap_reason='debt_tenor_subclass_not_verified')
+        from .direct_bank_type_balances import APPROXIMATE
+        approximations={loc for _,loc,old,new,_ in entries if new.startswith(APPROXIMATE) or old.startswith(APPROXIMATE)}
+        for op in builder.operations:
+            if op['location'] in approximations:
+                op.update(host_authorized=True,field_binding=dict(kind='published_contract_estimate',old=op['old'],new=op['new']))
         return maturity_basis
     except AmbiguousNote:
         builder.limits.append(dict(location=f'docx/table/{t["index"]}',reason='debt_tenor_controls_unverified'))

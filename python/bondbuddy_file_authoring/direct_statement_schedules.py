@@ -117,6 +117,7 @@ def first_tables(blocks,start):
 
 def statement_comparator(sources,metric,end,kind,refs,scope='consolidated'):
     """Read the comparative amount from the very same printed statement row as the target amount."""
+    from .direct_source_facts import MEASURE_HEADERS, admitted_column_basis, basis_heading
     topic='balance' if kind=='point' else 'income'
     facts=sources.series.formal_current(metric,scope,end,kind,topic)
     require(len(facts)==1)
@@ -142,9 +143,20 @@ def statement_comparator(sources,metric,end,kind,refs,scope='consolidated'):
     require(len(comparisons)==1)
     c,=comparisons
     require(c!=col and c<len(rows[row]))
+    prefix=fact['source'].rsplit('/',1)[0]
+    meta=dict(issuer=sources.issuer,scope=scope,unit=fact['unit'])
+    for i,record in enumerate(rows[h+1:row],h+1):
+        axis=record[label:end_of_axis]
+        if basis_heading(axis):
+            for column in (col,c):
+                require(admitted_column_basis(axis,column-label,meta))
+                refs.add(cell(prefix,i,column))
+            refs.add(cell(prefix,i,label))
+        elif axis and compact(axis[0]) in HEADERS|{''} and any(compact(v) in MEASURE_HEADERS for v in axis[1:]):
+            require(c<len(record) and compact(record[c]) in {'金额','余额','账面余额','账面价值'})
+            refs.add(cell(prefix,i,c))
     value=amount(rows[row][c])
     require(value is not None)
-    prefix=fact['source'].rsplit('/',1)[0]
     refs.update([cell(prefix,row,c),cell(prefix,h,c)])
     return value*UNIT_SCALE[fact['unit']]
 

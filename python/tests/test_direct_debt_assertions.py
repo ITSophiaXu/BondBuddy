@@ -23,7 +23,7 @@ def grid(doc,rows):
     return t
 
 
-def job(root,paragraphs=(),notes_count=1,tenor=False):
+def job(root,paragraphs=(),notes_count=1,tenor=False,perimeter=True):
     base=Document()
     base.add_paragraph(ISSUER)
     base.add_paragraph('本募集说明书的财务数据均为合并口径。')
@@ -53,10 +53,10 @@ def job(root,paragraphs=(),notes_count=1,tenor=False):
     note.add_paragraph('五、合并财务报表项目附注')
     note.add_paragraph('金额单位为人民币万元。')
     note.add_paragraph('（一）短期借款')
-    grid(note,[['借款单位','贷款单位','余额'],['借方甲','钱庄甲','40']])
+    grid(note,[['借款单位','贷款单位','余额'],['借方甲','东屿银行','40']])
     note.add_paragraph('（二）长期借款')
     grid(note,[['序号','借款单位','贷款单位','借款余额','一年内到期的非流动负债','期末净额','借款期限'],
-               ['1','借方乙','钱庄乙','30','4','26','2032.2.1-2038.2.1']])
+               ['1','借方乙','青河银行','30','4','26','2032.2.1-2038.2.1']])
     note.add_paragraph('（三）一年内到期的非流动负债')
     grid(note,[['项目','期末余额'],['一年内到期的长期借款','4'],['一年内到期的应付债券','20'],
                ['一年内到期的长期应付款-应付融资租赁款','3'],['合计','27']])
@@ -65,11 +65,24 @@ def job(root,paragraphs=(),notes_count=1,tenor=False):
     note.add_paragraph('（五）长期应付款')
     grid(note,[['项目','期末余额'],['长期应付款','20'],['专项应付款','10']])
     grid(note,[['项目','期末余额'],['海路有限公司融资租赁','20']])
+    if perimeter is True:
+        note.add_paragraph('截至2034年9月末，'+ISSUER+'合并口径有息债务本金总额为143.00万元。')
+    if perimeter in ('table','limited_table','wrong_date_table'):
+        date='2034年4月末' if perimeter=='wrong_date_table' else '2034年9月末'
+        note.add_paragraph('截至'+date+'发行人合并口径有息债务期限结构表')
+        note.add_paragraph('单位：人民币万元')
+        grid(note,[['项目','一年内到期','全部'],['银行贷款','44','70'],['债券融资','20','50'],
+                   ['融资租赁','3','23'],['合计','67','143']])
+        if perimeter=='limited_table':note.add_paragraph('注：本表仅含银行借款。')
     book=Workbook();sheet=book.active;sheet.title='合并资产负债表'
     for row in [[sheet.title],['编制单位：'+ISSUER,'2034年9月末','单位：万元'],['项目','期末余额','年初余额'],
                 ['短期借款',40,10],['长期借款',26,15],['一年内到期的非流动负债',27,18],
                 ['应付债券',30,20],['长期应付款',30,15],['负债合计',250,180]]:
         sheet.append(row)
+    if perimeter in ('formal','limited_formal'):
+        sheet.append(['一年内到期的有息债务总额',67,80])
+        sheet.append(['有息负债合计',143,122])
+        if perimeter=='limited_formal':sheet.append(['注：上述数据仅含银行借款。'])
     book.save(root/'quarter.xlsx')
     materials=[('old.docx','historical'),('quarter.xlsx','financial')]
     for i in range(notes_count):
