@@ -106,6 +106,41 @@ def equity_workbook(path, *, balance_total=("#REF!","#REF!"), scope="合并", pr
     return {**base,"sha256":hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
+def word_report(path, *blocks, styles=None, amend=None):
+    """Paragraph strings and table rows in native Word document order."""
+    w = sources.W
+    body = ET.Element(w + "body")
+
+    def paragraph(parent, value):
+        para = ET.SubElement(parent, w + "p")
+        run = ET.SubElement(para, w + "r")
+        if isinstance(value, tuple):
+            value, properties = value
+            props = ET.SubElement(run, w + "rPr")
+            for name, setting in properties.items():
+                ET.SubElement(props, w + name, {w + "val": setting} if setting is not None else {})
+        ET.SubElement(run, w + "t").text = str(value)
+
+    for block in blocks:
+        if isinstance(block, (str, tuple)):
+            paragraph(body, block)
+            continue
+        table = ET.SubElement(body, w + "tbl")
+        for values in block:
+            row = ET.SubElement(table, w + "tr")
+            for value in values:
+                paragraph(ET.SubElement(row, w + "tc"), value)
+    document = ET.Element(w + "document")
+    document.append(body)
+    if amend:
+        amend(body)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", ET.tostring(document, encoding="utf-8"))
+        if styles is not None:
+            archive.writestr("word/styles.xml", ET.tostring(styles, encoding="utf-8"))
+    return {"role": "interimFinancial", "path": path, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 def receipt(directory, sha, *, cutoff="2033年3月31日", value="125.00"):
     directory.mkdir(parents=True,exist_ok=True)
     d = {"version":"table-ocr-20261130.2", "result":"recognized", "case_id": directory.name,
@@ -125,6 +160,231 @@ class FinancialSourceTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = Path(self.dir.name)
+
+    def test_scoped_word_statement_columns_and_balance_continuation(self):
+        declaration = "编制单位：合成甲有限公司　会合01表　金额单位：元"
+        balance_columns = ["期初-合并", "期末-母公司", "期初-母公司", "期末-合并"]
+        flow_columns = ["本期-合并", "上期-母公司", "上期-合并", "本期-母公司"]
+        material = word_report(
+            self.root / "financial", "资产负债表", "2033年6月30日", declaration,
+            [["资产", *balance_columns], ["资产总计", 401, "205.30", 104, 765]],
+            "", [["负债和所有者权益", *balance_columns], ["负债合计", 31, 32, 33, 34]],
+            "利润表", "2033年1-6月", declaration,
+            [["项目", *flow_columns], ["四、净利润（净亏损以负号填列）", 91, 28, 57, "(12.50)"]],
+            "现金流量表", "2033年1月1日至2033年6月30日", declaration,
+            [["项目", *flow_columns], ["经营活动产生的现金流量净额", 60, 41, 52, "—"]])
+        ix = sources.build_source_index([material], "2033-06-30")
+        for metric, statement, table, columns in (
+                ("total_assets", "balance_sheet", 1, (("C", "205.30"), ("E", "765"))),
+                ("total_liabilities", "balance_sheet", 2, (("C", "32"), ("E", "34"))),
+                ("net_profit", "income_statement", 3, (("E", "-12.50"), ("B", "91"))),
+                ("operating_cash_flow", "cash_flow", 4, (("E", "0"), ("B", "60")))):
+            for scope, (col, value) in zip(("parent", "consolidated"), columns):
+                with self.subTest(metric=metric, scope=scope):
+                    found, = ix.lookup(scope, metric, statement=statement)
+                    locator = f"table:{table}!{col}2"
+                    bound = {"end": "2033-06-30"}
+                    if statement != "balance_sheet":
+                        bound["start"] = "2033-01-01"
+                    self.assertEqual((found["value"], found["period"], found["locator"]), (value, bound, locator))
+                    self.assertEqual((found["entity"], found["unit"], found["grade"]), ("合成甲有限公司", "CNY", "A"))
+                    self.assertEqual(ix.by_locator(material["sha256"], locator), found)
+        self.assertEqual(ix.coverage[material["sha256"]]["accepted"], 8)
+        self.assertTrue(ix.contains(401, "CNY", 0))
+        self.assertTrue(ix.contains(28, "CNY", 0))
+        self.assertIsNone(ix.by_locator(material["sha256"], "table:1!B2"))
+        self.assertFalse(sources.build_source_index([material], "2033-03-31").lookup("parent", "net_profit"))
+
+    def test_scoped_word_statement_needs_local_unambiguous_metadata(self):
+        declaration = "编制单位：合成甲有限公司"
+        unit = "金额单位：万元"
+        dated = "2033年1-6月"
+        header = ["项目", "本期-合并", "本期-母公司", "上期-合并", "上期-母公司"]
+        for caption, columns in [
+            (["利润表", dated, unit], header),
+            (["利润表", dated, declaration], header),
+            (["利润表", declaration, unit], header),
+            (["利润表", dated, declaration, unit, "币种：美元"], header),
+            (["利润表", dated, declaration, unit, "单位：元"], header),
+            (["利润表", dated, declaration, unit, "编制单位：合成乙有限公司"], header),
+            (["利润表", "现金流量表", dated, declaration, unit], header),
+            (["有关利润表的说明", dated, declaration, unit], header),
+            (["利润表", dated, declaration, unit, "附注"], header),
+            (["利润表", dated, "2032年1-6月", declaration, unit], header),
+            (["利润表", "2033年4-6月", declaration, unit], header),
+            (["利润表", "2033年1-6月和2032年1-6月", declaration, unit], header),
+            (["利润表", "2033年6月30日", declaration, unit], header),
+            (["利润表", dated, declaration, unit], ["项目", "期末-合并", "期末-母公司"]),
+            (["利润表", dated, declaration, unit], ["项目", "本期-合并", "合并-本期", "上期-合并"]),
+            (["利润表", dated, declaration, unit], ["项目", "本期-合并/母公司", "上期-合并"])]:
+            with self.subTest(caption=caption, columns=columns):
+                row = ["净利润", *range(11, 11 + len(columns) - 1)]
+                material = word_report(self.root / "ambiguous", *caption, [columns, row])
+                ix = sources.build_source_index([material], "2033-06-30")
+                self.assertFalse(ix.lookup("consolidated", "net_profit"))
+                self.assertFalse(ix.lookup("parent", "net_profit"))
+
+    def test_scoped_word_rejects_mixed_units_and_preparers_in_one_paragraph(self):
+        declarations = [
+            "编制单位：合成甲有限公司　单位：万元／亿元",
+            "编制单位：合成甲有限公司　单位：人民币万元及人民币元",
+            "编制单位：合成甲有限公司　单位：万元亿元",
+            "编制单位：合成甲有限公司　单位：元、金额单位：待定",
+            "编制单位：合成甲有限公司编制单位：合成乙有限公司　单位：元",
+            "编制单位：合成甲有限公司；编报单位：合成乙有限公司　单位：元",
+            "编制单位：合成甲有限公司、合成乙有限公司　单位：元",
+            "编制单位：合成甲有限公司/合成乙有限公司　单位：元",
+            "编制单位：合成甲有限公司合成乙有限公司　单位：元",
+        ]
+        for line in declarations:
+            with self.subTest(line=line):
+                material = word_report(self.root / "ambiguous-line", "利润表", "2033年1-6月", line,
+                                       [["项目", "本期-母公司", "本期-合并"], ["净利润", "52", "71"]])
+                ix = sources.build_source_index([material], "2033-06-30")
+                self.assertEqual(ix.coverage[material["sha256"]]["accepted"], 0)
+                self.assertFalse(ix.lookup("consolidated", "net_profit"))
+                self.assertFalse(ix.lookup("parent", "net_profit"))
+                for unit in sources.MONEY:
+                    self.assertFalse(ix.contains(52, unit, 2))
+        material = word_report(self.root / "clear-line", "利润表", "2033年1-6月",
+                               "编制单位：合成甲（集团）有限公司；币种：人民币，金额单位：万元",
+                               [["项目", "本期-合并", "本期-母公司"], ["净利润", "52", "71"]])
+        ix = sources.build_source_index([material], "2033-06-30")
+        found, = ix.lookup("consolidated", "net_profit")
+        self.assertEqual((found["entity"], found["unit"], found["value"]), ("合成甲(集团)有限公司", "CNY_10K", "52"))
+
+    def test_scoped_word_uses_visible_headings_labels_and_amounts_at_native_addresses(self):
+        w = sources.W
+        styles = ET.Element(w + "styles")
+        base = ET.SubElement(styles, w + "style", {w + "type": "character", w + "styleId": "Hide"})
+        ET.SubElement(ET.SubElement(base, w + "rPr"), w + "vanish")
+        derived = ET.SubElement(styles, w + "style", {w + "type": "character", w + "styleId": "Derived"})
+        ET.SubElement(derived, w + "basedOn", {w + "val": "Hide"})
+        hidden = {"vanish": None}
+        inherited = {"rStyle": "Derived"}
+        visible = {"rStyle": "Derived", "vanish": "0"}
+        columns = ["项目", "本期-母公司", "本期-合并"]
+        declaration = "编制单位：合成甲有限公司　单位：元"
+        material = word_report(
+            self.root / "display", "利润表", "2033年1-6月", declaration,
+            [columns, [("其他", hidden), ("111", hidden), ("112", hidden)],
+             ["净利润", ("55", hidden), ("71", visible)], ["营业收入", ("66", inherited), 18],
+             [("利润总额", inherited), 33, 34]],
+            ("现金流量表", inherited), "2033年1-6月", declaration,
+            [columns, ["经营活动产生的现金流量净额", 21, 22]], styles=styles)
+        ix = sources.build_source_index([material], "2033-06-30")
+        self.assertFalse(ix.lookup("parent", "net_profit"))
+        self.assertFalse(ix.lookup("parent", "operating_revenue"))
+        self.assertFalse(ix.lookup("consolidated", "total_profit"))
+        self.assertFalse(ix.lookup("consolidated", "operating_cash_flow"))
+        for value in (55, 66, 111, 112):
+            self.assertFalse(ix.contains(value, "CNY", 0))
+        found, = ix.lookup("consolidated", "net_profit")
+        self.assertEqual((found["locator"], found["value"]), ("table:1!C3", "71"))
+        self.assertIsNone(ix.by_locator(material["sha256"], "table:1!B3"))
+        self.assertEqual(ix.coverage[material["sha256"]]["accepted"], 2)
+
+    def test_scoped_word_accepted_revisions_and_alternates_keep_original_grid(self):
+        w = sources.W
+        mc = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+
+        def revisions(body):
+            first, table = body.findall(w + "tbl")
+            body.remove(first)
+            removed = ET.Element(w + "del")
+            removed.append(first)
+            body.insert(0, removed)
+            header, old, net, revenue = table.findall(w + "tr")
+            ET.SubElement(ET.SubElement(old, w + "trPr"), w + "del")
+            parent_cell = net.findall(w + "tc")[1]
+            ET.SubElement(ET.SubElement(parent_cell, w + "tcPr"), w + "cellDel")
+            for cell, prefix in zip(revenue.findall(w + "tc")[1:], ("known", "unknown")):
+                para = cell.find(w + "p")
+                para.remove(para.find(w + "r"))
+                branches = ET.SubElement(para, mc + "AlternateContent")
+                for tag, amount in (("Choice", "55"), ("Fallback", "85")):
+                    node = ET.SubElement(branches, mc + tag)
+                    if tag == "Choice":
+                        node.set("Requires", prefix)
+                        node.set("xmlns:" + prefix, w[1:-1] if prefix == "known" else "urn:unsupported")
+                    ET.SubElement(ET.SubElement(node, w + "r"), w + "t").text = amount
+
+        material = word_report(
+            self.root / "current", [["旧表"]], "利润表", "2033年1-6月", "编制单位：合成甲有限公司　单位：元",
+            [["项目", "本期-母公司", "本期-合并"], ["利润总额", 909, 919], ["净利润", 808, 71],
+             ["营业收入", "", ""]], amend=revisions)
+        ix = sources.build_source_index([material], "2033-06-30")
+        for scope in ("parent", "consolidated"):
+            self.assertFalse(ix.lookup(scope, "total_profit"))
+        self.assertFalse(ix.lookup("parent", "net_profit"))
+        retained, = ix.lookup("consolidated", "net_profit")
+        self.assertEqual((retained["locator"], retained["value"]), ("table:2!C3", "71"))
+        for scope, col, value in (("parent", "B", "55"), ("consolidated", "C", "85")):
+            hit, = ix.lookup(scope, "operating_revenue")
+            self.assertEqual((hit["locator"], hit["value"]), (f"table:2!{col}4", value))
+            self.assertEqual(ix.by_locator(material["sha256"], hit["locator"]), hit)
+        for obsolete in (909, 919, 808, 5585):
+            self.assertFalse(ix.contains(obsolete, "CNY", 2))
+
+    def test_scoped_word_placeholder_preparers_and_real_organization_names(self):
+        for name in ("", "无", "（无）", "暂无", "未提供", "未填写", "不适用", "待补充", "NULL", "N.A.", "N/A", "——", "___", "0"):
+            with self.subTest(name=name):
+                material = word_report(self.root / "missing-preparer", "利润表", "2033年1-6月", f"编制单位：{name} 单位：元",
+                                       [["项目", "本期-母公司", "本期-合并"], ["净利润", 11, 12]])
+                ix = sources.build_source_index([material], "2033-06-30")
+                self.assertEqual(ix.coverage[material["sha256"]]["accepted"], 0)
+        for legal in ("无锡合成甲有限公司", "合成甲基金（有限合伙）", "合成甲银行", "合成甲事业发展中心"):
+            with self.subTest(legal=legal):
+                material = word_report(self.root / "preparer", "利润表", "2033年1-6月", f"编制单位：{legal} 单位：元",
+                                       [["项目", "本期-母公司", "本期-合并"], ["净利润", 11, 12]])
+                hit, = sources.build_source_index([material], "2033-06-30").lookup("parent", "net_profit")
+                self.assertEqual(hit["entity"], sources.compact(legal))
+
+    def test_scoped_word_repeated_headers_rebind_the_following_rows(self):
+        first = ["项目", "本期-母公司", "上期-合并", "本期-合并"]
+        second = ["项目", "本期-合并", "本期-母公司", "上期-合并"]
+        material = word_report(
+            self.root / "repeat", "利润表", "2033年1-6月", "编制单位：合成甲有限公司　单位：元",
+            [first, ["营业收入", 10, 11, 12], first, ["利润总额", 20, 21, 22], second,
+             ["净利润", 41, 42, 43], ["项目", "本期", "上期", "未标口径"], ["财务费用", 80, 81, 82],
+             second, ["营业成本", 51, 52, 53]])
+        ix = sources.build_source_index([material], "2033-06-30")
+        for metric, parent, consolidated in (("operating_revenue", ("B2", "10"), ("D2", "12")),
+                                               ("total_profit", ("B4", "20"), ("D4", "22")),
+                                               ("net_profit", ("C6", "42"), ("B6", "41")),
+                                               ("operating_cost", ("C10", "52"), ("B10", "51"))):
+            for scope, (cell, value) in (("parent", parent), ("consolidated", consolidated)):
+                found, = ix.lookup(scope, metric)
+                self.assertEqual((found["cell"], found["value"]), (cell, value))
+        self.assertFalse(ix.lookup("parent", "finance_expenses"))
+        self.assertFalse(ix.lookup("consolidated", "finance_expenses"))
+
+    def test_scoped_word_balance_context_ends_before_notes_and_unrelated_tables(self):
+        headers = ["期末-母公司", "期末-合并", "期初-母公司", "期初-合并"]
+        assets = [["资产", *headers], ["资产总计", 11, 12, 13, 14]]
+        liabilities = [["负债和所有者权益", *headers], ["负债合计", 51, 52, 53, 54]]
+        for intervening in (["附注"], [[["项目", *headers], ["其中：其他", 1, 2, 3, 4]]]):
+            with self.subTest(intervening=intervening):
+                material = word_report(self.root / "notes", "资产负债表", "2033年6月30日",
+                                       "编制单位：合成甲有限公司", "单位：万元", assets, *intervening, liabilities)
+                ix = sources.build_source_index([material], "2033-06-30")
+                self.assertEqual(ix.lookup("parent", "total_assets")[0]["value"], "11")
+                self.assertFalse(ix.lookup("parent", "total_liabilities"))
+                self.assertFalse(ix.lookup("consolidated", "total_liabilities"))
+
+    def test_scoped_word_blank_current_and_ordinary_dated_table(self):
+        material = word_report(
+            self.root / "both", "利润表", "2033年1-6月", "编制单位：合成甲有限公司", "单位：元",
+            [["项目", "合并-本期", "本期-母公司", "上期-母公司"], ["净利润", "85", "", "53"]],
+            [["合并财务报表附注"], ["编制单位：合成乙有限公司", "金额单位：万元"],
+             ["项目", "2033年6月30日", "2032年12月31日"], ["利息支出", "27", "16"]])
+        ix = sources.build_source_index([material], "2033-06-30")
+        self.assertFalse(ix.lookup("parent", "net_profit"))
+        self.assertTrue(ix.contains(53, "CNY", 0))
+        found, = ix.lookup("consolidated", "net_profit")
+        self.assertEqual((found["value"], found["locator"]), ("85", "table:1!B2"))
+        ordinary, = ix.lookup("consolidated", "利息支出", statement="notes")
+        self.assertEqual((ordinary["value"], ordinary["unit"], ordinary["locator"]), ("27", "CNY_10K", "table:2!B4"))
 
     def test_equity_changes_current_panel_and_main_error(self):
         m=equity_workbook(self.root/"current")

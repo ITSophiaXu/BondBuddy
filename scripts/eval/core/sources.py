@@ -426,7 +426,8 @@ def _cell_amount(raw, fallback):
 
 
 def _index_table(index, sha, meta, rows, percentages, extraction):
-    unit, scope, kind = meta["unit"], meta["scope"], meta["statement"]
+    unit, kind = meta["unit"], meta["statement"]
+    column_scopes = meta.get("column_scopes", {})
     count = 0
     for row_no, row in rows[meta.get("header",len(rows))+1:]:
         label = row.get(meta["label_col"], "")
@@ -437,6 +438,7 @@ def _index_table(index, sha, meta, rows, percentages, extraction):
             if u in MONEY and not meta.get("currency_ok",True):
                 continue
             index.add_value(val,u)
+            scope = column_scopes.get(col, meta["scope"])
             if val is None or not u or not scope or not kind or not bound or not meta["entity"]:
                 continue
             if kind not in ("balance_sheet","notes") and bound.get("start") != bound["end"][:4]+"-01-01":
@@ -624,16 +626,36 @@ def _column_name(position):
     return s
 
 
-def _word_rows(table):
+def _word_grid(row, cells):
+    gap = row.find(W+"trPr/"+W+"gridBefore")
+    n = 1 + (int(gap.get(W+"val","0")) if gap is not None else 0)
+    for cell in cells:
+        yield cell, _column_name(n)
+        span = cell.find(W+"tcPr/"+W+"gridSpan")
+        n += int(span.get(W+"val","1")) if span is not None else 1
+
+
+def _word_rows(table, addresses=None):
+    addresses = addresses or {}
     for i, row in enumerate(table.findall(W+"tr"), 1):
-        gap = row.find(W+"trPr/"+W+"gridBefore")
-        n = 1 + (int(gap.get(W+"val","0")) if gap is not None else 0)
-        cells = {}
-        for cell in row.findall(W+"tc"):
-            cells[_column_name(n)] = "".join(_visible_word_text(cell))
-            span = cell.find(W+"tcPr/"+W+"gridSpan")
-            n += int(span.get(W+"val","1")) if span is not None else 1
-        yield i, cells
+        cells = {addresses.get(cell, col): "".join(_visible_word_text(cell))
+                 for cell, col in _word_grid(row, row.findall(W+"tc"))}
+        yield addresses.get(row, i), cells
+
+
+def _word_native_addresses(document):
+    """Keep the original table ordinal, row and grid column before accepting Word revisions."""
+    from scripts.eval.scorers.update.docx_model import _descendants
+
+    addresses = {}
+    for number, table in enumerate(_descendants(document, {W+"tbl"}, {W+"p", W+"txbxContent"}), 1):
+        addresses[table] = number
+        rows = _descendants(table, {W+"tr"}, {W+"tbl", W+"tc", W+"txbxContent"})
+        for i, row in enumerate(rows, 1):
+            addresses[row] = i
+            cells = _descendants(row, {W+"tc"}, {W+"tbl", W+"tr", W+"txbxContent"})
+            addresses.update(_word_grid(row, cells))
+    return addresses
 
 
 def _visible_word_text(node):
@@ -677,10 +699,178 @@ def _complete_text(data):
         return "\n".join(compact(t) for t in texts) if texts else None
 
 
+WORD_STATEMENTS = {title: kind for kind, titles in STATEMENTS.items() for title in titles}
+WORD_BALANCE_RIGHT = {"负债和所有者权益", "负债及所有者权益", "负债和股东权益", "负债及股东权益"}
+WORD_LABEL_HEADERS = {"资产", "项目", "科目", "科目名称"} | WORD_BALANCE_RIGHT
+WORD_MISSING_ENTITY = {"无", "暂无", "待确认", "待定", "未知", "未填", "未填写", "未提供", "未披露", "不详",
+                       "待填写", "待补充", "不适用", "略", "某某", "na", "nil", "none", "null", "tbd", "xxx"}
+WORD_PERIOD = re.compile(
+    rf"(?:{DATE.pattern})(?:(?:至|到|[-—–~])(?:{DATE.pattern}))?|{MONTHS.pattern}|"
+    r"\d{4}年(?:度|末|\d{1,2}月末?|上半年|第一季度|前三季度|一季度)?")
+WORD_CAPTION_FIELD = re.compile(
+    r"(?P<entity>编制单位|编报单位|单位名称|编制企业)[:;]?|(?P<form>会[企合金工]*\d+表)|"
+    r"(?P<unit>(?:金额|计量|货币)?单位)[:;为(]|(?P<currency>币种|币别|记账本位币)[:;为(]")
+WORD_TIME_BAND = r"((?:期末|期初)(?:余额|金额|数)?|(?:本期|上期)(?:发生额|金额|数)?)"
+WORD_SCOPE_BAND = r"(合并|母公司|本部|单体|个别)"
+WORD_SCOPED_COLUMN = re.compile(rf"{WORD_TIME_BAND}[-–—:/]?{WORD_SCOPE_BAND}|{WORD_SCOPE_BAND}[-–—:/]?{WORD_TIME_BAND}")
+
+
+def _word_entity_and_unit(metadata):
+    """Read each complete declaration, including those printed in the same paragraph."""
+    entities, units = set(), set()
+    for line in metadata:
+        fields = list(WORD_CAPTION_FIELD.finditer(line))
+        for i, field in enumerate(fields):
+            end = fields[i + 1].start() if i + 1 < len(fields) else len(line)
+            value = line[field.end():end].strip(",;:。、")
+            if field.lastgroup == "entity":
+                # Two concatenated legal names cannot identify a single preparer.
+                if (not re.fullmatch(r"[\w·()-]+", value) or not re.search(r"[^\W\d_]", value) or
+                        re.search(r"公司.+公司|合伙企业.+合伙企业", value) or
+                        value.strip("()-_").casefold() in WORD_MISSING_ENTITY):
+                    return None
+                entities.add(value)
+            elif field.lastgroup == "unit":
+                match = re.fullmatch(r"(?:人民币)?(亿元|万元|元)\)?", value)
+                if not match:
+                    return None
+                units.add(UNITS[match[1]])
+            elif field.lastgroup == "currency" and not re.fullmatch(r"(?:人民币|人民幣|RMB|CNY|￥|¥)(?:元|\(元\))?",
+                                                                    value, re.I):
+                return None
+    if len(entities) == 1 and len(units) == 1 and _domestic_currency(metadata):
+        return entities.pop(), units.pop()
+    return None
+
+
+def _word_statement_caption(paragraphs):
+    # Only a contiguous caption immediately before this table can bind its columns.
+    lines = []
+    for line in reversed(paragraphs):
+        if line not in WORD_STATEMENTS and not (WORD_CAPTION_FIELD.match(line) or WORD_PERIOD.fullmatch(line)):
+            break
+        lines.append(line)
+    lines.reverse()
+    titles = [i for i, line in enumerate(lines) if line in WORD_STATEMENTS]
+    if len(titles) != 1:
+        return None
+    kind = WORD_STATEMENTS[lines[titles[0]]]
+    metadata = lines[titles[0] + 1:]
+    dates = [period(line, kind) for line in metadata if WORD_PERIOD.fullmatch(line)]
+    declared = _word_entity_and_unit(metadata)
+    if not declared or not dates or not dates[0] or any(d != dates[0] for d in dates):
+        return None
+    entity, unit = declared
+    return {"statement": kind, "entity": entity, "unit": unit, "period": dates[0]}
+
+
+def _word_scoped_table(sheet, rows, paragraphs, previous_assets):
+    """Match financial statement scope and relative period per printed Word column."""
+    if not rows:
+        return None, None
+    header = {col: compact(text) for col, text in rows[0][1].items()}
+    bands = {}
+    for col, text in header.items():
+        match = WORD_SCOPED_COLUMN.fullmatch(text)
+        if match:
+            first, scope, reverse_scope, last = match.groups()
+            bands[col] = ((first or last)[:2], scope_of(scope or reverse_scope))
+    if not bands:
+        return None, None
+    # Keep ambiguous split headers off the ordinary single-scope notes path.
+    meta = {"sheet": sheet, "header": 0, "label_col": "A", "columns": dict.fromkeys(bands),
+            "statement": None, "unit": None, "entity": None, "scope": None}
+    label_cols = [col for col, label in header.items() if label in WORD_LABEL_HEADERS]
+    if len(label_cols) != 1 or len(set(bands.values())) != len(bands):
+        return meta, None
+    label_col, = label_cols
+    meta["label_col"] = label_col
+    if any(text and col != label_col and col not in bands and not INDEX_HEADER.fullmatch(text)
+           for col, text in header.items()):
+        return meta, None
+    label = header[label_col]
+    caption = _word_statement_caption(paragraphs)
+    layout = set(bands.values())
+    if not paragraphs and previous_assets and label in WORD_BALANCE_RIGHT and layout == previous_assets[1]:
+        caption = previous_assets[0]
+    if not caption:
+        return meta, None
+    kind = caption["statement"]
+    balance = kind == "balance_sheet"
+    if not balance and (label == "资产" or label in WORD_BALANCE_RIGHT):
+        return meta, None
+    allowed = {"期末", "期初"} if balance else {"本期", "上期"}
+    if any(band not in allowed for band, _ in layout):
+        return meta, None
+    meta.update(caption)
+    # A comparative amount is searchable, but its relative heading does not print an absolute date.
+    meta["columns"] = {col: caption["period"] if band in {"期末", "本期"} else None
+                       for col, (band, _) in bands.items()}
+    meta["column_scopes"] = {col: scope for col, (_, scope) in bands.items()}
+    asset_end = account(rows[-1][1].get(label_col)) in LABELS["total_assets"]
+    continuation = (caption, layout) if balance and label == "资产" and asset_end else None
+    return meta, continuation
+
+
+def _word_scoped_groups(rows):
+    """A repeated or incomplete header ends the previous column layout."""
+    start = 0
+    for i, (_, row) in enumerate(rows[1:], 1):
+        labels = (compact(text) for text in row.values())
+        if any(text in WORD_LABEL_HEADERS or WORD_SCOPED_COLUMN.fullmatch(text) for text in labels):
+            yield rows[start:i]
+            start = i
+    yield rows[start:]
+
+
+def _index_word_group(index, sha, meta, rows, preceding, declarations, scoped):
+    introductory = [text for _,row in rows[:4] for text in row.values()]
+    local_headers = introductory + preceding
+    domestic = _domestic_currency(local_headers) and _domestic_currency(declarations)
+    if scoped:
+        unit = meta["unit"] if domestic else None
+    else:
+        # A specific table may override the notes' document-level unit.
+        unit = (monetary_unit(local_headers) if _units(local_headers) else monetary_unit(declarations)) if domestic else None
+    label_col = meta["label_col"] if scoped else "A"
+    amounts = hits = 0
+    for _, row in rows[meta.get("header", -1)+1:]:
+        for col, cell in row.items():
+            if col == label_col or (meta["columns"] and col not in meta["columns"]):
+                continue
+            val, u = _cell_amount(cell, unit)
+            if val is not None and u and (u not in MONEY or domestic) and (meta["columns"] or any(t in compact(cell) for t in UNITS)):
+                index.add_value(val,u)
+                amounts += 1
+    if meta["columns"]:
+        if not scoped:
+            local = preceding + introductory[:1]
+            scopes = {s for t in local if (s := scope_of(t))}
+            if len(scopes)==1:
+                meta["scope"] = scopes.pop()
+            meta["entity"] = meta.get("entity") or next((t for t in declarations if DECLARATION.match(t) and DECLARATION.sub("",t)),None)
+            meta.update(statement=meta["statement"] or "notes",unit=unit)
+        meta["currency_ok"] = domestic
+        hits = _index_table(index, sha, meta, rows, set(), "docx_table")
+    return amounts, hits
+
+
 def _index_notes(index, sha, data):
+    from scripts.eval.scorers.update.docx_model import MC, REV, _Reader, _accept_current, _choose_alternates, xml
+
     with zipfile.ZipFile(io.BytesIO(data)) as book:
-        body = ET.fromstring(book.read("word/document.xml")).find(W+"body")
+        reader = _Reader(book)
+        document = xml(reader.parts["word/document.xml"])
+    addresses = {}
+    if next(document.iter(MC+"AlternateContent", *REV), None) is not None:
+        addresses = _word_native_addresses(document)
+        _choose_alternates(document)
+        _accept_current(document)
+    if reader.hidden_styles or document.find(f".//{W}r/{W}rPr/{W}vanish") is not None:
+        reader.project_display_text(document)
+    body = document.find(W+"body")
     preceding, declarations, amounts, tables, hits = [], [], 0, 0, 0
+    caption_paragraphs, previous_assets = [], None
     if body is None:
         return {"pages":0,"columns":0,"accepted":0,"unresolved":1}
     for item in body:
@@ -688,6 +878,7 @@ def _index_notes(index, sha, data):
             text = compact("".join(_visible_word_text(item)))
             if text:
                 preceding = (preceding + [text])[-4:]
+                caption_paragraphs.append(text)
                 if len(declarations)<30 and not tables:
                     declarations.append(text)
                 for match in re.finditer(r"(?<![\d.])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(亿元|万元|元|%|倍)",text):
@@ -698,33 +889,25 @@ def _index_notes(index, sha, data):
                         amounts += val is not None
             continue
         if item.tag != W+"tbl":
+            caption_paragraphs.clear()
+            previous_assets = None
             continue
         tables += 1
-        rows = list(_word_rows(item))
-        meta = _table_meta(f"table:{tables}",rows)
-        introductory = [text for _,row in rows[:4] for text in row.values()]
-        # A specific table may override the notes' document-level unit.
-        local_headers = introductory + preceding
-        domestic = _domestic_currency(local_headers) and _domestic_currency(declarations)
-        unit = (monetary_unit(local_headers) if _units(local_headers) else monetary_unit(declarations)) if domestic else None
-        for rn, row in rows:
-            for col, cell in row.items():
-                if col == "A" or rn <= meta.get("header", -1)+1 or (meta["columns"] and col not in meta["columns"]):
+        rows = list(_word_rows(item, addresses))
+        sheet = f"table:{addresses.get(item, tables)}"
+        scoped = bool(rows and any(WORD_SCOPED_COLUMN.fullmatch(compact(text)) for text in rows[0][1].values()))
+        carry, previous_assets = previous_assets, None
+        for group in _word_scoped_groups(rows) if scoped else (rows,):
+            if scoped:
+                meta, previous_assets = _word_scoped_table(sheet, group, caption_paragraphs, carry)
+                if meta is None:
                     continue
-                val, u = _cell_amount(cell, unit)
-                if val is not None and u and (u not in MONEY or domestic) and (meta["columns"] or any(t in compact(cell) for t in UNITS)):
-                    index.add_value(val,u)
-                    amounts += 1
-        # Monetary notes provide absolute components only with their own
-        # statement scope, entity, period and row. Mere narrative mentions do not.
-        if meta["columns"]:
-            local = preceding + introductory[:1]
-            scopes = {s for t in local if (s := scope_of(t))}
-            if len(scopes)==1:
-                meta["scope"] = scopes.pop()
-            meta["entity"] = meta.get("entity") or next((t for t in declarations if DECLARATION.match(t) and DECLARATION.sub("",t)),None)
-            meta.update(statement=meta["statement"] or "notes",unit=unit,currency_ok=domestic)
-            hits += _index_table(index,sha,meta,rows,set(),"docx_table")
+            else:
+                meta = _table_meta(sheet, group)
+            disclosed, accepted = _index_word_group(index, sha, meta, group, preceding, declarations, scoped)
+            amounts += disclosed
+            hits += accepted
+        caption_paragraphs.clear()
         preceding = []
     return {"columns":tables,"accepted":hits,"disclosed_amounts":amounts,"pages":0,"unresolved":int(not hits)}
 
