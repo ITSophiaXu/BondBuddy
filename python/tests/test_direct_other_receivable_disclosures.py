@@ -16,7 +16,7 @@ class OtherReceivableDetails(unittest.TestCase):
     def job(self, *, party='澄川管理局', actor='管理局', current='1200000', band='700000', old_band='50.00',
             debtor_subject='发行人', scope='合并', same_source_detail=False, aged=True, age_label='1年以内（含1年）',
             collection_only=False,collection_subject='发行人',collection_book=None,intervening='',
-            other_receipt=None,receipt_issuer=None,receipt_note=None):
+            other_receipt=None,receipt_issuer=None,receipt_note=None,note_date=True,receipt_header='本期实际回款金额'):
         baseline=Document()
         baseline.add_paragraph(ISSUER)
         baseline.add_paragraph('本募集说明书中财务数据均为合并口径。')
@@ -51,7 +51,7 @@ class OtherReceivableDetails(unittest.TestCase):
             note.add_paragraph('（2）其他应收款经营性分类情况')
             grid(note,[['单位名称','经营性款项','非经营性款项'],[party,'320000','200000']])
         if receipt_note is not None:
-            note.add_paragraph('（二）2038年1-9月发行人合并其他应收款实际回款明细')
+            note.add_paragraph('（二）'+('2038年1-9月' if note_date else '')+'发行人合并其他应收款实际回款明细')
             grid(note,[['债务人','本期实际回款金额（人民币元）'],[party,receipt_note]])
         book=Workbook()
         sheet=book.active
@@ -62,7 +62,7 @@ class OtherReceivableDetails(unittest.TestCase):
         if collection_book:
             w=book.create_sheet('其他应收款实际回款')
             for record in [['合并其他应收款回款明细'],['编制单位：'+(receipt_issuer or ISSUER),collection_book,'单位：元'],
-                           ['债务人','本期实际回款金额'],[party,'210000']]:
+                           ['债务人',receipt_header],[party,'210000']]:
                 w.append(record)
             if other_receipt:
                 w2=book.copy_worksheet(w)
@@ -175,6 +175,10 @@ class OtherReceivableDetails(unittest.TestCase):
         conflict=self.job(**options,receipt_note='990000')['counterparty_collections']
         self.assertTrue(conflict['documentary_gaps'])
         self.assertNotIn('21.00万元',conflict['suggested_insert'])
+        for variant in [dict(receipt_header='本期实际回款金额（人民币元）'),dict(note_date=False)]:
+            row=self.job(**options,receipt_note='990000',**variant)['counterparty_collections']
+            self.assertTrue(row['documentary_gaps'])
+            self.assertNotIn('99.00万元',row['suggested_insert'])
         for book in [None,'2038年1-9月']:
             pos=self.job(aged=False,collection_only=True,collection_book=book,receipt_note='210000')['counterparty_collections']
             self.assertIn('21.00万元',pos['suggested_insert'])

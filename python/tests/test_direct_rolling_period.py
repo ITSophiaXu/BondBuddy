@@ -129,12 +129,14 @@ class RollingPeriodProbe(unittest.TestCase):
         header='2029年度、2030年和2031年1-6月，'
         ready='发行人分别实现筹资活动产生的现金流量净额为10.00万元、20.00万元和30.00万元'
         cells=self.job([header+ready+'，其中分别偿还借款1.00万元、2.00万元和3.00万元。',
+                        header+ready+'，资金用途如下，其中分别偿还借款1.00万元、2.00万元和3.00万元。',
                         header+ready+'，其中子公司分别偿还借款1.00万元、2.00万元和3.00万元。'])
         self.assertTrue(all(loc not in cells for loc in self.locations))
 
     def test_scenario_intro_cannot_be_cancelled_by_a_rolling_header(self):
         relative='最近两年及一期末，发行人流动负债分别为20.00万元、30.00万元和50.00万元。'
-        cells=self.job(['在项目顺利完成的假设下，'+relative,'未来预算如下。'+relative])
+        cells=self.job(['在项目顺利完成的假设下，'+relative,'未来预算如下。'+relative,
+                        '以下数据系预测值。'+relative,'下列数据均为预计数。'+relative])
         self.assertTrue(all(loc not in cells for loc in self.locations))
 
     def test_qualifier_replays_the_physical_whitespace_in_the_old_percentage_list(self):
@@ -150,6 +152,15 @@ class RollingPeriodProbe(unittest.TestCase):
         cells=self.job(['以下为担保人合并财务资料。',relative,relative.replace('流动负债','发行人流动负债')])
         self.assertNotIn(self.locations[1],cells)
         self.assertIn('90.00万元',cells[self.locations[2]])
+
+    def test_forecast_header_in_word_governs_until_explicit_actuals_resume(self):
+        relative='最近两年及一期末，发行人流动负债分别为20.00万元、30.00万元和50.00万元。'
+        cells=self.job(['以下数据系预测值。',relative,'以下为发行人合并财务报表实际数据。',relative])
+        self.assertNotIn(self.locations[1],cells)
+        self.assertIn('90.00万元',cells[self.locations[3]])
+        for text,valid in [('下列数据均取自发行人实际合并财务报表。',True),('下列数据不代表发行人实际合并财务报表。',False)]:
+            cells=self.job(['以下数据系预测值。',relative,text,relative])
+            self.assertEqual(self.locations[3] in cells,valid)
 
     def test_an_unspecified_company_percentage_does_not_cancel_known_amounts(self):
         old=('最近两年及一期末，发行人流动负债分别为20.00万元、30.00万元和50.00万元，'

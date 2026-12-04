@@ -21,6 +21,11 @@ FORECAST = re.compile(r'预算|预测|预计|预估|测算|计划|目标|意向|
 RECEIPT_HEADER = re.compile(r'(?P<name>.+?)(?:\((?:人民币)?(?P<unit>亿元|万元|千元|元)\))?$')
 
 
+def receipt_columns(header):
+    return [(i,m['unit']) for i,v in enumerate(header)
+            if (m:=RECEIPT_HEADER.fullmatch(v)) and m['name'] in RECEIPT]
+
+
 def original_anchor(sentences,recovery_index):
     candidates=[]
     for i in range(0,recovery_index,2):
@@ -61,11 +66,14 @@ def sheet_receipts(sheet,issuer,day,party,rel):
     h,=heads
     header=[compact(v) for v in rows[h]]
     owners=[c for c,v in enumerate(header) if v in DEBTOR]
-    flows=[c for c,v in enumerate(header) if v in RECEIPT]
+    flows=receipt_columns(header)
     if len(owners)!=1 or len(flows)!=1:
         return []
     dates,units,names=set(),set(),set()
-    refs={cell(prefix,h,owners[0]),cell(prefix,h,flows[0])}
+    flow,unit=flows[0]
+    if unit:
+        units.add(unit)
+    refs={cell(prefix,h,owners[0]),cell(prefix,h,flow)}
     for r,row in enumerate(rows[:h]):
         for c,raw in enumerate(row):
             text=compact(raw)
@@ -80,20 +88,22 @@ def sheet_receipts(sheet,issuer,day,party,rel):
             refs.add(cell(prefix,r,c))
     if names!={issuer} or dates!={(day,'flow')} or len(units)!=1:
         return []
-    owner,flow=owners[0],flows[0]
+    owner=owners[0]
     hits=[r for r,row in enumerate(rows[h+1:],h+1) if max(owner,flow)<len(row) and compact(row[owner])==party]
-    if len(hits)!=1:
+    if not hits:
         return []
+    if len(hits)!=1:
+        return None
     r,=hits
     for c,heading in enumerate(header):
         entry=compact(rows[r][c])
         if invalid_row_value(heading,entry,issuer):
-            return []
+            return None
         if heading in CURRENCY|{'报表口径','核算口径','编制单位','报表主体','核算主体'}:
             refs.update((cell(prefix,h,c),cell(prefix,r,c)))
     value=amount(rows[r][flow])
     if value is None:
-        return []
+        return None
     return [(dict(value=value,unit=units.pop()),refs|{cell(prefix,r,owner),cell(prefix,r,flow)})]
 
 
@@ -103,6 +113,7 @@ def note_receipts(sources,party,day):
         cover=cover_refs(blocks,sources.issuer,day)
         if not cover:
             continue
+        cover_periods={d for b in blocks if b['index'] in cover for d,k,_ in periods(b.get('text','')) if k=='flow'}
         chapter=''
         caption=None
         units=set()
@@ -122,9 +133,10 @@ def note_receipts(sources,party,day):
                 if not ('回款' in text and '其他应收款' in text):
                     continue
                 normalized=DATE.sub('',re.sub(r'^(?:\([一二三四五六七八九十\d]+\)|\d+[、.])','',text))
+                local_days=[(d,k) for d,k,_ in periods(text)]
                 if (not SCHEDULE.fullmatch(normalized) or scopes(chapter)-{'consolidated'} or
                         any(p.search(text) for p in (FOREIGN,NON_STATUTORY,FORECAST)) or
-                        [(d,k) for d,k,_ in periods(text)]!=[(day,'flow')]):
+                        (local_days!=[(day,'flow')] if local_days else cover_periods!={day})):
                     continue
                 caption=b['index']
                 refs={f'{rel}#docx/p/{i}' for i in [*cover,caption]}
@@ -136,7 +148,7 @@ def note_receipts(sources,party,day):
             rows=b['rows']
             hdr=[compact(v) for v in rows[0]]
             owners=[i for i,v in enumerate(hdr) if v in DEBTOR]
-            flows=[(i,m['unit']) for i,v in enumerate(hdr) if (m:=RECEIPT_HEADER.fullmatch(v)) and m['name'] in RECEIPT]
+            flows=receipt_columns(hdr)
             if len(owners)!=1 or len(flows)!=1:
                 continue
             owner,=owners
@@ -186,7 +198,10 @@ def current_receipt(sources,party,day):
         workbook=load_workbook(checked_path(sources.root,rel,material['sha256']),read_only=True,data_only=True)
         try:
             for sheet in workbook:
-                hits.extend(sheet_receipts(sheet,sources.issuer,day,party,rel))
+                observed=sheet_receipts(sheet,sources.issuer,day,party,rel)
+                if observed is None:
+                    return None
+                hits.extend(observed)
         finally:
             workbook.close()
     normalized={f['value']*UNIT_SCALE[f['unit']] for f,_ in hits}

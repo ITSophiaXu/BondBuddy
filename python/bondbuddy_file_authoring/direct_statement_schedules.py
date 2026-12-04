@@ -401,6 +401,10 @@ def bind(builder,block,context):
             else:
                 sample=compact(old).rstrip('%')
                 new=shown(dict(value=value,unit='元'),'元' if measure!='amount' else unit,sample)
+                if measure=='amount':
+                    from .direct_amount_display import original_grouping
+                    new,style_refs=original_grouping(block,r,c,first,{f['amount'] for f in dates.values()},new,sources.base)
+                    evidence.update(style_refs)
                 if measure!='amount' and compact(old).endswith('%'):
                     new+='%'
                 if amount(sample)==amount(compact(new).rstrip('%')):

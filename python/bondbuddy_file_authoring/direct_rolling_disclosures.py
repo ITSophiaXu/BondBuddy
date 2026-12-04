@@ -25,6 +25,9 @@ LIST_JOIN = re.compile(r'(?:\s*(?:、|以及|及|和|与)\s*)')
 INCEPTION = re.compile(r'(?:^|[。；;])(?:发行人|本公司|本集团)([^，,。；;]{2,28}?业务)(?:为|系)(\d{4})年新增业务板块(?=[，,。；;]|$)')
 SCENARIO = re.compile(r'预算|预估|假设|预测|模拟|备考|情景|预计|若|如(?:果|发行人|公司)')
 SUBJECT_INTRO=re.compile(r'^(?:以下|下列|下文|本节|本章|该节|本部分).{0,80}(?:财务|报表|口径|资料|数据)')
+STATEMENT=r'(?:合并|母公司)?(?:财务报表|资产负债表|利润表|现金流量表)'
+ACTUALS=re.compile(r'(?:发行人|本集团|本公司)(?:的)?(?:实际'+STATEMENT+'|'+STATEMENT+r'(?:列示|实绩|实际))')
+NEGATED_ACTUAL=re.compile(r'并非|不代表|不属于|不取自|非实际')
 ALIASES = {**BALANCE_TOTALS,'负债总额':'负债合计','资产总额':'资产总计','所有者权益总额':'所有者权益合计',
            '归属母公司所有者的净利润':'归属于母公司所有者的净利润'}
 
@@ -121,19 +124,26 @@ def prior_reporting_basis(sources,index):
     if cache is None:
         cache={}
         current=None
+        scenario=False
         for n,b in sorted(sources.blocks.items()):
             if b.get('heading_level') is not None:
                 current=None
-            cache[n]=current
+                scenario=False
+            cache[n]=current,scenario
             text=compact(b.get('text')).replace(sources.issuer,'发行人')
-            if not SUBJECT_INTRO.search(text):
+            intro=SUBJECT_INTRO.search(text)
+            if SCENARIO.search(text) and (intro or re.fullmatch(r'[^。；;]{0,40}(?:预算|假设|预测|模拟)(?:数据|条件)?如下[:：。]?',text)):
+                scenario=True
+            elif ACTUALS.search(text) and not (SCENARIO.search(text) or NEGATED_ACTUAL.search(text)):
+                scenario=False
+            if not intro:
                 continue
             other=bool(THIRD_PARTY.search(text) or OTHER_COMPANY.search(text))
             marked=scopes(text)
             if other or '发行人' in text or marked:
                 current=(other,next(iter(marked)) if len(marked)==1 and not other else None,sources.para(n))
         sources._narrative_reporting_basis=cache
-    return cache.get(index)
+    return cache.get(index,(None,False))
 
 
 def dates_for(sources,scope,count,size):
@@ -288,7 +298,7 @@ def edits(builder,block):
             (block.get('entity_section') or {}).get('name',sources.issuer)!=sources.issuer):
         return [],set()
     declared=(builder.document_scope or {}).get('scope') or ('consolidated' if sources.scope_refs else None)
-    nearby=prior_reporting_basis(sources,block['index'])
+    nearby,scenario_intro=prior_reporting_basis(sources,block['index'])
     if nearby and nearby[1]:
         declared=nearby[1]
     quoted=[m.span() for m in re.finditer(r'“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)',old)]
@@ -306,15 +316,18 @@ def edits(builder,block):
     component=None
     result=[]
     witnesses=set()
-    scenario_intro=False
     def restore_snapshot(window):
         del result[window[4]:]
         witnesses.clear()
         witnesses.update(window[5])
 
     for sentence in re.finditer(r'[^。；;！？!?]+',old):
+        if ACTUALS.search(sentence[0]) and not (SCENARIO.search(sentence[0]) or NEGATED_ACTUAL.search(sentence[0])):
+            scenario_intro=False
         in_scenario=scenario_intro
-        scenario_intro=bool(SCENARIO.search(sentence[0]) and re.search(r'(?:如下|为例|假设下|预测中)\s*$',sentence[0]))
+        if SCENARIO.search(sentence[0]) and (re.search(r'(?:如下|为例|假设下|预测中)\s*$',sentence[0]) or
+                re.search(r'(?:以下|下列|下文|本段|本节|数据|金额|资料|财务信息)',sentence[0])):
+            scenario_intro=True
         if HISTORICAL.search(sentence[0]):
             active=False
             previous=None
@@ -371,6 +384,11 @@ def edits(builder,block):
                 if not text:
                     continue
             if not active:
+                # Neutral intervening prose cannot end governance of an explicit
+                # date list while another numeric assertion follows in this sentence.
+                if explicit and re.search(r'\d',text):
+                    restore_snapshot(explicit)
+                    explicit=None
                 continue
             if needs_issuer:
                 if not re.match(r'^(?:其中[:：]?)?发行人',text):

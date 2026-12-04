@@ -488,11 +488,13 @@ class Builder:
                         self.add('review','table_cell',loc,old,'current_source_cell_printed_empty',
                                  refs=empty,extra={**info,'gap_permitted':True})
                 elif c not in ratios and unique(proven) and unit and (amount(old) is not None or not old.strip() or old.strip() in ('—','-')):
+                    from .direct_amount_display import original_grouping
                     new=shown(proven[0],unit,old)
+                    new,style_refs=original_grouping(block,r,c,first,set(cols)-set(ratios),new,self.data['baseline_path'])
                     if amount(old) is not None and amount(old)==amount(new):
                         new=old
                     self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'locked_source_amount',
-                             facts=proven,refs=scope_evidence+section_refs,new=new,extra=info)
+                             facts=proven,refs=scope_evidence+section_refs+style_refs,new=new,extra=info)
                     by_row[r]=proven
                 else:
                     conflict=bool(c not in ratios and (conflicting_title or proven and not unique(proven)))
@@ -618,9 +620,10 @@ def classify_locked_inputs(root,data):
                 builder.table(table,context,continued)
             else:
                 builder.last_section=None
-        from . import direct_asset_note_disclosures, direct_financial_ratio_schedules
+        from . import direct_asset_note_disclosures, direct_financial_ratio_schedules, direct_note_schedule_rollforward
         direct_financial_ratio_schedules.bind_tables(builder,blocks)
         direct_asset_note_disclosures.bind_tables(builder)
+        direct_note_schedule_rollforward.bind_tables(builder)
         builder.excluded_statement_refs=defaultdict(set)
         for issue in issues:
             for label in issue.get('excluded_statement_labels',()):

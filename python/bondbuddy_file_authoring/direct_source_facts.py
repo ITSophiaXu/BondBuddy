@@ -65,6 +65,11 @@ def compact(value):
 def label_key(value):
     label = re.sub(r'^(?:[一二三四五六七八九十]+[、.]|[(][一二三四五六七八九十0-9]+[)]|\d+[、.]|(?:其中|加|减):)+','',compact(value))
     label = re.sub(r'\([^()]*(?:填列|号填|损失以|亏损以)[^()]*\)$','',label).rstrip(':')
+    # These presentation markers qualify prescribed financial-statement rows.
+    # Arbitrary marked note labels and combined accounts retain their identity.
+    if label in {'*少数股东权益','*少数股东损益','*归属于少数股东的综合收益总额',
+                 '*归属于少数股东的其他综合收益的税后净额','△保险合同准备金','☆可供出售金融资产'}:
+        label=label[1:]
     return ALIASES.get(label,label)
 
 
