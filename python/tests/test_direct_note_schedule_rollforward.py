@@ -16,6 +16,7 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.verify_root=root
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         files=prepare(root)
+        self.files=files
         ops=json.loads((root/files['plan']).read_bytes())['operations']
         self.ledger=json.loads((root/files['ledger']).read_bytes())
         apply_protected_edits(root/'origin.docx',root/'marked.docx',root/'clean.docx','Synthetic QA',ops)
@@ -24,7 +25,7 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.doc=Document(root/'clean.docx')
         return ops
 
-    def job(self,bad=None):
+    def job(self,bad=None,ranked=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -56,6 +57,17 @@ class PhysicalNoteSchedules(unittest.TestCase):
         base.add_paragraph('单位：万元')
         grid(base,[['项目','2036年6月末','2035年末'],['应付利息','0.00','3.00'],['应付股利','0.00','2.00'],
                    ['其他应付款','58.00','80.00'],['合计','58.00','85.00']])
+        cols=['单位名称','期末余额','占应收账款期末余额合计数的比例','坏账准备']
+        names=['甲厂','乙厂','丙厂','丁厂','戊厂']
+        if ranked:
+            base.add_paragraph('表1-6 2036年6月末发行人前五名应收账款情况')
+            base.add_paragraph('单位：万元、%')
+            old_loss='0.50' if bad=='old-subset' else '0.03'
+            old_sum='2.50' if bad=='old-subset' else '0.15'
+            individual=[[n,'8.00','14.29',old_loss] for n in names]
+            if bad=='old-warning':
+                individual[0][3]='本期未核实（原2035-12-31列示0.03）'
+            grid(base,[cols,*individual,['合计','40.00','71.43',old_sum]])
         note=Document()
         note.add_paragraph(ISSUER+'2036年1-9月财务报表附注')
         note.add_paragraph('五、合并财务报表项目附注')
@@ -68,6 +80,13 @@ class PhysicalNoteSchedules(unittest.TestCase):
         grid(note,[head,['1年以内（含1年）','300000','400000']])
         grid(note,[head,['1年以上','500000','380000'],['小计','800000','780000'],
                    ['减：坏账准备','10000','30000'],['合计','790001' if bad=='ar' else '790000','750000']])
+        if ranked:
+            note.add_paragraph('2、按欠款方归集的期末余额前五名的应收账款情况：')
+            members=[*names[:-1],'己厂'] if bad=='rank' else names
+            individual='3000' if bad=='subset' else '500'
+            total='15000' if bad=='subset' else '2501' if bad=='loss' else '2500'
+            grid(note,[[*cols[:2],cols[2]+'(%)','坏账准备期末余额'],*[[n,'100000','12.50',individual] for n in members],
+                       ['合计','500000','62.50',total]])
         note.add_paragraph('（二）其他应付款')
         grid(note,[['项目','期末余额','年初余额'],['应付利息','20000','30000'],['应付股利','10000','20000'],
                    ['其他应付款','850000','800000'],['合计','880000','850000']])
@@ -95,6 +114,8 @@ class PhysicalNoteSchedules(unittest.TestCase):
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,
                       details=dict(target_reporting_periods=[dict(end='2036-09-30',scope='consolidated')])))
         ops=self.render(root,data)
+        if ranked:
+            return self.doc.tables[-1],[p.text for p in self.doc.paragraphs]
         return self.doc.tables[1],self.doc.tables[2],[x for x in ops if x['location'].startswith((f'docx/t/{a}/',f'docx/t/{b}/'))]
 
     def test_age_bands_and_other_payable_nature_derive_from_both_formal_dates(self):
@@ -105,6 +126,25 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.assertEqual([r.cells[1].text for r in self.doc.tables[4].rows],['2036年9月末','2.00','1.00','85.00','88.00'])
         self.assertEqual([r.cells[2].text for r in ar.rows],['2035年末','40.00','38.00','3.00','75.00'])
         self.assertTrue(all(any('#xlsx/' in ref for ref in op['evidence']) and any('quarter.docx#docx/t/' in ref for ref in op['evidence']) for op in ops))
+
+    def test_allowance_for_top_five_cannot_exceed_company_total(self):
+        for conflict,when,old in [('subset','2036-09-30','0.15'),('loss','2036-09-30','0.15'),
+                                  ('old-subset','2036-06-30','2.50'),('old-warning','2036-06-30','0.15')]:
+            with self.subTest(conflict=conflict):
+                table,titles=self.job(bad=conflict,ranked=True)
+                self.assertTrue(any('9月末发行人前五名' in p for p in titles))
+                for r in range(1,7):
+                    self.assertEqual(table.cell(r,1).text,'50.00' if r==6 else '10.00')
+                    self.assertEqual(table.cell(r,2).text,'62.50' if r==6 else '12.50')
+                    self.assertEqual(table.cell(r,3).text.count('本期未核实'),1)
+                self.assertEqual(table.cell(6,3).text,f'本期未核实（原2036-06-30列示{old}）')
+                self.assertTrue(any(x.get('reason')=='ranked_allowance_control_disagreement' and x['periods']==[when]
+                                    for x in self.ledger['source_issues']))
+                if conflict=='old-warning':
+                    self.assertEqual(table.cell(1,3).text,'本期未核实（原2035-12-31列示0.03）')
+                    table.cell(1,3).text='0.03'
+                    self.doc.save(self.verify_root/'tampered.docx')
+                    self.assertFalse(verify(self.verify_root,'tampered.docx')['ok'])
 
     def test_broken_note_net_opening_comparison_and_parent_do_not_roll(self):
         for conflict in ('ar','prior','owner','ap'):
@@ -147,7 +187,16 @@ class PhysicalNoteSchedules(unittest.TestCase):
                 self.assertEqual(ar.cell(0,1).text,'2036年6月末')
                 self.assertEqual(ar.cell(1,1).text,'23.00')
 
-    def projects(self,conflict=None):
+    def test_ranked_customer_amount_share_and_allowance_require_the_same_five_parties(self):
+        table,paragraphs=self.job(ranked=True)
+        self.assertTrue(any('2036年9月末发行人前五名' in p for p in paragraphs))
+        self.assertEqual([c.text for c in table.rows[1].cells],['甲厂','10.00','12.50','0.05'])
+        self.assertEqual([c.text for c in table.rows[-1].cells],['合计','50.00','62.50','0.25'])
+        table,paras=self.job('rank',ranked=True)
+        self.assertTrue(any('2036年6月末发行人前五名' in p for p in paras))
+        self.assertEqual(table.cell(1,1).text,'8.00')
+
+    def projects(self,conflict=None,construction=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -156,7 +205,7 @@ class PhysicalNoteSchedules(unittest.TestCase):
         origin.add_paragraph('本募集说明书的财务数据均为合并口径。')
         origin.add_paragraph('表2-1 发行人合并资产负债表')
         origin.add_paragraph('单位：万元')
-        grid(origin,[['项目','2034年4月末','2033年末'],['存货','10.00','9.00']])
+        grid(origin,[['项目','2034年4月末','2033年末'],['存货','10.00','9.00'],['在建工程','4.00','2.50']])
         origin.add_paragraph('表2-2 截至2034年4月末发行人开发成本构成情况')
         origin.add_paragraph('单位：万元')
         project_rows=[['','项目名称','预计投资总额','期末余额','年初余额'],['1','同名工程','3.00','2.00','1.00'],
@@ -165,6 +214,16 @@ class PhysicalNoteSchedules(unittest.TestCase):
             for row,val in zip(project_rows,['本期增加开发支出','1.00','1.00','0.00','2.00']):
                 row.append(val)
         grid(origin,project_rows)
+        if construction:
+            origin.add_paragraph('表2-3 发行人最近两年及一期末在建工程构成情况')
+            origin.add_paragraph('单位：万元')
+            construction_rows=[['序号','项目','2034年4月末','2033年末','2032年末'],
+                 ['1','旧项目','2.00','1.00','0.50'],['2','在建厂房','1.00','1.00','1.00'],
+                 ['3','零星工程','1.00','0.50','0.30'],['','合计','4.00','2.50','1.80']]
+            if conflict in ('build-target','build-target-control'):
+                for row,value in zip(construction_rows,['2034年8月末','0.50','31.00','1.50','6.50']):
+                    row.append(value)
+            idx=grid(origin,construction_rows)
         note=Document()
         note.add_paragraph(ISSUER+'2034年1-8月财务报表附注')
         note.add_paragraph('五、合并财务报表主要项目注释')
@@ -180,8 +239,15 @@ class PhysicalNoteSchedules(unittest.TestCase):
         grid(note,[head,['同名工程','5.00','50000','30000']])
         grid(note,[head,['同名工程','5.00' if conflict=='duplicate' else '3.00','30000','10000'],
                    ['收尾工程','2.00','','20000'],['合计','10.00','80001' if conflict=='control' else '80000','60000']])
+        if construction:
+            note.add_paragraph('（二）在建工程')
+            note.add_paragraph('1、在建工程明细')
+            for h,data in [('期末余额',[('在建厂房','20000'),('园区和校舍建设','30000'),('零星工程','15000'),('合计','65001' if conflict in ('build','build-target-control') else '65000')]),
+                           ('年初余额',[('旧项目','10000'),('在建厂房','10000'),('零星工程','5000'),('合计','25000')])]:
+                grid(note,[['项目',h,'',''],['','账面余额','减值准备','账面价值'],*[[name,val,'',val] for name,val in data]])
         book=Workbook(); sheet=book.active; sheet.title='合并资产负债表'
-        for row in [[sheet.title],['编制单位：'+ISSUER,'2034年8月末','单位：元'],['项目','期末余额','年初余额'],['存货','105000','90000']]:
+        for row in [[sheet.title],['编制单位：'+ISSUER,'2034年8月末','单位：元'],['项目','期末余额','年初余额'],
+                    ['存货','105000','90000'],['在建工程','65000','25000']]:
             sheet.append(row)
         mats=[]
         for name,role,obj in [('origin.docx','historical',origin),('quarter.docx','notes',note),('book.xlsx','financial',book)]:
@@ -192,7 +258,9 @@ class PhysicalNoteSchedules(unittest.TestCase):
         data=dict(materials=mats,input_hash='d'*64,baseline_path='origin.docx',baseline_sha256=mats[0]['sha256'],
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,
                       details=dict(target_reporting_periods=[dict(end='2034-08-31',scope='consolidated')])))
-        self.render(root,data)
+        ops=self.render(root,data)
+        if construction:
+            return self.doc.tables[-1],self.ledger,[o for o in ops if o["location"].startswith(f"docx/t/{idx}/")]
         return self.doc.tables[1],[p.text for p in self.doc.paragraphs]
 
     def test_project_identity_includes_budget_and_blank_is_not_a_published_zero(self):
@@ -211,3 +279,51 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.assertTrue(any('2034年4月末发行人开发成本' in p for p in paragraphs))
         self.assertEqual([r.cells[3].text for r in table.rows],['期末余额','2.00','4.00','0.00','6.00'])
         self.assertEqual([r.cells[5].text for r in table.rows],['本期增加开发支出','1.00','1.00','0.00','2.00'])
+
+    def test_construction_rolls_only_named_projects_and_adds_new_current_rows_without_inventing_history(self):
+        table,builder,ops=self.projects(construction=True)
+        self.assertEqual(table.cell(0,2).text,'2034年8月末')
+        self.assertIn('本期未核实',table.cell(1,2).text)
+        self.assertEqual(table.cell(1,3).text,'1.00')
+        self.assertEqual(table.cell(2,2).text,'2.00')
+        self.assertEqual(table.cell(3,2).text,'1.50')
+        self.assertEqual([c.text for c in table.rows[4].cells],['4','园区和校舍建设','3.00','原表未单列','原表未单列'])
+        self.assertEqual([c.text for c in table.rows[5].cells],['','合计','6.50','2.50','1.80'])
+        from bondbuddy_file_authoring.direct_note_schedule_rollforward import verify_added_row
+        op,=[o for o in ops if o['kind']=='insert_row']
+        expected=next(o for o in builder['obligations'] if o['id']==op['obligation_id'])
+        self.assertTrue(verify_added_row(expected,expected,op,op['cells']))
+        forged=[*op['cells']];forged[2]='9.00'
+        self.assertFalse(verify_added_row(expected,{**expected,'cells':forged},{**op,'cells':forged},forged))
+        ledger=json.loads((self.verify_root/self.files['ledger']).read_bytes())
+        plan=json.loads((self.verify_root/self.files['plan']).read_bytes())
+        next(o for o in ledger['obligations'] if o['id']==expected['id'])['cells']=forged
+        next(o for o in plan['operations'] if o.get('obligation_id')==expected['id'])['cells']=forged
+        (self.verify_root/self.files['ledger']).write_text(json.dumps(ledger),encoding='utf-8')
+        (self.verify_root/self.files['plan']).write_text(json.dumps(plan),encoding='utf-8')
+        table.cell(4,2).text='9.00'
+        self.doc.save(self.verify_root/'forged.docx')
+        check=verify(self.verify_root,'forged.docx')
+        self.assertFalse(check['ok'])
+        self.assertTrue(any(x.get('id')==expected['id'] for x in check['issues']))
+        table,_,ops=self.projects(conflict='build',construction=True)
+        self.assertEqual(table.cell(0,2).text,'2034年4月末')
+        self.assertFalse(any(o['kind']=='insert_row' for o in ops))
+
+    def test_existing_construction_date_retains_history_marks_conflicts_and_includes_new_disclosures(self):
+        table,_,ops=self.projects(conflict='build-target',construction=True)
+        self.assertEqual([x.text for x in table.rows[0].cells],
+                         ['序号','项目','2034年4月末','2033年末','2032年末','2034年8月末'])
+        self.assertEqual([table.cell(2,c).text for c in (2,3,4)],['1.00','1.00','1.00'])
+        self.assertEqual(table.cell(1,5).text,'本期未核实（原2034-08-31列示0.50）')
+        self.assertEqual(table.cell(2,5).text,'本期未核实（原2034-08-31列示31.00）')
+        self.assertEqual(table.cell(3,5).text,'1.50')
+        self.assertEqual([c.text for c in table.rows[4].cells],['4','园区和校舍建设','原表未单列','原表未单列','原表未单列','3.00'])
+        self.assertEqual(table.cell(5,5).text,'6.50')
+        table.cell(2,5).text='31.00'
+        self.doc.save(self.verify_root/'forged.docx')
+        self.assertFalse(verify(self.verify_root,'forged.docx')['ok'])
+
+        table,_,ops=self.projects(conflict='build-target-control',construction=True)
+        self.assertTrue(all('本期未核实' in table.cell(r,5).text for r in range(1,len(table.rows))))
+        self.assertFalse(any(o['kind']=='insert_row' for o in ops))

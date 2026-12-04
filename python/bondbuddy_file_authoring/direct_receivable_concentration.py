@@ -93,7 +93,7 @@ def cite(rel, entries, rows, columns, refs):
     refs.update(reference(rel,t,r,c) for t,r,_ in rows for c in columns)
 
 
-def aging(rel, tables, closing, opening, refs):
+def aging_balances(rel,tables,closing,opening,refs):
     head,scale,rows = schedule_rows(rel,tables,refs)
     label = select_column(head,{'账龄'}.__contains__)
     end = select_column(head,{'期末数','期末余额','期末'}.__contains__)
@@ -102,7 +102,7 @@ def aging(rel, tables, closing, opening, refs):
     require(len(rows)>=4 and labels[-3]=='小计' and labels[-2] in ('减:坏账准备','减:损失准备')
             and labels[-1] in ('合计','总计') and len(set(labels))==len(labels))
     require(all(re.search('年|月|天|日',k) for k in labels[:-3]))
-    gross = None
+    gross=closing_allowance=None
     for col,statement in ((end,closing),(start,opening)):
         values = [amount(v[col]) for _,_,v in rows]
         require(all(n is not None and n>=0 for n in values))
@@ -110,9 +110,14 @@ def aging(rel, tables, closing, opening, refs):
         require(sum(values[:-3])==subtotal and subtotal-allowance==net and cent(net*scale)==cent(statement))
         if col==end:
             gross = subtotal*scale
+            closing_allowance=allowance*scale
     cite(rel,tables,rows,[label,end,start],refs)
     require(gross>0)
-    return gross
+    return gross,closing_allowance
+
+
+def aging(rel,tables,closing,opening,refs):
+    return aging_balances(rel,tables,closing,opening,refs)[0]
 
 
 def compatible_rounded_sum(values, printed):

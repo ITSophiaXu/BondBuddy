@@ -826,6 +826,9 @@ def verify(root,document,decisions=None):
                 ok=anchors.read(loc)==physical['old'] and reader.read(loc)==expected_anchor
             if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+        elif physical.get('verified_note_added_row') or item.get('verified_note_added_row'):
+            from .direct_note_schedule_rollforward import verify_added_row
+            ok=verify_added_row(physical,item,op,actual) and anchors.read(loc)==physical['old']
         elif any(physical.get(k) or item.get(k) for k in ('statement_schedule','verified_definition')):
             ok=(all(physical.get(k)==item.get(k) for k in ('statement_schedule','verified_definition')) and
                 set(physical['evidence'])==set(item['evidence']) and actual==physical['expected'] and

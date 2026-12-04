@@ -123,12 +123,66 @@ def _financial_signature(text):
     return parts
 
 
-def _field_binding(op,old,new,node):
+def _ratio_projection(op,old,node,companion,fields):
+    from .direct_ratio_prose_protection import projected
+    from .direct_financial_ratio_schedules import TURNOVER,SOLVENCY,row_label
+    if node.tag!=q('p') or node_text(node)!=old or not isinstance(fields,list) or not fields:
+        fail('FIELD_AUTHORITY')
+    more=op['field_binding'].get('other_spans',[])
+    if not isinstance(more,list) or any(not isinstance(f,dict) or not isinstance(f.get('start'),int)
+           or not isinstance(f.get('end'),int) or not isinstance(f.get('value'),str)
+           or not 0<=f['start']<f['end']<=len(old) for f in [*fields,*more]):
+        fail('FIELD_AUTHORITY')
+    tables={}
+    atoms=[]
+    for f in fields:
+        cell=f.get('cell')
+        if not isinstance(cell,str) or not re.fullmatch(r'docx/t/\d+/\d+/\d+',cell) or not any(ref.endswith('#'+cell) for ref in op['evidence']):
+            fail('FIELD_AUTHORITY')
+        tid,_,c=map(int,cell.split('/')[2:])
+        if tid>=list(node.getparent()).index(node):
+            fail('FIELD_AUTHORITY')
+        physical_cell=physical(node.getparent(),cell)
+        ratio_label=row_label(node_text(physical_cell.getparent().find(q('tc'))))[0]
+        if ratio_label not in TURNOVER and ratio_label not in SOLVENCY or f['value']==old[f['start']:f['end']]:
+            fail('FIELD_AUTHORITY')
+        tbl=physical_cell.getparent().getparent()
+        if (tid,c) not in tables:
+            tables[tid,c]=(tid,[[node_text(tc) for tc in row.findall(q('tc'))] for row in tbl.findall(q('tr'))],c)
+        atoms.append(((f['start'],f['end'],f['value']),cell))
+    body=node.getparent()
+    blocks={i:({'text':paragraph_text(n)} if n.tag==q('p') else {'rows':True})
+            for i,n in enumerate(body) if n.tag in (q('p'),q('tbl'))}
+    return projected(old,[(f['start'],f['end'],f['value']) for f in more],tables.values(),companion,atoms,
+                     blocks,body.index(node))
+
+
+def comparative_gap_text(old,day):
+    return f'{old}（{day}比较数待核）'
+
+
+def printed_comparative(text,day):
+    suffix=f'（{day}比较数待核）'
+    if text.endswith(suffix):
+        raw=text[:-len(suffix)]
+        if re.fullmatch(NUMBER+r'\s*[%％]?',raw.strip()):
+            return raw
+    return text
+
+
+def _field_binding(op,old,new,node,companion=None):
     binding=op.get('field_binding')
     if binding is None:return False
     if (op.get('host_authorized') is not True or not isinstance(binding,dict) or
             binding.get('old')!=old or binding.get('new')!=new):
         fail('FIELD_AUTHORITY')
+    projected=old
+    if 'ratio_cells' in binding:
+        projected=_ratio_projection(op,old,node,companion or {},binding['ratio_cells'])
+    if binding.get('kind')=='verified_ratio_series':
+        if projected==old or projected!=new:
+            fail('FIELD_AUTHORITY')
+        return True
     if binding.get('kind')=='historical_point_qualifiers':
         # A dated qualification may precede the old balance composition or receipts
         # claim. Removing exactly these insertions must restore the ordinary full
@@ -160,7 +214,7 @@ def _field_binding(op,old,new,node):
         if (node.tag!=q('p') or node_text(node)!=old or qualifier.search(old) or series_qualifier.search(old) or new==kept or old==kept
                 or any(m['day'] not in old_days for m in qualifier.finditer(new))
                 or any(LEGAL_CLAUSE.search(claim) or '承诺' in claim for claim in qualified_claims)
-                or _financial_signature(old)!=_financial_signature(kept)):
+                or (projected!=kept if 'ratio_cells' in binding else _financial_signature(old)!=_financial_signature(kept))):
             fail('FIELD_AUTHORITY')
         return True
     if binding.get('kind')=='historical_gap':
@@ -172,6 +226,18 @@ def _field_binding(op,old,new,node):
         expected=f'本期未核实（原{period}列示{old if old else "空白"}）'
         if (not valid_period or node.tag!=q('tc') or node_text(node)!=old or new!=expected or
                 not (ATOM.fullmatch(old.strip()) or old.strip() in ('','-','—','–','－'))):
+            fail('FIELD_AUTHORITY')
+        return True
+    if binding.get('kind')=='retained_comparative_difference':
+        day=binding.get('period')
+        try:
+            valid=isinstance(day,str) and date.fromisoformat(day).isoformat()==day
+        except ValueError:
+            valid=False
+        raw=printed_comparative(old,day)
+        if (not valid or node.tag!=q('tc') or node_text(node)!=old or not re.fullmatch(NUMBER+r'\s*[%％]?',raw.strip())
+                or not any('#xlsx/' in ref for ref in op.get('evidence',()) if isinstance(ref,str))
+                or not (old==raw and new==comparative_gap_text(raw,day) or old!=raw and new==raw)):
             fail('FIELD_AUTHORITY')
         return True
     valid={
@@ -260,6 +326,8 @@ def bind(body, ops):
         fail('OPERATION_COUNT')
     changes, structures = defaultdict(list), []
     bound_fields=set()
+    companion={op['location']:op for op in ops if isinstance(op,dict) and isinstance(op.get('location'),str)
+               and op['location'].startswith('docx/t/') and op.get('kind')=='replace'}
     for op in ops:
         if not isinstance(op, dict) or not isinstance(op.get('obligation_id'), str) or not op['obligation_id'].strip():
             fail('OBLIGATION_REQUIRED')
@@ -296,7 +364,7 @@ def bind(body, ops):
                 if '\n' in new and '\n' not in old:
                     fail('PARAGRAPH_BOUNDARY')
                 changes[p].append((start, start + len(old), new))
-                if _field_binding(op,old,new,node):bound_fields.add((p,start,start+len(old),new))
+                if _field_binding(op,old,new,node,companion):bound_fields.add((p,start,start+len(old),new))
                 break
             start -= extent + 1
         else:

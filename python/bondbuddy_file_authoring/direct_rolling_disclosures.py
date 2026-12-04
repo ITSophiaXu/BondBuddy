@@ -14,7 +14,9 @@ COUNT = dict(zip('一二两三四五六七八九十',(1,2,2,3,4,5,6,7,8,9,10)))
 HISTORICAL = re.compile(r'前次(?:发行|募集|协议)|前期(?:协议|报告)|原合同|引述|曾披露|据当时')
 YEAR = re.compile(r'(?:19|20)\d{2}年')
 # Preserve doubled percent signs printed in the source while treating them as one unit.
-RATE = re.compile(r'([-−]?\d+(?:\.\d+)?)\s*([%％])[%％]?')
+RATE = re.compile(r'([-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)\s*([%％])[%％]?')
+MULTIPLE = re.compile(r'([-−]?\d+(?:\.\d+)?)\s*(倍|次|)')
+NAMED_SHARE = re.compile(r'(.+?)占(?:当期|同期|各期)?(?:期末|末)?(.+?)(?:的)?(?:比例|比重|占比)$')
 JOIN = re.compile(r'[、,，及和与]+')
 CONNECTOR = re.compile(r'分别(?:为|是|实现|达到)|依次(?:为|是)')
 SHARE = re.compile(r'^占(?:当期|同期|各期)?(?:期末|末)?(?:发行人)?(.+?)(?:的)?(?:比例|比重|占比)$')
@@ -98,7 +100,10 @@ def print_series(phrase):
         if suffix:
             start+=suffix.end()
     tail=phrase[start:]
-    for pattern in (MONEY,RATE):
+    from .direct_financial_ratio_schedules import TURNOVER, SOLVENCY
+    labels = account_names(head) if head else []
+    patterns = (MONEY,RATE,MULTIPLE) if any(label in TURNOVER or label in SOLVENCY for label in labels) else (MONEY,RATE)
+    for pattern in patterns:
         hits=list(pattern.finditer(tail))
         if len(hits)<2 or tail[:hits[0].start()].strip() or tail[hits[-1].end():].strip():
             continue
@@ -258,7 +263,28 @@ def match_segment(sources,scope,name,values,old,end,orders,starts):
     return candidates[0] if len(candidates)==1 else None
 
 
-def prove_clause(sources,scope,head,values,window,previous,explicit,starts):
+def schedule_ratio(sources, table, scope, label, values, old, end, orders, kind):
+    from .direct_financial_ratio_schedules import TURNOVER
+    row=getattr(sources,'_rolling_ratio_tables',{}).get(table,{}).get(label)
+    if not row or (scope,old,end)!=(row['scope'],row['before'],row['day']) or kind and row['kind']!=kind:
+        return None
+    allowed={'%'} if label=='资产负债率' else {'','次'} if label in TURNOVER else {'','倍'}
+    if not all(unit in allowed for _,unit,*_ in values):
+        return None
+    history=dict(row['history'])
+    matched=[order for order in orders if set(order)==set(history) and len(order)==len(history) and
+             all(amount(printed)==history[day] for day,(printed,*_) in zip(order,values))]
+    if len(matched)!=1:
+        return None
+    position=matched[0].index(old)
+    latest=amount(row['new'])
+    # A two-decimal table result cannot establish an extra decimal in prose.
+    if latest.as_tuple().exponent>amount(values[position][0]).as_tuple().exponent:
+        return None
+    return position,latest,set(row['refs'])
+
+
+def prove_clause(sources,scope,head,values,window,previous,explicit,starts,table=None):
     from .direct_obligations import shown
     days,old,end=window
     if explicit and (days!=sorted(explicit[0]) or len(days)!=len(explicit[0])):
@@ -268,15 +294,21 @@ def prove_clause(sources,scope,head,values,window,previous,explicit,starts):
     percent=all(v[1]=='%' for v in values)
     share=SHARE.fullmatch(head) if percent else None
     aliases=account_names(head)
+    named=NAMED_SHARE.fullmatch(head) if percent and not share else None
     if percent and head=='毛利率' and previous and previous.endswith(('毛利润','毛利')):
         aliases=[re.sub('毛利润?$','毛利率',previous)]
     candidates=[]
     for label in aliases:
-        if share:
+        if named:
+            tops,bottoms=account_names(named[1]),account_names(named[2])
+            proof=match_statement(sources,scope,tops[0],values,old,end,orders,bottoms[0],kind) if tops and bottoms else None
+        elif share:
             denominators=account_names(share[1])
             proof=match_statement(sources,scope,previous,values,old,end,orders,denominators[0],kind) if previous and denominators else None
         else:
-            proof=match_statement(sources,scope,label,values,old,end,orders,kind=kind) if not percent else None
+            proof=schedule_ratio(sources,table,scope,label,values,old,end,orders,kind)
+            if not proof and not percent:
+                proof=match_statement(sources,scope,label,values,old,end,orders,kind=kind)
             if not proof and kind!='point':
                 proof=match_segment(sources,scope,label,values,old,end,orders,starts)
         if proof:
@@ -287,7 +319,7 @@ def prove_clause(sources,scope,head,values,window,previous,explicit,starts):
     return candidates[0] if len(candidates)==1 else None
 
 
-def edits(builder,block):
+def edits(builder,block,ratio_cells=None):
     from .direct_obligations import relabel
     from .direct_obligations_narrative import dated
     from .direct_protection_plan import LEGAL_CLAUSE
@@ -316,6 +348,7 @@ def edits(builder,block):
     component=None
     result=[]
     witnesses=set()
+    table=next((i for i in range(block['index']-1,-1,-1) if 'rows' in sources.blocks.get(i,{})),None)
     def restore_snapshot(window):
         del result[window[4]:]
         witnesses.clear()
@@ -419,8 +452,23 @@ def edits(builder,block):
             head,values=parsed
             head=(head or component or '').replace(sources.issuer,'发行人')
             component=None
+            if ratio_cells is None and all(v[1] in ('','倍','次') for v in values):
+                if explicit:
+                    restore_snapshot(explicit)
+                previous=component=explicit=None
+                active=False
+                continue
+            from .direct_narrative_subjects import following_basis_matches
+            if not following_basis_matches(sources,block,old[offset+len(phrase):],scope,account_names(head)):
+                if explicit:
+                    restore_snapshot(explicit)
+                previous=component=explicit=None
+                active=False
+                continue
             calendar=dates_for(sources,scope,count,len(values))
-            found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts) if calendar else None
+            # A second dated assertion following the ratio may qualify the same schedule.
+            witnessed_table=None if explicit and YEAR.search(sentence[0][part.end():]) else table
+            found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts,witnessed_table) if calendar else None
             if not found:
                 if explicit:
                     # Multiple facts governed by one explicit date must roll together.
@@ -433,6 +481,10 @@ def edits(builder,block):
                 continue
             label,(start,stop,value),refs=found
             result.append((offset+start,offset+stop,value))
+            if ratio_cells is not None and all(v[1] in ('','倍','次') for v in values):
+                row=getattr(sources,'_rolling_ratio_tables',{}).get(witnessed_table,{}).get(label)
+                if row and value!=phrase[start:stop]:
+                    ratio_cells.append(dict(start=offset+start,end=offset+stop,value=value,cell=row['loc']))
             if explicit:
                 dates,kind,tokens,base,*_=explicit
                 old_day,new_day=calendar[1:]
@@ -448,4 +500,6 @@ def edits(builder,block):
             witnesses.add(builder.document_scope['source'])
         if nearby:
             witnesses.add(nearby[2])
+    if ratio_cells is not None:
+        ratio_cells[:]=[c for c in ratio_cells if (c['start'],c['end'],c['value']) in result]
     return result,witnesses

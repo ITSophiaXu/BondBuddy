@@ -11,6 +11,7 @@ from .direct_income_formulas import book_proof,cell,read_fact,workbook_rows
 from .direct_narrative_series import NON_STATUTORY, OTHER_COMPANY, THIRD_PARTY, agrees
 from .direct_note_backed_series import note_item_authority
 from .direct_note_carrying_schedules import carrying_members
+from .direct_protection_plan import comparative_gap_text, printed_comparative
 from . import direct_segment_note
 from .direct_source_facts import (CONTINUATION, FOREIGN, HEADERS, NOTE_ITEM, UNIT, UNIT_SCALE,
                                   amount, compact, headers, label_key, metadata, periods, scopes)
@@ -20,6 +21,10 @@ TOTAL = {'合计','总计'}
 DASH = {'','—','–','-','－'}
 RATIO = {'占比','比例','占比(%)','比例(%)'}
 ASSETS = {'货币资金','存货','固定资产'}
+LIABILITIES = '负债合计'
+LIABILITY_ROWS = {'流动负债':'流动负债合计','非流动负债':'非流动负债合计',
+                  '流动负债合计':'流动负债合计','非流动负债合计':'非流动负债合计',LIABILITIES:LIABILITIES}
+POINT_METRICS = ASSETS | {LIABILITIES}
 METRICS = re.compile(r'(营业收入|营业成本|财务费用|投资收益|营业外收入|营业外支出|营业毛利润及毛利率|货币资金|存货|固定资产)'
                      r'(?:的)?(?:构成|分类|明细|情况)(?:情况|列示)?表?')
 TARGET = 'input.json#target/details/target_reporting_periods'
@@ -33,6 +38,8 @@ def caption_metric(title, issuer):
     head=REPORT_WINDOW.sub('',head,count=1)
     head=re.sub(r'^(?:发行人|本公司|本集团)(?:的)?','',head)
     head=REPORT_WINDOW.sub('',head,count=1)
+    if re.fullmatch(r'负债结构(?:情况)?表?',head):
+        return LIABILITIES
     match=METRICS.fullmatch(head)
     return match[1] if match else None
 
@@ -45,11 +52,17 @@ def layout(block, meta, metric):
     h,first,dated_cols,_=ordinary
     if metric=='营业毛利润及毛利率' and h+1<len(rows) and len(rows[h+1])>1 and compact(rows[h+1][1]) in ('毛利润','毛利'):
         first=h+2
-    if not dated_cols or first>=len(rows) or any(not row for row in rows[h:]) or compact(rows[-1][0]) not in TOTAL:
+    if not dated_cols or first>=len(rows) or any(not row for row in rows[h:]):
+        return None
+    if metric==LIABILITIES:
+        labels=[LIABILITY_ROWS.get(compact(row[0])) for row in rows[first:]]
+        if len(labels)!=3 or labels[-1]!=LIABILITIES or set(labels)!=set(LIABILITY_ROWS.values()):
+            return None
+    elif compact(rows[-1][0]) not in TOTAL:
         return None
     by_day={}
     for col,(day,kind) in dated_cols.items():
-        if kind!=('point' if metric in ASSETS else 'flow') or any(col>=len(row) for row in rows[h:]):
+        if kind!=('point' if metric in POINT_METRICS else 'flow') or any(col>=len(row) for row in rows[h:]):
             return None
         sub=compact(rows[h+1][col]) if first>h+1 else '金额'
         if sub in RATIO:
@@ -75,7 +88,7 @@ def statement_total(sources,metric,scope,day,current,refs):
         cost,_=read_fact(sources,'营业成本',scope,day,day,current,refs)
         require(revenue>0)
         return revenue-cost,(revenue-cost)*100/revenue
-    value,_=read_fact(sources,metric,scope,day,day,current,refs,topic='balance' if metric in ASSETS else 'income')
+    value,_=read_fact(sources,metric,scope,day,day,current,refs,topic='balance' if metric in POINT_METRICS else 'income')
     return value,Decimal(100) if value else None
 
 
@@ -102,10 +115,10 @@ def first_tables(blocks,start):
         return
 
 
-def statement_comparator(sources,metric,end,kind,refs):
+def statement_comparator(sources,metric,end,kind,refs,scope='consolidated'):
     """Read the comparative amount from the very same printed statement row as the target amount."""
     topic='balance' if kind=='point' else 'income'
-    facts=sources.series.formal_current(metric,'consolidated',end,kind,topic)
+    facts=sources.series.formal_current(metric,scope,end,kind,topic)
     require(len(facts)==1)
     fact,=facts
     refs.update(book_proof(sources,fact,metric,end,kind,topic))
@@ -215,8 +228,12 @@ def identify(sources,block,metric,meta,unit,periods_by_col):
             require(len(changing)==1)
             old,=changing
             for day,fields in periods_by_col.items():
+                if metric==LIABILITIES and day==sources.series.pairs[scope,old]:
+                    continue
                 value,rate=statement_total(sources,metric,scope,day,False,evidence)
                 printed=table[-1][fields['amount']]
+                if metric==LIABILITIES:
+                    printed=printed_comparative(printed,day)
                 if not agrees(value/UNIT_SCALE[unit],printed):
                     require(metric=='营业毛利润及毛利率')
                     _,sales=read_fact(sources,'营业收入',scope,day,day,False,evidence)
@@ -224,7 +241,8 @@ def identify(sources,block,metric,meta,unit,periods_by_col):
                     require(compatible_difference(sales,cost,printed,unit))
                 for measure,col in fields.items():
                     if measure!='amount':
-                        require(rate is not None and agrees(rate,compact(table[-1][col]).rstrip('%')))
+                        sample=printed_comparative(table[-1][col],day) if metric==LIABILITIES else table[-1][col]
+                        require(rate is not None and agrees(rate,compact(sample).rstrip('%')))
                 evidence.update(sources.cell(block,len(table)-1,col) for col in fields.values())
             winners.append((scope,old,evidence))
         except AmbiguousNote:
@@ -262,7 +280,99 @@ def share_denominator(rows, row, candidates, dates):
     return matches[0] if len(matches)==1 else None
 
 
-def preserve_schedule(builder,block,metric,plan,refs):
+def liability_rows(sources,block,first,dates,scope,end,unit):
+    """Resolve the short labels only after both parts and their percentage basis reconcile."""
+    from .direct_note_schedule_rollforward import actual_sources
+    rows=block['rows'][first:]
+    refs=set()
+    require(end not in dates and all(set(cols)=={'amount','share'} for cols in dates.values()))
+    for day in [*dates,end]:
+        values={}
+        precision=Decimal(0)
+        for offset,row in enumerate(rows):
+            printed=compact(row[0])
+            value,fact=read_fact(sources,LIABILITY_ROWS[printed],scope,day,day,day==end,refs,topic='balance')
+            values[printed]=value
+            precision+=Decimal(1).scaleb(amount(fact['value']).as_tuple().exponent)*UNIT_SCALE[fact['unit']]/2
+            label_ref=sources.cell(block,first+offset,0)
+            require(label_ref)
+            refs.add(label_ref)
+        total=values[LIABILITIES]
+        tolerance=Decimal('.01') if day==end else precision
+        require(total>0 and abs(sum(values.values())-2*total)<=tolerance)
+        if day!=end:
+            cols=dates[day]
+            for offset,row in enumerate(rows):
+                numerator=values[compact(row[0])]
+                require(agrees(numerator/UNIT_SCALE[unit],printed_comparative(row[cols['amount']],day)) and
+                        agrees(numerator*100/total,compact(printed_comparative(row[cols['share']],day)).rstrip('%')))
+                cells=[sources.cell(block,first+offset,c) for c in cols.values()]
+                require(all(cells))
+                refs.update(cells)
+    actual_sources(sources,refs)
+    return values,refs
+
+
+def check_existing_liability_column(builder,block,first,fields,end,unit,members,refs):
+    from .direct_note_schedule_rollforward import existing_period_gap, stage
+    sources=builder.facts.component_shares
+    entries=[]
+    require(set(fields)=={'amount','share'})
+    for metric,c in fields.items():
+        for r,row in enumerate(block['rows'][first:],first):
+            old=row[c]
+            ref=sources.cell(block,r,c)
+            require(ref)
+            loc=ref.split('#',1)[1]
+            matches=False
+            if members:
+                value=members[compact(row[0])]
+                expected=value/UNIT_SCALE[unit] if metric=='amount' else value*100/members[LIABILITIES]
+                matches=agrees(expected,compact(old).rstrip('%'))
+            new=old if matches else existing_period_gap(old,end)
+            entries.append(('table_cell',loc,old,new,None if matches else end))
+    stage(builder,LIABILITIES,entries,refs)
+
+
+def flag_comparative_differences(builder,block,first,dates,scope,end,unit,refs):
+    """Keep the original comparative figures and identify differences in the same-date workbook column."""
+    from .direct_asset_note_disclosures import opening
+    from .direct_note_schedule_rollforward import actual_sources
+    prior=opening(end)
+    if prior not in dates:
+        return
+    sources=builder.facts.component_shares
+    proof=set(refs)
+    try:
+        values={k:statement_comparator(sources,k,end,'point',proof,scope) for k in sorted(set(LIABILITY_ROWS.values()))}
+        total=values[LIABILITIES]
+        require(total>0 and abs(values['流动负债合计']+values['非流动负债合计']-total)<=Decimal('.01'))
+        actual_sources(sources,proof)
+    except AmbiguousNote:
+        return
+    for r,row in enumerate(block['rows'][first:],first):
+        label=LIABILITY_ROWS[compact(row[0])]
+        for measure,c in dates[prior].items():
+            old=row[c]
+            raw=printed_comparative(old,prior)
+            expected=values[label]/UNIT_SCALE[unit] if measure=='amount' else values[label]*100/total
+            mismatch=not agrees(expected,compact(raw).rstrip('%'))
+            if not mismatch and old==raw:
+                continue
+            loc=sources.cell(block,r,c).split('#',1)[1]
+            evidence=sorted({*proof,sources.cell(block,r,c),sources.cell(block,r,0),sources.cell(block,0,c)})
+            new=comparative_gap_text(raw,prior) if mismatch else raw
+            builder.add('unchanged' if old==new else 'ready','table_cell',loc,old,'comparative_statement_check',
+                        refs=evidence,new=new,extra=dict(statement_schedule=LIABILITIES,disclosed_gap=mismatch))
+            if old!=new:
+                builder.operations[-1].update(host_authorized=True,field_binding=dict(
+                    kind='retained_comparative_difference',period=prior,old=old,new=new))
+            if mismatch:
+                builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],period=prior,label=label,
+                                           reason='comparative_statement_difference',original=raw,reported=str(expected),evidence=evidence))
+
+
+def preserve_schedule(builder,block,metric,plan,refs,reason='original_schedule_controls_unverified'):
     """Keep the original dated column together when its issuer, scope or controls cannot be proved."""
     header,first,dates=plan
     changing={before for (_,before),end in builder.pairs.items() if before!=end}
@@ -282,10 +392,10 @@ def preserve_schedule(builder,block,metric,plan,refs):
                 old=block['rows'][r][col]
                 physical=builder.facts.component_shares.cell(block,r,col)
                 kind='period_header' if r==header else 'table_cell'
-                builder.add('unchanged',kind,loc,old,'original_schedule_controls_unverified',new=old,
-                            refs=sorted({*refs,physical}),extra=dict(statement_schedule=metric,disclosed_gap=True))
-    if seen:
-        builder.limits.append(dict(location=sorted(seen)[0],reason='original_schedule_controls_unverified',
+                builder.add('unchanged',kind,loc,old,reason,new=old,refs=sorted({*refs,physical}),
+                            extra=dict(statement_schedule=metric,disclosed_gap=reason=='original_schedule_controls_unverified'))
+    if seen and reason=='original_schedule_controls_unverified':
+        builder.limits.append(dict(location=sorted(seen)[0],reason=reason,
                                    label=metric,evidence=sorted(refs)))
     return True
 
@@ -319,6 +429,9 @@ def bind(builder,block,context):
         if (any(p.search(line) for p in (FOREIGN,NON_STATUTORY,OTHER_COMPANY,THIRD_PARTY,UNRESOLVED_BASIS)) or
                 any(owner not in ('发行人','本集团','本公司') for owner in NAMED_SUBJECT.findall(line))):
             unsafe=True
+        if metric==LIABILITIES:
+            from .direct_note_schedule_rollforward import PROJECTED
+            unsafe = unsafe or bool(PROJECTED.search(line))
     if unsafe or len(explicit)>1 or len({u for _,u in units})!=1:
         return preserve_schedule(builder,block,metric,plan,local_refs)
     if explicit:
@@ -330,6 +443,10 @@ def bind(builder,block,context):
         meta['scope']=None
     unit=units[0][1]
     h,first,dates=plan
+    if metric==LIABILITIES:
+        from .direct_note_schedule_rollforward import header_basis_safe
+        if not header_basis_safe(block['rows'][:first],sources.issuer,meta['scope'],unit):
+            return preserve_schedule(builder,block,metric,plan,local_refs)
     witness=identify(sources,block,metric,meta,unit,dates)
     if not witness:
         return preserve_schedule(builder,block,metric,plan,local_refs)
@@ -342,7 +459,23 @@ def bind(builder,block,context):
             return False
     segments=None
     members,detail_refs={},set()
-    if scope=='consolidated':
+    if metric==LIABILITIES:
+        try:
+            history={d:cols for d,cols in dates.items() if d!=end}
+            members,detail_refs=liability_rows(sources,block,first,history,scope,end,unit)
+            flag_comparative_differences(builder,block,first,history,scope,end,unit,local_refs|refs|detail_refs)
+        except AmbiguousNote:
+            if end not in dates:
+                return preserve_schedule(builder,block,metric,plan,local_refs)
+            members=None
+        if end in dates:
+            try:
+                check_existing_liability_column(builder,block,first,dates[end],end,unit,members,
+                                                {*local_refs,*refs,*detail_refs})
+            except AmbiguousNote:
+                return preserve_schedule(builder,block,metric,plan,local_refs)
+            return preserve_schedule(builder,block,metric,plan,local_refs,'existing_current_period_preserves_history')
+    elif scope=='consolidated':
         if metric in direct_segment_note.METRICS:
             labels=[row[0] for row in rows[first:-1]]
             segments,detail_refs=direct_segment_note.verified_rows(sources,end,labels)
@@ -357,7 +490,7 @@ def bind(builder,block,context):
         header_refs={*refs,f'{sources.base}#{header}'}
         if header not in done:
             old=rows[h][c]
-            new=relabel(old,before,end,'point' if metric in ASSETS else 'flow')
+            new=relabel(old,before,end,'point' if metric in POINT_METRICS else 'flow')
             builder.add('ready','period_header',header,old,'matched_statement_schedule_period',
                         refs=sorted(header_refs),new=new,extra=dict(statement_schedule=metric))
             done.add(header)

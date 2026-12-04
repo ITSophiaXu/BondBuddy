@@ -20,15 +20,64 @@ TOTAL='合计'
 ALLOWANCE='坏账准备'
 CAPTIONS={AR+'账龄情况':(AR,'aging'),OTHER_AR+'账龄情况':(OTHER_AR,'aging'),
           '按款项性质列示的'+AP+'情况':(AP,'nature'),AP+'情况':(AP,'component'),
-          '开发成本构成情况':('存货','projects')}
+          '开发成本构成情况':('存货','projects'),'前五名应收账款情况':(AR,'ranked'),
+          '在建工程构成情况':('在建工程','construction'),
+          '一年内到期的非流动负债构成情况':('一年内到期的非流动负债','liability_detail'),
+          '长期应付款情况':('长期应付款','liability_detail'),'长期应付款分类情况':('长期应付款','liability_component')}
 CLOSE={'期末余额','期末数','期末'}
 OPEN={'年初数','年初余额','期初数','期初余额','年初','期初'}
 PROJECTED=re.compile(r'预测|预估|备考|模拟|假设|情景测算|预计(?:数|值|数据|报表)|(?:预算|计划)(?:数|值|数据|报表)|forecast|proforma',re.I)
 NOTE_POLICY=re.compile(r'^(?:本(?:表|节|章|报告|报表|财务报表|附注)|(?:下|该)表|以下|上述|数据(?:性质|口径)|(?:管理层|财务|采用|按照|按))')
+HEADER_MONEY_UNIT=re.compile(r'(亿元|万元|千元|元)(?=$|[)、,%/])')
+HEADER_DENOMINATION=re.compile(r'(?:\(|(?:金额单位|单位|币种)[:为])([^():,、;/]+)')
+MONEY_WORD=re.compile(r'元|币|圆|镑|郎|铢|卢比|卢布|^[A-Z]{3}$',re.I)
+PUBLISHED_GAP=re.compile(r'本期未核实（原\d{4}-\d{2}-\d{2}列示[^（）\r\n]+）')
+
+
+def header_basis_safe(rows,issuer,scope,unit=None):
+    """Validate all levels of the logical header, including the numeric column's own declaration."""
+    declared_units=set()
+    for row in rows:
+        for cell in row:
+            text=compact(cell)
+            if issuer:
+                text=text.replace(issuer,'发行人')
+            if (any(p.search(text) for p in (FOREIGN,NON_STATUTORY,OTHER_COMPANY,THIRD_PARTY,UNRESOLVED_BASIS,PROJECTED))
+                    or any(name not in ('发行人','本集团','本公司') for name in NAMED_SUBJECT.findall(text))
+                    or scopes(text)-{scope}):
+                return False
+            owner=text.replace('本集团','').replace('本公司','').replace('母公司','')
+            if re.search(r'(?:公司|集团|合伙企业)(?:口径|报表|数据|合并|\)|$)',owner):
+                return False
+            for label in HEADER_DENOMINATION.findall(text):
+                if MONEY_WORD.search(label) and not re.fullmatch(r'(?:(?:单位|金额单位)(?:为|:))?(?:人民币)?(?:亿元|万元|千元|元)?|RMB|CNY',label,re.I):
+                    return False
+            declared_units.update(HEADER_MONEY_UNIT.findall(text))
+    return declared_units<={unit} if unit else len(declared_units)<=1
+
+
+def existing_period_gap(old,end):
+    """Retain the first published history and date when a disclosed gap is carried forward."""
+    if PUBLISHED_GAP.fullmatch(old):
+        return old
+    return f'本期未核实（原{end}列示{old if old else "空白"}）'
+
+
+def schedule_headers(table):
+    rows=table['rows']
+    first=1
+    for row in rows[1:]:
+        if compact(row[0]) not in ('','项目','类别','账龄','序号','项目名称'):
+            break
+        if not any(compact(v) and amount(v) is None for v in row[1:]):
+            break
+        first+=1
+    return rows[:first]
 
 
 def caption(line,issuer):
     text=compact(line).replace(issuer,'发行人')
+    # Word's caption may have only whitespace between "表5-15" and "2025年".
     text=re.sub(r'^表\d+(?:[-.－]\d+?)+(?=(?:19|20)\d{2}年)','',text,count=1)
     head=SCHEDULE_PREFIX.sub('',text,count=1)
     head=DATE.sub('',head,count=1)
@@ -96,10 +145,13 @@ def actual_sources(sources,refs):
         rel,encoded=prefix.split('#xlsx/',1)
         sheet=unquote(encoded)
         require(not PROJECTED.search(compact(sheet)))
+        sheet_units=set()
         for row in workbook_rows(sources,rel,sheet)[sheet]:
             text=''.join(compact(cell) for cell in row)
             require(not PROJECTED.search(text))
+            sheet_units.update(UNIT.findall(text))
             if any(compact(v)=='项目' for v in row):
+                require(len(sheet_units)<=1 and header_basis_safe([row],sources.issuer,'consolidated',next(iter(sheet_units),None)))
                 break
     for rel,blocks in sources.notes:
         tables={int(ref.split('#docx/t/',1)[1].split('/')[0]) for ref in refs if ref.startswith(rel+'#docx/t/')}
@@ -110,6 +162,7 @@ def actual_sources(sources,refs):
         for block in blocks:
             if block['index'] in tables:
                 require(not (global_policy or chapter_policy or item_policy))
+                require(header_basis_safe(schedule_headers(block),sources.issuer,'consolidated'))
             line=compact(block.get('text',''))
             if NOTE_CHAPTER.match(line):
                 chapter,item=True,False
@@ -180,7 +233,7 @@ def retain_table(builder,table,title,reason,refs,replace_locations=(),**details)
         builder.limits.append(dict(location=title_loc,reason=reason,evidence=sorted(refs),**details))
 
 
-def stage(builder,topic,entries,refs):
+def stage(builder,topic,entries,refs,gap_reason='current_note_member_not_printed'):
     """Only take over the same physical cell's explicitly provisional historical value."""
     by_loc={loc:old for _,loc,old,_,_ in entries}
     require(len(by_loc)==len(entries))
@@ -198,13 +251,14 @@ def stage(builder,topic,entries,refs):
         builder.add('unchanged' if old==new else 'ready',kind,loc,old,'verified_note_schedule_rollforward',
                     refs=evidence,new=new,extra=details)
         if gap:
-            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='historical_gap',
-                                           old=old,new=new,period=gap))
+            if old!=new:
+                builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='historical_gap',
+                                               old=old,new=new,period=gap))
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],
-                                       reason='current_note_member_not_printed',evidence=evidence))
+                                       reason=gap_reason,evidence=evidence))
 
 
-def historical_context(sources,table):
+def historical_context(sources,table,check_columns=True):
     near=schedule_context(sources,table)
     choices=[(n,title,caption(title,sources.issuer)) for n,title in near if caption(title,sources.issuer)]
     require(len(choices)==1)
@@ -219,8 +273,124 @@ def historical_context(sources,table):
     scopes_proof=sources.scope_refs if '合并' not in title else [sources.para(pos)]
     units=[(n,u) for n,line in near if n>=pos for u in UNIT.findall(line)]
     require(scopes_proof and len(units)==1)
+    if check_columns:
+        require(header_basis_safe(schedule_headers(table),sources.issuer,'consolidated',units[0][1]))
     refs={sources.para(n) for n,_ in near}
     return topic,kind,units[0][1],{*refs,*scopes_proof,TARGET},pos
+
+
+def historical_receivable_balances(sources,before,refs):
+    results=[]
+    statement=sources.principal(AR,before,True)
+    require(statement)
+    primary=sources.historical_statement_refs(statement)
+    require(primary)
+    refs.update(primary)
+    for table in sources.blocks.values():
+        if not table.get('rows') or not table['rows'][0] or compact(table['rows'][0][0])!='账龄':
+            continue
+        try:
+            topic,kind,unit,local,_=historical_context(sources,table)
+        except AmbiguousNote:
+            continue
+        if (topic,kind)!=(AR,'aging'):
+            continue
+        rows=table['rows']
+        choices=[i for i,v in enumerate(rows[0]) if [(d,k) for d,k,_ in periods(v)]==[(before,'point')]]
+        if not choices:
+            continue
+        require(len(choices)==1 and len(rows)>=4)
+        col=choices[0]
+        labels=[row_key(row[0]) for row in rows[1:]]
+        require(len(set(labels))==len(labels) and labels[-2:]==[ALLOWANCE,TOTAL])
+        values=[amount(row[col]) for row in rows[1:]]
+        require(all(v is not None and v>=0 for v in values))
+        require(ranked.compatible_rounded_sum([*values[:-2],-values[-2]],values[-1])
+                and agrees(numeric(statement)/UNIT_SCALE[unit],rows[-1][col]))
+        local.add(reference(sources.base,table,0,col,True))
+        local.update(reference(sources.base,table,r,c) for r in range(1,len(rows)) for c in (0,col))
+        results.append((sum(values[:-2])*UNIT_SCALE[unit],values[-2]*UNIT_SCALE[unit],local))
+    require(len(results)==1)
+    gross,allowance,local=results[0]
+    refs.update(local)
+    return gross,allowance
+
+
+def rank_records(rel,tables,refs,gross,allowance_limit,historical):
+    head,scale,rows=ranked.schedule_rows(rel,tables,refs)
+    cols=[ranked.select_column(head,p) for p in ({'单位名称','欠款单位','客户名称','欠款方名称'}.__contains__,
+          {'期末余额','期末账面余额','账面余额'}.__contains__,ranked.RATE_COLUMN.fullmatch,
+          {'坏账准备','坏账准备期末余额','期末坏账准备'}.__contains__)]
+    require(len(head)==len(cols))
+    ranked.top_five(rel,tables,refs,None if historical else gross)
+    ranked.cite(rel,tables,rows,cols,refs)
+    records={}
+    keys=[]
+    allowance_ok=True
+    for tab,r,row in rows:
+        name=row_key(row[cols[0]])
+        v,p,a=[amount(compact(row[c]).rstrip('%')) for c in cols[1:]]
+        require(agrees(v*scale*100/gross,compact(row[cols[2]]).rstrip('%')))
+        allowance_ok=allowance_ok and a is not None and 0<=a<=v
+        records[name]=(v*scale,p,a*scale if a is not None else None)
+        keys.append(name)
+    if allowance_ok:
+        allowances=[values[2]/scale for values in records.values()]
+        allowance_ok=(allowances[-1]*scale<=allowance_limit and
+                      (ranked.compatible_rounded_sum(allowances[:-1],allowances[-1]) if historical else
+                       sum(allowances[:-1])==allowances[-1]))
+    return cols,keys,records,allowance_ok
+
+
+def ranked_table(builder,sources,table,unit,refs,idx):
+    from .direct_obligations import relabel, shown
+    title=sources.blocks[idx]['text']
+    stamp=periods(title)
+    require(len(stamp)==1 and stamp[0][1]=='point')
+    before=stamp[0][0]
+    end=sources.series.pairs.get(('consolidated',before))
+    require(end and end!=before)
+    old_gross,old_limit=historical_receivable_balances(sources,before,refs)
+    cols,keys,_,old_ok=rank_records(sources.base,[(table,UNIT_SCALE[unit],[])],refs,old_gross,old_limit,True)
+    amounts,book_refs=current_balances(sources,AR,end)
+    require(len(set(map(cent,amounts)))==2)
+    refs.update(book_refs)
+    hits=[]
+    for rel,blocks in sources.notes:
+        cover=cover_refs(blocks,sources.issuer,end)
+        if not cover:
+            continue
+        for g in relevant_schedules(blocks,sources.issuer,AR,None,end,classify=ranked.schedule_type):
+            require(len(g['summary'])==len(g['detail'])==1)
+            local={f'{rel}#docx/p/{p}' for p in [*cover,*g['refs']]}
+            gross,limit=ranked.aging_balances(rel,g['summary'][0],*amounts,local)
+            _,new_keys,values,valid=rank_records(rel,g['detail'][0],local,gross,limit,False)
+            require(keys==new_keys)
+            hits.append((values,valid,local))
+    require(len(hits)==1)
+    values,new_ok,local=hits[0]
+    refs.update(local)
+    actual_sources(sources,refs)
+    entries=[('period_header',f'docx/p/{idx}',title,relabel(title,before,end,'point'),None)]
+    for r,key in enumerate(keys,1):
+        for i,col in enumerate(cols[1:]):
+            old=table['rows'][r][col]
+            gap=None
+            if i==1:
+                # The note rate is already in percentage points.
+                new=shown(dict(value=values[key][i],unit='元'),'元',compact(old).rstrip('%'))
+                new+=old.rstrip()[-1] if old.rstrip().endswith(('%','％')) else ''
+            elif i==2 and not (old_ok and new_ok):
+                new=existing_period_gap(old,before)
+                gap=before
+            else:
+                new=shown(dict(value=values[key][i],unit='元'),unit,old)
+            loc=reference(sources.base,table,r,col).split('#',1)[1]
+            entries.append(('table_cell',loc,old,new,gap))
+    stage(builder,'应收账款前五名',entries,refs,gap_reason='ranked_allowance_not_reconciled')
+    if not (old_ok and new_ok):
+        builder.limits.append(dict(location=f'docx/p/{idx}',reason='ranked_allowance_control_disagreement',
+                                   periods=[day for day,ok in ((before,old_ok),(end,new_ok)) if not ok],evidence=sorted(refs)))
 
 
 def project_note(sources,end):
@@ -329,7 +499,7 @@ def project_table(builder,sources,table,unit,refs,caption_idx):
         loc=reference(sources.base,table,r,close).split('#',1)[1]
         printed=row[close]
         value=(shown(dict(value=current,unit='元'),unit,printed) if current is not None else
-               f'本期未核实（原{before}列示{printed if printed else "空白"}）')
+               existing_period_gap(printed,before))
         entries.append(('table_cell',loc,printed,value,before if current is None else None))
     require(seen==set(values))
     stage(builder,'开发成本',entries,refs)
@@ -338,11 +508,209 @@ def project_table(builder,sources,table,unit,refs,caption_idx):
                                    old_period=before,period=end,evidence=sorted(refs)))
 
 
+def construction_note(sources,end):
+    controls,refs=current_balances(sources,'在建工程',end)
+    require(len(set(map(cent,controls)))==2)
+    found=[]
+    for rel,blocks in sources.notes:
+        covers=cover_refs(blocks,sources.issuer,end)
+        if not covers:
+            continue
+        groups=relevant_schedules(blocks,sources.issuer,'在建工程',None,end,
+                classify=lambda s:'summary' if s in ('在建工程明细','在建工程情况','在建工程分类') else None)
+        for g in groups:
+            require(len(g['summary'])==1)
+            source_refs={f'{rel}#docx/p/{p}' for p in [*covers,*g['refs']]}
+            dates={}
+            for b,scale,auth in g['summary'][0]:
+                rows=b['rows']
+                require(len(rows)>=4 and rows[0] and compact(rows[0][0]) in ('项目','项目名称'))
+                labels={compact(v) for v in rows[0][1:] if compact(v)}
+                require(len(labels)==1 and (labels<=OPEN or labels<=CLOSE))
+                role=0 if labels<=CLOSE else 1
+                cols=[ranked.select_column(rows[1],{key}.__contains__) for key in ('账面余额','减值准备','账面价值')]
+                require(role not in dates and len(rows[0])==len(rows[1])==4)
+                source_refs.update(f'{rel}#docx/p/{p}' for p in auth)
+                source_refs.update(reference(rel,b,1,c,True) for c in cols)
+                source_refs.update(reference(rel,b,0,c,True) for c in range(1,len(rows[0])) if compact(rows[0][c]))
+                members={}
+                for r,row in enumerate(rows[2:],2):
+                    require(len(row)==4)
+                    key=row_key(row[0])
+                    gross,loss,net=[amount(row[c]) for c in cols]
+                    require(key and key not in members and (key==TOTAL or not re.search('小计|其中|合计',key)))
+                    require(gross is not None and net is not None and 0<=net<=gross and
+                            (loss is not None and loss>=0 or compact(row[cols[1]]) in EMPTY) and gross-(loss or 0)==net)
+                    members[key]=net*scale
+                    source_refs.update(reference(rel,b,r,c) for c in (0,*cols))
+                require(row_key(rows[-1][0])==TOTAL and cent(members[TOTAL])==cent(controls[role]) and
+                        sum(v for key,v in members.items() if key!=TOTAL)==members[TOTAL])
+                dates[role]=members
+            require(set(dates)=={0,1})
+            found.append((dates,source_refs))
+    require(len(found)==1)
+    data,note_refs=found[0]
+    actual_sources(sources,refs|note_refs)
+    return data[0],data[1],refs|note_refs
+
+
+def construction_values(sources,table,unit,refs,before,end,dates):
+    rows=table['rows']
+    require(opening(end) in dates)
+    c,prev=dates[before],dates[opening(end)]
+    names=[row_key(row[1]) for row in rows[1:]]
+    require(len(names)==len(set(names)) and all(key and not re.search('其中|小计',key) for key in names))
+    for r,row in enumerate(rows[1:-1],1):
+        require(compact(row[0])==str(r))
+    for day,col in dates.items():
+        if day==end:
+            continue
+        values=[amount(row[col]) for row in rows[1:]]
+        require(all(v is not None and v>=0 or compact(row[col]) in EMPTY or row[col]=='原表未单列' for row,v in zip(rows[1:],values)) and
+                values[-1] is not None and ranked.compatible_rounded_sum([v for v in values[:-1] if v is not None],values[-1]))
+        refs.add(reference(sources.base,table,0,col,True))
+        refs.update(reference(sources.base,table,r,col) for r in range(1,len(rows)))
+    old=sources.principal('在建工程',before,True)
+    require(old)
+    old_refs=sources.historical_statement_refs(old)
+    require(old_refs and agrees(numeric(old)/UNIT_SCALE[unit],rows[-1][c]))
+    current,year_open,new_refs=construction_note(sources,end)
+    require(agrees(year_open[TOTAL]/UNIT_SCALE[unit],rows[-1][prev]))
+    overlap=(set(names)&set(current))-{TOTAL}
+    require(len(overlap)>=2 and bool(overlap&set(year_open)))
+    for r,key in enumerate(names,1):
+        if key in year_open:
+            require(agrees(year_open[key]/UNIT_SCALE[unit],rows[r][prev]))
+        refs.update(reference(sources.base,table,r,i) for i in (0,1))
+    refs.update([*old_refs,*new_refs])
+    return names,current
+
+
+def verify_existing_column(builder,sources,table,idx,topic,refs,end,col,mismatch,missing):
+    reason=('note_existing_target_conflicts' if mismatch else 'note_existing_target_unverified' if missing else 'note_existing_target_verified')
+    flagged=set(mismatch)|set(missing)
+    retain_table(builder,table,idx,reason,refs,replace_locations={a.split('#')[1] for a in flagged},
+                 period=end,conflicting_cells=mismatch,unverified_cells=missing)
+    for r,row in enumerate(table['rows']):
+        addr=reference(sources.base,table,r,col,header=(r==0))
+        loc=addr.split('#')[1]
+        old=row[col]
+        gap=addr in flagged
+        displayed=existing_period_gap(old,end) if gap else old
+        builder.add('ready' if displayed!=old else 'unchanged','period_header' if r==0 else 'table_cell',loc,old,
+                    'existing_note_target_column_check',refs=sorted({*refs,addr}),new=displayed,
+                    extra=dict(statement_schedule=topic,period=end,target_check=reason,disclosed_gap=gap))
+        if gap and displayed!=old:
+            builder.operations[-1].update(host_authorized=True,
+                field_binding=dict(kind='historical_gap',old=old,new=displayed,period=end))
+
+
+def construction_table(builder,sources,table,unit,refs,idx):
+    from .direct_obligations import shown
+    rows=table['rows']
+    head=rows[0]
+    require(table['simple'] and len(rows)>=4 and list(map(compact,head[:2])) in (['序号','项目'],['序号','项目名称'])
+            and all(len(row)==len(head) for row in rows) and row_key(rows[-1][1])==TOTAL)
+    dates={}
+    for c,cell in enumerate(head[2:],2):
+        days=periods(cell)
+        require(len(days)==1 and days[0][1]=='point' and days[0][0] not in dates)
+        dates[days[0][0]]=c
+    moving=[d for d in dates if sources.series.pairs.get(('consolidated',d)) not in (None,d)]
+    require(len(moving)==1)
+    before=moving[0];end=sources.series.pairs['consolidated',before]
+    title=sources.blocks[idx]['text']
+    title_dates=[(day,k) for day,k,_ in periods(title)]
+    allowed_titles=[[(before,'point')],[(end,'point')]] if end in dates else [[(before,'point')]]
+    caption_conflict=bool(title_dates and title_dates not in allowed_titles)
+    require(not any(o['kind']=='insert_row' and o['location'].startswith(f'docx/t/{table["index"]}/') for o in builder.operations))
+    if end in dates:
+        c=dates[end]
+        mismatch=[];missing=[]
+        try:
+            require(not caption_conflict)
+            names,current=construction_values(sources,table,unit,refs,before,end,dates)
+            for r,key in enumerate(names,1):
+                addr=reference(sources.base,table,r,c)
+                refs.add(addr)
+                if key not in current or amount(rows[r][c]) is None:
+                    missing.append(addr)
+                elif not agrees(current[key]/UNIT_SCALE[unit],rows[r][c]):
+                    mismatch.append(addr)
+        except AmbiguousNote:
+            missing=[reference(sources.base,table,r,c) for r in range(1,len(rows))]
+            verify_existing_column(builder,sources,table,idx,'在建工程',refs,end,c,[],missing)
+            return
+        verify_existing_column(builder,sources,table,idx,'在建工程',refs,end,c,mismatch,missing)
+    else:
+        if caption_conflict:
+            retain_table(builder,table,idx,'note_schedule_caption_period_conflict',refs,header_period=before,caption_periods=title_dates)
+            return
+        c=dates[before]
+        names,current=construction_values(sources,table,unit,refs,before,end,dates)
+        roll_construction_column(builder,sources,table,unit,refs,idx,title_dates,names,current,c,before,end)
+    loc=lambda r,col:reference(sources.base,table,r,col).split('#',1)[1]
+    # A newly disclosed project cannot be allocated across the locked older periods.
+    anchor=len(rows)-2
+    serial=anchor
+    for key,value in current.items():
+        if key in names:
+            continue
+        serial+=1
+        cells=[str(serial),key,*['原表未单列' for _ in head[2:]]]
+        cells[c]=shown(dict(value=value,unit='元'),unit,rows[-1][c])
+        builder.add('ready','missing_row',loc(anchor,0),rows[anchor][0],'verified_current_construction_project_missing',
+                    refs=sorted(refs),new=cells[0],op='insert_row',extra=dict(row_label=cells[1],cells=cells,
+                        verified_note_added_row=True,period=end,old_period=before))
+
+
+def roll_construction_column(builder,sources,table,unit,refs,idx,title_dates,names,current,c,before,end):
+    from .direct_obligations import relabel, shown
+    rows=table['rows'];head=rows[0]
+    loc=lambda r,col:reference(sources.base,table,r,col).split('#',1)[1]
+    entries=[('period_header',loc(0,c),head[c],relabel(head[c],before,end,'point'),None)]
+    if title_dates:
+        title=sources.blocks[idx]['text']
+        entries.append(('period_header',f'docx/p/{idx}',title,relabel(title,before,end,'point'),None))
+    for r,key in enumerate(names,1):
+        old_print=rows[r][c]
+        if key in current:
+            value=shown(dict(value=current[key],unit='元'),unit,old_print)
+            gap=None
+        else:
+            value=existing_period_gap(old_print,before)
+            gap=before
+        entries.append(('table_cell',loc(r,c),old_print,value,gap))
+    stage(builder,'在建工程',entries,refs)
+
+
+def verify_added_row(physical,item,op,actual):
+    return bool(physical and item and op and physical.get('verified_note_added_row') is True
+                and item.get('verified_note_added_row') is True and op.get('kind')=='insert_row' and op.get('host_authorized') is True
+                and physical.get('reason')==item.get('reason') and physical['reason'] in ('verified_current_construction_project_missing','verified_current_lease_disclosure_missing')
+                and physical['row_label']==item.get('row_label') and physical['period']==item.get('period')
+                and physical['old_period']==item.get('old_period') and physical['location']==item.get('location')==op.get('location')
+                and physical['old']==item.get('old')==op.get('old') and physical['cells']==item.get('cells')==op.get('cells')==actual
+                and physical['expected']==item.get('expected')==op.get('new')==actual[0]
+                and set(physical['evidence'])==set(item.get('evidence',()))==set(op.get('evidence',())))
+
+
 def bind_one(builder,table,sources):
     from .direct_obligations import relabel, shown
-    topic,kind,unit,refs,caption_idx=historical_context(sources,table)
+    topic,kind,unit,refs,caption_idx=historical_context(sources,table,check_columns=False)
+    if not header_basis_safe(schedule_headers(table),sources.issuer,'consolidated',unit):
+        return retain_table(builder,table,caption_idx,'note_schedule_column_basis_unverified',refs)
     if kind=='projects':
         return project_table(builder,sources,table,unit,refs,caption_idx)
+    if kind=='ranked':
+        return ranked_table(builder,sources,table,unit,refs,caption_idx)
+    if kind=='liability_component':
+        return
+    if kind=='liability_detail':
+        from .direct_liability_notes import bind
+        return bind(builder,sources,table,unit,refs,caption_idx,topic)
+    if kind=='construction':
+        return construction_table(builder,sources,table,unit,refs,caption_idx)
     rows=table['rows']
     require(len(rows)>=3 and compact(rows[0][0]) in ('账龄','项目','类别') and row_key(rows[-1][0])==TOTAL)
     by_day={}
@@ -379,22 +747,7 @@ def bind_one(builder,table,sources):
                     mismatch.append(loc)
         except AmbiguousNote:
             missing=[reference(sources.base,table,r,col) for r in range(1,len(rows))]
-        reason=('note_existing_target_conflicts' if mismatch else 'note_existing_target_unverified' if missing else 'note_existing_target_verified')
-        flagged=set(mismatch)|set(missing)
-        retain_table(builder,table,caption_idx,reason,refs,replace_locations={a.split('#')[1] for a in flagged},
-                     period=end,conflicting_cells=mismatch,unverified_cells=missing)
-        for r,row in enumerate(rows):
-            addr=reference(sources.base,table,r,col,header=(r==0))
-            loc=addr.split('#')[1]
-            old=row[col]
-            gap=addr in flagged
-            displayed=f'本期未核实（原{end}列示{old if old else "空白"}）' if gap else old
-            builder.add('ready' if gap else 'unchanged','period_header' if r==0 else 'table_cell',loc,old,
-                        'existing_note_target_column_check',refs=sorted({*refs,addr}),new=displayed,
-                        extra=dict(statement_schedule=topic,period=end,target_check=reason,disclosed_gap=gap))
-            if gap:
-                builder.operations[-1].update(host_authorized=True,
-                    field_binding=dict(kind='historical_gap',old=old,new=displayed,period=end))
+        verify_existing_column(builder,sources,table,caption_idx,topic,refs,end,col,mismatch,missing)
         return
     prior=opening(end)
     require(prior in by_day and prior!=before)
@@ -425,7 +778,7 @@ def bind_one(builder,table,sources):
         if original is not None:
             historical.append(-original if kind=='aging' and key==ALLOWANCE else original)
         printed=(shown(dict(value=now,unit='元'),unit,old_print) if now is not None else
-                 f'本期未核实（原{before}列示{old_print if old_print else "空白"}）')
+                 existing_period_gap(old_print,before))
         loc=reference(sources.base,table,r,c).split('#',1)[1]
         entries.append(('table_cell',loc,old_print,printed,before if now is None else None))
     require(historical and amount(rows[-1][c]) is not None and ranked.compatible_rounded_sum(historical[:-1],historical[-1]))
@@ -435,7 +788,7 @@ def bind_one(builder,table,sources):
 def bind_tables(builder):
     sources=builder.facts.component_shares
     for table in sources.blocks.values():
-        if 'rows' not in table:
+        if not table.get('rows') or not table['rows'][0]:
             continue
         try:
             bind_one(builder,table,sources)

@@ -119,10 +119,11 @@ def sum_changes(series, phrase, claim):
     return changes
 
 
-def bind(builder, block, local_items):
+def bind(builder, block, local_items, *, allow_ratio_cells=True):
     from . import direct_asset_note_disclosures, direct_rolling_disclosures
     old=block['text']
     sources=builder.facts.component_shares
+    ratio_cells=[]
     section=block.get('entity_section')
     if not old or section and section['name']!=sources.issuer:
         return
@@ -130,7 +131,7 @@ def bind(builder, block, local_items):
         # The separately dated reconciliation cites the original disputed series verbatim.
         rolled,roll_refs=[],set()
     else:
-        rolled,roll_refs=direct_rolling_disclosures.edits(builder,block)
+        rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None)
     note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items)
     if not (rolled or note_edits) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
         return
@@ -218,18 +219,43 @@ def bind(builder, block, local_items):
         new=new[:start]+value+new[end:]
     if new!=old:
         qualifiers=any(a==b for a,b in spans)
+        other_spans=[]
+        if ratio_cells:
+            from .direct_ratio_prose_protection import projected
+            atoms=[((f['start'],f['end'],f['value']),f['cell']) for f in ratio_cells]
+            bare={a for a,_ in atoms}
+            other=[(a,b,v) for (a,b),v in spans.items() if a<b and old[a:b]!=v and (a,b,v) not in bare]
+            tables={tuple(map(int,f['cell'].split('/')[2::2])) for f in ratio_cells}
+            table_rows=[(tid,sources.blocks[tid]['rows'],c) for tid,c in tables]
+            companion={o['location']:o for o in builder.operations if o['kind']=='replace' and o['location'].startswith('docx/t/')}
+            try:
+                projected(old,other,table_rows,companion,atoms,sources.blocks,block['index'])
+            except ValueError:
+                # Preserve the ordinary amendment path when the co-edit has no table witness.
+                return bind(builder,block,local_items,allow_ratio_cells=False)
+            other_spans=[dict(start=a,end=b,value=v) for a,b,v in other]
         builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
-                    extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[]))
-        if qualifiers:
-            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='historical_point_qualifiers',old=old,new=new))
+                    extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[],
+                               **({'ratio_cells':ratio_cells,'other_spans':other_spans} if ratio_cells else {})))
+        if qualifiers or ratio_cells:
+            binding=dict(kind='historical_point_qualifiers' if qualifiers else 'verified_ratio_series',old=old,new=new)
+            if ratio_cells:
+                binding['ratio_cells']=ratio_cells
+                binding['other_spans']=other_spans
+            builder.operations[-1].update(host_authorized=True,field_binding=binding)
 
 
 def approved(physical, stored, op, baseline, actual):
+    if physical and (physical.get('historical_qualifiers') or physical.get('ratio_cells')):
+        fields=physical.get('ratio_cells')
+        binding=dict(kind='historical_point_qualifiers' if physical.get('historical_qualifiers') else 'verified_ratio_series',
+                     old=baseline,new=actual,**({'ratio_cells':fields,'other_spans':physical['other_spans']} if fields else {}))
+        if (not op or op.get('host_authorized') is not True or op.get('field_binding')!=binding or fields!=stored.get('ratio_cells')
+                or physical.get('other_spans')!=stored.get('other_spans')):
+            return False
     return bool(physical and physical.get('point_disclosure') and physical['reason']==REASON and op
                 and stored.get('point_disclosure') is True and physical['issuer']==stored.get('issuer')
                 and physical.get('historical_qualifiers')==stored.get('historical_qualifiers')
-                and (not physical.get('historical_qualifiers') or op.get('host_authorized') is True
-                     and op.get('field_binding')==dict(kind='historical_point_qualifiers',old=baseline,new=actual))
                 and physical['old']==stored.get('old')==op.get('old')==baseline
                 and physical['location']==stored.get('location')==op.get('location') and op.get('kind')=='replace'
                 and physical['expected']==stored.get('expected')==op.get('new')==actual

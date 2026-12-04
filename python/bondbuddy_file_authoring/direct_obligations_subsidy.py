@@ -10,6 +10,14 @@ LOCAL = re.compile(r'地方(?:政府|财政)(?:的)?(?:财政)?(?:补贴|补助)
 NATURE = re.compile(r'地方国有(?:独资|控股)?企业|(?:实际控制人|最终控制人|控股股东)(?:为|系|是|[:：]).{0,35}(?:市|区|县|省)(?:人民政府|国有资产监督管理委员会|国资委|财政局)')
 BUSINESS = re.compile(r'市政基础设施建设|城市基础设施建设|土地开发整理|公益性住房建设')
 RISK = re.compile(r'风险|不确定|可持续|持续性|盈利依赖|依赖程度')
+SUBSIDY = re.compile(r'(?:政府|财政)(?:性)?(?:补贴|补助)|地方(?:政府|财政)(?:扶持|补贴|补助)')
+PROFIT_CONTEXT = re.compile(r'净利润|营业外收入|其他收益|利润构成')
+EXTERNAL=re.compile(r'有限责任公司|有限公司|股份公司|集团公司|合伙企业|担保人|担保方|子公司|关联方|被投资单位|交易对手')
+ISSUER_SUBJECT=re.compile(r'发行人|本公司|本集团')
+INSTRUCTION=re.compile(r'应当披露|应披露|若|假设|如(?:果|属于)|拟(?:为|开展|从事)')
+NEGATED=re.compile(r'(?:非|不(?:是|属(?:于)?|为|含|涉及|包括|开展|从事|经营)|未(?:开展|从事|经营|涉及))')
+NON_LOCAL_NATURE=re.compile(r'(?:属于|为|系|是)(?:一家)?(?:民营企业|民营公司|民企|私营企业|中央(?:国有)?企业|央企|非国有企业)|'
+                            r'(?:不属于|非|并非|不是)(?:地方)?国有(?:控股|独资)?企业|实际控制人(?:为|系|是)自然人')
 PERCENT = re.compile(r'([-−]?\d+(?:\.\d+)?)\s*[%％]')
 MONEY = re.compile(r'([-−]?\d[\d,，]*(?:\.\d+)?)\s*(亿元|万元|千元|元)')
 
@@ -67,22 +75,58 @@ def gap_text(scope,gaps,partial):
     return ''.join(sentences)
 
 
+def issuer_assertions(blocks,issuer):
+    """Keep local subjects until an explicit new subject or outline boundary."""
+    retained=[]
+    owner=None
+    for b in blocks:
+        if 'rows' in b or b.get('heading_level') is not None:
+            owner=None
+        if not b.get('text','').strip() or b.get('toc_entry'):
+            continue
+        section=(b.get('entity_section') or {}).get('name')
+        if section and section!=issuer:
+            owner=False
+            continue
+        owned=[]
+        for sentence in re.split(r'[。；;！？!?]',compact(b['text']).replace(issuer,'发行人')):
+            if not sentence:
+                continue
+            for clause in re.split('[，,]',sentence):
+                if EXTERNAL.search(clause):
+                    owner=False
+                elif ISSUER_SUBJECT.search(clause):
+                    owner=True
+                if owner is True and not INSTRUCTION.search(sentence):
+                    owned.append(clause)
+        if owned:
+            retained.append((b,owned,owner is True))
+    return retained
+
+
 def build(builder,blocks):
     rules=[k for k in builder.knowledge if LOCAL.search(k['text']) and '净利润' in k['text']
            and re.search(r'占比|占.{0,15}比例|比重',k['text'])]
     if not rules:
         return
-    paragraphs=[b for b in blocks if b.get('text','').strip()]
-    def evidence(pattern):
-        return [p for p in paragraphs if pattern.search(compact(p['text'])) and not re.search(
-            r'应当披露|应披露|如属于|若属于|非地方国有|不属于|不涉及|担保人|担保方|子公司|关联方',p['text'])]
-    nature,business=evidence(NATURE),evidence(BUSINESS)
-    if not nature or not business:
+    assertions=issuer_assertions(blocks,builder.facts.issuer)
+    def evidence(pattern,*,anchor=False):
+        return [p for p,clauses,ends_with_issuer in assertions if (not anchor or ends_with_issuer)
+                and any(pattern.search(c) and not NEGATED.search(c) for c in clauses)]
+    nature=evidence(NATURE)
+    denied_business={match[0] for _,clauses,_ in assertions for c in clauses for match in BUSINESS.finditer(c)
+                     if NEGATED.search(c[:match.start()])}
+    business=[p for p,clauses,_ in assertions if any(not NEGATED.search(c) and match[0] not in denied_business
+              for c in clauses for match in BUSINESS.finditer(c))]
+    contrary=any(NON_LOCAL_NATURE.search(c) for _,clauses,_ in assertions for c in clauses)
+    if not nature or not business or contrary:
         builder.limits.append(dict(source=rules[0]['source'],reason='local_subsidy_applicability_not_established'))
         return
-    anchors=evidence(LOCAL) or [p for p in evidence(RISK) if '补' in p['text']]
+    related={p['index'] for p in evidence(SUBSIDY,anchor=True)}
+    anchors=([p for p in evidence(RISK,anchor=True) if p['index'] in related] or evidence(LOCAL,anchor=True)
+             or [p for p in evidence(PROFIT_CONTEXT,anchor=True) if p['index'] in related])
     if not anchors:
-        anchors=evidence(re.compile('盈利能力|利润构成|财务风险'))
+        anchors=evidence(re.compile('盈利能力|利润构成|财务风险'),anchor=True)
     if not anchors:
         builder.limits.append(dict(source=rules[0]['source'],reason='local_subsidy_disclosure_anchor_unidentified'))
         return

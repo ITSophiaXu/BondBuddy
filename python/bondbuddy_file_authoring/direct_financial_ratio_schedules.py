@@ -380,6 +380,9 @@ def bind_narrative(builder,block,remaining):
             row=available.get(match[1])
             if not row or CONDITIONAL.search(sentence[0][:match.start()]) or scopes(sentence[0])-{row['scope']}:
                 continue
+            from .direct_narrative_subjects import following_basis_matches
+            if not following_basis_matches(sources,block,normalized[sentence.start()+match.end():],row['scope'],[row['label']]):
+                continue
             numbers=[amount(m[0].rstrip('%倍次')) for m in re.finditer(SAMPLE,match[2])]
             history=row['history']
             prefix=re.sub(r'((?:19|20)\d{2})年(?=[、,及和与])',r'\1年度',sentence[0][:match.start()])
