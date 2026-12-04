@@ -1,0 +1,219 @@
+"""Update a dated assertion at its printed position after rechecking both reporting periods."""
+import re
+
+from . import direct_narrative_aggregate as aggregate
+from . import direct_other_receivable_disclosures as aged
+from . import direct_restricted_assets as restricted
+from .direct_narrative_series import agrees
+from .direct_obligations_narrative import MONEY, TARGET
+from .direct_source_facts import DATE, UNIT_SCALE, compact, periods, scopes
+
+
+REASON = 'in_place_dated_balance_disclosure'
+SENTENCES = re.compile(r'([^。；;！？]*)(?:[。；;！？]|$)')
+DAY = r'(?:截至|截止至|截止|于)?'
+SUBJECT = r'(?:发行人|本公司|本集团|公司)(?:的)?(?:合并(?:口径)?|母公司(?:口径)?)?'
+ACCOUNT = re.compile(r'^'+SUBJECT+r'(?P<label>[\u3400-\u9fff]{2,30}?)(?:账面价值|余额|金额|总额)(?:分别)?(?:为|是)$')
+NUMBERED = re.compile(r'^(?:\d+[、.]\s*)?')
+HISTORICAL_TAIL = re.compile(r'[,，]\s*(?:主要[为是]|发行人.{0,12}主要[为是])')
+
+
+def new_money(series, label, scope, before, after, sample):
+    """A primary statement total cannot stand in for a component of that account."""
+    from .direct_obligations import shown
+    old = aggregate.operand(series.cells(label, scope, before, 'point', 'balance'))
+    new = aggregate.operand(series.formal_current(label, scope, after, 'point', 'balance'))
+    if not old or not new or not agrees(old[0]/UNIT_SCALE[sample[2]], sample[1]):
+        return None
+    return shown(dict(value=new[0], unit='元'), sample[2], sample[1]), [*old[1], *new[1]]
+
+
+def dated_amounts(series, phrase, issuer, scope):
+    """Parse only a complete issuer assertion, including every explicit date in an ordered list."""
+    from .direct_obligations import relabel
+    dates = list(DATE.finditer(phrase))
+    money = list(MONEY.finditer(phrase))
+    if not dates or len(dates)!=len(money):
+        return None
+    head = compact(phrase[:dates[0].start()])
+    if not re.fullmatch(DAY, head):
+        return None
+    if any(not re.fullmatch('[、,和及与]', compact(phrase[a.end():b.start()])) for a,b in zip(dates, dates[1:])):
+        return None
+    if any(not re.fullmatch('[、,和及与]', compact(phrase[a.end():b.start()])) for a,b in zip(money, money[1:])):
+        return None
+    intro = compact(phrase[dates[-1].end():money[0].start()]).removeprefix(',').replace(issuer,'发行人')
+    field = ACCOUNT.fullmatch(intro)
+    if not field or ('分别' in intro)!=(len(money)>1):
+        return None
+    tail = phrase[money[-1].end():]
+    if tail.strip() and (len(money)==1 or not HISTORICAL_TAIL.match(tail)):
+        return None
+    witnesses, changes, days = set(), [], []
+    for day,sample in zip(dates,money):
+        stamp = periods(day[0])
+        if len(stamp)!=1 or stamp[0][1]!='point':
+            return None
+        before = stamp[0][0]
+        after = series.pairs.get((scope,before))
+        if not after or before in days:
+            return None
+        days.append(before)
+        if after==before:
+            cells=series.cells(field['label'],scope,before,'point','balance')
+            # A printed historical statement and a higher-precision comparative
+            # can both prove the same unchanged amount at the prospectus's precision.
+            if not cells or not all(agrees(aggregate.numeric(f)/UNIT_SCALE[sample[2]],sample[1]) for f in cells):
+                return None
+            witnesses.update(r for f in cells for r in [f['source'],*f['issuer_statement_evidence']])
+        else:
+            proof = new_money(series, field['label'], scope, before, after, sample)
+            if not proof or changes:
+                return None
+            changes = [(*day.span(),relabel(day[0],before,after,'point')), (*sample.span(1),proof[0])]
+            witnesses.update(proof[1])
+    if not changes or (len(days)>1 and days not in (sorted(days),sorted(days,reverse=True))):
+        return None
+    if tail.strip():
+        if re.search(r'\d|若|承诺|应当|不得',tail):
+            return None
+        # Qualitative information still describes the historical window.
+        original_cutoff = next(day[0] for day in dates if periods(day[0])[0][0]==max(days))
+        pos=money[-1].end()+1
+        changes.append((pos,pos,'按截至'+original_cutoff+'的原披露，'))
+    return changes, witnesses
+
+
+def matched_values(phrase, values, before, after):
+    from .direct_obligations import relabel
+    dates = list(DATE.finditer(phrase))
+    amounts = list(MONEY.finditer(phrase))
+    if len(dates)!=1 or [(d,k) for d,k,_ in periods(dates[0][0])]!=[(before,'point')] or len(amounts)!=len(values):
+        return None
+    changes = [(*dates[0].span(),relabel(dates[0][0],before,after,'point'))]
+    for old,value in zip(amounts,values):
+        target=MONEY.fullmatch(value)
+        if not target or target[2]!=old[2]:
+            return None
+        changes.append((*old.span(1),target[1]))
+    return changes
+
+
+def sum_changes(series, phrase, claim):
+    spec=claim['spec']
+    if spec['mode']!='sum':
+        return None
+    values=[]
+    matches=list(MONEY.finditer(phrase))
+    rates=list(re.finditer(r'([-−]?\d+(?:\.\d+)?)\s*[%％]',phrase))
+    if len(matches)!=len(spec['labels']) or len(rates)!=1 or compact(rates[0][1])!=spec['rates'][0]:
+        return None
+    for sample,label in zip(matches,spec['labels']):
+        proof=new_money(series,label,claim['scope'],spec['period'],claim['period'],sample)
+        if not proof:
+            return None
+        values.append(proof[0]+sample[2])
+    changes=matched_values(phrase,values,spec['period'],claim['period'])
+    if changes:
+        changes.append((*rates[0].span(1),claim['values'][0]))
+    return changes
+
+
+def bind(builder, block, local_items):
+    old=block['text']
+    sources=builder.facts.component_shares
+    section=block.get('entity_section')
+    if (not old or not DATE.search(old) or not MONEY.search(old) or not local_items
+            or section and section['name']!=sources.issuer):
+        return
+    loc=f'docx/p/{block["index"]}'
+    found={item['reason']:item for item in local_items}
+    aggregates={claim['sentence']:claim for claim in found.get(aggregate.REASON,{}).get('aggregate_claims',[])}
+    details=found.get('current_other_receivable_detail',{})
+    is_aged=details.get('other_receivable_detail',{}).get('kind')=='aging_collections'
+    aged_proof=(aged.prove(sources,old,loc,section) if is_aged else None)
+    deduction=found.get('current_restricted_asset_deduction',{})
+    refs={sources.base+'#'+loc,TARGET}
+    if section:
+        refs.add(sources.base+'#docx/p/'+str(section['index']))
+    edits=[]
+    last_period=None
+    for ordinal,part in enumerate(SENTENCES.finditer(old)):
+        # Absolute offsets are taken from the locked Word text, including whitespace throughout.
+        if not part[1]:
+            continue
+        numbering=NUMBERED.match(part[1]).end()
+        phrase=part[1][numbering:]
+        base=part.start()+numbering
+        changes=None
+        qualifier_day=None
+        if ordinal in aggregates:
+            changes=sum_changes(sources.series, phrase, aggregates[ordinal])
+            if changes:
+                refs.update(found[aggregate.REASON]['evidence'])
+        elif deduction and restricted.CLAIM.fullmatch(compact(phrase).replace(sources.issuer,'发行人')):
+            d=deduction['restricted_assets']
+            changes=matched_values(phrase,d['values'],d['before'],d['period'])
+            if changes:
+                refs.update(deduction['evidence'])
+        elif aged_proof:
+            tail=HISTORICAL_TAIL.search(phrase)
+            financial=phrase[:tail.start()] if tail else phrase
+            if compact(part[1][:numbering]+financial).replace(sources.issuer,'发行人')==aged_proof['financial_clause']:
+                changes=matched_values(financial,aged_proof['current_values'],aged_proof['summary']['before'],aged_proof['summary']['period'])
+                if changes and tail:
+                    old_day=DATE.search(financial)[0]
+                    pos=tail.start()+1
+                    changes.append((pos,pos,'按截至'+old_day+'的原披露，'))
+            elif (compact(phrase).replace(sources.issuer,'发行人')==aged_proof['receipt_sentence']
+                  and re.match('截至(?:报告期末|最近一期末)',phrase)):
+                dated=DATE.search(old)
+                if last_period and dated and periods(dated[0])[0][0]==aged_proof['summary']['before']:
+                    changes=[(0,0,'按截至'+dated[0]+'的原披露，')]
+            if changes:
+                refs.update(details['evidence'])
+        else:
+            marked=scopes(phrase)
+            declared=(builder.document_scope or {}).get('scope') or ('consolidated' if sources.scope_refs else None)
+            scope=next(iter(marked)) if len(marked)==1 else declared if not marked else None
+            simple=dated_amounts(sources.series,phrase,sources.issuer,scope) if scope else None
+            if simple:
+                changes,witnesses=simple
+                refs.update(witnesses)
+                if not marked:
+                    refs.update([builder.document_scope['source']] if builder.document_scope else sources.scope_refs)
+        if changes:
+            qualifier_day=next((phrase[a:b] for a,b,v in changes if DATE.fullmatch(phrase[a:b])),None)
+        elif last_period and re.match(r'(?:其中|虽然目前|发行人[^。；;，,]{0,12}主要[为是]|截至(?:报告期末|最近一期末))',phrase):
+            # Keep dependent claims under the old reporting period. A later
+            # independent assertion, legal commitment or dated sentence ends it.
+            from .direct_protection_plan import LEGAL_CLAUSE
+            if not DATE.search(phrase) and not LEGAL_CLAUSE.search(phrase) and '承诺' not in phrase:
+                changes=[(0,0,'按截至'+last_period+'的原披露，')]
+                qualifier_day=last_period
+        if changes:
+            edits.extend((base+a,base+b,value) for a,b,value in changes)
+        last_period=qualifier_day
+    if not edits:
+        return
+    new=old
+    for start,end,value in sorted(edits,reverse=True):
+        new=new[:start]+value+new[end:]
+    if new!=old:
+        qualifiers=any(a==b for a,b,v in edits)
+        builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
+                    extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[]))
+        if qualifiers:
+            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='historical_point_qualifiers',old=old,new=new))
+
+
+def approved(physical, stored, op, baseline, actual):
+    return bool(physical and physical.get('point_disclosure') and physical['reason']==REASON and op
+                and stored.get('point_disclosure') is True and physical['issuer']==stored.get('issuer')
+                and physical.get('historical_qualifiers')==stored.get('historical_qualifiers')
+                and (not physical.get('historical_qualifiers') or op.get('host_authorized') is True
+                     and op.get('field_binding')==dict(kind='historical_point_qualifiers',old=baseline,new=actual))
+                and physical['old']==stored.get('old')==op.get('old')==baseline
+                and physical['location']==stored.get('location')==op.get('location') and op.get('kind')=='replace'
+                and physical['expected']==stored.get('expected')==op.get('new')==actual
+                and set(physical['evidence'])==set(stored.get('evidence',()))==set(op.get('evidence',())))

@@ -13,7 +13,7 @@ from bondbuddy_file_authoring.direct_protection import apply_protected_edits
 
 
 class NoteBackedSeries(unittest.TestCase):
-    def job(self,blank='',earliest='0.00',note_current='40000',duplicate=False,negative=False,total_label='长期待摊费用'):
+    def job(self,blank='',earliest='0.00',note_current='40000',duplicate=False,negative=False,total_label='长期待摊费用',share_link='分别为'):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=self.root=Path(area.name)
@@ -21,7 +21,7 @@ class NoteBackedSeries(unittest.TestCase):
         base=Document()
         base.add_paragraph(issuer)
         base.add_paragraph('除明确说明外，本募集说明书的财务指标均为合并口径。')
-        text=f'最近两年及一期末，发行人{total_label}分别为{earliest}万元、5.00万元和3.00万元，占期末非流动资产的比例分别为0.00%、10.00%和5.00%。'
+        text=f'最近两年及一期末，发行人{total_label}分别为{earliest}万元、5.00万元和3.00万元，占期末非流动资产的比例{share_link}0.00%、10.00%和5.00%。'
         p=base.add_paragraph(text)
         self.loc='docx/p/'+str(list(base.element.body).index(p._p))
         def table(doc,rows):
@@ -64,6 +64,12 @@ class NoteBackedSeries(unittest.TestCase):
         self.plan=json.loads((root/paths['plan']).read_bytes())
         self.items=[o for o in self.ledger['obligations'] if o['location']==self.loc]
         self.proved=[o for o in self.items if any(b.get('series_proof',{}).get('unprinted_period') for b in o.get('fact_bindings',[]))]
+
+    def test_parallel_share_values_may_omit_the_repeated_adverb(self):
+        self.job(share_link='为')
+        self.assertEqual(len(self.proved),1)
+        amount_share=[b for b in self.proved[0]['fact_bindings'] if b.get('measure')=='share']
+        self.assertEqual(len(amount_share),1)
 
     def test_only_latest_verified_amount_share_and_physical_witness_are_published(self):
         self.job()

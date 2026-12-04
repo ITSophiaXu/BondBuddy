@@ -34,6 +34,9 @@ ALIASES = {'资产合计':'资产总计','股东权益合计':'所有者权益�
            '实收资本(或股本)':'实收资本','股本':'实收资本',
            '经营活动现金流量净额':'经营活动产生的现金流量净额','投资活动现金流量净额':'投资活动产生的现金流量净额',
            '筹资活动现金流量净额':'筹资活动产生的现金流量净额'}
+for activity in ('经营活动','投资活动','筹资活动'):
+    for direction in ('流入','流出'):
+        ALIASES[f'{activity}产生的现金{direction}小计']=f'{activity}现金{direction}小计'
 FOREIGN = re.compile(r'美元|港[币元]|欧元|日元|英镑|美金|USD|HKD|EUR|GBP|JPY',re.I)
 SUBJECT_LABELS = ('编制单位','编报单位','报表主体','核算主体','公司名称')
 SUBJECT = re.compile(r'(?:'+'|'.join(SUBJECT_LABELS)+r')\s*[:：]\s*([^，,；;。]*?)(?=\s*(?:单位[:：]|$))')

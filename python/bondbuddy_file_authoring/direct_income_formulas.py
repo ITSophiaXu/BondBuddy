@@ -106,7 +106,7 @@ def header_matches(v,f,day,kind):
             v in OPEN and f['period']==f'{date.fromisoformat(day).year-1}-12-31')
 
 
-def book_proof(sources,f,key,day,kind):
+def book_proof(sources,f,key,day,kind,topic=None):
     rel,suffix = f['source'].split('#xlsx/')
     sheet,address = suffix.rsplit('/',1)
     rows = workbook_rows(sources,rel,unquote(sheet)).get(unquote(sheet))
@@ -122,7 +122,7 @@ def book_proof(sources,f,key,day,kind):
     require(header_matches(rows[h][c],f,day,kind))
     prefix=f['source'].rsplit('/',1)[0]
     refs={f['source'],*f['issuer_statement_evidence'],cell(prefix,h,c),cell(prefix,r,label)}
-    statement='资产负债表' if kind=='point' else '(?:利润表|损益表)'
+    statement='现金流量表' if topic=='cashflow' else '资产负债表' if kind=='point' else '(?:利润表|损益表)'
     headings=[(i,j,compact(v)) for i,row in enumerate(rows[:h]) for j,v in enumerate(row)
               if re.search(statement,compact(v))]
     require(headings)
@@ -164,8 +164,9 @@ def historic_proof(sources,f,key,kind):
             *(sources.para(i) for i,u in units)}
 
 
-def read_fact(sources,key,scope,period,day,current,refs,*,optional=False):
-    kind,topic=('point','balance') if key in BALANCE else ('flow','income')
+def read_fact(sources,key,scope,period,day,current,refs,*,optional=False,topic=None):
+    topic=topic or ('balance' if key in BALANCE else 'income')
+    kind='point' if topic=='balance' else 'flow'
     if current:
         hits=[f for f in sources.series.formal_current(key,scope,period,kind,topic) if '#xlsx/' in f['source']]
     else:
@@ -175,7 +176,7 @@ def read_fact(sources,key,scope,period,day,current,refs,*,optional=False):
         return None
     require(len(hits)==1)
     f=hits[0]
-    refs.update(book_proof(sources,f,key,day,kind) if current else historic_proof(sources,f,key,kind))
+    refs.update(book_proof(sources,f,key,day,kind,topic) if current else historic_proof(sources,f,key,kind))
     return numeric(f),f
 
 

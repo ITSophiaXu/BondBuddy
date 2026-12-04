@@ -521,6 +521,8 @@ def current_context(builder, old, unresolved, discovery, anchor):
 
 def build(builder, block, context):
     old = block['text']
+    from . import direct_financial_ratio_schedules
+    remaining=direct_financial_ratio_schedules.bind_narrative(builder,block,old)
     if not old or len(old)<8 or not re.search(r'[。；，,]|(?:余额|金额)为',old):
         return
     dates = periods(old)
@@ -559,7 +561,6 @@ def build(builder, block, context):
     if not due or dates and not any(d in due for d,_,_ in dates) and not (RELATIVE.search(old) and old.count('分别')>=2):
         return
     loc = f'docx/p/{block["index"]}'
-    remaining=old
     entity_section=block.get('entity_section')
     issuer=builder.facts.issuer
     head_sentence=re.split('[。；;！？]',old,maxsplit=1)[0]
@@ -615,6 +616,8 @@ def build(builder, block, context):
     remaining=direct_other_receivable_disclosures.bind(builder,block,remaining)
     from . import direct_income_series
     remaining=direct_income_series.bind(builder,block,remaining,scope,names)
+    from . import direct_historical_share_conflict
+    remaining=direct_historical_share_conflict.bind(builder,block,remaining,names,scope)
     slots,unbound,excluded,comparison_issues = _positions(builder,remaining,history,scope,due,context,names,entity_section)
     from . import direct_narrative_aggregate as aggregate
     aggregate.bind(builder,block,scope,names,unbound,context,entity_section)

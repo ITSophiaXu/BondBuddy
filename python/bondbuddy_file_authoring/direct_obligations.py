@@ -584,6 +584,8 @@ def classify_locked_inputs(root,data):
         paragraph_positions={}
         for block in blocks:
             if 'rows' in block:
+                if entity_sections:
+                    block['entity_section']=entity_sections[-1]
                 continued=bool(tables and continues_table(tables[-1][0],block,context,previous_topic))
                 if continued:
                     context=tables[-1][1]
@@ -602,18 +604,28 @@ def classify_locked_inputs(root,data):
                 if block['text'].strip():
                     context.append(block['text'])
                     paragraph_positions[block['text']]=block['index']
-        for table,context,continued in tables:
-            builder.table(table,context,continued)
         from .direct_narrative_series import StatementSeries
         builder.facts.statement_series=StatementSeries(data,builder.facts,pairs,blocks)
         from .direct_component_share import ComponentShares
         builder.facts.component_shares=ComponentShares(root,data,builder.facts.statement_series,blocks)
+        from . import direct_period_definitions, direct_statement_schedules
+        for table,context,continued in tables:
+            direct_period_definitions.bind(builder,table)
+            if not direct_statement_schedules.bind(builder,table,context):
+                builder.table(table,context,continued)
+            else:
+                builder.last_section=None
+        from . import direct_financial_ratio_schedules
+        direct_financial_ratio_schedules.bind_tables(builder,blocks)
         builder.excluded_statement_refs=defaultdict(set)
         for issue in issues:
             for label in issue.get('excluded_statement_labels',()):
                 builder.excluded_statement_refs[label].update(issue['evidence'])
+        from . import direct_point_disclosures
         for block,context in narrative:
+            first=len(builder.obligations)
             builder.narrative(block,context)
+            direct_point_disclosures.bind(builder,block,builder.obligations[first:])
         from .direct_obligations_subsidy import build
         build(builder,blocks)
         from .direct_debt_disclosures import bind_debt_disclosures
@@ -772,8 +784,14 @@ def verify(root,document,decisions=None):
         issues.append({'code':'obligation_inventory_mismatch'})
     anchored=[item for item in ledger['obligations'] if item['id'] in by_id and
               item['kind'] in ('narrative','knowledge_disclosure_gap')]
-    if anchored:
-        anchors=FinalLocations(root/data['baseline_path'],[])
+    anchors=FinalLocations(root/data['baseline_path'],[])
+    from . import direct_point_disclosures
+    point_anchors={}
+    for stored in anchored:
+        if stored.get('point_disclosure'):
+            ident,loc=stored['id'],stored['location']
+            if direct_point_disclosures.approved(actual_items.get(ident),stored,by_id[ident],anchors.read(loc),reader.read(loc)):
+                point_anchors[loc]=reader.read(loc)
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
         physical=actual_items.get(ident)
@@ -783,18 +801,48 @@ def verify(root,document,decisions=None):
             continue
         op=by_id.get(ident)
         actual=reader.read(loc,op)
-        if ident in physical_groups or item.get('business_questions'):
+        expected_anchor=point_anchors.get(loc,physical['old'])
+        if physical.get('point_disclosure') or item.get('point_disclosure'):
+            ok=direct_point_disclosures.approved(physical,item,op,anchors.read(loc),actual)
+        elif physical.get('historical_share_conflict') or item.get('historical_share_conflict'):
+            ok=bool(op and physical.get('historical_share_conflict')==item.get('historical_share_conflict') and
+                    op['kind']=='insert_after' and op['location']==loc and physical['expected']==op['new']==actual and
+                    op['old']==physical['old']==anchors.read(loc) and reader.read(loc)==expected_anchor and
+                    item.get('documentary_gaps')==physical['documentary_gaps'] and
+                    set(op['evidence'])==set(item['evidence'])==set(physical['evidence']))
+            if ok:
+                pending.extend(dict(id=ident,location=loc,action='disclosed_source_gap',**g) for g in physical['documentary_gaps'])
+        elif physical.get('ratio_schedule') or item.get('ratio_schedule'):
+            from . import direct_financial_ratio_schedules
+            ok=direct_financial_ratio_schedules.verifies(physical,item,op,actual)
+            if ok and physical['kind']=='narrative':
+                ok=anchors.read(loc)==physical['old'] and reader.read(loc)==expected_anchor
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+        elif any(physical.get(k) or item.get(k) for k in ('statement_schedule','verified_definition')):
+            ok=(all(physical.get(k)==item.get(k) for k in ('statement_schedule','verified_definition')) and
+                set(physical['evidence'])==set(item['evidence']) and actual==physical['expected'] and
+                (not op if physical['status']=='unchanged' else op and op['kind']=='replace' and
+                 op['old']==physical['old'] and op['new']==actual and op['location']==loc and
+                 set(op['evidence'])==set(physical['evidence'])))
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+        elif ident in physical_groups or item.get('business_questions'):
             physical=physical_groups.get(ident)
             questions=physical['business_questions'] if physical else []
             ok=bool(questions and op and op['kind']=='insert_after' and loc==physical['location'] and
                     item.get('business_questions')==questions and item.get('unbound_fields')==physical['unbound_fields'] and
-                    physical['old']==item['old']==op['old']==anchors.read(loc)==reader.read(loc) and
+                    physical['old']==item['old']==op['old']==anchors.read(loc) and reader.read(loc)==expected_anchor and
                     physical['suggested_insert']==op['new']==actual and
                     all(set(q['evidence'])<=set(op['evidence']) for q in questions))
             if ok:
                 pending.extend(dict(id=ident,location=loc,action='business_confirmation',**q) for q in questions)
             else:
                 pending.append({'id':ident,'location':loc,'action':reported.get(ident,{}).get('action','missing')})
+        elif physical['reason']=='historical_scope_exclusion' and loc in point_anchors:
+            ok=(not op and actual==expected_anchor and physical['old']==anchors.read(loc)
+                and physical.get('excluded_fields')==item.get('excluded_fields')
+                and set(physical['evidence'])==set(item['evidence']))
         elif item['status']=='unchanged' or item.get('retain_verified'):
             ok=actual==item['expected']
             if ok and item.get('unverified_measure'):
@@ -807,7 +855,7 @@ def verify(root,document,decisions=None):
                 from .direct_obligations_subsidy import verifies_gap
                 validator=verify_narrative if item['kind']=='narrative' else verifies_gap
                 ok=(ok and op.get('location')==loc and op.get('old')==item['old']==anchors.read(loc)
-                    and reader.read(loc)==item['old'] and validator(item,op,actual,indexed))
+                    and reader.read(loc)==expected_anchor and validator(item,op,actual,indexed))
                 if ok:
                     pending.extend(dict(id=ident,location=loc,action='disclosed_source_gap',**g)
                                    for g in item.get('documentary_gaps',[]))
@@ -821,7 +869,7 @@ def verify(root,document,decisions=None):
                        groups[ident]['kind']=='knowledge_disclosure_gap'):
                 pending.append({'id':ident,'location':loc,'action':'disclosed_source_gap','reason':item['reason']})
             if ok and groups[ident]['kind']=='narrative':
-                ok=anchors.read(loc)==item['old'] and (op['kind']!='insert_after' or reader.read(loc)==item['old'])
+                ok=anchors.read(loc)==item['old'] and (op['kind']!='insert_after' or reader.read(loc)==expected_anchor)
             if ok and groups[ident]['kind']=='narrative':
                 pending.extend(dict(id=ident,location=loc,action='disclosed_source_gap',**g)
                                for g in item.get('documentary_gaps',[]))

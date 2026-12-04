@@ -1,0 +1,146 @@
+"""Reconcile a note's product breakdown to its enclosing segment and signed income statement."""
+import re
+from itertools import takewhile
+
+from .direct_component_note import AmbiguousNote, EMPTY, reference, require
+from .direct_income_formulas import read_fact
+from .direct_note_backed_series import note_item_authority
+from .direct_source_facts import CONTINUATION, NOTE_CHAPTER, NOTE_ITEM, UNIT, amount, compact, label_key
+
+
+METRICS = {'营业收入', '营业成本', '营业毛利润及毛利率'}
+COMBINED = re.compile(r'营业收入(?:和|及|、|与)(?:营业)?成本')
+PRODUCT = re.compile(r'(.+?业务)(?:营业)?收入(?:和|及|、|与)(?:营业)?成本[(]分产品[)]')
+AXIS = re.compile(r'(本期|上期)(?:金额|发生额)?(?:营业)?(收入|成本)')
+AXES = [('本期', '收入'), ('本期', '成本'), ('上期', '收入'), ('上期', '成本')]
+TOTAL = {'合计', '总计'}
+
+
+def read_table(rel, table, scale, refs):
+    rows = table['rows']
+    require(len(rows) >= 3 and all(len(row) == 5 for row in rows))
+    require(compact(rows[0][0]) in ('项目', '产品名称', '产品'))
+    columns = {}
+    for c, text in enumerate(rows[0][1:], 1):
+        axis = AXIS.fullmatch(compact(text))
+        require(axis and axis.groups() not in columns)
+        columns[axis.groups()] = c
+        refs.add(reference(rel, table, 0, c, True))
+    require(set(columns) == set(AXES))
+    details = {}
+    sums = [0] * len(AXES)
+    for r, row in enumerate(rows[1:], 1):
+        name = compact(row[0])
+        require(name and name not in details and not re.search(r'其中|小计', name))
+        values = []
+        refs.add(reference(rel, table, r, 0))
+        for i, axis in enumerate(AXES):
+            c = columns[axis]
+            raw = row[c]
+            number = amount(raw)
+            require(number is not None or compact(raw) in EMPTY)
+            values.append(number * scale if number is not None else None)
+            refs.add(reference(rel, table, r, c))
+            if name not in TOTAL and number is not None:
+                sums[i] += number * scale
+        if name in TOTAL:
+            require(r == len(rows) - 1 and values == sums)
+            return details, tuple(values)
+        details[name] = tuple(values)
+    raise AmbiguousNote()
+
+
+def row_bindings(labels, groups, children):
+    """Unqualified continuation rows belong to a segment only after its explicit 其中 marker."""
+    parent = None
+    parent_row = None
+    in_breakdown = False
+    result = []
+    for r, raw in enumerate(labels):
+        name = compact(raw)
+        if name in groups:
+            parent = name
+            parent_row = r
+            in_breakdown = False
+            result.append((groups[name], None))
+            continue
+        if name.startswith('其中:'):
+            name = name.removeprefix('其中:')
+            in_breakdown = parent in children
+        value = children.get(parent, {}).get(name) if in_breakdown else None
+        if value is None:
+            in_breakdown = False
+        result.append((value, parent_row if in_breakdown else None))
+    return result
+
+
+def value_for(row, metric, measure, total):
+    if row is None:
+        return None
+    revenue, cost = row[:2]
+    if metric == '营业毛利润及毛利率':
+        value = revenue - cost if revenue is not None and cost is not None else None
+    else:
+        value = revenue if metric == '营业收入' else cost
+    if value is None or measure == 'amount':
+        return value
+    denominator = revenue if measure == 'margin' else total
+    return value * 100 / denominator if denominator else None
+
+
+def section_controls(sources, day, refs):
+    from .direct_statement_schedules import statement_comparator
+    metrics = ('营业收入', '营业成本')
+    current = [read_fact(sources, key, 'consolidated', day, day, True, refs)[0] for key in metrics]
+    prior = [statement_comparator(sources, key, day, 'flow', refs) for key in metrics]
+    require(current != prior)
+    return tuple(current + prior)
+
+
+def read_section(rel, blocks, start, item, sources, day, refs):
+    current = 'summary'
+    parent = None
+    sections = {}
+    body = takewhile(lambda b: not (NOTE_ITEM.match(compact(b.get('text'))) or
+                                    NOTE_CHAPTER.match(compact(b.get('text')))), blocks[start + 1:])
+    for block in body:
+        if 'rows' not in block:
+            text = compact(block.get('text'))
+            if not text or CONTINUATION.fullmatch(text.strip('():')) or text.startswith('单位') and UNIT.search(text):
+                continue
+            caption = PRODUCT.fullmatch(label_key(text))
+            current = 'product' if caption else None
+            parent = caption[1] if caption else None
+            if caption:
+                refs.add(f"{rel}#docx/p/{block['index']}")
+            continue
+        if current is None:
+            continue
+        key = (current, parent)
+        require(key not in sections)
+        scale, positions = note_item_authority(blocks, block['index'], item, sources.issuer, day)
+        refs.update(f'{rel}#docx/p/{i}' for i in positions)
+        sections[key] = read_table(rel, block, scale, refs)
+    require(('summary', None) in sections)
+    groups, totals = sections.pop(('summary', None))
+    require(totals == section_controls(sources, day, refs))
+    children = {}
+    for (_, name), (rows, subtotal) in sections.items():
+        require(name in groups and groups[name] == subtotal)
+        children[name] = rows
+    return groups, children
+
+
+def verified_rows(sources, day, labels):
+    candidates = [(rel, blocks, i, label_key(m[2])) for rel, blocks in sources.notes
+                  for i, b in enumerate(blocks) if (m := NOTE_ITEM.match(compact(b.get('text'))))
+                  and COMBINED.fullmatch(label_key(m[2]))]
+    accepted = []
+    for rel, blocks, i, item in candidates:
+        refs = set()
+        try:
+            groups, children = read_section(rel, blocks, i, item, sources, day, refs)
+        except AmbiguousNote:
+            continue
+        accepted.append((row_bindings(labels, groups, children), refs))
+    return accepted[0] if len(accepted) == 1 else ([(None, None)] * len(labels), set())

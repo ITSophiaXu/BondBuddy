@@ -63,10 +63,13 @@ def claim(text,issuer):
     days=[d for d,k,_ in periods(match['day']) if k=='point']
     if len(days)!=1:
         return None
+    financial_clause=sentences[windows[0][0]][:windows[0][2]] if kind=='aging_collections' else ''
+    receipt_sentence=sentences[windows[-1][0]] if kind=='aging_collections' else ''
     for i,start,end in windows:
         sentences[i]=sentences[i][:start]+sentences[i][end:]
     return dict(kind=kind,before=days[0],value=sample[1],unit=sample[2],party=party,bands=bands,
-                remaining=''.join(sentences),explicit_scope='合并' in match[0])
+                remaining=''.join(sentences),explicit_scope='合并' in match[0],
+                financial_clause=financial_clause,receipt_sentence=receipt_sentence)
 
 
 def possible_specific_evidence(rows,party,kind):
@@ -243,8 +246,12 @@ def prove(sources,text,loc,section):
         label=f'发行人对{party}的其他应收款本期实际回款金额'
         disclosure+=label+'待核实，需核对本期收款记录。'
     gap=dict(reason=mode+'_unverified',label=label,period=end,evidence=sorted(refs))
+    current_values=[value]
+    if mode=='aging_collections':
+        current_values.extend(shown(dict(value=v,unit='元'),u,sample)+u for (_,sample,u),v in zip(record['bands'],ages))
     return dict(summary=dict(kind=mode,period=end,before=before,party=party),text=disclosure,remaining=record['remaining'],
-                evidence=sorted(refs),gap=gap)
+                evidence=sorted(refs),gap=gap,current_values=current_values,financial_clause=record['financial_clause'],
+                receipt_sentence=record['receipt_sentence'])
 
 
 def bind(builder,block,remaining):

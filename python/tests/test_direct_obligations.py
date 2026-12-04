@@ -72,6 +72,35 @@ class DisclosureObligations(unittest.TestCase):
         result=prepare(self.root)
         return {key:json.loads((self.root/result[key]).read_text(encoding='utf-8')) for key in ('ledger','plan','groups')}
 
+    def test_cash_outflow_subtotal_preserves_activity_direction_and_scope(self):
+        from openpyxl import load_workbook
+        doc=Document(self.root/'baseline.docx')
+        wb=load_workbook(self.root/'statement.xlsx')
+        for scope,old,outflow in [('合并','30.00',47),('母公司','10.00',19)]:
+            title=scope+'现金流量表'
+            doc.add_paragraph('发行人'+title)
+            doc.add_paragraph('单位：万元')
+            grid(doc,[['项目','2030年1-6月'],['经营活动产生的现金流出小计',old],
+                      ['经营活动产生的现金流量净额','5.00']])
+            sheet=wb.create_sheet(title)
+            for row in [[title],['编制单位：'+self.issuer,'2030年1-9月','单位：万元'],
+                        ['项目','本期金额','上期金额'],['经营活动现金流入小计',outflow+7,80],
+                        ['经营活动现金流出小计',outflow,70],['经营活动产生的现金流量净额',7,10],
+                        ['投资活动现金流出小计',12,11]]:
+                sheet.append(row)
+        doc.save(self.root/'baseline.docx')
+        wb.save(self.root/'statement.xlsx')
+        wb.close()
+        for m in self.data['materials']:
+            m['sha256']=hashlib.sha256((self.root/m['path']).read_bytes()).hexdigest()
+        self.data['baseline_sha256']=self.data['materials'][0]['sha256']
+        for dates in [self.data['source_reporting_periods'],self.data['target']['details']['target_reporting_periods']]:
+            dates.append({**dates[0],'scope':'parent'})
+        dump(self.root/'input.json',self.data)
+        ops=self.prepare()['plan']['operations']
+        self.assertEqual([(o['old'],o['new']) for o in ops if o['old'] in ('30.00','10.00')],
+                         [('30.00','47.00'),('10.00','19.00')])
+
     def test_repeated_facts_target_units_debt_details_and_source_only_row(self):
         result=self.prepare()
         ops=result['plan']['operations']

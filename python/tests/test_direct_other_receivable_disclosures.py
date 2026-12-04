@@ -84,7 +84,10 @@ class OtherReceivableDetails(unittest.TestCase):
         apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan)
         d=Document(self.root/'clean.docx')
         self.assertIn(self.split,[p.text for p in d.paragraphs])
-        self.assertIn(self.age,[p.text for p in d.paragraphs])
+        updated=self.age.replace('2038年6月末','2038年9月末').replace('89.00','120.00').replace('50.00','70.00').replace('40.00','51.00')
+        qualified='按截至2038年6月末的原披露，'
+        updated=updated.replace('主要为往来款',qualified+'主要为往来款').replace('截至报告期末',qualified+'截至报告期末')
+        self.assertIn(updated,[p.text for p in d.paragraphs])
         self.assertTrue(verify(self.root,'clean.docx')['ok'])
         p=next(p for p in d.paragraphs if p.text==age['suggested_insert'])
         p.text=p.text.replace('51.00万元','50.00万元')

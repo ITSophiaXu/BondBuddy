@@ -129,6 +129,21 @@ def _field_binding(op,old,new,node):
     if (op.get('host_authorized') is not True or not isinstance(binding,dict) or
             binding.get('old')!=old or binding.get('new')!=new):
         fail('FIELD_AUTHORITY')
+    if binding.get('kind')=='historical_point_qualifiers':
+        # A dated qualification may precede the old balance composition or receipts
+        # claim. Removing exactly these insertions must restore the ordinary full
+        # paragraph signature, including every other character of every clause.
+        qualifier=re.compile(r'(?<=[，,。；;])按截至(?P<day>'+PERIOD+r')的原披露，'
+                             r'(?=\s*(?:主要[为是]|其中|虽然目前|发行人[^。；;，,]{0,12}主要[为是]|截至(?:报告期末|最近一期末)))')
+        kept=qualifier.sub('',new)
+        old_days={m[0] for m in re.finditer(PERIOD,old)}
+        qualified_claims=[re.split(r'[。；;！？]',new[m.end():],maxsplit=1)[0] for m in qualifier.finditer(new)]
+        if (node.tag!=q('p') or node_text(node)!=old or qualifier.search(old) or new==kept or old==kept
+                or any(m['day'] not in old_days for m in qualifier.finditer(new))
+                or any(LEGAL_CLAUSE.search(claim) or '承诺' in claim for claim in qualified_claims)
+                or _financial_signature(old)!=_financial_signature(kept)):
+            fail('FIELD_AUTHORITY')
+        return True
     if binding.get('kind')=='historical_gap':
         period=binding.get('period')
         try:
