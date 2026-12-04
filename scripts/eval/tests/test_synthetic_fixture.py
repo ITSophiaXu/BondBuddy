@@ -36,6 +36,16 @@ class SyntheticFixtureTest(unittest.TestCase):
             fixture.make_fixture(self.root / "case")
         self.assertEqual(self.inputs["requirements.txt"].read_text(), "existing work")
 
+    def test_opc_relationships_and_content_types_use_the_default_namespace(self):
+        for name in ("historical.docx", "gold.docx", "financial.xlsx"):
+            with ZipFile(self.inputs[name]) as archive:
+                for part in archive.namelist():
+                    if part.endswith(".rels") or part == "[Content_Types].xml":
+                        with self.subTest(name=name, part=part):
+                            root = read_xml(archive, part)
+                            self.assertIsNone(root.prefix)
+                            self.assertEqual(root.nsmap[None], etree.QName(root).namespace)
+
     def test_word_pair_contains_specified_changes_and_style_inheritance(self):
         for name, expected_cutoff in (("historical.docx", "2025年12月31日"), ("gold.docx", "2026年6月30日")):
             with self.subTest(name=name), ZipFile(self.inputs[name]) as archive:
@@ -45,6 +55,7 @@ class SyntheticFixtureTest(unittest.TestCase):
                 self.assertEqual(len(tables), 8)
                 labels = tables[0].xpath(".//w:t/text()", namespaces=NS)
                 self.assertEqual(labels[labels.index("最近一期末") + 1], expected_cutoff)
+                self.assertEqual(labels[labels.index("本期") + 1], labels[labels.index("最近一期") + 1])
                 columns = tables[1].xpath("./w:tr[1]/w:tc/w:p/w:r/w:t/text()", namespaces=NS)
                 self.assertEqual(columns, ["项目", "2024年末", "2025年末", "2026年6月末"]
                                  if name == "gold.docx" else ["项目", "2023年末", "2024年末", "2025年末"])
