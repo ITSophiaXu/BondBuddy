@@ -3,7 +3,7 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 
 from .direct_narrative_series import OTHER_COMPANY, agrees, parse as paired_share, sequence
-from .direct_narrative_subjects import issuer_named
+from .direct_narrative_subjects import cites_actual_statement, issuer_named
 from .direct_obligations_narrative import CLAUSES, CONDITIONAL, MONEY, SCOPE, TARGET, THIRD_PARTY, dated, numeric
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods, scopes
 
@@ -141,6 +141,8 @@ def prove(sources,block,remaining,default_scope,names):
     local_scope=default_scope
     for sentence in re.finditer(r'[^；;。！？!?]+',old):
         segment=sentence[0]
+        if conditional and cites_actual_statement(segment,issuer):
+            conditional=False
         if sentence.start() and old[sentence.start()-1] in '。！？!?':
             conditional=False
             explicit=[]

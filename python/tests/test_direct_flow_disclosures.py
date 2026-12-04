@@ -116,6 +116,9 @@ class FlowDisclosures(unittest.TestCase):
         values='营业收入分别为100万元、125万元和50万元'
         for paragraph,expected in [
                 (periods+'假设收购按期完成，发行人'+values+'。',False),
+                (periods+'假设项目按期完工，收入将增长；根据发行人合并利润表，发行人'+values+'。',True),
+                (periods+'假设项目按期完工，收入将增长；发行人'+values+'。',False),
+                (periods+'假设项目按期完工，收入将增长；根据发行人备考合并利润表，发行人'+values+'。',False),
                 (periods+'子公司云江能源有限公司经营业绩如下；'+values+'。',False),
                 (periods+'发行人'+values+'，预计未来仍有增长。',True),
                 (periods+'子公司云江能源有限公司经营业绩待确认；发行人'+values+'。',True)]:

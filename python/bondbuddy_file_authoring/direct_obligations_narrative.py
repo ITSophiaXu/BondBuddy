@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods, scopes
 from . import direct_narrative_comparisons as comparisons
-from .direct_narrative_subjects import issuer_named
+from .direct_narrative_subjects import cites_actual_statement, issuer_named
 
 MONEY = re.compile(r'([-−]?\d(?:\d|[,，](?=\d{3}(?:\D|$)))*(?:\.\d+)?)\s*(亿元|万元|千元|元)')
 CLAUSES = re.compile(r'(?:[^，,；;。！？]|(?<=\d)[,，](?=\d{3}(?:\D|$)))+')
@@ -65,6 +65,8 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
     conditional = False
     for sentence_index,match in enumerate(re.finditer(r'[^；;。！？!?]+',text)):
         sentence = match[0]
+        if conditional and cites_actual_statement(sentence,builder.facts.issuer):
+            conditional=False
         # A semicolon often introduces figures for the subject just named.
         if match.start() and text[match.start()-1] in '。！？!?':
             conditional=False
