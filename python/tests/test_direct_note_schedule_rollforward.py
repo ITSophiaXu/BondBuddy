@@ -12,7 +12,7 @@ from test_direct_component_share import grid, ISSUER
 
 
 class PhysicalNoteSchedules(unittest.TestCase):
-    def render(self,root,data):
+    def render(self,root,data,*,expect_no_current=False):
         self.verify_root=root
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         files=prepare(root)
@@ -21,11 +21,16 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.ledger=json.loads((root/files['ledger']).read_bytes())
         apply_protected_edits(root/'origin.docx',root/'marked.docx',root/'clean.docx','Synthetic QA',ops)
         result=verify(root,'clean.docx')
-        self.assertTrue(result['ok'],result['issues'])
+        if expect_no_current:
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['issues'],[{'code':'no_verified_current_period_edits'}])
+            self.assertEqual(ops,[])
+        else:
+            self.assertTrue(result['ok'],result['issues'])
         self.doc=Document(root/'clean.docx')
         return ops
 
-    def job(self,bad=None,ranked=False):
+    def job(self,bad=None,ranked=False,*,independent_actual=False,expect_no_current=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -103,6 +108,14 @@ class PhysicalNoteSchedules(unittest.TestCase):
                     ['编制单位：'+ISSUER,'2036年9月末','单位：元'],['项目','期末余额','年初余额'],
                     ['应收账款','790000','750000'],['其他应收款','290000','250000'],['其他应付款','880000','850000']]:
             sheet.append(row)
+        if independent_actual:
+            base.add_paragraph('表1-7 发行人合并利润表')
+            base.add_paragraph('单位：万元')
+            grid(base,[['项目','2036年1-6月','2035年度'],['营业收入','12.00','18.00']])
+            actual=book.create_sheet('合并利润表')
+            for row in [[actual.title],['编制单位：'+ISSUER,'2036年1-9月','单位：元'],
+                        ['项目','本期金额','上期金额'],['营业收入',160000,145000]]:
+                actual.append(row)
         mats=[]
         for file,role,obj in [('origin.docx','historical',base),('quarter.docx','notes',note),('book.xlsx','financial',book)]:
             path=root/file
@@ -113,7 +126,7 @@ class PhysicalNoteSchedules(unittest.TestCase):
         data=dict(materials=mats,input_hash='d'*64,baseline_path='origin.docx',baseline_sha256=mats[0]['sha256'],
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,
                       details=dict(target_reporting_periods=[dict(end='2036-09-30',scope='consolidated')])))
-        ops=self.render(root,data)
+        ops=self.render(root,data,expect_no_current=expect_no_current)
         if ranked:
             return self.doc.tables[-1],[p.text for p in self.doc.paragraphs]
         return self.doc.tables[1],self.doc.tables[2],[x for x in ops if x['location'].startswith((f'docx/t/{a}/',f'docx/t/{b}/'))]
@@ -183,9 +196,21 @@ class PhysicalNoteSchedules(unittest.TestCase):
     def test_forecast_basis_in_either_disclosure_or_its_workbook_control_cannot_roll_actuals(self):
         for case in ('forecast-old','forecast-note','forecast-book'):
             with self.subTest(case=case):
-                ar,_,_=self.job(case)
+                ar,_,_=self.job(case,independent_actual=case=='forecast-book')
                 self.assertEqual(ar.cell(0,1).text,'2036年6月末')
                 self.assertEqual(ar.cell(1,1).text,'23.00')
+                if case=='forecast-book':
+                    self.assertEqual([row.cells[1].text for row in self.doc.tables[0].rows],
+                                     ['2036年6月末','54.00','24.00','58.00'])
+                    self.assertEqual([row.cells[1].text for row in self.doc.tables[-1].rows],
+                                     ['2036年1-9月','16.00'])
+
+    def test_only_forecast_controls_leave_the_original_untouched_and_fail_delivery(self):
+        ar,_,_=self.job('forecast-book',expect_no_current=True)
+        self.assertEqual(ar.cell(0,1).text,'2036年6月末')
+        self.assertEqual(ar.cell(1,1).text,'23.00')
+        self.assertEqual([row.cells[1].text for row in self.doc.tables[0].rows],
+                         ['2036年6月末','54.00','24.00','58.00'])
 
     def test_ranked_customer_amount_share_and_allowance_require_the_same_five_parties(self):
         table,paragraphs=self.job(ranked=True)
