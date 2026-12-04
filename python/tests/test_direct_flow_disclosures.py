@@ -122,3 +122,9 @@ class FlowDisclosures(unittest.TestCase):
             with self.subTest(paragraph=paragraph):
                 self.prepare_series([paragraph])
                 self.assertEqual(any(g.get('reason')=='current_income_series' for g in self.items),expected)
+                location=next((g['location'] for g in self.items if g.get('old')==paragraph),None)
+                self.assertEqual(any(op['location']==location and '营业收入为80万元' in op['new']
+                                     for op in self.ops),expected)
+                self.write_and_verify()
+                lines=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+                self.assertEqual(any('营业收入为80万元' in line for line in lines),expected)

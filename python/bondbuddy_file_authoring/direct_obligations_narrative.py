@@ -60,12 +60,16 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
     foreign_context = any(THIRD_PARTY.search(h) and len(h)<75 and not re.search('[。；]',h)
                           for h in context)
     other_entity = entity_section and entity_section['name']!=builder.facts.issuer
-    for sentence_index,sentence in enumerate(re.split(r'[；;。！？]',text)):
-        # A named counterparty remains a separate legal person even if its old
-        # amount coincides with the issuer's statement.
-        external = bool(other_entity) or foreign_context
-        issuer = False
-        conditional = False
+    external = bool(other_entity) or foreign_context
+    issuer = False
+    conditional = False
+    for sentence_index,match in enumerate(re.finditer(r'[^；;。！？!?]+',text)):
+        sentence = match[0]
+        # A semicolon often introduces figures for the subject just named.
+        if match.start() and text[match.start()-1] in '。！？!?':
+            conditional=False
+            if other_entity or foreign_context:
+                external,issuer=True,False
         if not compact(sentence).startswith('占'):
             last_amount = None
         pieces=list(CLAUSES.finditer(sentence))
