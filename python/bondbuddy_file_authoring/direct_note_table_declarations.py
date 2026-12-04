@@ -17,12 +17,19 @@ DASH = r'(?:横杠|横线|短横线|短划线|破折号|[“"‘\'][-—–－][
 MARKER = re.compile(BLANK + '|' + DASH)
 LEGEND = re.compile(rf'(?:{NOTE})?(?:{TABLE}(?:中|内|的)?)?(?:金额栏|金额列)?'
                     rf'(?P<markers>{MARKER.pattern})(?:(?:或|和|及|、)(?P<second>{MARKER.pattern}))?'
-                    r'(?:均|均应)?(?:表示|代表|意为|指|视为|意味着|为)(?P<meaning>.+)')
+                    r'(?:的(?P<field>期末余额))?(?:均|均应)?(?:仅|只)?(?:表示|代表|意为|指|视为|意味着|为)(?P<meaning>.+)')
 CURRENT = re.compile(r'(?:本期|当期|报告期|期末)(?:余额|金额|发生额|数据|数)?'
                      r'(?:所指|是指|指|为|是|按|对应)|截至|截止|报告期间|报表期间|数据期间')
 PRINTED_UNIT = re.compile(r'(?:以|采用|按)\s*(?:人民币)?(亿元|万元|千元|元)(?:为单位|列示|填列|计量|列报|披露|表示)')
 ABOVE = re.compile(rf'^(?:{NOTE})?(?:上表|上述表格)')
 BELOW = re.compile(rf'^(?:{NOTE})?(?:下表|下列表格)')
+OPEN_AXIS = r'(?:上年(?:年)?末|上年年底|年初|期初|比较期|对比期)'
+CLOSE_AXIS = r'(?:期末|本期|当期|报告期末)'
+AXIS_LABEL = rf'(?:{OPEN_AXIS}|{CLOSE_AXIS})(?:余额|金额|数值|数据|数)?(?:列|栏)?'
+AXIS_SUBJECT = re.compile(rf'^(?:{NOTE})?(?:{TABLE}(?:中|内)?(?:的)?)?(?P<labels>{AXIS_LABEL}'
+                          rf'(?:(?:和|及|与|、){AXIS_LABEL})*)')
+CLAUSES = re.compile(rf'[。,;]|(?:而|但|且)(?={AXIS_LABEL})')
+OTHER_CUTOFF = re.compile(r'(?:上|前|下|次)(?:个|一)?(?:月|季度?|半年)[初末底]|上年同期')
 
 
 def qualified(line):
@@ -58,8 +65,7 @@ def dated_basis(line, day, kind):
             and bool(re.search(r'日(?:起)?(?:至|到|[-—~～])',line)))
 
 
-def attached_note_declarations(blocks, tables, issuer, day, period_kind, scale):
-    """Return backing paragraph indices and verified blank/dash meanings for these physical tables."""
+def attached_declaration_lines(blocks, tables, issuer, *, balance_columns=False):
     wanted = {t['index'] for t in tables}
     declarations = {}
     for pos,block in enumerate(blocks):
@@ -79,6 +85,7 @@ def attached_note_declarations(blocks, tables, issuer, day, period_kind, scale):
                 if step<0 and ABOVE.match(line) or step>0 and BELOW.match(line):
                     break
                 if line and (POLICY.match(line) or re.search(TABLE,line) or MARKER.search(line)
+                             or balance_columns and AXIS_SUBJECT.match(line)
                              or CURRENT.search(line) or other_subject(line,issuer)):
                     declarations[entry['index']] = line
                 elif line:
@@ -87,24 +94,58 @@ def attached_note_declarations(blocks, tables, issuer, day, period_kind, scale):
                     if 0<=adjacent<len(blocks) and 'rows' in blocks[adjacent]:
                         break
                 i+=step
+    return declarations
+
+
+def verified_marker_meanings(declarations, issuer, day, period_kind, scale, *, balance_column=None):
     markers = {}
     for line in declarations.values():
-        require(not qualified(line) and not other_subject(line,issuer)
-                and header_basis_safe([[line]],issuer,'consolidated'))
-        require(all(UNIT_SCALE[unit]==scale for unit in [*UNIT.findall(line),*PRINTED_UNIT.findall(line)]))
-        for clause in re.split(r'[。,;]',line):
+        for clause in CLAUSES.split(line):
             if not clause:
                 continue
-            if MARKER.search(clause):
+            basis_day = day
+            date_text = clause
+            # Only explicit column subjects narrow a statement. An unqualified
+            # local note still governs the entire table's reporting basis.
+            axis = AXIS_SUBJECT.match(clause) if balance_column else None
+            if axis:
+                labels = axis['labels']
+                wanted = OPEN_AXIS if balance_column=='opening' else CLOSE_AXIS
+                if not re.search(wanted,labels):
+                    continue
+                if balance_column=='opening':
+                    basis_day = f'{date.fromisoformat(day).year-1:04d}-12-31'
+                date_text = clause[axis.end():]
+                other_axis = CLOSE_AXIS if balance_column=='opening' else OPEN_AXIS
+                require(not re.search(other_axis,date_text))
+            if balance_column:
+                require(not OTHER_CUTOFF.search(date_text))
+            require(not other_subject(clause,issuer) and header_basis_safe([[clause]],issuer,'consolidated'))
+            require(all(UNIT_SCALE[unit]==scale for unit in [*UNIT.findall(clause),*PRINTED_UNIT.findall(clause)]))
+            marker = MARKER.search(clause)
+            if marker:
                 match = LEGEND.fullmatch(clause)
-                require(match)
-                meaning = legend_meaning(match['meaning'],period_kind)
-                require(meaning)
-                for token in (match['markers'],match['second']):
-                    if token:
-                        key = 'blank' if re.fullmatch(BLANK,token) else 'dash'
-                        require(markers.get(key,meaning)==meaning)
-                        markers[key] = meaning
+                # "仅表示" describes the symbol. A limited table or a conflicting
+                # reporting date still disqualifies every amount in its scope.
+                require(not qualified(re.sub(r'(?:仅|只)(?=表示|代表)','',clause)))
+                require(dated_basis(clause[:marker.start()],basis_day,period_kind))
+                if periods(clause) or re.search(r'(?:19|20)\d{2}年',clause):
+                    require(dated_basis(clause,basis_day,period_kind))
+                meaning = legend_meaning(match['meaning'],period_kind) if match else None
+                if match and match['field'] and period_kind!='point':
+                    meaning = None
+                # Only markers being defined receive a meaning. A symbol mentioned
+                # on the right hand side is not itself the subject of this legend.
+                subjects=re.split(r'表示|代表|意为|视为|意味着|均为|均指',clause,maxsplit=1)[0]
+                for token in MARKER.findall(subjects) or [marker.group()]:
+                    key = 'blank' if re.fullmatch(BLANK,token) else 'dash'
+                    markers[key] = meaning if meaning and markers.get(key,meaning)==meaning else 'unknown'
             else:
-                require(dated_basis(clause,day,period_kind))
-    return set(declarations), markers
+                require(not qualified(clause) and dated_basis(date_text,basis_day,period_kind))
+    return markers
+
+
+def attached_note_declarations(blocks, tables, issuer, day, period_kind, scale):
+    """Return the physical paragraph witnesses and their verified blank/dash meanings."""
+    declarations = attached_declaration_lines(blocks,tables,issuer)
+    return set(declarations),verified_marker_meanings(declarations,issuer,day,period_kind,scale)

@@ -15,6 +15,18 @@ class PointDisclosures(unittest.TestCase):
     job = fixtures.AggregateNarrative.job
     summed = fixtures.AggregateNarrative.summed
 
+    def test_in_place_balance_retires_only_the_same_supplement(self):
+        cash='截至2037年3月末，发行人货币资金余额为2.00万元。'
+        other='截至2037年3月末，发行人合并存货为1万元。'
+        self.job(cash+other,cash='40000.12')
+        ops=[o for o in self.plan['operations'] if o['location']==self.location]
+        self.assertIn('4.00万元',next(o['new'] for o in ops if o['kind']=='replace'))
+        additions=''.join(o['new'] for o in ops if o['kind']=='insert_after')
+        self.assertNotIn('货币资金',additions)
+        self.assertIn('存货',additions)
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan['operations'])
+        self.assertFalse(any(i.get('location')==self.location for i in verify(self.root,'clean.docx')['issues']))
+
     def test_missing_plan_cannot_certify_an_unchanged_document(self):
         self.job(self.summed)
         path=self.root/self.paths['plan']

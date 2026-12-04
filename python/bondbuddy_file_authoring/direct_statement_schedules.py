@@ -115,13 +115,22 @@ def first_tables(blocks,start):
         return
 
 
-def statement_comparator(sources,metric,end,kind,refs,scope='consolidated'):
+def statement_comparator(sources,metric,end,kind,refs,scope='consolidated',*,fact=None):
     """Read the comparative amount from the very same printed statement row as the target amount."""
+    fact=statement_comparator_fact(sources,metric,end,kind,refs,scope,fact=fact)
+    return amount(fact['value'])*UNIT_SCALE[fact['unit']]
+
+
+def statement_comparator_fact(sources,metric,end,kind,refs,scope='consolidated',*,fact=None):
+    """Keep the original cell, period and currency when the display precision is material."""
     from .direct_source_facts import MEASURE_HEADERS, admitted_column_basis, basis_heading
     topic='balance' if kind=='point' else 'income'
     facts=sources.series.formal_current(metric,scope,end,kind,topic)
-    require(len(facts)==1)
-    fact,=facts
+    if fact is None:
+        require(len(facts)==1)
+        fact,=facts
+    else:
+        require(fact in facts)
     refs.update(book_proof(sources,fact,metric,end,kind,topic))
     rel,suffix=fact['source'].split('#xlsx/')
     sheet,address=suffix.rsplit('/',1)
@@ -158,7 +167,7 @@ def statement_comparator(sources,metric,end,kind,refs,scope='consolidated'):
     value=amount(rows[row][c])
     require(value is not None)
     refs.update([cell(prefix,row,c),cell(prefix,h,c)])
-    return value*UNIT_SCALE[fact['unit']]
+    return {**fact,'source':cell(prefix,row,c),'period':prior_day,'value':str(value)}
 
 
 def proof_of_members(rel,blocks,start,sources,metric,end,total):

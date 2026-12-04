@@ -4,7 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 from zipfile import ZipFile
 from openpyxl import load_workbook
-from .direct_component_note import AmbiguousNote, require
+from .direct_component_note import AmbiguousNote, NUMBERED, require
 from .direct_financial_ratio_schedules import SOLVENCY, evaluate, row_label
 from .direct_income_formulas import read_fact
 from .direct_narrative_series import agrees, OTHER_COMPANY, THIRD_PARTY
@@ -17,6 +17,9 @@ ACCOUNTS={**BALANCE_TOTALS,'资产合计':'资产总计','资产总计':'资产�
 ALIASES={'债券发行前':'前','发行前':'前','债券发行后':'后','发行后':'后','模拟变动额':'差','变动额':'差'}
 CAPTION=re.compile(r'^(?:表\d+(?:[-.]\d+)*[:、.]?)?(?:发行人|公司|本公司|本集团)?(?:合并|母公司)(?:口径)?资产负债表(?:结构)?(?:变动|变化)(?:情况)?(?:表)?$')
 BAD_BASIS=re.compile(r'备考|非实际|预算(?:数|口径)|预测(?:数|口径)|非(?:合并|母公司)|不(?:按|以|含|包括)|仅(?:含|包括)')
+TABLE_REF=re.compile(r'本表|此表|该表|上(?:一张|一个|一|述)?表|前表|下(?:一张|一个|一|述)?表|后表')
+NOTE_START=re.compile(r'^(?:(?:表注|注释|备注|附注|注|说明|口径|单位)\d*[:、.]|(?:债券)?发行(?:前后|前|后)(?:的)?(?:财务)?(?:数据|数|余额|口径))')
+NONACTUAL=re.compile(r'预计|预测|假设|模拟|调整后|预算|计划数|估算|测算数')
 NUMBER=r'([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)'
 MOVE=re.compile(r'(流动比率|资产负债率)(?:预计)?将?由'+NUMBER+r'([%倍]?)(?:增加|提高|提升|上升|下降|降低|减少|调整|变动)?(?:至|为)'+NUMBER+r'([%倍]?)(?![.\d]|,\d)')
 GAP='本期募集资金净额、发行费用处理及实际用途待核实，发行后数和模拟变动额待测算。'
@@ -79,6 +82,36 @@ def nearby(blocks,pos):
         if b.get('heading_level') is not None: break
     return group[::-1]
 
+def basis_note(line):
+    line=NUMBERED.sub('',line,count=1)
+    return NOTE_START.match(line) or TABLE_REF.match(line)
+
+def conflicting_note(line,side,issuer,scope,old,unit):
+    """Bind the note to its table and column before comparing entity, dates and accounting basis."""
+    from .direct_note_table_declarations import PRINTED_UNIT
+    from .direct_note_schedule_rollforward import header_basis_safe
+    attached=True
+    before_column=True
+    for clause in re.split(r'[,;。]|(?:而|但|且)(?=(?:债券)?发行)',line.replace(issuer,'发行人')):
+        table=TABLE_REF.search(clause)
+        if table:
+            ref=table.group()
+            adjacent=('after' if ref.startswith(('上','前')) else 'before' if ref.startswith(('下','后')) else side)
+            attached=side==adjacent
+            before_column=True
+        if not attached: continue
+        if '发行前' in clause:
+            before_column=True
+        elif '发行后' in clause or '模拟变动额' in clause:
+            before_column=False
+        if before_column and (NONACTUAL.search(clause) or BAD_BASIS.search(clause) or FOREIGN.search(clause)
+                or THIRD_PARTY.search(clause) or OTHER_COMPANY.search(clause) or scopes(clause)-{scope}
+                or not header_basis_safe([[clause]],issuer,scope,unit)
+                or any(declared!=unit for declared in [*UNIT.findall(clause),*PRINTED_UNIT.findall(clause)])
+                or any(day!=old or kind!='point' for day,kind,_ in periods(clause))):
+            return True
+    return False
+
 def fixed_basis(sources,table,context):
     rows=table['rows']
     head=[compact(x) for x in rows[0]]
@@ -88,14 +121,20 @@ def fixed_basis(sources,table,context):
     if not table.get('simple') or any(len(row)!=4 for row in rows): return
     lines=[(b,compact(b['text']).replace(sources.issuer,'发行人')) for b in context]
     captions=[(b,s) for b,s in lines if CAPTION.fullmatch(s)]
-    basis=[(b,s) for b,s in lines if '基准日' in s and ('模拟' in s or '调整' in s or '测算' in s)]
+    basis=[(b,s) for b,s in lines if not basis_note(s) and '基准日' in s and ('模拟' in s or '调整' in s or '测算' in s)]
     if len(captions)!=1 or len(basis)!=1: return
     btext=basis[0][1]
     declared=[day for day,kind,_ in periods(btext) if kind=='point']
     scope=scopes(captions[0][1])
     if len(declared)!=1 or len(scope)!=1: return
     scope=next(iter(scope));old=declared[0]
+    all_units={u for _,s in lines if re.fullmatch(r'(?:金额)?单位:.+',s) for u in UNIT.findall(s)}
+    if len(all_units)!=1: return
+    unit=next(iter(all_units))
     for _,line in lines:
+        if basis_note(line):
+            if conflicting_note(line,'before',sources.issuer,scope,old,unit): return
+            continue
         if ('基准日' in line or '计入' in line and '资产负债表' in line) and any(
                 d!=old or kind!='point' for d,kind,_ in periods(line)):
             return
@@ -103,13 +142,12 @@ def fixed_basis(sources,table,context):
     if not target or target<=old: return
     section=table.get('entity_section')
     if section and section['name']!=sources.issuer: return
-    all_units={u for b,s in lines if re.fullmatch(r'(?:金额)?单位:.+',s) for u in UNIT.findall(s)}
-    if len(all_units)!=1 or not any('发行' in s and ('假设' in s or '模拟' in s) for b,s in lines): return
+    if not any('发行' in s and ('假设' in s or '模拟' in s) for b,s in lines): return
     # Historical scenario assumptions may mention the planned transaction, but
     # another reporting entity or an expressly forecast pre-issue basis is distinct.
     if any(THIRD_PARTY.search(s) or FOREIGN.search(s) or BAD_BASIS.search(s) or OTHER_COMPANY.search(s)
-           or scopes(s)-{scope} for b,s in lines): return
-    return scope,old,target,all_units.pop(),cols
+           or scopes(s)-{scope} for b,s in lines if not basis_note(s)): return
+    return scope,old,target,unit,cols
 
 def field_value(sources,label,scope,day,current,refs):
     if label in SOLVENCY:
@@ -223,10 +261,9 @@ def bind(builder,blocks):
             if 'rows' in b or b.get('heading_level') is not None: break
             line=compact(b['text'])
             if not line: continue
-            if not re.match(r'^(?:注|说明|口径|单位)[:：]',line): break
+            if not basis_note(line): break
             notes.append(b)
-        if any(BAD_BASIS.search(compact(b['text'])) or FOREIGN.search(b['text']) or
-               scopes(b['text'])-{scope} or re.search('发行前.{0,12}(?:预计|假设|模拟|调整后)',b['text']) for b in notes):
+        if any(conflicting_note(compact(b['text']),'after',sources.issuer,scope,old,unit) for b in notes):
             continue
         fields,missing=row_fields(sources,t,*basis,ratio_items)
         anchor=body_anchor(blocks,pos,context,sources.issuer)

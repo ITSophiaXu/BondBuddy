@@ -153,6 +153,7 @@ def replacement(sources,table,r,c,topic,day,old_day,refs):
     actual_sources(sources,evidence|{ref for ref in refs if '#xlsx/' in ref})
     refs.update(evidence)
     if label in meanings and topic in (AP,INVEST):
+        require(meanings[label]!='unknown')
         require(topic!=AP or compact(published[label])=='')
         require(topic!=INVEST or compact(published[label]) in DASH)
         if meanings[label]=='zero':

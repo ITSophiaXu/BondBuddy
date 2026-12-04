@@ -31,7 +31,7 @@ def exact_currency_columns(table, scale, legend):
     result = set()
     for c, text in enumerate(table['rows'][0][1:], 1):
         axis = AXIS.fullmatch(compact(text)).groups()
-        if any(marker_meaning(row[c],legend) in ('not_applicable','not_disclosed') for row in table['rows'][1:]):
+        if any(marker_meaning(row[c],legend) not in (None,'zero') for row in table['rows'][1:]):
             continue
         numbers = [number for row in table['rows'][1:] if (number := amount(row[c])) is not None]
         if numbers and all(value >= 0 and value*scale % Decimal('0.01') == 0 and value.as_tuple().exponent <= 0

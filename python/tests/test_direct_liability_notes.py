@@ -21,7 +21,7 @@ GAMMA='测试丙有限公司'
 
 
 class PhysicalLiabilitySchedules(unittest.TestCase):
-    def run_case(self,mode='ok'):
+    def run_case(self,mode='ok',*,note_tail=None,conflict_rule=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -47,7 +47,7 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
         t1=dated('表2-2 最近两年及一期发行人'+DUE+'构成情况',[
             [LOAN,'-' if mode=='historical-loan-blank' else '4.00','3.00'],['其中：信用借款','-','-'],['保证借款','3.00','2.00'],['质押借款','1.00','1.00'],
             [BOND,'2.00','3.00'],[LEASE,'3.00','2.00'],[OTHER,'-','-'],['应付利息','1.00','1.00'],
-            ['合计','10.00','8.00' if mode!='unrelated-opening' else '7.00']])
+            ['合计','10.00',{'unrelated-opening':'7.00','rounded-opening':'9.00'}.get(mode,'8.00')]])
         dated('表2-3 发行人最近两年及一期末长期应付款分类情况',[[LONG,'7.00','6.00'],['专项应付款','5.00','5.00'],['合计','12.00','11.00']])
         t2=dated('表2-4 发行人最近两年及一期末长期应付款情况',[
             [ALPHA+'固定资产融资租赁','5.00','4.00'],[BETA+'融资租赁','2.00','2.00'],['合计','7.00','6.00']])
@@ -58,8 +58,11 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
         note.add_paragraph('（一）'+DUE)
         head=['项目','期末余额','上年年末余额']
         grid(note,[head,[LOAN,'50000','30000'],['其中：质押借款','50000' if mode!='children' else '49000','10000']])
-        grid(note,[head,['保证借款','','20000'],[BOND,'30000','30000'],[LEASE,'35000','20000'],
-                   ['应付利息','5000','10000'],['合计','120000' if mode!='due-closing' else '110000','80000']])
+        grid(note,[head,['保证借款','','20000'],[BOND,'30000','30000.10' if mode=='rounded-opening' else '30000'],
+                   [LEASE,'35000','20000'],['应付利息','5000','10000'],
+                   ['合计','120000' if mode!='due-closing' else '110000','90000.40' if mode=='rounded-opening' else '80000']])
+        if note_tail:
+            note.add_paragraph(note_tail)
         note.add_paragraph('（二）'+LONG)
         h=['项目','期末余额','年初余额']
         grid(note,[h,[LONG,'80000','60000'],['专项应付款','60000','50000'],['合计','140000','110000']])
@@ -72,6 +75,9 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
         for row in [[s.title],['编制单位：'+ISSUER,'2034年8月末','单位：元'],['项目','期末余额','年初余额'],
                     [DUE,'120000','90000'],[LONG,'140000','110000']]:
             s.append(row)
+        if mode=='rounded-opening':
+            s['C4']=90000.10
+            s['C4'].number_format='#,##0'
         mats=[]
         for f,role,obj in [('origin.docx','historical',origin),('quarter.docx','notes',note),('actual.xlsx','financial',wb)]:
             p=root/f;obj.save(p)
@@ -80,6 +86,10 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
         mats[0]['source_information']=dict(issuer_name=ISSUER,relation='same_issuer',reporting_periods=before)
         data=dict(materials=mats,input_hash='d'*64,baseline_path='origin.docx',baseline_sha256=mats[0]['sha256'],
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,details=dict(target_reporting_periods=[dict(end='2034-08-31',scope='consolidated')])))
+        if conflict_rule:
+            rule=root/'rule.md'
+            rule.write_text('保留相互冲突的值、版本、时点和来源。',encoding='utf-8')
+            data['knowledge']=[dict(path=rule.name,local_path=rule.name,sha256=hashlib.sha256(rule.read_bytes()).hexdigest())]
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         files=prepare(root); ledger=json.loads((root/files['ledger']).read_bytes())
         ops=json.loads((root/files['plan']).read_bytes())['operations']
@@ -100,6 +110,47 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
         for mode in ('children','due-closing','unrelated-opening','historical-loan-blank'):
             _,doc,*_=self.run_case(mode)
             self.assertEqual(doc.tables[1].cell(0,1).text,'2034年4月末',mode)
+
+    def test_comparative_conflict_reaches_the_financial_section_with_locked_rule(self):
+        _,doc,*_=self.run_case(conflict_rule=True)
+        paragraphs=[p.text for p in doc.paragraphs if '差异原因' in p.text]
+        self.assertEqual(len(paragraphs),1)
+        self.assertTrue(all(token in paragraphs[0] for token in
+            ('2033年12月31日','一年内到期的非流动负债','90,000.00元','80,000.00元','合并资产负债表','附注')))
+
+    def test_attached_declarations_apply_to_the_named_period_and_subject(self):
+        for tail,can_use_closing,can_compare in [
+                ('上表上年年末余额列实际采用2034年8月末数据。',True,False),
+                ('上表年初余额系2033年12月31日。',True,True),
+                ('上表为担保人口径。',False,False),
+                ('上表期末余额列为担保人口径，年初余额为发行人合并口径。',False,True),
+                ('上表期末余额为发行人合并口径，年初余额列为担保人口径。',True,False),
+                ('上表期末余额为发行人合并口径而年初余额为担保人口径。',True,False),
+                ('上表年初余额实际采用本期期末余额。',True,False),
+                ('上表均采用上月末数据。',False,False),
+                ('上表期末余额实际采用上月末数据。',False,True)]:
+            with self.subTest(tail=tail):
+                root,doc,ledger,*_=self.run_case(note_tail=tail,conflict_rule=True)
+                self.assertEqual(len([p for p in doc.paragraphs if '差异原因' in p.text]),int(can_compare))
+                self.assertEqual(any(x['reason']=='due_opening_printed_total_conflicts_with_statement'
+                                     for x in ledger['source_issues']),can_compare)
+                self.assertEqual(doc.tables[1].cell(5,1).text=='3.00',can_use_closing)
+                self.assertEqual(doc.tables[0].cell(1,1).text,'12.00')
+                self.assertEqual(doc.tables[1].cell(9,1).text,'12.00')
+                self.assertEqual(doc.tables[1].cell(9,2).text,'8.00')
+                self.assertEqual(doc.tables[3].cell(2,1).text,'2.00')
+                if tail=='上表为担保人口径。':
+                    self.assertIn('原2034-04-30列示2.00',doc.tables[1].cell(5,1).text)
+                    doc.tables[1].cell(5,1).text='3.00'
+                    doc.save(root/'unsupported.docx')
+                    self.assertFalse(verify(root,'unsupported.docx')['ok'])
+
+    def test_overlapping_display_intervals_are_not_reported_as_an_opening_difference(self):
+        _,doc,ledger,*_=self.run_case('rounded-opening',conflict_rule=True)
+        self.assertFalse(any('差异原因' in p.text for p in doc.paragraphs))
+        self.assertFalse(any(x['reason']=='due_opening_printed_total_conflicts_with_statement'
+                             for x in ledger['source_issues']))
+        self.assertEqual(doc.tables[1].cell(9,1).text,'12.00')
 
     def test_lease_subtotal_scope_and_new_party_need_two_period_component_controls(self):
         root,doc,ledger,files,*_=self.run_case()

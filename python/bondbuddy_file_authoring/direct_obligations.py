@@ -702,6 +702,8 @@ def classify_locked_inputs(root,data):
         direct_referenced_note_conflicts.bind(builder,blocks)
         from . import direct_issuance_basis
         direct_issuance_basis.bind(builder,blocks)
+        from . import direct_balance_change_disclosures
+        direct_balance_change_disclosures.bind(builder,blocks)
     return builder,applicable,sources,issues,printed_empty
 
 
@@ -886,13 +888,15 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical['kind']=='referenced_note_conflict':
+        if physical['kind'] in ('referenced_note_conflict','balance_change_analysis'):
             ok=(physical['old']==anchors.read(loc) and reader.read(loc)==replaced.get(loc,physical['old'])
                 and set(physical['evidence'])==set(item['evidence']) and physical['row_label']==item.get('row_label')
+                and all(physical.get(k)==item.get(k) for k in ('account','period','disclosed_gap','placement','already_printed',
+                                                                'composition_supported','business_reason_supported'))
                 and (not op and physical['status']=='unchanged' or op and op['kind']=='insert_after' and
                      op['location']==loc and op['old']==physical['old'] and actual==op['new']==physical['expected']
                      and set(op['evidence'])==set(physical['evidence'])))
-            if ok:
+            if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
         elif physical['kind']=='issuance_pre_issue_basis':
             from . import direct_issuance_basis

@@ -78,9 +78,9 @@ class RestrictedAssets(unittest.TestCase):
 
     def test_both_definitions_and_full_inventory_tie_out_and_reread(self):
         item,=self.job()
-        self.assertIn('扣除受限货币资金和存货后的流动资产余额为42.00万元',item['suggested_insert'])
-        self.assertIn('受限货币资金为3.00万元',item['suggested_insert'])
-        self.assertIn('存货为15.00万元',item['suggested_insert'])
+        self.assertIn('扣除受限货币资金和存货后的流动资产余额为42.00万元',item['expected'])
+        self.assertIn('受限货币资金为3.00万元',item['expected'])
+        self.assertIn('存货为15.00万元',item['expected'])
         for table,row in [(self.detail,1),(self.detail,2),(self.summary,1)]:
             self.assertIn(f'notes.docx#docx/t/{table}/{row}/1',item['evidence'])
         self.assertIn(f'base.docx#docx/t/{self.original}/1/1',item['evidence'])
@@ -88,7 +88,7 @@ class RestrictedAssets(unittest.TestCase):
         apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.plan)
         self.assertTrue(verify(self.root,'clean.docx')['ok'])
         doc=Document(self.root/'clean.docx')
-        p=next(p for p in doc.paragraphs if p.text==item['suggested_insert'])
+        p=next(p for p in doc.paragraphs if p.text==item['expected'])
         p.text=p.text.replace('42.00','41.00')
         doc.save(self.root/'changed.docx')
         self.assertFalse(verify(self.root,'changed.docx')['ok'])
@@ -101,6 +101,13 @@ class RestrictedAssets(unittest.TestCase):
         self.plan_path.write_text(json.dumps(dict(operations=self.plan)),encoding='utf-8')
         self.assertFalse(verify(self.root,'clean.docx')['ok'])
 
+    def test_physical_formula_is_disclosed_once_at_the_historical_anchor(self):
+        self.job()
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan)
+        paragraphs=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+        self.assertEqual(sum('扣除受限货币资金和存货后的流动资产余额为42.00万元' in p for p in paragraphs),1)
+        self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
     def test_ambiguous_or_different_sources_cannot_prove_deduction(self):
         for changes in (dict(detail='10000'),dict(summary=''),dict(cash='280000'),dict(opening='250001'),
                         dict(historical='39.00'),dict(basis='受限存货'),dict(inventory=''),dict(scope='母公司'),
@@ -112,6 +119,7 @@ class RestrictedAssets(unittest.TestCase):
 
     def test_identical_formula_at_other_period_preserves_unrelated_claim(self):
         item,=self.job(month=11,detail='10000',summary='20000',inventory='120000',review=True)
-        self.assertIn('2036年11月30日',item['suggested_insert'])
-        self.assertIn('流动资产余额为46.00万元',item['suggested_insert'])
+        from bondbuddy_file_authoring.direct_source_facts import periods
+        self.assertIn(('2036-11-30','point'),[(d,k) for d,k,_ in periods(item['expected'])])
+        self.assertIn('流动资产余额为46.00万元',item['expected'])
         self.assertTrue(any(i.get('unbound_fields') for i in self.items if i['location']==self.loc))

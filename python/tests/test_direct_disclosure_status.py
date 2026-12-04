@@ -19,11 +19,14 @@ class PhysicalDisclosureStates(unittest.TestCase):
         table=grid(1,[['项目','期末余额'],['应付款','']])
         other=grid(3,[['项目','期末余额'],['其他应付款','']])
         read=lambda body,at,kind:attached_note_declarations(body,[at],fixtures.ISSUER,'2034-09-30',kind,1)
-        for text,kind in [('本表空白表示本期发生额为零。','point'),('本表空白表示期末余额为零。','flow'),
-                          ('本表金额以万元列示。','point'),('本表数据截至2034年9月末，本期为三季度单季。','flow'),
-                          ('（1）本表按担保人口径列报。','point'),('本表空白表示待核实。','point')]:
+        for text,kind in [('本表金额以万元列示。','point'),('本表数据截至2034年9月末，本期为三季度单季。','flow'),
+                          ('（1）本表按担保人口径列报。','point')]:
             with self.subTest(text=text),self.assertRaises(AmbiguousNote):
                 read([table,p(2,text)],table,kind)
+        for text,kind in [('本表空白表示本期发生额为零。','point'),('本表空白表示期末余额为零。','flow'),
+                          ('本表空白表示待核实。','point')]:
+            with self.subTest(text=text):
+                self.assertEqual(read([table,p(2,text)],table,kind),({2},{'blank':'unknown'}))
         above=[table,p(2,'上表空白表示余额为零。'),other]
         self.assertEqual(read(above,table,'point'),({2},{'blank':'zero'}))
         self.assertEqual(read(above,other,'point'),(set(),{}))
@@ -32,6 +35,8 @@ class PhysicalDisclosureStates(unittest.TestCase):
         self.assertEqual(read(below,other,'point'),({2},{'blank':'zero'}))
         both=[table,p(2,'注：本表空白或“—”均表示未单独列示。')]
         self.assertEqual(read(both,table,'point'),({2},{'blank':'not_disclosed','dash':'not_disclosed'}))
+        refers_to_blank=[table,p(2,'上表横线表示尚待填列的空白。')]
+        self.assertEqual(read(refers_to_blank,table,'point'),({2},{'dash':'unknown'}))
 
     def test_finance_residual_depends_on_signed_history_exact_scope_and_source_precision(self):
         labels={'利息支出':['利息支出','51.00','63.00'],'减:利息收入':['减:利息收入','3.00','5.00'],
@@ -134,6 +139,26 @@ class PhysicalDisclosureStates(unittest.TestCase):
                 total=next(op for op in ops if op['location']=='docx/t/16/4/1')
                 self.assertTrue(any('#xlsx/' in ref for ref in total['evidence']))
                 self.assertFalse(any('quarter.docx#docx/t/' in ref for ref in total['evidence']))
+
+    def test_scoped_blank_legend_and_unresolved_markers_do_not_hide_printed_components(self):
+        examples=[
+            ('上表中留空的期末余额均表示余额为零。','0.00','88.00'),
+            ('上表中留空的期末余额均表示尚待填列。','本期未核实（原2036-06-30列示0.00）','88.00'),
+            ('上表空白仅表示待核实。','本期未核实（原2036-06-30列示0.00）','88.00'),
+            ('上表空白表示未披露；上表空白表示余额为零。','本期未核实（原2036-06-30列示0.00）','88.00'),
+            ('上表期末余额指2036年6月末，留空的期末余额均表示余额为零。','本期未核实（原2036-06-30列示0.00）','本期未核实（原2036-06-30列示58.00）'),
+            ('上表期末余额为去年末且留空项尚待填列。','本期未核实（原2036-06-30列示0.00）','本期未核实（原2036-06-30列示58.00）'),
+            ('上表采用担保人口径，留空的期末余额均表示余额为零。','本期未核实（原2036-06-30列示0.00）','本期未核实（原2036-06-30列示58.00）')]
+        for tail,marker,printed in examples:
+            with self.subTest(tail=tail):
+                root,ops,_=self.blank_payables(tail)
+                marked,clean=root/'marker-tracked.docx',root/'marker-clean.docx'
+                apply_protected_edits(root/'origin.docx',marked,clean,'QA',ops)
+                self.assertEqual(verify_protected_edits(root/'origin.docx',marked,clean,'QA',ops)['status'],'passed')
+                self.assertTrue(verify(root,clean)['ok'])
+                t=Document(clean).tables[4]
+                self.assertEqual([r.cells[1].text for r in t.rows],['2036年9月末',marker,marker,printed,'88.00'])
+                self.assertEqual([r.cells[2].text for r in t.rows],['2035年末','3.00','2.00','80.00','85.00'])
 
     def test_explicit_blank_legend_is_bound_to_physical_output_and_current_period(self):
         for tail,expected in [('注：本表空白表示本期金额为零。','0.00'),

@@ -72,6 +72,8 @@ def dated_amounts(series, phrase, issuer, scope):
                 return None
             changes = [(*day.span(),relabel(day[0],before,after,'point')), (*sample.span(1),proof[0])]
             witnesses.update(proof[1])
+            bound=dict(label=field['label'],denominator=None,scope=scope,period=after,period_kind='point',
+                       topic='balance',unit=sample[2],printed=sample[1],span=changes[-1],sources=set(proof[1]))
     if not changes or (len(days)>1 and days not in (sorted(days),sorted(days,reverse=True))):
         return None
     if tail.strip():
@@ -81,7 +83,7 @@ def dated_amounts(series, phrase, issuer, scope):
         original_cutoff = next(day[0] for day in dates if periods(day[0])[0][0]==max(days))
         pos=money[-1].end()+1
         changes.append((pos,pos,'按截至'+original_cutoff+'的原披露，'))
-    return changes, witnesses
+    return changes, witnesses, bound
 
 
 def matched_values(phrase, values, before, after):
@@ -125,6 +127,8 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     sources=builder.facts.component_shares
     ratio_cells=[]
     flow_fields=[]
+    point_fields=[]
+    consumed_deduction=None
     section=block.get('entity_section')
     if not old or section and section['name']!=sources.issuer:
         return
@@ -166,6 +170,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             changes=matched_values(phrase,d['values'],d['before'],d['period'])
             if changes:
                 refs.update(deduction['evidence'])
+                consumed_deduction=deduction
         elif aged_proof:
             tail=HISTORICAL_TAIL.search(phrase)
             financial=phrase[:tail.start()] if tail else phrase
@@ -188,7 +193,8 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             scope=next(iter(marked)) if len(marked)==1 else declared if not marked else None
             simple=dated_amounts(sources.series,phrase,sources.issuer,scope) if scope else None
             if simple:
-                changes,witnesses=simple
+                changes,witnesses,field=simple
+                point_fields.append(field)
                 refs.update(witnesses)
                 if not marked:
                     refs.update([builder.document_scope['source']] if builder.document_scope else sources.scope_refs)
@@ -240,6 +246,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             other_spans=[dict(start=a,end=b,value=v) for a,b,v in other]
         builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
                     extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[],
+                               **({'restricted_assets':consumed_deduction['restricted_assets']} if consumed_deduction else {}),
                                **({'note_flow_fields':note_fields} if note_fields else {}),
                                **({'ratio_cells':ratio_cells,'other_spans':other_spans} if ratio_cells else {})))
         if qualifiers or ratio_cells:
@@ -251,10 +258,12 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     elif note_fields:
         builder.add('unchanged','narrative',loc,old,'current_note_flow_at_printed_value',refs=sorted(refs),new=old,
                     extra=dict(note_flow_fields=note_fields))
-    if flow_fields:
+    if new!=old:
+        flow_fields.extend(point_fields)
+    if flow_fields or new!=old and consumed_deduction:
         # Every accepted span survived both the dated-window rollback and the overlap checks above.
         from .direct_flow_reconciliation import remove_duplicates
-        remove_duplicates(builder,loc,old,flow_fields,local_items)
+        remove_duplicates(builder,loc,old,flow_fields,local_items,consumed_deduction if new!=old else None)
 
 
 def approved(physical, stored, op, baseline, actual):
@@ -268,6 +277,7 @@ def approved(physical, stored, op, baseline, actual):
     return bool(physical and physical.get('point_disclosure') and physical['reason']==REASON and op
                 and stored.get('point_disclosure') is True and physical['issuer']==stored.get('issuer')
                 and physical.get('note_flow_fields')==stored.get('note_flow_fields')
+                and physical.get('restricted_assets')==stored.get('restricted_assets')
                 and physical.get('historical_qualifiers')==stored.get('historical_qualifiers')
                 and physical['old']==stored.get('old')==op.get('old')==baseline
                 and physical['location']==stored.get('location')==op.get('location') and op.get('kind')=='replace'

@@ -1,5 +1,6 @@
 """Reconcile current debt maturity and long-term payable detail without changing historical comparatives."""
 import re
+from decimal import Decimal
 from . import direct_note_schedule_rollforward as schedule
 from . import direct_receivable_concentration as ranked
 from .direct_asset_note_disclosures import current_balances,opening
@@ -32,7 +33,8 @@ def dates_of(table):
     return dates
 
 
-def note_groups(sources,topic,end):
+def note_groups(sources,topic,end,*,required_columns=('closing','opening')):
+    from .direct_note_table_declarations import attached_declaration_lines,verified_marker_meanings
     found=[]
     for rel,blocks in sources.notes:
         covers=cover_refs(blocks,sources.issuer,end)
@@ -58,6 +60,19 @@ def note_groups(sources,topic,end):
                 used=[desc for heading,desc in descriptors.items() if heading in group['refs']]
                 require(len(used)==1)
                 refs.add(f'{rel}#docx/p/{used[0]}')
+            if topic in (DUE,LONG):
+                eligible={'closing','opening'}
+                for parts in [*group['summary'],*group['detail']]:
+                    for table,scale,_ in parts:
+                        declarations=attached_declaration_lines(blocks,[table],sources.issuer,balance_columns=True)
+                        refs.update(f'{rel}#docx/p/{p}' for p in declarations)
+                        for column in tuple(eligible):
+                            try:
+                                verified_marker_meanings(declarations,sources.issuer,end,'point',scale,balance_column=column)
+                            except AmbiguousNote:
+                                eligible.remove(column)
+                group['verified_columns']=eligible
+                require(set(required_columns)<=group['verified_columns'])
             found.append((rel,group,refs))
     require(len(found)==1)
     return found[0]
@@ -126,8 +141,10 @@ def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes
     old=[key(r[0]) for r in table['rows'][1:]]
     require(len(old)==len(set(old)))
     old_parents,old_children=hierarchy(old)
-    rel,g,provenance=note_groups(sources,DUE,end)
+    rel,g,provenance=note_groups(sources,DUE,end,required_columns=())
     refs.update(provenance)
+    closing_ok='closing' in g['verified_columns']
+    opening_ok='opening' in g['verified_columns']
     published=printed_rows(rel,g['summary'][0],refs)
     parents,children=hierarchy(published)
     require(set(parents)<=set(old_parents) and set(children)<=set(old_children))
@@ -138,10 +155,13 @@ def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes
     refs.update(book)
     old_control=principal_history(sources,DUE,before,refs)
     principal_history(sources,DUE,opening(end),refs,current_control=balances[1])
-    for i,control in enumerate(balances):
+    for i,(control,eligible) in enumerate(zip(balances,(closing_ok,opening_ok))):
+        if not eligible:
+            continue
         require(sum_published(values[k][i] for k in children)==values[LOAN][i])
         require(cent(sum_published(values[k][i] for k in parents))==cent(control))
-    require(cent(values[TOTAL][0])==cent(balances[0]))
+    if closing_ok:
+        require(cent(values[TOTAL][0])==cent(balances[0]))
     rows=table['rows']; c=dates[before]; prev=dates[opening(end)]
     raw={normalized(key(row[0])):row for row in rows[1:]}
     require(len(raw)==len(old) and same_printed(old_control,raw[TOTAL][c],unit))
@@ -152,18 +172,20 @@ def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes
         require(group and loan is not None and ranked.compatible_rounded_sum(group,loan))
     former=[amount(raw[k][c]) for k in old_parents if amount(raw[k][c]) is not None]
     require(ranked.compatible_rounded_sum(former,amount(raw[TOTAL][c])))
-    for name,row in raw.items():
-        prior=values.get(name,[None,None])[1]
-        require(same_printed(prior,row[prev],unit) if prior is not None else compact(row[prev]) in EMPTY)
+    if opening_ok:
+        for name,row in raw.items():
+            prior=values.get(name,[None,None])[1]
+            require(same_printed(prior,row[prev],unit) if prior is not None else compact(row[prev]) in EMPTY)
     schedule.actual_sources(sources,refs)
     difference=None
     from .direct_closed_statement_details import exact_money
     absent=[k for k in children if values[k][0] is None]
-    if (len(absent)==1 and values[absent[0]][1] is not None and all(scale==1 for _,scale,_ in g['summary'][0])
+    if (closing_ok and opening_ok and len(absent)==1 and values[absent[0]][1] is not None
+            and all(scale==1 for _,scale,_ in g['summary'][0])
             and all(exact_money(values[k][0]) for k in [LOAN,*children] if values[k][0] is not None)):
         values[absent[0]][0]=0
     missing=[k for k in old_children if k not in children]
-    if prove_contract_classes and missing and all(scale==1 for _,scale,_ in g['summary'][0]):
+    if closing_ok and prove_contract_classes and missing and all(scale==1 for _,scale,_ in g['summary'][0]):
         from .direct_closed_statement_details import security_class
         from .direct_debt_disclosures_source import loan_index
         try:
@@ -187,10 +209,12 @@ def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes
                 if token and token not in present:
                     values[name]=[0,None]
             refs.update(contract_refs)
-    if cent(values[TOTAL][1])!=cent(balances[1]):
+    if opening_ok and cent(values[TOTAL][1])!=cent(balances[1]):
         difference=dict(published_opening_total=str(cent(values[TOTAL][1])),statement_opening_total=str(cent(balances[1])),
                         parent_opening_total=str(cent(sum_published(values[k][1] for k in parents))))
-    return {k:values.get(normalized(k),[None,None])[0] for k in old},[],difference
+    current={name:values.get(normalized(name),[None,None])[0] if closing_ok else None for name in old}
+    current[TOTAL]=balances[0]
+    return current,[],difference
 
 
 def original_long_components(sources,before,end,refs):
@@ -281,6 +305,65 @@ def lease_values(sources,table,unit,refs,dates,before,end):
     return values,added,None
 
 
+def disclose_opening_difference(builder,sources,table,caption,end,difference,evidence,prior_loc):
+    from .direct_obligations_narrative import dated
+    from .direct_referenced_note_conflicts import RULE,formal_display,printed_margin,source_name
+    from .direct_statement_schedules import statement_comparator_fact
+
+    refs=set(evidence)
+    try:
+        rel,group,comparative_refs=note_groups(sources,DUE,end,required_columns=('opening',))
+        refs.update(comparative_refs)
+        parts=group['summary'][0]
+        formal_fact=statement_comparator_fact(sources,DUE,end,'point',refs)
+        reported,uncertainty=formal_display(sources,formal_fact)
+        exact=amount(formal_fact['value'])*UNIT_SCALE[formal_fact['unit']]
+        require(cent(exact)==Decimal(difference['statement_opening_total'])==
+                Decimal(difference['parent_opening_total']))
+        header,note_scale,lines=ranked.schedule_rows(rel,parts,refs)
+        prior=ranked.select_column(header,(schedule.OPEN|{'上年年末余额','上年末余额'}).__contains__)
+        last_row=lines[-1][-1]
+        require(key(last_row[0])==TOTAL)
+        printed=Decimal(difference['published_opening_total'])
+        require(abs(reported-printed)>uncertainty+printed_margin(last_row[prior],note_scale))
+    except AmbiguousNote:
+        return
+    builder.limits.append(dict(location=prior_loc,reason='due_opening_printed_total_conflicts_with_statement',
+                               period=opening(end),evidence=sorted(refs),**difference))
+    rules=[r for r in builder.knowledge if RULE.search(compact(r['text']))]
+    if not rules:
+        return
+    formal=formal_fact['source'].split('#xlsx/')[0]
+    when=dated(opening(end),'point')
+    message=(f'{when}，发行人{DUE}的比较期金额存在差异。'
+             f'合并资产负债表《{source_name(sources,formal)}》的年初余额为{reported:,.2f}元，'
+             f'财务报表附注《{source_name(sources,rel)}》同一科目的独立分项合计为{cent(exact):,.2f}元，'
+             f'附注比较列的合计行列示{printed:,.2f}元，差异原因待发行人核实。')
+    if any(item.get('reason')=='opening_components_and_published_total_disagree' and
+           item.get('expected')==message for item in builder.obligations):
+        return
+    anchor=sources.blocks[caption]
+    for pos in range(caption-1,-1,-1):
+        previous=sources.blocks.get(pos,{})
+        if 'rows' in previous or previous.get('heading_level') is not None:
+            break
+        line=previous.get('text','')
+        if DUE in line and ('发行人' in line or sources.issuer in line) and not line.startswith('表'):
+            anchor=previous
+            break
+    for pos in range(anchor['index'],table['index']):
+        block=sources.blocks.get(pos,{})
+        if message in block.get('text',''):
+            anchor=block
+            break
+    loc=f"docx/p/{anchor['index']}"
+    refs.add(sources.base+'#'+loc)
+    present=message in anchor['text']
+    builder.add('unchanged' if present else 'ready','referenced_note_conflict',loc,anchor['text'],
+                'opening_components_and_published_total_disagree',refs=sorted(refs),rules=rules,
+                op='insert_after',new=anchor['text'] if present else message,extra=dict(row_label=DUE,disclosed_gap=True))
+
+
 def bind(builder,sources,table,unit,refs,idx,topic):
     from .direct_obligations import relabel, shown
     dates=dates_of(table)
@@ -329,8 +412,7 @@ def bind(builder,sources,table,unit,refs,idx,topic):
         schedule.stage(builder,topic,entries,refs)
     if difference:
         prior_loc=reference(sources.base,table,len(rows)-1,dates[opening(end)]).split('#',1)[1]
-        builder.limits.append(dict(location=prior_loc,reason='due_opening_printed_total_conflicts_with_statement',
-                                   period=opening(end),evidence=sorted(refs),**difference))
+        disclose_opening_difference(builder,sources,table,idx,end,difference,refs,prior_loc)
     for name,v in added:
         anchor=len(rows)-2
         loc=reference(sources.base,table,anchor,0).split('#',1)[1]

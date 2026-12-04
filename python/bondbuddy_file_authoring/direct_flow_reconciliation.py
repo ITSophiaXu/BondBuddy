@@ -1,4 +1,4 @@
-"""Retire supplemental flow claims already proved at their original Word field."""
+"""Retire supplemental claims already proved at their original Word field."""
 import re
 
 from . import direct_income_series as income
@@ -12,7 +12,7 @@ def income_covered(claim,phrase,fields):
     ratio=income.DIRECT_RATIO.fullmatch(claim['label'])
     label=income.canonical(ratio[1] if ratio else claim['label'])
     denominator=income.canonical(ratio[2]) if ratio else None
-    return any(f['phrase']==phrase and (f['label'],f['denominator'],f['scope'],f['period'],f['unit'])==
+    return any(f.get('phrase')==phrase and (f['label'],f['denominator'],f['scope'],f['period'],f['unit'])==
                (label,denominator,claim['scope'],claim['period'],claim['unit'])
                and amount(claim['value'])==amount(f['span'][2]) for f in fields)
 
@@ -31,6 +31,12 @@ def generic_covered(entry,old,fields):
         if (f['label'],f['denominator'],f['scope'],f['period'],f['unit'],compact(f['printed']))!=(
                 entry['label'],entry.get('denominator'),entry['scope'],entry['period'],unit,printed):
             continue
+        if f.get('period_kind')=='point':
+            if (entry['period_kind']=='point' and entry['topic']==f['topic'] and not entry.get('measure')
+                    and entry.get('unit')==unit and entry.get('sources') and set(entry['sources'])<=f['sources']
+                    and agrees(amount(entry['value']),f['span'][2])):
+                return True
+            continue
         if entry['period_kind']=='flow' and entry['topic']==f['topic'] and 'value' in entry:
             return agrees(amount(entry['value']),f['span'][2])
         if (f.get('note_parent')==entry['topic'] and entry['period_kind']=='flow' and
@@ -44,12 +50,14 @@ def generic_covered(entry,old,fields):
     return False
 
 
-def remove_duplicates(builder,loc,old,fields,local_items):
+def remove_duplicates(builder,loc,old,fields,local_items,consumed_deduction=None):
     replacements={}
     retired_gaps=set()
     for item in local_items:
         reason=item['reason']
-        if reason=='current_income_series':
+        if item is consumed_deduction:
+            new=''
+        elif reason=='current_income_series':
             phrases=builder.facts.income_series_phrases[loc]
             claims=[c for c,p in zip(item['flow_series'],phrases) if not income_covered(c,p,fields)]
             if len(claims)==len(item['flow_series']):

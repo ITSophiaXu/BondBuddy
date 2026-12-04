@@ -12,7 +12,8 @@ import test_direct_financial_ratio_schedules as ratio_fixtures
 
 class IssuanceBasis(unittest.TestCase):
     def fixture(self,*,scope='合并',rule=True,other_day=False,extra_note='',old_asset='40.00',xref_after='4.00',
-                issuer_text='发行人',unit='万元',second_axis='发行后',xref_day='2038年6月末',terms_role=None):
+                issuer_text='发行人',unit='万元',second_axis='发行后',xref_day='2038年6月末',terms_role=None,
+                before_table='',after_boundary=''):
         ratio_fixtures.RollingRatioSchedules.job(self)
         root=self.root
         data=json.loads((root/'input.json').read_bytes());d=Document(root/'base.docx')
@@ -25,10 +26,14 @@ class IssuanceBasis(unittest.TestCase):
         d.add_paragraph('历史假设为偿还到期借款本金。')
         d.add_paragraph('表7-3 '+scope+'资产负债表结构变化情况')
         d.add_paragraph('单位：'+unit)
+        if before_table:d.add_paragraph(before_table)
         self.table=grid(d,[['项目','模拟变动额',second_axis,'发行前'],['流动资产','-',old_asset,old_asset],
                            ['负债合计','-','20.00','20.00'],['流动比率（倍）','2.00','4.00','2.00'],
                            ['资产负债率（%）','-','25.00','25.00']])
         if extra_note:d.add_paragraph(extra_note)
+        if after_boundary:
+            grid(d,[['另一表','数额'],['项目','1.00']])
+            d.add_paragraph(after_boundary)
         p=d.add_paragraph('本期债券的发行涉及原募集资金用途。')
         self.anchor=list(d.element.body).index(p._p)
         d.save(root/'base.docx')
@@ -123,3 +128,33 @@ class IssuanceBasis(unittest.TestCase):
                     self.assertNotIn('实际用途待核实',item['expected'])
                     self.assertNotIn('17万元',item['expected'])
                     self.assertFalse(item.get('disclosed_gap'))
+
+    def test_attached_notes_veto_conflicting_pre_issue_proof(self):
+        for kwargs in (
+                dict(extra_note='本表中债券发行前数据为管理层预测数。'),
+                dict(extra_note='注：上表中发行前数据为担保人口径。'),
+                dict(extra_note='（1）上表发行前数据为担保人口径。'),
+                dict(extra_note='注：发行前金额单位为千元。'),
+                dict(before_table='1、下表发行前金额按人民币千元列示。'),
+                dict(extra_note='注：发行前后财务数据均为2037年末数。'),
+                dict(extra_note='说明：发行后为计划数，发行前财务数据取2037年末。'),
+                dict(before_table='说明：下表发行前数取2037年末。')):
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(self.fixture(**kwargs))
+                self.assertFalse([o for o in self.ops if o['location'] in {
+                    f'docx/t/{self.table}/0/3',f'docx/p/{self.link}',f'docx/p/{self.anchor}'}])
+
+    def test_notes_respect_column_and_adjacent_table_direction(self):
+        for kwargs in (
+                dict(extra_note='本表发行前余额取2038年6月末合并报表实际数。'),
+                dict(extra_note='注：发行前取2038年6月末合并实际数，发行后数据为管理层预测数。'),
+                dict(extra_note='注：发行后为预测数。'),
+                dict(extra_note='（1）上表发行前金额单位为万元，发行后金额按千元列示。'),
+                dict(extra_note='（2）下表发行前金额单位为千元。'),
+                dict(extra_note='注：下表中债券发行前数据为管理层预测数。'),
+                dict(before_table='说明：上表发行前数据为担保人口径。'),
+                dict(after_boundary='注：本表发行前数据为担保人管理层预测数。')):
+            with self.subTest(kwargs=kwargs):
+                items=self.fixture(**kwargs)
+                self.assertEqual(len(items),3)
+                self.assertEqual(items[f'docx/t/{self.table}/0/3']['issuance_basis']['column_cells'][1],'54.00')
