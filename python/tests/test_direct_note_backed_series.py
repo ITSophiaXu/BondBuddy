@@ -1,0 +1,88 @@
+"""Use only evidenced current amounts when a past balance-sheet column was printed empty."""
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from docx import Document
+from openpyxl import Workbook
+
+from bondbuddy_file_authoring.direct_obligations import prepare,verify
+from bondbuddy_file_authoring.direct_protection import apply_protected_edits
+
+
+class NoteBackedSeries(unittest.TestCase):
+    def job(self,blank='',earliest='0.00',note_current='40000',duplicate=False,negative=False,total_label='长期待摊费用'):
+        area=tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        root=self.root=Path(area.name)
+        issuer='合成寒川科技有限公司'
+        base=Document()
+        base.add_paragraph(issuer)
+        base.add_paragraph('除明确说明外，本募集说明书的财务指标均为合并口径。')
+        text=f'最近两年及一期末，发行人{total_label}分别为{earliest}万元、5.00万元和3.00万元，占期末非流动资产的比例分别为0.00%、10.00%和5.00%。'
+        p=base.add_paragraph(text)
+        self.loc='docx/p/'+str(list(base.element.body).index(p._p))
+        def table(doc,rows):
+            t=doc.add_table(rows=0,cols=len(rows[0]))
+            for row in rows:
+                for cell,v in zip(t.add_row().cells,row):
+                    cell.text=str(v)
+            return list(doc.element.body).index(t._tbl)
+        base.add_paragraph('发行人合并资产负债表')
+        base.add_paragraph('单位：万元')
+        self.h=table(base,[['项目','2034年6月末','2033年末','2032年末'],
+                           [total_label,'3','5',blank],['非流动资产合计','60','50','30']])
+        notes=Document()
+        notes.add_paragraph(issuer+'2034年1-9月财务报表附注')
+        notes.add_paragraph('一、合并财务报表项目附注')
+        notes.add_paragraph('除特别说明外，金额单位为人民币元。')
+        notes.add_paragraph('（一）'+total_label)
+        if negative:
+            notes.add_paragraph('本节期末指2034年6月30日。')
+        self.n=table(notes,[['项目','年初余额','本期增加','期末余额'],['甲类','20000','','10000'],
+                            ['乙类','30000','','30000'],['合计','50000','',note_current]])
+        if duplicate:
+            table(notes,[['项目','年初余额','本期增加','期末余额'],['甲类','50000','','50000'],['合计','50000','','50000']])
+        book=Workbook(); ws=book.active;ws.title='合并资产负债表'
+        for row in [['合并资产负债表'],['编制单位：'+issuer,'2034年9月末','单位：元'],['项目','期末余额','年初余额'],
+                    [total_label,40000,50000],['非流动资产合计',800000,500000]]:
+            ws.append(row)
+        entries=[]
+        for name,obj,role in [('base.docx',base,'historical'),('notes.docx',notes,'notes'),('amounts.xlsx',book,'financial')]:
+            obj.save(root/name)
+            entries.append(dict(path=name,role=role,sha256=hashlib.sha256((root/name).read_bytes()).hexdigest()))
+        before=[dict(end=x) for x in ('2034-06-30','2033-12-31','2032-12-31')]
+        entries[0]['source_information']=dict(relation='same_issuer',issuer_name=issuer,reporting_periods=before)
+        d=dict(input_hash='5'*64,baseline_path='base.docx',baseline_sha256=entries[0]['sha256'],materials=entries,
+               source_reporting_periods=before,knowledge=[],target=dict(issuer_name=issuer,details=dict(
+               target_reporting_periods=[dict(end='2034-09-30'),*before[1:]])))
+        (root/'input.json').write_text(json.dumps(d),encoding='utf-8')
+        paths=self.paths=prepare(root)
+        self.ledger=json.loads((root/paths['ledger']).read_bytes())
+        self.plan=json.loads((root/paths['plan']).read_bytes())
+        self.items=[o for o in self.ledger['obligations'] if o['location']==self.loc]
+        self.proved=[o for o in self.items if any(b.get('series_proof',{}).get('unprinted_period') for b in o.get('fact_bindings',[]))]
+
+    def test_only_latest_verified_amount_share_and_physical_witness_are_published(self):
+        self.job()
+        self.assertEqual(len(self.proved),1)
+        o=self.proved[0]
+        self.assertIn('5.00%',o['expected'])
+        self.assertIn('4.00万元',o['expected'])
+        self.assertNotIn('2032',o['expected'])
+        self.assertIn(f'base.docx#docx/t/{self.h}/1/3',o['evidence'])
+        self.assertIn(f'notes.docx#docx/t/{self.n}/3/3',o['evidence'])
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.plan['operations'])
+        self.assertFalse(any(i.get('id')==o['id'] for i in verify(self.root,'clean.docx')['issues']))
+        op=next(v for v in self.plan['operations'] if v['obligation_id']==o['id'])
+        op['evidence']=[v for v in op['evidence'] if v!=f'notes.docx#docx/t/{self.n}/3/3']
+        (self.root/self.paths['plan']).write_text(json.dumps(self.plan),encoding='utf-8')
+        self.assertTrue(any(i.get('id')==o['id'] for i in verify(self.root,'clean.docx')['issues']))
+
+    def test_unknown_text_conflict_and_unreconciled_note_cannot_close_history(self):
+        for kwargs in [dict(blank='待确认'),dict(earliest='1.00'),dict(note_current='49000'),dict(duplicate=True),dict(negative=True)]:
+            with self.subTest(kwargs=kwargs):
+                self.job(**kwargs)
+                self.assertEqual(self.proved,[])

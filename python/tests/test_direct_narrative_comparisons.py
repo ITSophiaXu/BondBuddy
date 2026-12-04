@@ -117,6 +117,21 @@ class NarrativeComparisons(unittest.TestCase):
         self.assertTrue(set(evidence['sources'])<=set(i['evidence']))
         self.assertEqual(self.ops,[])
 
+    def test_calendar_year_mid_sentence_needs_explicit_comparator_and_reconciled_balances(self):
+        periods=(['2028-12-31','2029-12-31','2030-06-30'],['2028-12-31','2029-12-31','2030-09-30'])
+        rows=[['项目','2028年末','2029年末','2030年6月末','2030年9月末'],['短期借款',20,25,20,30]]
+        current='2030年6月末，合并短期借款较年初减少5万元，下降20%。'
+        for wording in ('2029年，发行人合并短期借款','2029年发行人合并短期借款'):
+            historical=wording+'较2028年末增加5万元，增幅25%。'
+            out=self.run_case(current+historical,rows,periods=periods)
+            self.assertIn('较上年末增幅为20%',out)
+            preserved=[p for i in self.items for p in i.get('excluded_fields',{}).values() if isinstance(p,dict)]
+            self.assertEqual([p['period'] for p in preserved],['2029-12-31'])
+            self.assertFalse(any(i.get('business_questions') for i in self.items))
+            self.run_case(current+historical.replace('增幅25%','增幅88%'),rows,periods=periods)
+            questions=[q for i in self.items for q in i.get('business_questions',[])]
+            self.assertEqual([q['periods'] for q in questions],[['2029-12-31']])
+
     def test_change_amount_and_rate_need_one_common_scope(self):
         from bondbuddy_file_authoring.direct_obligations import prepare
         text='2030年6月末，短期借款较上年末减少5万元，降幅10%。'
@@ -129,3 +144,48 @@ class NarrativeComparisons(unittest.TestCase):
         items=json.loads((self.root/paths['ledger']).read_bytes())['obligations']
         self.assertFalse(any(b.get('comparison') for i in items for b in i.get('fact_bindings',[])))
         self.assertTrue(any(i.get('unbound_fields',{}).get('短期借款') for i in items))
+
+    def test_change_verbs_with_percentages_include_the_signed_relative_rate(self):
+        falling='2030年6月末，合并短期借款较上年末'
+        for wording in ('减少5万元，下降20%', '下降20%', '减少了20%', '降低20%', '降幅为20%'):
+            with self.subTest(wording=wording):
+                out=self.run_case(falling+wording+'。')
+                self.assertIn('较上年末增幅为20%',out)
+                self.assertTrue(self.write_and_verify()['ok'])
+        growing=[['项目','2029年末','2030年6月末','2030年9月末'],['短期借款',25,30,20]]
+        for wording in ('增加5万元，上升20%', '增长20%', '增加了20%', '上升20%'):
+            with self.subTest(wording=wording):
+                out=self.run_case(falling+wording+'。',growing)
+                self.assertIn('较上年末降幅为20%',out)
+                self.assertTrue(self.write_and_verify()['ok'])
+        for level in ('下降20个百分点','下降为20%','下降至20%'):
+            self.assertNotIn('较上年末增幅为',self.run_case(falling+level+'。'))
+
+    def test_unreconciled_history_keeps_its_own_dates_and_measure(self):
+        periods=(['2028-12-31','2029-12-31','2030-06-30'],['2028-12-31','2029-12-31','2030-09-30'])
+        rows=[['项目','2028年末','2029年末','2030年6月末','2030年9月末'],['短期借款',20,25,20,30]]
+        old='2029年末，发行人合并短期借款较上年末增加5万元，增幅99%。'
+        another='2029年末，发行人合并短期借款较上年末增加77万元。'
+        current='2030年6月末，合并短期借款较上年末减少5万元，降幅20%。'
+        out=self.run_case(old+another+current,rows,periods=periods)
+        self.assertIn('较上年末增幅为20%',out)
+        reviews=[q for i in self.items for q in i.get('business_questions',[])]
+        self.assertEqual(len(reviews),2)
+        self.assertEqual({q['comparison']['unit'] for q in reviews},{'%','万元'})
+        for q in reviews:
+            self.assertEqual(q['periods'],['2029-12-31'])
+            self.assertEqual(q['comparison']['base_period'],'2028-12-31')
+            self.assertIn(q['comparison']['printed'],q['disclosure'])
+            self.assertIn('2028-12-31',q['disclosure'])
+            self.assertNotIn('2030-09-30',q['disclosure'])
+            self.assertTrue(any('xlsx/' in r for r in q['evidence']))
+        limits=json.loads((self.root/self.paths['ledger']).read_bytes())['source_issues']
+        self.assertEqual([x['required_periods'] for x in limits if x.get('label')=='短期借款'],
+                         [['2029-12-31'],['2029-12-31']])
+        preserved=[p for i in self.items for p in i.get('excluded_fields',{}).values() if isinstance(p,dict)]
+        self.assertEqual([c['unit'] for p in preserved for c in p['claims']],['万元'])
+        from test_direct_narrative_review import NarrativeReview
+        group,=(g for g in self.groups if g.get('business_questions'))
+        checked=NarrativeReview.render(self,group)
+        self.assertTrue(checked['ok'],checked)
+        self.assertFalse(NarrativeReview.render(self,group,notice=group['suggested_insert'].replace('2029-12-31','2030-09-30'))['ok'])

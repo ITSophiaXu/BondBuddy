@@ -113,3 +113,23 @@ test('a short model choice expands only to the host-indexed wording and locked s
   assert.equal(decodeDecisions(p,{decisions:[row]})?.operations[0]?.new,group.suggested_insert);
   assert.equal(decodeDecisions(p,{decisions:[{...row,text:'擅自新增',evidence:['@bound']}]}),null);
 });
+
+test('a verbatim host choice and its shorthand bind the same evidence for that action and group',()=>{
+  const first={...cell(8),kind:'narrative',allowed_actions:['insert_after','replace','unresolved'],
+    suggested_insert:'本期发行人合并余额为20万元。',suggested_replace:'发行人母公司余额为10万元。'};
+  const other={...first,id:'other',location:'docx/p/74',suggested_insert:'本期发行人合并余额为28万元。'};
+  const packet=evidencePackets([first,other])[0]!;
+  const second={id:other.id,action:'insert_after',text:'@suggested_insert',evidence:['@bound']};
+  for(const [action,choice] of [['insert_after','suggested_insert'],['replace','suggested_replace']] as const){
+    const row={id:first.id,action,text:'@'+choice,evidence:['@bound']};
+    const shorthand=decodeDecisions(packet,{decisions:[row,second]});
+    assert.ok(shorthand);
+    const literal={...row,text:first[choice]};
+    assert.deepEqual(decodeDecisions(packet,{decisions:[literal,second]}),shorthand);
+    for(const invalid of [{...literal,text:literal.text+' '},{...literal,text:other.suggested_insert},
+        {...literal,text:first[choice==='suggested_insert'?'suggested_replace':'suggested_insert']},
+        {...literal,action:'unresolved'},{...literal,evidence:['@bound','s0']}]){
+      assert.equal(decodeDecisions(packet,{decisions:[invalid,second]}),null);
+    }
+  }
+});

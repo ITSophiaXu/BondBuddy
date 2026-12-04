@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods, scopes
 from . import direct_narrative_comparisons as comparisons
+from .direct_narrative_subjects import issuer_named
 
 MONEY = re.compile(r'([-−]?\d(?:\d|[,，](?=\d{3}(?:\D|$)))*(?:\.\d+)?)\s*(亿元|万元|千元|元)')
 CLAUSES = re.compile(r'(?:[^，,；;。！？]|(?<=\d)[,，](?=\d{3}(?:\D|$)))+')
@@ -48,19 +49,21 @@ def evidence_positions(index, scope, end, kind, topic):
     return list(locations.values())
 
 
-def _positions(builder, text, history, scope, due, context,names):
+def _positions(builder, text, history, scope, due, context,names,entity_section=None):
     """Bind each amount in its own clause, including a dated historical series."""
     from .direct_obligations import shown
     slots, unbound, excluded = {}, {}, {}
+    comparison_issues=[]
     active_dates = []
     active_scope = scope
     last_amount = None
     foreign_context = any(THIRD_PARTY.search(h) and len(h)<75 and not re.search('[。；]',h)
                           for h in context)
-    for sentence in re.split(r'[；;。！？]',text):
+    other_entity = entity_section and entity_section['name']!=builder.facts.issuer
+    for sentence_index,sentence in enumerate(re.split(r'[；;。！？]',text)):
         # A named counterparty remains a separate legal person even if its old
         # amount coincides with the issuer's statement.
-        external = foreign_context
+        external = bool(other_entity) or foreign_context
         issuer = False
         conditional = False
         if not compact(sentence).startswith('占'):
@@ -85,7 +88,7 @@ def _positions(builder, text, history, scope, due, context,names):
                 last_amount = None
             subject_text = phrase.replace(builder.facts.issuer,'发行人')
             named_other = bool(re.search(r'[\u3400-\u9fff]{2,}(?:有限公司|有限责任公司|股份公司|集团公司|合伙企业)',subject_text))
-            this_issuer = bool(re.search(r'发行人(?!的?(?:子公司|关联方))|本公司|本集团',subject_text))
+            this_issuer = issuer_named(phrase,builder.facts.issuer) or (not other_entity and bool(re.search(r'本公司|本集团',subject_text)))
             if named_other or THIRD_PARTY.search(subject_text):
                 external,issuer = True,this_issuer
             elif this_issuer:
@@ -101,8 +104,9 @@ def _positions(builder, text, history, scope, due, context,names):
                 active_scope = next(iter(marks)) if len(marks)==1 else None
             if not (external or conditional):
                 following=compact(pieces[clause_index+1][0]) if clause_index+1<len(pieces) else ''
+                prior_clause=compact(pieces[clause_index-1][0]) if clause_index else ''
                 comparison=comparisons.historical_slots(builder,phrase,following,names,preceding,inherited_dates,
-                                                        previous_sentence_dates,active_scope,due)
+                                                        previous_sentence_dates,active_scope,due,prior_clause)
                 if comparison:
                     label=comparison.label
                     active_dates=comparison.dates
@@ -112,7 +116,10 @@ def _positions(builder, text, history, scope, due, context,names):
                         slots[key]=slot
                     if comparison.historical:
                         excluded[f'{label}@{comparison.historical["period"]}:{len(excluded)}']=comparison.historical
-                    if not comparison.complete:
+                    if comparison.pending:
+                        comparison_issues.extend(dict(issue,sentence_index=sentence_index,clause_index=clause_index)
+                                                 for issue in comparison.pending)
+                    elif not comparison.complete:
                         unbound[label]='ratio_or_change_not_bound'
                     if comparison.uses_next:
                         consumed_share=clause_index+1
@@ -154,6 +161,9 @@ def _positions(builder, text, history, scope, due, context,names):
                 label = match[0]
                 tail = phrase[match.end():found[i+1].start() if i+1<len(found) else len(phrase)]
                 money = list(MONEY.finditer(tail))
+                if other_entity and external and not issuer and not conditional and (money or re.search(r'\d[\d.]*[%％]',tail)):
+                    unbound[label]='section_entity_not_bound'
+                    continue
                 if external and not issuer or conditional:
                     excluded[label] = 'third_party_subject' if external else 'conditional_statement'
                     continue
@@ -262,7 +272,7 @@ def _positions(builder, text, history, scope, due, context,names):
                                                           anchor_sources=[]))
                     position['anchor_sources'].extend(f['source'] for f in historical if f['scope']==subject)
                     last_amount=position if len(found)==1 else None
-    return list(slots.values()),unbound,excluded
+    return list(slots.values()),unbound,excluded,comparison_issues
 
 
 def field_lookup(index, slot):
@@ -478,7 +488,7 @@ def current_context(builder, old, unresolved, discovery, anchor):
     changes,history,declared = discovery
     results,retained = [],dict(unresolved)
     for label,reason in unresolved.items():
-        if reason in ('mixed_issuer_and_third_party','narrower_measure','ratio_or_change_not_bound','historical_series_not_reconciled'):
+        if reason in ('mixed_issuer_and_third_party','section_entity_not_bound','narrower_measure','ratio_or_change_not_bound','historical_series_not_reconciled'):
             continue
         clauses=[compact(p[0]) for p in CLAUSES.finditer(old) if label in compact(p[0])]
         if not any(('发行人' in c or '本公司' in c or '本集团' in c or '公司' in c and not THIRD_PARTY.search(c)
@@ -544,7 +554,11 @@ def build(builder, block, context):
         return
     loc = f'docx/p/{block["index"]}'
     remaining=old
-    component=builder.facts.component_shares.prove(loc)
+    entity_section=block.get('entity_section')
+    issuer=builder.facts.issuer
+    head_sentence=re.split('[。；;！？]',old,maxsplit=1)[0]
+    component=(builder.facts.component_shares.prove(loc) if not entity_section or entity_section['name']==issuer
+               or issuer_named(head_sentence,issuer) else None)
     if component:
         builder.add('ready','narrative',loc,old,'current_note_component_share',refs=component['evidence'],
                     new=component['text'],op='insert_after',extra=dict(issuer=builder.facts.issuer,
@@ -553,6 +567,36 @@ def build(builder, block, context):
         for gap in component['gaps']:
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
         remaining=component['remaining']
+    if '流动资产' in remaining and ('扣除' in remaining or '剔除' in remaining):
+        from .direct_restricted_assets import prove
+        restriction=prove(builder.facts.component_shares,remaining,loc,entity_section)
+        if restriction:
+            builder.add('ready','narrative',loc,old,'current_restricted_asset_deduction',refs=restriction['evidence'],
+                        new=restriction['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],documentary_gaps=[],
+                        suggested_insert=restriction['text'],restricted_assets={k:restriction[k] for k in ('period','before','values')}))
+            remaining=restriction['remaining']
+    if '长期应付款' in remaining and '融资租赁' in remaining:
+        from .direct_payable_components import prove as prove_payable
+        payable=prove_payable(builder.facts.component_shares,remaining,loc)
+        if payable:
+            builder.add('ready','narrative',loc,old,'current_payable_note_component',refs=payable['evidence'],
+                        new=payable['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],
+                        suggested_insert=payable['text'],documentary_gaps=payable['gaps'],
+                        payable_component={k:payable[k] for k in ('period','base_period','before')}))
+            for gap in payable['gaps']:
+                builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
+            remaining=payable['remaining']
+    concentration_pending=False
+    if '应收账款' in remaining:
+        from . import direct_receivable_concentration as ranked
+        concentration=ranked.prove(builder.facts.component_shares,remaining,loc,entity_section) if ranked.RANK.search(remaining) else None
+        if concentration:
+            builder.add('ready','narrative',loc,old,'current_receivable_concentration',refs=concentration['evidence'],
+                        new=concentration['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],documentary_gaps=[],
+                        suggested_insert=concentration['text'],receivable_concentration={k:concentration[k] for k in ('period','before','amount','share')}))
+            remaining=concentration['remaining']
+        elif ranked.RANK.search(remaining):
+            remaining,concentration_pending=ranked.isolate_unproved(remaining)
     anchor = f'{builder.data["baseline_path"]}#{loc}'
     scope_refs = []
     scope = None
@@ -561,16 +605,22 @@ def build(builder, block, context):
         scope_refs.append(builder.document_scope['source'])
     history = {label:[*builder.facts.by_key[label],*builder.statement_history[label],*builder.historical[label]] for label in matched}
     discovery = discover(builder,block)
-    slots,unbound,excluded = _positions(builder,remaining,history,scope,due,context,names)
+    from . import direct_other_receivable_disclosures
+    remaining=direct_other_receivable_disclosures.bind(builder,block,remaining)
+    from . import direct_income_series
+    remaining=direct_income_series.bind(builder,block,remaining,scope,names)
+    slots,unbound,excluded,comparison_issues = _positions(builder,remaining,history,scope,due,context,names,entity_section)
+    from . import direct_narrative_aggregate as aggregate
+    aggregate.bind(builder,block,scope,names,unbound,context,entity_section)
     if not discovery:
         # A newly located missing amount still needs a labeled monetary position
         # and a historical source. A keyword alone cannot create a new judgment.
         slots = [slot for slot in slots if slot['anchor_sources']]
-        comparative={label:why for label,why in unbound.items() if why=='historical_series_not_reconciled' or
+        comparative={label:why for label,why in unbound.items() if why in ('historical_series_not_reconciled','section_entity_not_bound') or
                      why=='ratio_or_change_not_bound' and any(
                          f.get('issuer',builder.facts.issuer)==builder.facts.issuer and f['period'] in due for f in history[label])}
         excluded={key:entry for key,entry in excluded.items() if isinstance(entry,dict)}
-        if not slots and not comparative and not excluded:
+        if not slots and not comparative and not excluded and not comparison_issues and not concentration_pending:
             return
         unbound=comparative
     bindings,gaps = [],[]
@@ -590,6 +640,8 @@ def build(builder, block, context):
         for gap in gaps:
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
     choices,unbound=current_context(builder,old,unbound,discovery,anchor)
+    if concentration_pending:
+        unbound['前五名客户应收账款余额及其占账面余额的比例']='ranked_receivable_not_reconciled'
     if choices:
         proved,pending=[],[]
         for choice in choices:
@@ -606,26 +658,40 @@ def build(builder, block, context):
                     rules=builder.rules([s['label'] for s in choices]),allowed=actions,
                     extra=dict(issuer=builder.facts.issuer,fact_bindings=proved,documentary_gaps=pending,
                                suggested_insert=text,suggested_replace=controlled,context=context[-2:]))
-    if unbound:
+    if unbound or comparison_issues:
         from .direct_narrative_review import questions
-        labels = sorted(unbound)
+        fields={**{i['label']:'ratio_or_change_not_bound' for i in comparison_issues},**unbound}
+        labels = sorted(fields)
         basis_refs=sorted({r for label in labels for r in getattr(builder,'excluded_statement_refs',{}).get(BALANCE_TOTALS.get(label,label),())})
-        review=questions(builder,block,context,unbound,scope)
-        decision=dict(labels=labels,scope=scope,unbound_fields=unbound,context=context[-2:])
+        review=questions(builder,block,context,unbound,scope,comparison_issues)
+        decision=dict(labels=labels,scope=scope,unbound_fields=fields,context=context[-2:])
         if review:
             decision.update(business_questions=review,suggested_insert=''.join(q['disclosure'] for q in review))
             decision['prepared_disclosures_at_anchor']=[
                 dict(obligation_id=op['obligation_id'],text=op['new'],evidence=op['evidence'])
                 for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
         review_refs=sorted({ref for q in review for ref in q['evidence']})
+        comparison_refs={r for issue in comparison_issues for r in issue['evidence']}
+        facts_by_ref={f['source']:f for k in labels for f in builder.facts.by_key[k] if f['issuer']==builder.facts.issuer and
+                      (f['source'] in comparison_refs or k in unbound and (not scope or f['scope']==scope)
+                       and f['period'] in builder.targets.get(f['scope'],()))}
+        # A question may cite a denominator under its formal account name, e.g.
+        # 流动资产合计. Preserve the numeric witness behind that exact locator on the wire.
+        for ref in review_refs:
+            fact=builder.facts.by_source.get(ref)
+            if fact and fact['issuer']==builder.facts.issuer and (not scope or fact['scope']==scope):
+                facts_by_ref[ref]=fact
         builder.add('review','narrative',loc,old,'narrative_business_binding_unverified',refs=[anchor,TARGET,*scope_refs,*basis_refs,*review_refs],
-                    facts=[f for k in labels for f in builder.facts.by_key[k] if f['issuer']==builder.facts.issuer and
-                           (not scope or f['scope']==scope) and f['period'] in builder.targets.get(f['scope'],())],
+                    facts=list(facts_by_ref.values()),
                     rules=builder.rules(labels),allowed=['insert_after','unresolved'] if review else ['unresolved'],extra=decision)
         for label,reason in unbound.items():
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=label,
                                        reason=reason,evidence=[anchor,TARGET,*basis_refs],required_periods=sorted(
                                        {n for (s,o),n in builder.pairs.items() if o in due and (not scope or s==scope)})))
+        for issue in comparison_issues:
+            builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=issue['label'],
+                    reason='ratio_or_change_not_bound',evidence=sorted({anchor,TARGET,*issue['evidence']}),
+                    required_periods=[issue['period']],comparison=issue))
     if excluded:
         history_refs=sorted({r for entry in excluded.values() if isinstance(entry,dict) for r in entry['sources']})
         builder.add('unchanged','narrative_scope_exclusion',loc,old,'historical_scope_exclusion',
@@ -633,6 +699,24 @@ def build(builder, block, context):
 
 
 def verifies(group,op,text,index):
+    if group.get('reason')=='current_other_receivable_detail':
+        from . import direct_other_receivable_disclosures
+        return direct_other_receivable_disclosures.verifies(index,group,op,text)
+    if group.get('reason')=='current_payable_note_component':
+        from .direct_payable_components import verifies as verify_payable
+        return bool(group.get('issuer')==index.issuer and verify_payable(index,group,op,text))
+    if group.get('reason')=='current_income_series':
+        from . import direct_income_series
+        return direct_income_series.verifies(index,group,op,text)
+    if group.get('reason')=='current_receivable_concentration':
+        from .direct_receivable_concentration import verifies as verify_concentration
+        return verify_concentration(index,group,op,text)
+    if group.get('reason')=='current_restricted_asset_deduction':
+        from .direct_restricted_assets import verifies as verify_restriction
+        return bool(group.get('issuer')==index.issuer and verify_restriction(index,group,op,text))
+    if group.get('reason')=='current_statement_aggregate_shares':
+        from . import direct_narrative_aggregate as aggregate
+        return aggregate.verifies(group,op,text,index)
     if group.get('reason')=='current_note_component_share':
         return bool(group.get('issuer')==index.issuer and hasattr(index,'component_shares') and
                     index.component_shares.verifies(group,op,text))

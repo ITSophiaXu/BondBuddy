@@ -8,11 +8,13 @@ from .direct_source_facts import DATE, UNIT_SCALE, amount, periods
 
 
 YEAR_END = re.compile(r'(?:相较|相比|较|比)(?:上(?:一)?年(?:度)?末|上年年底|去年(?:末|年底)|年初|(?P<year>(?:19|20)\d{2})年(?:末|底))')
+BARE_YEAR = re.compile(r'((?:19|20)\d{2})年(?![度末底\d])')
 NUMBER = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 DELTA = re.compile(r'(?P<direction>增加|增长|上升|减少|下降|降低)(?:了|为|额为)?(?P<value>'+NUMBER+r')(?P<unit>亿元|万元|千元|元)')
-RATE = re.compile(r'(?P<direction>增幅|增幅比例|增长率|增长幅度|增长比例|上升幅度|降幅|下降率|下降幅度|减少幅度|减少比例|下降比例)'
-                  r'(?:为|为约|约为|达)?(?P<value>'+NUMBER+r')%')
-DECREASE = {'减少','下降','降低','降幅','下降率','下降幅度','减少幅度','减少比例','下降比例'}
+CHANGE_VERBS = {'增加','增长','上升','提高','上涨','减少','下降','降低','下滑','下跌','回落'}
+RATE = re.compile(r'(?P<direction>增幅|增幅比例|增长率|增长幅度|增长比例|上升幅度|降幅|下降率|下降幅度|减少幅度|减少比例|下降比例|'
+                  +'|'.join(sorted(CHANGE_VERBS))+r')(?P<link>为约|约为|了约|约|为|达|了)?(?P<value>'+NUMBER+r')%')
+DECREASE = {'减少','下降','降低','下滑','下跌','回落','降幅','下降率','下降幅度','减少幅度','减少比例','下降比例'}
 
 
 class Comparison(NamedTuple):
@@ -23,6 +25,7 @@ class Comparison(NamedTuple):
     dates: list
     local_dates: list
     historical: dict | None = None
+    pending: tuple = ()
 
 
 def year_end(before):
@@ -57,7 +60,22 @@ def historical_references(series, label, scope, before, claim):
     return sorted({ref for f in [*closing,*opening] for ref in [f['source'],*f['issuer_statement_evidence']]})
 
 
-def historical_slots(builder, phrase, following, names, preceding, inherited_dates, sentence_dates, scope, due):
+def rate_change(text):
+    match=RATE.fullmatch(text)
+    if match and match['direction'] in CHANGE_VERBS and match['link'] in ('为','为约','约为','达'):
+        # A level reached (下降为20%) is not a relative change (下降了20%).
+        return None
+    return match
+
+
+def dated_pending(statements,label,scopes,day,base,claims):
+    evidence=sorted({ref for sc in scopes for when in (day,base) for f in claim_cells(statements,label,sc,when)
+                     for ref in [f['source'],*f['issuer_statement_evidence']]})
+    return tuple(dict(label=label,scope=scopes[0] if len(scopes)==1 else None,period=day,base_period=base,
+                      evidence=evidence,**claim) for claim in claims)
+
+
+def historical_slots(builder, phrase, following, names, preceding, inherited_dates, sentence_dates, scope, due,prior_clause=''):
     """Consume only a complete financial comparison with an identified historical operand."""
     relative=YEAR_END.search(phrase)
     if not relative:
@@ -65,11 +83,14 @@ def historical_slots(builder, phrase, following, names, preceding, inherited_dat
     prefix=phrase[:relative.start()].replace(builder.facts.issuer,'发行人')
     suffix=phrase[relative.end():]
     delta=DELTA.fullmatch(suffix)
-    rate=RATE.fullmatch(following) if delta else RATE.fullmatch(suffix)
+    rate=rate_change(following if delta else suffix)
     if not delta and not rate:
         return None
     prefix_dates=periods(prefix)
+    year=None if prefix_dates else BARE_YEAR.match(prefix) or BARE_YEAR.fullmatch(prior_clause)
     subject=DATE.sub('',prefix)
+    if year and year.string==prefix:
+        subject=prefix[year.end():]
     matches=list(names.finditer(subject))
     if len(matches)==1:
         match=matches[0]
@@ -82,6 +103,17 @@ def historical_slots(builder, phrase, following, names, preceding, inherited_dat
     else:
         return None
     named_dates=[(day,kind) for day,kind,_ in prefix_dates]
+    if year:
+        # A calendar year by itself can describe a flow. Only an explicitly
+        # named preceding year-end plus two fixed reporting points may date a
+        # year-end balance here; the statement figures are still checked below.
+        close=year[1]+'-12-31'
+        if (relative['year']==str(int(year[1])-1) and any(
+                builder.pairs.get((sc,close))==close and builder.pairs.get((sc,year_end(close)))==year_end(close)
+                for sc in ([scope] if scope else ['consolidated','parent']))):
+            named_dates=[(close,'point')]
+        else:
+            return Comparison(label,[],False,bool(delta and rate),[],[])
     dates=named_dates or inherited_dates
     before=[day for day,kind in dates if day in due and kind=='point']
     statements=builder.facts.statement_series
@@ -99,18 +131,27 @@ def historical_slots(builder, phrase, following, names, preceding, inherited_dat
     local=named_dates or sentence_dates
     if len(local)==1 and local[0][1]=='point':
         day=local[0][0]
-        base=year_end(day)
-        preserved=[]
-        for sc in scopes:
-            if (builder.pairs.get((sc,day))!=day or builder.pairs.get((sc,base))!=base or
-                    relative['year'] and relative['year']+'-12-31'!=base):
-                continue
-            references=[historical_references(statements,label,sc,day,claim) for claim in claims]
-            if all(references):
-                preserved.append(dict(reason='unchanged_reporting_period_comparison',label=label,scope=sc,
-                    period=day,base_period=base,claims=claims,sources=sorted({ref for group in references for ref in group})))
-        if len(preserved)==1:
-            return Comparison(label,[],True,bool(delta and rate),dates,local,preserved[0])
+        base=relative['year']+'-12-31' if relative['year'] else year_end(day)
+        fixed=[sc for sc in scopes if builder.pairs.get((sc,day))==day and builder.pairs.get((sc,base))==base]
+        if fixed and not before:
+            verified={}
+            if base==year_end(day):
+                for sc in fixed:
+                    references=[historical_references(statements,label,sc,day,claim) for claim in claims]
+                    if any(references):
+                        verified[sc]=references
+            possible=[sc for sc,refs in verified.items() if all(refs)] or list(verified)
+            preserved=None
+            remaining=claims
+            if len(possible)==1:
+                sc=possible[0]
+                found=verified[sc]
+                preserved=dict(reason='unchanged_reporting_period_comparison',label=label,scope=sc,period=day,
+                    base_period=base,claims=[c for c,r in zip(claims,found) if r],
+                    sources=sorted({ref for group in found for ref in group}))
+                remaining=[c for c,r in zip(claims,found) if not r]
+            pending=dated_pending(statements,label,possible or fixed,day,base,remaining) if remaining else ()
+            return Comparison(label,[],not pending,bool(delta and rate),dates,local,preserved,pending)
     candidates=[]
     for day in sorted(set(before)):
         if relative['year'] and relative['year']+'-12-31'!=year_end(day):
@@ -133,7 +174,13 @@ def historical_slots(builder, phrase, following, names, preceding, inherited_dat
     full=[candidate for candidate in candidates if len(candidate)==len(claims)]
     preferred=full or candidates
     slots=preferred[0] if len(preferred)==1 else []
-    return Comparison(label,slots,len(slots)==len(claims),bool(delta and rate),dates,local)
+    remaining=[c for c in claims if not any(s['comparison']['claim']==c for s in slots)]
+    pending=()
+    if remaining and len(set(before))==1:
+        day=before[0]
+        base=relative['year']+'-12-31' if relative['year'] else year_end(day)
+        pending=dated_pending(statements,label,[slots[0]['scope']] if slots else scopes,day,base,remaining)
+    return Comparison(label,slots,not remaining,bool(delta and rate),dates,local,pending=pending)
 
 
 def verifies_history(index, slot):

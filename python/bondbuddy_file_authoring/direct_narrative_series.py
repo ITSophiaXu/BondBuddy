@@ -138,6 +138,9 @@ class StatementSeries:
     def formal_current(self,label,scope,day,kind,topic):
         # A primary topic alone does not distinguish an explicitly captioned
         # issuer statement from a pro forma schedule in the same workbook.
+        if topic=='balance':
+            from .direct_obligations_narrative import BALANCE_TOTALS
+            label=BALANCE_TOTALS.get(label,label)
         eligible=[]
         for f in self.index.by_key.get(label,()):
             if f['topic']!=topic or f.get('axis') or not self.index.bound(f,scope,day,kind):
@@ -147,6 +150,9 @@ class StatementSeries:
         return eligible
 
     def cells(self,label,scope,day,kind,topic):
+        if topic=='balance':
+            from .direct_obligations_narrative import BALANCE_TOTALS
+            label=BALANCE_TOTALS.get(label,label)
         return [f for f in [*self.original.get(label,()),*self.formal_current(label,scope,day,kind,topic)] if
                 f['topic']==topic and not f.get('axis') and self.index.bound(f,scope,day,kind)]
 
@@ -182,4 +188,7 @@ class StatementSeries:
                         if len(witness)==size:
                             candidates.append(dict(spec=spec,measure=measure,scope_constraint=scope_constraint,scope=scope,topic=topic,
                                 period=self.pairs[scope,changed[0]],period_kind=kind,periods=witness))
+        if not candidates and measure=='share':
+            from .direct_note_backed_series import current_pair
+            return current_pair(self,spec,scope_constraint)
         return candidates[0] if len(candidates)==1 else None

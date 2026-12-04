@@ -17,6 +17,27 @@ class NarrativeReview(unittest.TestCase):
     series_job = fixtures.NarrativeClosure.series_job
     write_and_verify = fixtures.NarrativeClosure.write_and_verify
 
+    def test_company_heading_cannot_borrow_issuer_balances(self):
+        comparison='截至2030年6月末，合并短期借款较上年末减少5万元，降幅20%。'
+        rows=[['项目','2029年末','2030年6月末','2030年9月末'],['短期借款',25,20,30]]
+        for intervening in ([], ['该公司主要业务如下。','以下为本公司经营概况。']):
+            with self.subTest(intervening=intervening):
+                self.job(['二、蓝天投资有限公司',*intervening,comparison],[('合并资产负债表',rows)])
+                self.assertFalse(any(item.get('fact_bindings') for item in self.items))
+                questions=[q for g in self.groups for q in g.get('business_questions',[])]
+                self.assertTrue(any('蓝天投资有限公司' in q['subject'] for q in questions))
+                self.assertFalse(any('增加5万元' in op['new'] for op in self.ops))
+
+    def test_named_issuer_in_sentence_and_new_peer_heading_reset_company_context(self):
+        rows=[['项目','2029年末','2030年6月末','2030年9月末'],['短期借款',25,20,30]]
+        self.job(['二、蓝天投资有限公司','2030年6月末，发行人合并短期借款较上年末减少5万元，降幅10%。',
+                  '三、发行人财务状况','截至2030年6月末，合并短期借款较上年末减少5万元，降幅20%。'],
+                 [('合并资产负债表',rows)])
+        questions=[q for g in self.groups for q in g.get('business_questions',[])]
+        self.assertTrue(questions)
+        self.assertTrue(all(q['subject']==self.issuer for q in questions))
+        self.assertTrue(any('短期借款较上年末增幅为20%' in op['new'] for op in self.ops))
+
     def mixed(self,other_anchor=False):
         self.old = ('截至2030年6月末，合并短期借款为7万元，已质押债券为2万元，'
                     '占流动资产比例为4%。债权人有权提前要求偿付。')
@@ -27,6 +48,14 @@ class NarrativeReview(unittest.TestCase):
         group, = (g for g in self.groups if g.get('unbound_fields'))
         self.assertIn('insert_after', group['allowed_actions'])
         return group
+
+    def test_judgment_receives_the_dated_value_behind_a_canonical_denominator_reference(self):
+        group=self.mixed()
+        question,=group['business_questions']
+        refs=set(question['evidence'])
+        witnessed=[f for f in group['facts'] if f['key']=='流动资产合计' and f['source'] in refs]
+        self.assertEqual([(f['period'],f['scope'],f['unit'],f['value']) for f in witnessed],
+                         [('2030-09-30','consolidated','万元','50')])
 
     def render(self, group, notice=None, evidence=None):
         op = dict(kind='insert_after', obligation_id=group['id'], location=group['location'],

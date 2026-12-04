@@ -87,10 +87,12 @@ export function decodeDecisions(packet:EvidencePacket,value:unknown,onInvalid?:(
     if(!Array.isArray(row.evidence)||!row.evidence.length)return invalid('evidence');
     groups.delete(row.id);
     const choice=row.action==='insert_after'?'suggested_insert':row.action==='replace'?'suggested_replace':undefined;
-    const select=choice && row.text==='@'+choice && typeof group[choice]==='string' && group[choice];
-    const approvedText=select||row.text;
-    if(row.text.startsWith('@suggested_')&&!select)return invalid('suggestion');
-    const refs=select && row.evidence.length===1 && row.evidence[0]==='@bound'
+    const suggested=choice && group[choice];
+    const selected=typeof suggested==='string' && suggested.length>0 &&
+      (row.text==='@'+choice || row.text===suggested);
+    const approvedText=selected?suggested:row.text;
+    if(row.text.startsWith('@suggested_')&&!selected)return invalid('suggestion');
+    const refs=selected && row.evidence.length===1 && row.evidence[0]==='@bound'
       ? group.evidence : row.evidence.map(id=>packet.refs.get(id));
     if(!refs.every((r):r is string=>!!r&&group.evidence.includes(r)))return invalid('evidence');
     for(const member of packet.members.get(group.id)!){

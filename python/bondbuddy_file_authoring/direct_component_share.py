@@ -211,7 +211,11 @@ class ComponentShares:
             return self.proofs[loc]
         block=self.blocks.get(int(loc.rsplit('/',1)[1]),{})
         claim=original_claim(block.get('text',''),self.issuer)
-        proof=self.reconcile(loc,claim) if claim else None
+        if claim:
+            proof=self.reconcile(loc,claim)
+        else:
+            from .direct_carrying_component import prove
+            proof=prove(self,loc,block)
         self.proofs[loc]=proof
         return proof
 

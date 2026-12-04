@@ -579,6 +579,8 @@ def classify_locked_inputs(root,data):
         if claims:
             builder.document_scope=claims[0]
         narrative,tables=[],[]
+        from .direct_narrative_subjects import enclosing_entity
+        entity_sections=[]
         paragraph_positions={}
         for block in blocks:
             if 'rows' in block:
@@ -593,6 +595,9 @@ def classify_locked_inputs(root,data):
                 builder.index_historical(block,context)
                 context=[]
             else:
+                entity_section=enclosing_entity(block,entity_sections)
+                if entity_section:
+                    block['entity_section']=entity_section
                 narrative.append((block,context[-2:]))
                 if block['text'].strip():
                     context.append(block['text'])

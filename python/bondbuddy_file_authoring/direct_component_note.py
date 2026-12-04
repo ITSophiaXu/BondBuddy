@@ -97,7 +97,7 @@ def authority(contexts, issuer, end):
     raise AmbiguousNote()
 
 
-def relevant_schedules(blocks, issuer, topic, component, end):
+def relevant_schedules(blocks, issuer, topic, component, end, *, classify=None, item_schedule=None):
     groups = []
     section = current = schedule = None
     global_policy, section_policy, item_policy, local = [], [], [], []
@@ -126,13 +126,20 @@ def relevant_schedules(blocks, issuer, topic, component, end):
             if section is not None and label_key(match[2]) == topic:
                 current = {'refs': [section, i], 'summary': [], 'detail': []}
                 groups.append(current)
+                if item_schedule:
+                    schedule = []
+                    current[item_schedule].append(schedule)
         elif NUMBERED.match(line):
             before_headings = False
             schedule, local = None, []
             if current is None:
                 continue
             title = label_key(line)
-            if re.fullmatch(re.escape(topic) + r'(?:分类|构成)(?:情况|列示|披露|明细)?表?', title):
+            if classify is not None:
+                category = classify(title)
+                if category is None:
+                    continue
+            elif re.fullmatch(re.escape(topic) + r'(?:分类|构成)(?:情况|列示|披露|明细)?表?', title):
                 category = 'summary'
             elif re.fullmatch(re.escape(component) + r'(?:构成|明细)?(?:情况|列示)?表?', title):
                 category = 'detail'

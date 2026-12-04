@@ -2,11 +2,14 @@
 import re
 
 from .direct_source_facts import FINANCIAL_ROLES, compact, periods, scopes
+from .direct_narrative_subjects import issuer_named
 from .direct_obligations_narrative import BALANCE_TOTALS, CLAUSES, MONEY, SCOPE, TARGET, THIRD_PARTY
 
 
 CONFIRM = {
+    'ranked_receivable_not_reconciled':'核对前五名客户应收账款明细、相同日期的账面余额合计及两者的占比',
     'issuer_scope_not_bound':'核对原段所指法人的本期财务报表及合并或单体口径',
+    'section_entity_not_bound':'核对标题所指法人的本期财务报表和对应指标',
     'mixed_issuer_and_third_party':'分别核对原段涉及的法人及其本期明细',
     'amount_definition_not_bound':'核对原段金额的构成、计量口径和本期对应明细',
     'narrower_measure':'核对本期相应受限或分项明细及原段的金额范围',
@@ -16,22 +19,23 @@ CONFIRM = {
     'reporting_period_not_bound':'核对原段列示期次与本期对应期间',
     'ratio_or_change_not_bound':'核对该比例的分子、分母或该变化的比较期间及两端同口径金额',
 }
-ENTITY_HEADING=re.compile(r'^(?:(?:[（(][一二三四五六七八九十\d]+[）)]|[一二三四五六七八九十\d]+[、.．])\s*)?'
-                         r'([\u3400-\u9fffA-Za-z0-9（）()]{2,45}(?:有限责任公司|有限公司|股份公司|集团公司|合伙企业))$')
 
 
-def subject_at(old,context,issuer):
-    """A local legal-person heading has precedence over a global issuer declaration."""
-    for line in reversed(context):
-        heading=ENTITY_HEADING.fullmatch(compact(line))
-        if heading:
-            return heading[1]
-    if issuer in old or re.search('发行人|本集团',old):
-        return issuer
+def subject_at(builder,block,label):
+    issuer=builder.facts.issuer
+    old=block['text']
+    sentences=[s for s in re.split('[；;。！？]',old) if label in compact(s)]
+    if sentences and all(issuer_named(s,issuer) and not THIRD_PARTY.search(s.replace(issuer,'')) for s in sentences):
+        return issuer, []
+    section=block.get('entity_section')
+    if section and not any(issuer_named(s,issuer) or THIRD_PARTY.search(s.replace(issuer,'')) for s in sentences):
+        name=section['name']
+        subject=name if name==issuer else '原段所述公司（'+name+'）'
+        return subject, [f'{builder.data["baseline_path"]}#docx/p/{section["index"]}']
     labels=scopes(compact(old))
     if len(labels)==1 and not THIRD_PARTY.search(old):
-        return SCOPE[next(iter(labels))]
-    return '原段所述主体'
+        return SCOPE[next(iter(labels))], []
+    return '原段所述主体', []
 
 
 def requested_detail(old,label,reason):
@@ -57,36 +61,42 @@ def requested_detail(old,label,reason):
     return label
 
 
-def questions(builder,block,context,fields,scope):
+def questions(builder,block,context,fields,scope,comparison_issues=()):
     """Retain the period, exact outstanding measure, and what was searched for each field."""
-    if not fields or set(fields.values())-CONFIRM.keys():
+    if not (fields or comparison_issues) or set(fields.values())-CONFIRM.keys():
         return []
     old=block['text']
     original_dates={end for end,_,_ in periods(old)}
     due=sorted({after for (s,before),after in builder.pairs.items()
                 if before!=after and (not scope or s==scope) and (not original_dates or before in original_dates)})
-    if not due:
+    if not due and fields:
         return []
     anchor=f'{builder.data["baseline_path"]}#docx/p/{block["index"]}'
     files=[f'input.json#materials/{i}' for i,m in enumerate(builder.data['materials'])
            if m['path']!=builder.data['baseline_path'] and m.get('role') in FINANCIAL_ROLES]
     if not files:
         return []
-    name=subject_at(old,context,builder.facts.issuer)
-    if name not in (builder.facts.issuer,'原段所述主体',*SCOPE.values()):
-        # A nearby entity is only a possible parent of this paragraph until
-        # the judgment confirms the local wording against the cited anchor.
-        subject='原段所述公司（'+name+'）'
-    else:
-        subject=name
     questions=[]
+    for issue in comparison_issues:
+        label=issue['label']
+        subject,subject_refs=subject_at(builder,block,label)
+        rate=issue['unit']=='%'
+        direction=('降幅' if issue['decrease'] else '增幅') if rate else ('减少' if issue['decrease'] else '增加')
+        measure=label+('变动率' if rate else '变动额')
+        day,base=issue['period'],issue['base_period']
+        printed=direction+issue['printed']+issue['unit']
+        refs=sorted({anchor,TARGET,*files,*subject_refs,*issue['evidence']})
+        text=f'{subject}的{measure}（原文期末 {day}，比较基期 {base}，原列{printed}）待人工确认。请核对两期同口径余额及所列变动。'
+        questions.append(dict(label=label,reason='ratio_or_change_not_bound',subject=subject,periods=[day],
+                              measure=measure,comparison=issue,evidence=refs,disclosure=text))
     for label,reason in sorted(fields.items()):
+        subject,subject_refs=subject_at(builder,block,label)
         measure=requested_detail(old,label,reason)
         key=BALANCE_TOTALS.get(label,label)
         candidates=sorted({f['source'] for k in {label,key} for f in builder.facts.by_key[k]
                            if f['period'] in due})
         basis=sorted(getattr(builder,'excluded_statement_refs',{}).get(key,()))
-        refs=sorted({anchor,TARGET,*files,*candidates,*basis})
+        refs=sorted({anchor,TARGET,*files,*candidates,*basis,*subject_refs})
         period='、'.join(due)
         requirement=CONFIRM[reason]
         text=f'{subject}的{measure}（目标期末 {period}）待人工确认：{requirement}。'

@@ -109,14 +109,22 @@ def checked_path(root, relative, sha):
 
 def word_content(path):
     """Keep the original physical addresses and logical grid columns separately."""
+    from .source_outline import heading_role, style_map
     with ZipFile(path) as archive:
         if archive.getinfo('word/document.xml').file_size > 250_000_000:
             raise ValueError('financial_document_too_large')
         body = xml(archive.read('word/document.xml')).find(q('body'))
+        styles = style_map({'word/styles.xml':archive.read('word/styles.xml')} if 'word/styles.xml' in archive.namelist() else {})
     blocks = []
     for index,node in enumerate(body):
         if node.tag == q('p'):
-            blocks.append({'index':index,'text':paragraph_text(node)})
+            block = {'index':index,'text':paragraph_text(node)}
+            heading = heading_role(node, styles)
+            if heading and heading['kind']=='heading':
+                block['heading_level'] = heading['level']
+            elif heading and heading['kind']=='toc':
+                block['toc_entry'] = True
+            blocks.append(block)
         elif node.tag == q('tbl'):
             rows, coords,source_coords = [], [], []
             simple = True
