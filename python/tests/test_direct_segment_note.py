@@ -45,10 +45,11 @@ class SegmentSchedules(unittest.TestCase):
         from unittest.mock import patch
         from types import SimpleNamespace
         source=SimpleNamespace(issuer='合成公司')
-        def proof(details,scale=Decimal(1),main=None):
+        def proof(details,scale=Decimal(1),main=None,tail=''):
             reference=set()
-            blocks=[dict(text='（一）营业收入及营业成本'),main or self.parent,
+            blocks=[dict(index=1,text='（一）营业收入及营业成本'),main or self.parent,
                     dict(index=3,text='主营业务收入及成本（分产品）'),details]
+            if tail:blocks.append(dict(index=5,text=tail))
             with patch.object(self.module,'note_item_authority',return_value=(scale,[])), \
                  patch.object(self.module,'section_controls',return_value=tuple(Decimal(v)*scale for v in (100,63,80,51))):
                 return self.module.read_section('notes.docx',blocks,0,'营业收入及营业成本',source,'2030-09-30',reference)[1]['主营业务']
@@ -58,6 +59,16 @@ class SegmentSchedules(unittest.TestCase):
         exact=lambda rows: [rows[0],*[[row[0],*[f'{Decimal(value):.2f}' if value else '' for value in row[1:]]] for row in rows[1:]]]
         fine_parent=block(2,exact(self.parent['rows']))
         product=proof(block(4,exact(rows)),main=fine_parent)['其他产品']
+        for tail in ('本表为2030年1-6月的金额。','上表数据按担保人口径列报。'):
+            with self.subTest(tail=tail):
+                self.assertEqual(proof(block(4,exact(rows)),main=fine_parent,tail=tail),{})
+        for tail in ('上表空白代表不适用。','本表空白表示未单独列示。'):
+            with self.subTest(tail=tail):
+                current=proof(block(4,exact(rows)),main=fine_parent,tail=tail)
+                self.assertEqual(current['其他产品'][:2],(None,None))
+                self.assertEqual(current['零售'][:2],(50,30))
+        current=proof(block(4,exact(rows)),main=fine_parent,tail='本表空白表示本期金额为零。')
+        self.assertEqual(current['其他产品'][:2],(0,0))
         self.assertEqual(product,(0,0,5,3))
         self.assertEqual(self.module.value_for(product,'营业毛利润及毛利率','amount',100),0)
         self.assertEqual(self.module.value_for(product,'营业收入','share',100),0)

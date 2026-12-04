@@ -191,10 +191,11 @@ def actual_sources(sources,refs,header_reader=None,check_paragraphs=False):
 
 
 def verified_rows(sources,topic,kind,day):
-    controls,refs=current_balances(sources,topic,day)
+    from .direct_note_table_declarations import attached_note_declarations
+    controls,statement_refs=current_balances(sources,topic,day)
     require(controls[0]!=controls[1])
     rel,g,heading_refs=note_groups(sources,topic,day,kind)
-    refs.update(heading_refs)
+    refs=statement_refs | heading_refs
     if kind=='aging':
         require(len(g['summary'])==1)
         if topic==OTHER_AR:
@@ -215,6 +216,19 @@ def verified_rows(sources,topic,kind,day):
             simple_sum(values)
             require(values[TOTAL]==base[AP])
     actual_sources(sources,refs)
+    blocks=next(blocks for path,blocks in sources.notes if path==rel)
+    cited_tables={int(ref.split('#docx/t/')[1].split('/')[0]) for ref in refs if ref.startswith(rel+'#docx/t/')}
+    for schedule in [*g['summary'],*g['detail']]:
+        for table,scale,_ in schedule:
+            if table['index'] not in cited_tables:
+                continue
+            try:
+                positions,_=attached_note_declarations(blocks,[table],sources.issuer,day,'point',scale)
+            except AmbiguousNote:
+                # The statement establishes the account balance independently of its note.
+                # A by-nature schedule has the narrower payable component as its total.
+                return ({} if kind=='nature' else {TOTAL:controls}),statement_refs
+            refs.update(f'{rel}#docx/p/{i}' for i in positions)
     return values,refs
 
 
@@ -763,11 +777,11 @@ def bind_one(builder,table,sources):
             values,extra=verified_rows(sources,topic,kind,end)
             refs.update(extra)
             keys=[row_key(row[0]) for row in rows[1:]]
-            require(len(set(keys))==len(keys) and set(keys)==set(values))
+            require(len(set(keys))==len(keys) and (set(values)=={TOTAL} or set(keys)==set(values)))
             for r,key in enumerate(keys,1):
                 loc=reference(sources.base,table,r,col)
                 refs.add(loc)
-                val=values[key][0]
+                val=values.get(key,(None,None))[0]
                 if val is None or amount(rows[r][col]) is None:
                     missing.append(loc)
                 elif not agrees(val/UNIT_SCALE[unit],rows[r][col]):
@@ -784,8 +798,11 @@ def bind_one(builder,table,sources):
     primary=sources.historical_statement_refs(old)
     require(primary and agrees(numeric(old)/UNIT_SCALE[unit],rows[-1][c]))
     values,note_refs=verified_rows(sources,topic,kind,end)
+    if not values:
+        return retain_table(builder,table,caption_idx,'current_note_table_basis_unverified',refs|note_refs)
     labels=[row_key(row[0]) for row in rows[1:]]
-    require(len(labels)==len(set(labels)) and set(labels)==set(values))
+    statement_only=set(values)=={TOTAL}
+    require(len(labels)==len(set(labels)) and (statement_only or set(labels)==set(values)))
     date_cell=reference(sources.base,table,0,c)
     refs.update([*note_refs,*primary,date_cell,reference(sources.base,table,0,prev)])
     entries=[('period_header',date_cell.split('#')[1],rows[0][c],relabel(rows[0][c],before,end,'point'),None)]
@@ -798,8 +815,8 @@ def bind_one(builder,table,sources):
         old_print=row[c]
         original=amount(old_print)
         require(original is not None and original>=0 or compact(old_print) in EMPTY)
-        now,opening_value=values[key]
-        require((opening_value is None and compact(row[prev]) in EMPTY)
+        now,opening_value=values.get(key,(None,None))
+        require(key not in values or (opening_value is None and compact(row[prev]) in EMPTY)
                 or opening_value is not None and agrees(opening_value/UNIT_SCALE[unit],row[prev]))
         refs.update(reference(sources.base,table,r,i) for i in (0,c,prev))
         if original is not None:
@@ -809,7 +826,7 @@ def bind_one(builder,table,sources):
         loc=reference(sources.base,table,r,c).split('#',1)[1]
         entries.append(('table_cell',loc,old_print,printed,before if now is None else None))
     require(historical and amount(rows[-1][c]) is not None and ranked.compatible_rounded_sum(historical[:-1],historical[-1]))
-    stage(builder,topic,entries,refs)
+    stage(builder,topic,entries,refs,'current_note_table_basis_unverified' if statement_only else 'current_note_member_not_printed')
 
 
 def balance_display(sources,table,row,column,value,unit,refs):

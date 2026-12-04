@@ -383,7 +383,7 @@ def writer_authority(baseline,operations):
     """Rebuild the issuer's authorized text edits before the writer changes a debtor or nature."""
     from .direct_obligations import classify_locked_inputs, load
     requested=isinstance(operations,list) and any(isinstance(o,dict) and isinstance(o.get('field_binding'),dict)
-                  and o['field_binding'].get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate') for o in operations)
+                  and o['field_binding'].get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate','verified_disclosure_state') for o in operations)
     if not requested:
         return {}
     source=Path(baseline).resolve()
@@ -396,5 +396,5 @@ def writer_authority(baseline,operations):
             continue
         builder,*_=classify_locked_inputs(root,data)
         return {op['location']:op for op in builder.operations
-                if op.get('field_binding',{}).get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate')}
+                if op.get('field_binding',{}).get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate','verified_disclosure_state')}
     return {}

@@ -6,6 +6,7 @@ from itertools import takewhile
 from .direct_component_note import AmbiguousNote, EMPTY, reference, require
 from .direct_income_formulas import read_fact
 from .direct_note_backed_series import note_item_authority
+from .direct_note_table_declarations import attached_note_declarations
 from .direct_source_facts import CONTINUATION, NOTE_CHAPTER, NOTE_ITEM, UNIT, amount, compact, label_key
 
 
@@ -17,11 +18,21 @@ AXES = [('本期', '收入'), ('本期', '成本'), ('上期', '收入'), ('上�
 TOTAL = {'合计', '总计'}
 
 
-def exact_currency_columns(table, scale):
+def marker_meaning(raw, legend):
+    text=compact(raw)
+    if not text:
+        return legend.get('blank')
+    if text in EMPTY:
+        return legend.get('dash')
+
+
+def exact_currency_columns(table, scale, legend):
     """Only printed nonnegative amounts exposing the RMB fen can prove an exact residual."""
     result = set()
     for c, text in enumerate(table['rows'][0][1:], 1):
         axis = AXIS.fullmatch(compact(text)).groups()
+        if any(marker_meaning(row[c],legend) in ('not_applicable','not_disclosed') for row in table['rows'][1:]):
+            continue
         numbers = [number for row in table['rows'][1:] if (number := amount(row[c])) is not None]
         if numbers and all(value >= 0 and value*scale % Decimal('0.01') == 0 and value.as_tuple().exponent <= 0
                            and Decimal(1).scaleb(value.as_tuple().exponent) * scale <= Decimal('0.01')
@@ -30,7 +41,7 @@ def exact_currency_columns(table, scale):
     return result
 
 
-def read_table(rel, table, scale, refs):
+def read_table(rel, table, scale, refs, legend=None):
     rows = table['rows']
     require(len(rows) >= 3 and all(len(row) == 5 for row in rows))
     require(compact(rows[0][0]) in ('项目', '产品名称', '产品'))
@@ -51,7 +62,7 @@ def read_table(rel, table, scale, refs):
         for i, axis in enumerate(AXES):
             c = columns[axis]
             raw = row[c]
-            number = amount(raw)
+            number = Decimal(0) if legend and marker_meaning(raw,legend)=='zero' else amount(raw)
             require(number is not None or compact(raw) in EMPTY)
             values.append(number * scale if number is not None else None)
             refs.add(reference(rel, table, r, c))
@@ -133,14 +144,26 @@ def read_section(rel, blocks, start, item, sources, day, refs):
         key = (current, parent)
         require(key not in sections)
         scale, positions = note_item_authority(blocks, block['index'], item, sources.issuer, day)
-        refs.update(f'{rel}#docx/p/{i}' for i in positions)
-        details, total = read_table(rel, block, scale, refs)
-        sections[key] = details, total, scale, exact_currency_columns(block, scale)
+        try:
+            attached,legend=attached_note_declarations(blocks,[block],sources.issuer,day,'flow',scale)
+        except AmbiguousNote:
+            if current=='summary':
+                raise
+            # The signed summary still establishes the segment totals without this product table.
+            sections[key]=None
+            continue
+        refs.update(f'{rel}#docx/p/{i}' for i in [*positions,*attached])
+        details, total = read_table(rel, block, scale, refs, legend)
+        sections[key] = details, total, scale, exact_currency_columns(block, scale, legend)
     require(('summary', None) in sections)
     groups, totals, summary_scale, exact_summary = sections.pop(('summary', None))
     require(totals == section_controls(sources, day, refs))
     children = {}
-    for (_, name), (rows, subtotal, scale, exact_child) in sections.items():
+    for (_, name), result in sections.items():
+        if result is None:
+            children[name]={}
+            continue
+        rows, subtotal, scale, exact_child=result
         require(name in groups and groups[name] == subtotal)
         # A printed product with a known comparative can be the sole missing
         # current component of a closed breakdown. Each measure closes independently.

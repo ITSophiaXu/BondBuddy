@@ -694,8 +694,14 @@ def classify_locked_inputs(root,data):
         from .direct_debt_disclosures import bind_debt_disclosures
         bind_debt_disclosures(root,data,builder,blocks)
         builder.close_source_gaps()
+        from . import direct_disclosure_status
+        direct_disclosure_status.bind(builder)
         from . import direct_table_introductions
         direct_table_introductions.bind(builder,blocks)
+        from . import direct_referenced_note_conflicts
+        direct_referenced_note_conflicts.bind(builder,blocks)
+        from . import direct_issuance_basis
+        direct_issuance_basis.bind(builder,blocks)
     return builder,applicable,sources,issues,printed_empty
 
 
@@ -761,6 +767,9 @@ class FinalLocations:
         if op.get('kind')=='insert_row':
             pos+=1+self.rows[block,row].index(op)
         data=entry.get('rows',[])
+        if op.get('kind')=='insert_column' and op.get('position')=='after' and row==0:
+            # A host-proved disclosure column follows the final original column.
+            return [r[col+1] for r in data] if data and all(len(r)==col+2 for r in data) else None
         if pos>=len(data):
             return None
         if op.get('kind')=='insert_row':
@@ -877,7 +886,20 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical['kind']=='other_income_composition':
+        if physical['kind']=='referenced_note_conflict':
+            ok=(physical['old']==anchors.read(loc) and reader.read(loc)==replaced.get(loc,physical['old'])
+                and set(physical['evidence'])==set(item['evidence']) and physical['row_label']==item.get('row_label')
+                and (not op and physical['status']=='unchanged' or op and op['kind']=='insert_after' and
+                     op['location']==loc and op['old']==physical['old'] and actual==op['new']==physical['expected']
+                     and set(op['evidence'])==set(physical['evidence'])))
+            if ok:
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+        elif physical['kind']=='issuance_pre_issue_basis':
+            from . import direct_issuance_basis
+            ok=direct_issuance_basis.verifies(physical,item,op,actual,anchors,reader)
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason='current_issuance_terms_to_confirm'))
+        elif physical['kind']=='other_income_composition':
             from . import direct_other_income_composition
             ok=direct_other_income_composition.verifies(physical,item,op,actual,anchors.read(loc),reader.read(loc),
                                                        replaced.get(loc,physical['old']))
