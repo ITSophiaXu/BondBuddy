@@ -555,9 +555,7 @@ class Builder:
         build(self,block,context)
 
 
-def prepare(root):
-    root=Path(root).resolve()
-    data=load(root/'input.json')
+def classify_locked_inputs(root,data):
     path=checked_path(root,data['baseline_path'],data.get('baseline_sha256'))
     base=next((m for m in data['materials'] if m['path']==data['baseline_path']),{})
     info=base.get('source_information') or {}
@@ -616,6 +614,13 @@ def prepare(root):
         from .direct_debt_disclosures import bind_debt_disclosures
         bind_debt_disclosures(root,data,builder,blocks)
         builder.close_source_gaps()
+    return builder,applicable,sources,issues,printed_empty
+
+
+def prepare(root):
+    root=Path(root).resolve()
+    data=load(root/'input.json')
+    builder,applicable,sources,issues,printed_empty=classify_locked_inputs(root,data)
     result={name:(OUT/(name+'.json')).as_posix() for name in ('ledger','plan','groups','sources')}
     out=(root/OUT).resolve()
     if not out.is_relative_to(root) or (root/OUT).is_symlink():
@@ -750,42 +755,47 @@ def verify(root,document,decisions=None):
             reported[ident]=decision
     reader=FinalLocations(root/document,list(by_id.values()))
     replaced={op['location']:op['new'] for op in by_id.values() if op['kind']=='replace'}
-    indexed=None
+    # Read the locked financial sources and original anchors again. The model's
+    # claimed absence, decision packet, and cached source index cannot establish
+    # a business limitation or discharge a separately supported amount.
+    actual_builder,applicable,_,_,_=classify_locked_inputs(root,data)
+    indexed=actual_builder.facts
+    physical_groups={g['id']:g for g in actual_builder.groups if g.get('business_questions')}
+    actual_items={o['id']:o for o in actual_builder.obligations}
+    stored_ids=[o['id'] for o in ledger['obligations']]
+    if len(stored_ids)!=len(actual_items) or set(stored_ids)!=actual_items.keys() or ledger['applicable']!=applicable:
+        issues.append({'code':'obligation_inventory_mismatch'})
     anchored=[item for item in ledger['obligations'] if item['id'] in by_id and
               item['kind'] in ('narrative','knowledge_disclosure_gap')]
     if anchored:
-        # Recheck the locked physical inputs. The source index belongs to the host;
-        # an author's proposed values and the edited Word cannot supply evidence.
-        from .direct_source_facts import FINANCIAL_ROLES
-        for material in data['materials']:
-            if material.get('role') in FINANCIAL_ROLES:
-                checked_path(root,material['path'],material.get('sha256'))
-        for rule in data.get('knowledge',[]):
-            checked_path(root,rule['local_path'],rule.get('sha256'))
-        source_index=load(root/OUT/'sources.json')
-        if source_index.get('input_hash')!=data['input_hash']:
-            raise ValueError('financial_verification_binding')
-        indexed=Facts(source_index['facts'],compact(data['target']['issuer_name']),source_index['printed_empty'])
         anchors=FinalLocations(root/data['baseline_path'],[])
-        from .direct_narrative_series import StatementSeries
-        base=next(m for m in data['materials'] if m['path']==data['baseline_path'])
-        pairs,_=reporting_pairs(data,base.get('source_information') or {})
-        indexed.statement_series=StatementSeries(data,indexed,pairs,anchors.blocks.values())
-        if any(item.get('reason')=='current_note_component_share' for item in anchored):
-            from .direct_component_share import ComponentShares
-            physical,_=index_sources(root,data,indexed.issuer)
-            series=StatementSeries(data,Facts(physical,indexed.issuer),pairs,anchors.blocks.values())
-            indexed.component_shares=ComponentShares(root,data,series,anchors.blocks.values())
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
+        physical=actual_items.get(ident)
+        if not physical or any(item.get(k)!=physical.get(k) for k in (
+                'status','kind','location','old','expected','reason','retain_verified')):
+            issues.append({'id':ident,'location':loc,'code':'obligation_classification_mismatch'})
+            continue
         op=by_id.get(ident)
         actual=reader.read(loc,op)
-        if item['status']=='unchanged' or item.get('retain_verified'):
+        if ident in physical_groups or item.get('business_questions'):
+            physical=physical_groups.get(ident)
+            questions=physical['business_questions'] if physical else []
+            ok=bool(questions and op and op['kind']=='insert_after' and loc==physical['location'] and
+                    item.get('business_questions')==questions and item.get('unbound_fields')==physical['unbound_fields'] and
+                    physical['old']==item['old']==op['old']==anchors.read(loc)==reader.read(loc) and
+                    physical['suggested_insert']==op['new']==actual and
+                    all(set(q['evidence'])<=set(op['evidence']) for q in questions))
+            if ok:
+                pending.extend(dict(id=ident,location=loc,action='business_confirmation',**q) for q in questions)
+            else:
+                pending.append({'id':ident,'location':loc,'action':reported.get(ident,{}).get('action','missing')})
+        elif item['status']=='unchanged' or item.get('retain_verified'):
             ok=actual==item['expected']
             if ok and item.get('unverified_measure'):
                 pending.append(dict(id=ident,location=loc,action='historical_measure_unverified',
                                     old_period=item['old_period'],period=item['period']))
-        elif item['status']=='ready':
+        elif item['status']=='ready' and op:
             ok=actual==(op['cells'] if op['kind']=='insert_row' else op['new'])
             if item['kind'] in ('narrative','knowledge_disclosure_gap'):
                 from .direct_obligations_narrative import verifies as verify_narrative
@@ -816,9 +826,10 @@ def verify(root,document,decisions=None):
             ok=False
         if not ok:
             issues.append({'id':ident,'location':loc,'kind':item['kind'],'code':'disclosure_unverified'})
-    if ledger['applicable'] and not ledger['obligations']:
+    if applicable and not actual_items:
         issues.append({'code':'no_financial_disclosures_identified'})
-    if ledger['applicable'] and not any(op['kind'] in ('replace','insert_row','insert_after') for op in by_id.values()):
+    if applicable and not any(ident not in physical_groups and op['kind'] in ('replace','insert_row','insert_after')
+                                        for ident,op in by_id.items()):
         issues.append({'code':'no_verified_current_period_edits'})
     return dict(ok=not issues,checked=len(ledger['obligations']),issues=issues,pending=pending,
                 required_unresolved_count=len({i['id'] for i in issues if i.get('code')=='disclosure_unverified'}),

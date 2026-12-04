@@ -198,6 +198,20 @@ class ProtectedEditsTests(unittest.TestCase):
         self.assertEqual(result['errors'],[{'obligation_id':'second','code':'WORD_PROTECTION_OVERLAPPING_EDITS'}])
         self.assertEqual(list(self.paths[0].parent.iterdir()),[self.paths[0]])
 
+    def test_one_repair_receives_each_independent_same_text_replacement(self):
+        first = {**self.op('replace','docx/p/0','10','10'), 'obligation_id':'same-a'}
+        valid = {**self.op('replace','docx/p/0','10','21'), 'obligation_id':'actual-change'}
+        second = {**self.op('replace','docx/t/2/1/1','18','18'), 'obligation_id':'same-b'}
+        invalid_anchor = {**second, 'location':'docx/t/999/1/1', 'obligation_id':'absent'}
+        result = bind_protected_edits(self.paths[0], self.author, [first, valid, second, invalid_anchor])
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['errors'], [
+            {'obligation_id':'same-a', 'code':'WORD_PROTECTION_CONTENT_LOSS'},
+            {'obligation_id':'same-b', 'code':'WORD_PROTECTION_CONTENT_LOSS'},
+            {'obligation_id':'absent', 'code':'WORD_PROTECTION_LOCATION_INVALID'},
+        ])
+        self.assertFalse(self.paths[1].exists())
+
     def test_numeric_changes_cannot_erase_a_clause_or_change_a_notice_period(self):
         baseline=Document(self.paths[0])
         before=('截至2026年6月末，营业收入为19万元，增长率为15%。'

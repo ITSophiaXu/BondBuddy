@@ -1,9 +1,10 @@
 """Anchor current financial facts and documentary gaps to a historical paragraph."""
 import re
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods, scopes
+from . import direct_narrative_comparisons as comparisons
 
 MONEY = re.compile(r'([-−]?\d(?:\d|[,，](?=\d{3}(?:\D|$)))*(?:\.\d+)?)\s*(亿元|万元|千元|元)')
 CLAUSES = re.compile(r'(?:[^，,；;。！？]|(?<=\d)[,，](?=\d{3}(?:\D|$)))+')
@@ -65,12 +66,16 @@ def _positions(builder, text, history, scope, due, context,names):
         if not compact(sentence).startswith('占'):
             last_amount = None
         pieces=list(CLAUSES.finditer(sentence))
+        sentence_dates=[]
         consumed_share=None
         series_heading=False
         for clause_index,part in enumerate(pieces):
             if clause_index==consumed_share:
                 continue
             phrase = compact(part[0])
+            preceding=last_amount
+            inherited_dates=active_dates
+            previous_sentence_dates=sentence_dates
             if RELATIVE.search(phrase):
                 series_heading=True
             # Only the immediately preceding, source-bound amount may be the
@@ -89,10 +94,29 @@ def _positions(builder, text, history, scope, due, context,names):
             dates = [(d,k) for d,k,_ in periods(phrase)]
             if dates:
                 active_dates = dates
+                sentence_dates = dates
                 last_amount = None
             marks = scopes(phrase)
             if marks:
                 active_scope = next(iter(marks)) if len(marks)==1 else None
+            if not (external or conditional):
+                following=compact(pieces[clause_index+1][0]) if clause_index+1<len(pieces) else ''
+                comparison=comparisons.historical_slots(builder,phrase,following,names,preceding,inherited_dates,
+                                                        previous_sentence_dates,active_scope,due)
+                if comparison:
+                    label=comparison.label
+                    active_dates=comparison.dates
+                    sentence_dates=comparison.local_dates
+                    for slot in comparison.slots:
+                        key=(label,slot['scope'],slot['period'],'comparison',slot['display_unit'])
+                        slots[key]=slot
+                    if comparison.historical:
+                        excluded[f'{label}@{comparison.historical["period"]}:{len(excluded)}']=comparison.historical
+                    if not comparison.complete:
+                        unbound[label]='ratio_or_change_not_bound'
+                    if comparison.uses_next:
+                        consumed_share=clause_index+1
+                    continue
             if series_heading and not (external or conditional) and clause_index+1<len(pieces) and '分别' in phrase:
                 from .direct_narrative_series import parse
                 spec=parse(phrase,compact(pieces[clause_index+1][0]),names,builder.facts.issuer)
@@ -153,7 +177,7 @@ def _positions(builder, text, history, scope, due, context,names):
                     # An isolated reference to a line in an explanation does not
                     # assert its amount. Numeric ratios/change assertions need judgment.
                     if re.search(r'(?:占|较|同比|占比|增幅|降幅|率为|比例为).{0,30}\d',tail):
-                        unbound[label] = 'ratio_or_change_not_bound'
+                        bound_here = False
                         # “较年初增幅” specifies an exact comparative period.
                         # Keep an independent measure even when the current amount
                         # of this account can be stated elsewhere in the paragraph.
@@ -173,7 +197,9 @@ def _positions(builder, text, history, scope, due, context,names):
                                         display_unit='%',precision_example='0.00',measure='growth_from_year_open',
                                         base_period=f'{date.fromisoformat(end).year-1}-12-31',
                                         anchor_sources=sorted({f['source'] for f in known if f['period']==before}))
-                                    unbound.pop(label,None)
+                                    bound_here = True
+                        if not bound_here:
+                            unbound[label] = 'ratio_or_change_not_bound'
                     elif re.search(r'(?:金额|余额|总额|分别)[为是]|分别',tail):
                         unbound[label] = 'stated_quantity_not_bound'
                     else:
@@ -240,6 +266,8 @@ def _positions(builder, text, history, scope, due, context,names):
 
 
 def field_lookup(index, slot):
+    if 'comparison' in slot:
+        return comparisons.lookup(index,slot)
     label,scope,end,kind,topic = (slot[k] for k in ('label','scope','period','period_kind','topic'))
     if 'series_proof' in slot:
         found=index.statement_series.formal_current(label,scope,end,kind,topic)
@@ -256,7 +284,8 @@ def field_lookup(index, slot):
         den_refs={f['source'] for f in bottom}
         if len(numerator)==len(divisor)==1 and next(iter(divisor))>0:
             places=max(0,-amount(slot['precision_example']).as_tuple().exponent)
-            value=format(next(iter(numerator))*100/next(iter(divisor)),f'.{places}f')
+            value=format((next(iter(numerator))*100/next(iter(divisor))).quantize(
+                Decimal(1).scaleb(-places),rounding=ROUND_HALF_UP),'f')
             binding=dict(**slot,unit='%',value=value,sources=sorted(set(refs)|den_refs),
                          operand_sources=[refs,sorted(den_refs)])
             if 'series_proof' in slot:
@@ -306,9 +335,15 @@ def field_lookup(index, slot):
 def disclosure_text(bindings,gaps):
     sentences=[]
     for b in bindings:
+        if 'comparison' in b:
+            sentences.append(comparisons.sentence(b))
+            continue
         measure={'share':'占'+b.get('denominator_label','')+'比例','growth_from_year_open':'较年初增幅'}.get(b.get('measure'),'')
         sentences.append(f'{dated(b["period"],b["period_kind"])}，{SCOPE[b["scope"]]}{b["label"]}{measure}为{b["value"]}{b["unit"]}。')
     for g in gaps:
+        if 'comparison' in g:
+            sentences.append(comparisons.sentence(g))
+            continue
         if g.get('measure')=='share':
             missing='、'.join(g['missing_fields'])
             sentences.append(f'{dated(g["period"],g["period_kind"])}，{SCOPE[g["scope"]]}{g["label"]}占{g["denominator_label"]}比例待核实（需核对同期{missing}的同口径金额）。')
@@ -534,9 +569,10 @@ def build(builder, block, context):
         comparative={label:why for label,why in unbound.items() if why=='historical_series_not_reconciled' or
                      why=='ratio_or_change_not_bound' and any(
                          f.get('issuer',builder.facts.issuer)==builder.facts.issuer and f['period'] in due for f in history[label])}
-        if not slots and not comparative:
+        excluded={key:entry for key,entry in excluded.items() if isinstance(entry,dict)}
+        if not slots and not comparative and not excluded:
             return
-        unbound,excluded = comparative,{}
+        unbound=comparative
     bindings,gaps = [],[]
     for slot in slots:
         slot['anchor_sources'] = sorted({anchor,*scope_refs,*slot['anchor_sources']})
@@ -571,20 +607,29 @@ def build(builder, block, context):
                     extra=dict(issuer=builder.facts.issuer,fact_bindings=proved,documentary_gaps=pending,
                                suggested_insert=text,suggested_replace=controlled,context=context[-2:]))
     if unbound:
+        from .direct_narrative_review import questions
         labels = sorted(unbound)
         basis_refs=sorted({r for label in labels for r in getattr(builder,'excluded_statement_refs',{}).get(BALANCE_TOTALS.get(label,label),())})
-        builder.add('review','narrative',loc,old,'narrative_business_binding_unverified',refs=[anchor,TARGET,*scope_refs,*basis_refs],
+        review=questions(builder,block,context,unbound,scope)
+        decision=dict(labels=labels,scope=scope,unbound_fields=unbound,context=context[-2:])
+        if review:
+            decision.update(business_questions=review,suggested_insert=''.join(q['disclosure'] for q in review))
+            decision['prepared_disclosures_at_anchor']=[
+                dict(obligation_id=op['obligation_id'],text=op['new'],evidence=op['evidence'])
+                for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
+        review_refs=sorted({ref for q in review for ref in q['evidence']})
+        builder.add('review','narrative',loc,old,'narrative_business_binding_unverified',refs=[anchor,TARGET,*scope_refs,*basis_refs,*review_refs],
                     facts=[f for k in labels for f in builder.facts.by_key[k] if f['issuer']==builder.facts.issuer and
                            (not scope or f['scope']==scope) and f['period'] in builder.targets.get(f['scope'],())],
-                    rules=builder.rules(labels),allowed=['unresolved'],extra=dict(labels=labels,scope=scope,
-                    unbound_fields=unbound,context=context[-2:]))
+                    rules=builder.rules(labels),allowed=['insert_after','unresolved'] if review else ['unresolved'],extra=decision)
         for label,reason in unbound.items():
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=label,
                                        reason=reason,evidence=[anchor,TARGET,*basis_refs],required_periods=sorted(
                                        {n for (s,o),n in builder.pairs.items() if o in due and (not scope or s==scope)})))
     if excluded:
+        history_refs=sorted({r for entry in excluded.values() if isinstance(entry,dict) for r in entry['sources']})
         builder.add('unchanged','narrative_scope_exclusion',loc,old,'historical_scope_exclusion',
-                    refs=[anchor,TARGET],new=old,extra=dict(excluded_fields=excluded))
+                    refs=[anchor,TARGET,*history_refs],new=old,extra=dict(excluded_fields=excluded))
 
 
 def verifies(group,op,text,index):
@@ -598,6 +643,10 @@ def verifies(group,op,text,index):
     bindings, gaps = [],[]
     for entry in [*group['fact_bindings'],*group['documentary_gaps']]:
         slot = {k:entry[k] for k in ('label','scope','period','period_kind','topic','display_unit','precision_example','anchor_sources')}
+        if 'comparison' in entry:
+            slot['comparison']=entry['comparison']
+            if not comparisons.verifies_history(index,slot):
+                return False
         if 'series_proof' in entry:
             proof=entry['series_proof']
             if (not hasattr(index,'statement_series') or

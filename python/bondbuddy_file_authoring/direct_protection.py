@@ -344,7 +344,25 @@ def bind_protected_edits(baseline, author, operations):
     op=operations[last-1] if count and code!='WORD_PROTECTION_OPERATION_COUNT' else {}
     ident=op.get('obligation_id') if isinstance(op,dict) else None
     selected_code=problem(operations[:last]) or code if isinstance(operations,list) else code
-    result.update(status='failed',errors=[{'obligation_id':ident,'code':selected_code}])
+    errors=[{'obligation_id':ident,'code':selected_code}]
+    if selected_code=='WORD_PROTECTION_CONTENT_LOSS' and isinstance(op,dict) and op.get('kind')=='replace' and op.get('old')==op.get('new'):
+        # A same-text replacement can never become valid through a sibling
+        # edit. Check the rest against one unmodified tree for the single repair.
+        body=xml(original).find(q('body'))
+        seen={ident}
+        for other in operations[last:]:
+            if not isinstance(other,dict) or other.get('kind')!='replace' or other.get('new')!=other.get('old'):
+                continue
+            sibling=other.get('obligation_id')
+            if not isinstance(sibling,str) or not sibling.strip() or sibling in seen:
+                continue
+            try:
+                bind(body,[other])
+            except ValueError as exc:
+                if re.fullmatch(r'WORD_[A-Z_]+',str(exc)):
+                    errors.append({'obligation_id':sibling,'code':str(exc)})
+                    seen.add(sibling)
+    result.update(status='failed',errors=errors)
     return result
 
 
