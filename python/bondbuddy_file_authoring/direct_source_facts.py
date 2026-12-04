@@ -35,8 +35,20 @@ ALIASES = {'资产合计':'资产总计','股东权益合计':'所有者权益�
            '经营活动现金流量净额':'经营活动产生的现金流量净额','投资活动现金流量净额':'投资活动产生的现金流量净额',
            '筹资活动现金流量净额':'筹资活动产生的现金流量净额'}
 for activity in ('经营活动','投资活动','筹资活动'):
+    ALIASES[f'{activity}产生现金流量净额']=f'{activity}产生的现金流量净额'
+    for action in ('支付','收到'):
+        ALIASES[f'{action}的其他与{activity}有关的现金']=f'{action}其他与{activity}有关的现金'
     for direction in ('流入','流出'):
         ALIASES[f'{activity}产生的现金{direction}小计']=f'{activity}现金{direction}小计'
+# Alternative printed forms of the same statutory cash-flow line. Preserve cash
+# direction, activity and counterparty. Combined outflows are separate measures.
+for account in ('收回投资收到的现金','取得投资收益收到的现金','处置固定资产、无形资产和其他长期资产收回的现金净额',
+                '购建固定资产、无形资产和其他长期资产支付的现金','吸收投资收到的现金','取得借款收到的现金',
+                '偿还债务支付的现金','分配股利、利润或偿付利息支付的现金'):
+    ALIASES[re.sub(r'(收到|支付|收回)(?=的现金)',r'所\1',account)]=account
+ALIASES.update({'收到税费返还':'收到的税费返还','支付给职工以及为职工支付的现金':'支付给职工及为职工支付的现金',
+                '支付给职工和为职工支付的现金':'支付给职工及为职工支付的现金',
+                '子公司吸收少数股东权益性投资收到的现金':'子公司吸收少数股东投资收到的现金'})
 FOREIGN = re.compile(r'美元|港[币元]|欧元|日元|英镑|美金|USD|HKD|EUR|GBP|JPY',re.I)
 SUBJECT_LABELS = ('编制单位','编报单位','报表主体','核算主体','公司名称')
 SUBJECT = re.compile(r'(?:'+'|'.join(SUBJECT_LABELS)+r')\s*[:：]\s*([^，,；;。]*?)(?=\s*(?:单位[:：]|$))')

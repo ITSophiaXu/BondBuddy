@@ -407,4 +407,7 @@ def bind(builder,block,context):
                     new=old
                 builder.add('unchanged' if new==old else 'ready','table_cell',loc,old,'matched_statement_schedule_fact',
                             refs=sorted(evidence),new=new,extra=dict(statement_schedule=metric))
+    if metric in direct_segment_note.METRICS:
+        from .direct_segment_disclosure_records import register
+        register(sources,block,metric,unit,plan,witness,segments,detail_refs)
     return True

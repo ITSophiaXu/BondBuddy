@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 
 from .direct_component_note import AmbiguousNote, EMPTY, cent, cover_refs, relevant_schedules, require
 from .direct_component_share import surrounding
+from .direct_counterparty_collections import current_receipt,original_anchor,same_subject_until
 from .direct_narrative_series import agrees
 from .direct_obligations_narrative import MONEY, TARGET, dated, numeric
 from .direct_receivable_concentration import aging, cite, schedule_rows, select_column
@@ -56,7 +57,19 @@ def claim(text,issuer):
             if not bands or len({b for b,_,_ in bands})!=len(bands) or (end<len(phrase) and phrase[end]!=','):
                 continue
             ri,rec=recoveries[0]
-            found.append(('aging_collections',total,MONEY.search(total[0]),rec['party'],bands,[(i,0,end),(ri,0,rec.end())]))
+            if same_subject_until(sentences,i,ri):
+                found.append(('aging_collections',total,MONEY.search(total[0]),rec['party'],bands,[(i,0,end),(ri,0,rec.end())]))
+    if not found and len(recoveries)==1:
+        ri,rec=recoveries[0]
+        anchor=original_anchor(sentences,ri)
+        if anchor and not any(AGED.search(s) for s in sentences):
+            before,value,unit,explicit=anchor
+            sample=list(MONEY.finditer(rec[0]))[-1]
+            phrase=sentences[ri]
+            sentences[ri]=''
+            return dict(kind='counterparty_collections',before=before,value=value,unit=unit,party=rec['party'],
+                        bands=[],remaining=''.join(sentences),explicit_scope=explicit,
+                        financial_clause='',receipt_sentence=phrase,receipt_sample=sample[1],receipt_unit=sample[2])
     if len(found)!=1:
         return None
     kind,match,sample,party,bands,windows=found[0]
@@ -207,7 +220,10 @@ def prove(sources,text,loc,section):
         return None
     mode,before,party,unit=(record[k] for k in ('kind','before','party','unit'))
     end=sources.series.pairs.get(('consolidated',before))
-    if not end or end==before or detail_exists(sources,party,mode,end):
+    if not end or end==before:
+        return None
+    receipt=current_receipt(sources,party,end) if mode in ('aging_collections','counterparty_collections') else None
+    if mode!='counterparty_collections' and not receipt and detail_exists(sources,party,mode,end):
         return None
     refs={sources.base+'#'+loc,TARGET,*sources.scope_refs}
     files={f'input.json#materials/{i}' for i,f in enumerate(sources.data['materials'])
@@ -219,12 +235,13 @@ def prove(sources,text,loc,section):
         require(current)
         facts=[current]
         ages=[]
-        if mode=='aging_collections':
+        if mode in ('aging_collections','counterparty_collections'):
             old=sources.principal(TOPIC,before,True)
             require(old and agrees(numeric(old)/UNIT_SCALE[unit],record['value']))
             old_refs=sources.historical_statement_refs(old)
             require(old_refs)
             refs.update(old_refs)
+        if mode=='aging_collections':
             historical_ages(sources,record,refs)
             opening=sources.principal(TOPIC,f'{date.fromisoformat(end).year-1}-12-31')
             require(opening)
@@ -237,15 +254,27 @@ def prove(sources,text,loc,section):
         return None
     value=shown(current,unit,record['value'])+unit
     disclosure=f'截至{dated(end,"point")}，发行人合并资产负债表列示的其他应收款总额为{value}。'
-    if mode=='debtor_classification':
+    gap=None
+    if mode in ('counterparty_collections','aging_collections'):
+        label=f'{party}对发行人的其他应收款本期实际回款金额'
+        if mode=='aging_collections':
+            parts=[b+'为'+shown(dict(value=v,unit='元'),u,sample)+u for (b,sample,u),v in zip(record['bands'],ages)]
+            disclosure+='按账龄披露的其他应收款账面余额中，'+'，'.join(parts)+'。'
+        else:
+            disclosure=''
+        if receipt:
+            fact,physical=receipt
+            refs.update(physical)
+            sample=list(MONEY.finditer(record['receipt_sentence']))[-1]
+            value_received=shown(fact,sample[2],sample[1])
+            disclosure+=f'{dated(end,"flow")}，{label}为{value_received}{sample[2]}。'
+        else:
+            disclosure+=f'{dated(end,"flow")}，{label}待核实，需核对该对手方同口径的本期收款记录。'
+    else:
         label=f'发行人对{party}的经营性和非经营性其他应收款分项余额'
         disclosure+=label+'待核实，需按该对手方的往来明细及款项性质分别确认。'
-    else:
-        parts=[b+'为'+shown(dict(value=v,unit='元'),u,sample)+u for (b,sample,u),v in zip(record['bands'],ages)]
-        disclosure+='按账龄披露的其他应收款账面余额中，'+'，'.join(parts)+'。'
-        label=f'发行人对{party}的其他应收款本期实际回款金额'
-        disclosure+=label+'待核实，需核对本期收款记录。'
-    gap=dict(reason=mode+'_unverified',label=label,period=end,evidence=sorted(refs))
+    if not receipt:
+        gap=dict(reason=mode+'_unverified',label=label,period=end,evidence=sorted(refs))
     current_values=[value]
     if mode=='aging_collections':
         current_values.extend(shown(dict(value=v,unit='元'),u,sample)+u for (_,sample,u),v in zip(record['bands'],ages))
@@ -260,8 +289,9 @@ def bind(builder,block,remaining):
     if proof:
         builder.add('ready','narrative',loc,block['text'],'current_other_receivable_detail',refs=proof['evidence'],
                     new=proof['text'],op='insert_after',extra=dict(issuer=builder.facts.issuer,fact_bindings=[],
-                    other_receivable_detail=proof['summary'],documentary_gaps=[proof['gap']],suggested_insert=proof['text']))
-        builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**proof['gap']))
+                    other_receivable_detail=proof['summary'],documentary_gaps=[proof['gap']] if proof['gap'] else [],suggested_insert=proof['text']))
+        if proof['gap']:
+            builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**proof['gap']))
         return proof['remaining']
     return remaining
 
@@ -273,5 +303,5 @@ def verifies(index,item,op,text):
     proof=prove(sources,block.get('text',''),loc,block.get('entity_section'))
     return bool(proof and item.get('issuer')==sources.issuer and op['kind']=='insert_after' and
                 op['new']==text==proof['text']==item.get('suggested_insert') and
-                item.get('other_receivable_detail')==proof['summary'] and item.get('documentary_gaps')==[proof['gap']] and
+                item.get('other_receivable_detail')==proof['summary'] and item.get('documentary_gaps')==([proof['gap']] if proof['gap'] else []) and
                 set(op['evidence'])==set(item['evidence'])==set(proof['evidence']))

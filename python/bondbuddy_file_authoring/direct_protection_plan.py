@@ -134,11 +134,30 @@ def _field_binding(op,old,new,node):
         # claim. Removing exactly these insertions must restore the ordinary full
         # paragraph signature, including every other character of every clause.
         qualifier=re.compile(r'(?<=[，,。；;])按截至(?P<day>'+PERIOD+r')的原披露，'
-                             r'(?=\s*(?:主要[为是]|其中|虽然目前|发行人[^。；;，,]{0,12}主要[为是]|截至(?:报告期末|最近一期末)))')
-        kept=qualifier.sub('',new)
+                             r'(?=\s*(?:主要[为是]|其中|虽然目前|发行人[^。；;，,]{0,12}主要[为是]|截至(?:报告期末|最近一期末)'
+                             r'|具体情况如下|此外[，,]发行人存在融资租赁物受限))')
+        series_qualifier=re.compile(r'(?<=[，,。；;])按截至(?P<day>\d{4}年\d{1,2}月\d{1,2}日)的原报告期披露，')
+        series=list(series_qualifier.finditer(new))
+        if series:
+            from .direct_source_facts import periods
+            from .direct_rolling_disclosures import historical_percentage_clause
+            # The original amount and percentage span stays verbatim, and its
+            # cutoff must exist on a physical table cited by the signed plan.
+            origin=node.getparent()
+            body_elements=list(origin)
+            table_ids={int(m[1]) for ref in op.get('evidence',()) if (m:=re.search(r'#docx/t/(\d+)/',ref))}
+            prior_days={day for i in table_ids if i<len(body_elements) and body_elements[i].tag==q('tbl')
+                        for row in body_elements[i].findall(q('tr'))[:3] for tc in row.findall(q('tc'))
+                        for day,_,_ in periods(node_text(tc))}
+            for m in series:
+                claim=historical_percentage_clause(new[m.end():])
+                if (not periods(m['day']) or periods(m['day'])[0][0] not in prior_days or
+                        not claim or claim not in old or LEGAL_CLAUSE.search(claim)):
+                    fail('FIELD_AUTHORITY')
+        kept=series_qualifier.sub('',qualifier.sub('',new))
         old_days={m[0] for m in re.finditer(PERIOD,old)}
         qualified_claims=[re.split(r'[。；;！？]',new[m.end():],maxsplit=1)[0] for m in qualifier.finditer(new)]
-        if (node.tag!=q('p') or node_text(node)!=old or qualifier.search(old) or new==kept or old==kept
+        if (node.tag!=q('p') or node_text(node)!=old or qualifier.search(old) or series_qualifier.search(old) or new==kept or old==kept
                 or any(m['day'] not in old_days for m in qualifier.finditer(new))
                 or any(LEGAL_CLAUSE.search(claim) or '承诺' in claim for claim in qualified_claims)
                 or _financial_signature(old)!=_financial_signature(kept)):

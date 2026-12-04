@@ -1,0 +1,433 @@
+"""Reproduce the full dated series in a sentence before updating its rolling position."""
+import re
+from decimal import Decimal
+
+from .direct_component_note import AmbiguousNote
+from .direct_income_formulas import read_fact
+from .direct_narrative_series import NON_STATUTORY, OTHER_COMPANY, agrees
+from .direct_obligations_narrative import BALANCE_TOTALS, CLAUSES, CONDITIONAL, MONEY, THIRD_PARTY
+from .direct_source_facts import DATE, FOREIGN, UNIT_SCALE, amount, compact, label_key, periods, scopes
+
+
+WINDOW = re.compile(r'(?:最近|近)([一二两三四五六七八九十\d]+)年(?:及|和|又|与)一期(?:末)?|报告期(?:内|各期(?:末)?|末)')
+COUNT = dict(zip('一二两三四五六七八九十',(1,2,2,3,4,5,6,7,8,9,10)))
+HISTORICAL = re.compile(r'前次(?:发行|募集|协议)|前期(?:协议|报告)|原合同|引述|曾披露|据当时')
+YEAR = re.compile(r'(?:19|20)\d{2}年')
+# Preserve doubled percent signs printed in the source while treating them as one unit.
+RATE = re.compile(r'([-−]?\d+(?:\.\d+)?)\s*([%％])[%％]?')
+JOIN = re.compile(r'[、,，及和与]+')
+CONNECTOR = re.compile(r'分别(?:为|是|实现|达到)|依次(?:为|是)')
+SHARE = re.compile(r'^占(?:当期|同期|各期)?(?:期末|末)?(?:发行人)?(.+?)(?:的)?(?:比例|比重|占比)$')
+REVERSE_SHARE = re.compile(r'^分别占(?:当期|同期|各期)?(?:期末|末)?(?:发行人)?(.+?)(?:规模)?的')
+COMPONENT = re.compile(r'^(?:发行人|公司|本集团|本公司)(?:的)?(?:资产|负债)中以(.+?)为主$')
+DATED_TOKEN = re.compile(r'(?:'+DATE.pattern+r')|(?:19|20)\d{2}年')
+LIST_JOIN = re.compile(r'(?:\s*(?:、|以及|及|和|与)\s*)')
+INCEPTION = re.compile(r'(?:^|[。；;])(?:发行人|本公司|本集团)([^，,。；;]{2,28}?业务)(?:为|系)(\d{4})年新增业务板块(?=[，,。；;]|$)')
+SCENARIO = re.compile(r'预算|预估|假设|预测|模拟|备考|情景|预计|若|如(?:果|发行人|公司)')
+SUBJECT_INTRO=re.compile(r'^(?:以下|下列|下文|本节|本章|该节|本部分).{0,80}(?:财务|报表|口径|资料|数据)')
+ALIASES = {**BALANCE_TOTALS,'负债总额':'负债合计','资产总额':'资产总计','所有者权益总额':'所有者权益合计',
+           '归属母公司所有者的净利润':'归属于母公司所有者的净利润'}
+
+
+def formal_value(sources,label,scope,day,current,topic):
+    cache=sources.__dict__.setdefault('_rolling_statement_amounts',{})
+    key=(label,scope,day,current,topic)
+    if key not in cache:
+        refs=set()
+        try:
+            value,_=read_fact(sources,label,scope,day,day,current,refs,topic=topic)
+            cache[key]=(value,refs)
+        except AmbiguousNote:
+            cache[key]=None
+    return cache[key]
+
+
+def account_names(text):
+    label=re.sub(r'^(?:其中[:：]?)?(?:发行人|本集团|本公司|公司)?(?:的)?(?:合并(?:口径)?|母公司(?:口径)?)?','',text)
+    forms=[label,re.sub(r'(?:的)?(?:期末余额|账面余额|账面价值|余额|金额)$','',label)]
+    # This alternative still has to reproduce every dated value and row hierarchy.
+    forms.extend(s.replace('房地产销售业务','房产销售业务') for s in tuple(forms) if s.startswith('房地产销售业务'))
+    return list(dict.fromkeys(ALIASES.get(s,label_key(s)) for s in forms if s))
+
+
+def dated_list(text):
+    """Return only an entire chronological list with known dates and one reporting kind."""
+    hits=list(DATED_TOKEN.finditer(text))
+    if len(hits)<2 or text[:hits[0].start()].strip() or text[hits[-1].end():].strip():
+        return None
+    if any(not LIST_JOIN.fullmatch(text[a.end():b.start()]) for a,b in zip(hits,hits[1:])):
+        return None
+    parsed=[]
+    kinds=set()
+    for token in hits:
+        day=periods(token[0])
+        if not day:
+            if not YEAR.fullmatch(token[0]):
+                return None
+            parsed.append(token[0][:4]+'-12-31')
+        elif len(day)==1:
+            parsed.append(day[0][0])
+            kinds.add(day[0][1])
+        else:
+            return None
+    if len(kinds)!=1 or len(set(parsed))!=len(parsed) or parsed not in (sorted(parsed),sorted(parsed,reverse=True)):
+        return None
+    return parsed,kinds.pop(),hits
+
+
+def print_series(phrase):
+    reversed_share=REVERSE_SHARE.match(phrase)
+    connector=CONNECTOR.search(phrase) if not reversed_share else reversed_share
+    if not connector:
+        connector=re.search(r'(?:为|是)(?=\s*[-−]?\d)',phrase)
+    if not connector:
+        return None
+    start=connector.end()
+    head='占'+connector[1]+'的比例' if reversed_share else compact(phrase[:connector.start()])
+    if connector[0]=='分别实现':
+        name=re.match(r'([^，,。；;\d]+?)(?:为|是)?(?=[-−]?\d)',phrase[start:])
+        if not name:
+            return None
+        head+=compact(name[1])
+        start+=name.end()
+    if reversed_share:
+        suffix=re.match(r'(?:比例|比重|占比)(?:分别)?(?:为|是)',phrase[start:])
+        if suffix:
+            start+=suffix.end()
+    tail=phrase[start:]
+    for pattern in (MONEY,RATE):
+        hits=list(pattern.finditer(tail))
+        if len(hits)<2 or tail[:hits[0].start()].strip() or tail[hits[-1].end():].strip():
+            continue
+        if any(not JOIN.fullmatch(compact(tail[a.end():b.start()])) for a,b in zip(hits,hits[1:])):
+            continue
+        values=[(m[1],compact(m[2]),start+m.start(1),start+m.end(1)) for m in hits]
+        return head,values
+    return None
+
+
+def historical_percentage_clause(text):
+    part=CLAUSES.match(text)
+    parsed=print_series(part[0]) if part else None
+    if parsed:
+        head,values=parsed
+        if all(v[1]=='%' for v in values) and (SHARE.fullmatch(head) or head=='毛利率'):
+            return part[0]
+    return None
+
+
+def prior_reporting_basis(sources,index):
+    cache=sources.__dict__.get('_narrative_reporting_basis')
+    if cache is None:
+        cache={}
+        current=None
+        for n,b in sorted(sources.blocks.items()):
+            if b.get('heading_level') is not None:
+                current=None
+            cache[n]=current
+            text=compact(b.get('text')).replace(sources.issuer,'发行人')
+            if not SUBJECT_INTRO.search(text):
+                continue
+            other=bool(THIRD_PARTY.search(text) or OTHER_COMPANY.search(text))
+            marked=scopes(text)
+            if other or '发行人' in text or marked:
+                current=(other,next(iter(marked)) if len(marked)==1 and not other else None,sources.para(n))
+        sources._narrative_reporting_basis=cache
+    return cache.get(index)
+
+
+def dates_for(sources,scope,count,size):
+    days=sorted(p for s,p in sources.series.pairs if s==scope)
+    changes=[p for p in days if sources.series.pairs[scope,p]!=p]
+    if len(days)!=size or count is not None and count!=size or len(changes)!=1:
+        return None
+    old,=changes
+    if old!=days[-1]:
+        return None
+    return days,old,sources.series.pairs[scope,old]
+
+
+def match_statement(sources,scope,name,values,old,end,orders,denominator=None,kind=None):
+    matches=[]
+    for topic in ('balance','income','cashflow'):
+        if kind and kind!=('point' if topic=='balance' else 'flow'):
+            continue
+        for order in orders:
+            refs=set()
+            for day,(printed,unit,*_) in zip(order,values):
+                top=formal_value(sources,name,scope,day,False,topic)
+                if not top:
+                    break
+                value,proof=top
+                refs.update(proof)
+                if denominator:
+                    lower=formal_value(sources,denominator,scope,day,False,topic)
+                    if not lower or lower[0]<=0:
+                        break
+                    value=value*100/lower[0]
+                    refs.update(lower[1])
+                elif unit not in UNIT_SCALE:
+                    break
+                else:
+                    value/=UNIT_SCALE[unit]
+                if not agrees(value,printed):
+                    break
+            else:
+                # Resolve ambiguity from historical disclosures before consulting the current report.
+                matches.append((order.index(old),topic,refs))
+    if len(matches)!=1:
+        return None
+    pos,topic,refs=matches[0]
+    top=formal_value(sources,name,scope,end,True,topic)
+    if not top:
+        return None
+    value,proof=top
+    refs=refs|proof
+    if denominator:
+        lower=formal_value(sources,denominator,scope,end,True,topic)
+        if not lower or lower[0]<=0:
+            return None
+        value=value*100/lower[0]
+        refs.update(lower[1])
+    else:
+        value/=UNIT_SCALE[values[pos][1]]
+    return pos,value,refs
+
+
+def under_inception(record,samples,business,year):
+    """Keep earlier printed zeroes as fixed history only when the issuer dates the inception."""
+    if record is None or record['path'][-1]!=business or record['before'][:4]<year:
+        return None
+    kept={}
+    later=[]
+    for day,text,unit in samples:
+        cell=record['history'].get(day)
+        if cell is None:
+            return None
+        if cell['value'] is None:
+            if day[:4]>=year or amount(text)!=0:
+                return None
+        else:
+            kept[day]=cell
+            later.append((day,text,unit))
+    if len(kept)==len(samples) or len(kept)<2:
+        return None
+    return dict(record,history=kept),later
+
+
+def match_segment(sources,scope,name,values,old,end,orders,starts):
+    rows=getattr(sources,'segment_disclosure_records',())
+    if not rows:
+        return None
+    from .direct_segment_disclosure_records import matches,merged
+    candidates=[]
+    for order in orders:
+        samples=[(d,v,u) for d,(v,u,*_) in zip(order,values)]
+        record=matches(rows,alias=name,scope=scope,kind='flow',before=old,end=end,dated_printed=samples)
+        if not record and starts:
+            possible=merged([r for r in rows if name in r['aliases'] and r['scope']==scope and
+                             r['kind']=='flow' and r['before']==old and r['end']==end])
+            if possible:
+                business=possible['path'][-1]
+                years=starts.get(business,set())
+                remainder=under_inception(possible,samples,business,next(iter(years))) if len(years)==1 else None
+                if remainder:
+                    reduced,dated_values=remainder
+                    if matches([reduced],alias=name,scope=scope,kind='flow',before=old,end=end,dated_printed=dated_values):
+                        record=possible
+        if not record:
+            continue
+        pos=order.index(old)
+        current=record['current']
+        unit=values[pos][1]
+        scale=Decimal(1) if unit=='%' else Decimal(UNIT_SCALE[current['unit']])/UNIT_SCALE[unit]
+        refs=set(current['refs'])
+        for v in record['history'].values():
+            refs.update(v['refs'])
+        candidates.append((pos,current['value']*scale,refs))
+    return candidates[0] if len(candidates)==1 else None
+
+
+def prove_clause(sources,scope,head,values,window,previous,explicit,starts):
+    from .direct_obligations import shown
+    days,old,end=window
+    if explicit and (days!=sorted(explicit[0]) or len(days)!=len(explicit[0])):
+        return None
+    orders=[explicit[0]] if explicit else [days,days[::-1]]
+    kind=explicit[1] if explicit else None
+    percent=all(v[1]=='%' for v in values)
+    share=SHARE.fullmatch(head) if percent else None
+    aliases=account_names(head)
+    if percent and head=='毛利率' and previous and previous.endswith(('毛利润','毛利')):
+        aliases=[re.sub('毛利润?$','毛利率',previous)]
+    candidates=[]
+    for label in aliases:
+        if share:
+            denominators=account_names(share[1])
+            proof=match_statement(sources,scope,previous,values,old,end,orders,denominators[0],kind) if previous and denominators else None
+        else:
+            proof=match_statement(sources,scope,label,values,old,end,orders,kind=kind) if not percent else None
+            if not proof and kind!='point':
+                proof=match_segment(sources,scope,label,values,old,end,orders,starts)
+        if proof:
+            pos,value,refs=proof
+            sample,_,start,stop=values[pos]
+            replacement=shown(dict(value=value,unit='元'),'元',sample)
+            candidates.append((previous if share else label,(start,stop,replacement),refs))
+    return candidates[0] if len(candidates)==1 else None
+
+
+def edits(builder,block):
+    from .direct_obligations import relabel
+    from .direct_obligations_narrative import dated
+    from .direct_protection_plan import LEGAL_CLAUSE
+
+    sources=builder.facts.component_shares
+    old=block['text']
+    if (not CONNECTOR.search(old) or not (WINDOW.search(old) or YEAR.search(old)) or
+            (block.get('entity_section') or {}).get('name',sources.issuer)!=sources.issuer):
+        return [],set()
+    declared=(builder.document_scope or {}).get('scope') or ('consolidated' if sources.scope_refs else None)
+    nearby=prior_reporting_basis(sources,block['index'])
+    if nearby and nearby[1]:
+        declared=nearby[1]
+    quoted=[m.span() for m in re.finditer(r'“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)',old)]
+    starts={}
+    # A quoted or expressly historical citation cannot establish when an issuer started a business.
+    for m in INCEPTION.finditer(old):
+        if not any(a<m.end() and m.start()<b for a,b in quoted) and not HISTORICAL.search(old):
+            starts.setdefault(m[1],set()).add(m[2])
+    active=False
+    needs_issuer=bool(nearby and nearby[0])
+    count=None
+    explicit=None
+    scope=declared
+    previous=None
+    component=None
+    result=[]
+    witnesses=set()
+    scenario_intro=False
+    def restore_snapshot(window):
+        del result[window[4]:]
+        witnesses.clear()
+        witnesses.update(window[5])
+
+    for sentence in re.finditer(r'[^。；;！？!?]+',old):
+        in_scenario=scenario_intro
+        scenario_intro=bool(SCENARIO.search(sentence[0]) and re.search(r'(?:如下|为例|假设下|预测中)\s*$',sentence[0]))
+        if HISTORICAL.search(sentence[0]):
+            active=False
+            previous=None
+            continue
+        if explicit:
+            active=False
+            explicit=None
+        for part in CLAUSES.finditer(sentence[0]):
+            phrase=part[0]
+            offset=sentence.start()+part.start()
+            text=compact(phrase).replace(sources.issuer,'发行人')
+            if not text:
+                continue
+            if SCENARIO.search(text):
+                in_scenario=True
+            if THIRD_PARTY.search(text) or OTHER_COMPANY.search(text):
+                needs_issuer=True
+            if (in_scenario or any(a<offset+len(phrase) and offset<b for a,b in quoted) or
+                    any(p.search(text) for p in (FOREIGN,NON_STATUTORY,THIRD_PARTY,OTHER_COMPANY,CONDITIONAL,LEGAL_CLAUSE))):
+                if explicit and re.search(r'\d',text) and not YEAR.search(text):
+                    restore_snapshot(explicit)
+                active=False
+                previous=component=explicit=None
+                continue
+            calendar=dated_list(phrase) if YEAR.search(text) else None
+            if calendar:
+                active=True
+                scope=declared
+                explicit=(*calendar,offset,len(result),set(witnesses))
+                count=len(calendar[0])
+                previous=component=None
+                continue
+            if YEAR.search(text):
+                active=False
+                previous=component=explicit=None
+                continue
+            window=WINDOW.search(phrase)
+            if window:
+                prefix=compact(phrase[:window.start()])
+                if prefix and not re.fullmatch(r'\d+[、.]',prefix):
+                    active=False
+                    previous=component=explicit=None
+                    continue
+                count=None
+                if window[1]:
+                    n=int(window[1]) if window[1].isdigit() else COUNT.get(window[1])
+                    count=n+1 if n else -1
+                active=True
+                scope=declared
+                previous=component=explicit=None
+                offset+=window.end()
+                phrase=phrase[window.end():]
+                text=compact(phrase).replace(sources.issuer,'发行人')
+                if not text:
+                    continue
+            if not active:
+                continue
+            if needs_issuer:
+                if not re.match(r'^(?:其中[:：]?)?发行人',text):
+                    active=False
+                    continue
+                needs_issuer=False
+            marks=scopes(text)
+            if marks:
+                scope=next(iter(marks)) if len(marks)==1 else None
+            if not scope:
+                active=False
+                continue
+            subject=COMPONENT.fullmatch(text)
+            if subject:
+                previous=None
+                component=subject[1]
+                continue
+            parsed=print_series(phrase)
+            if not parsed:
+                # This same date header governs every following monetary or
+                # quantified subclaim, even when the clause uses another verb.
+                if explicit and (re.search(r'\d',text) or text.startswith(('其中','占','较同期'))):
+                    restore_snapshot(explicit)
+                    explicit=None
+                previous=component=None
+                active=False
+                continue
+            head,values=parsed
+            head=(head or component or '').replace(sources.issuer,'发行人')
+            component=None
+            calendar=dates_for(sources,scope,count,len(values))
+            found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts) if calendar else None
+            if not found:
+                if explicit:
+                    # Multiple facts governed by one explicit date must roll together.
+                    restore_snapshot(explicit)
+                    active=False
+                elif previous and calendar and (SHARE.fullmatch(head) or head=='毛利率'):
+                    cutoff=dated(calendar[1],'point')
+                    result.append((offset,offset,'按截至'+cutoff+'的原报告期披露，'))
+                previous=None
+                continue
+            label,(start,stop,value),refs=found
+            result.append((offset+start,offset+stop,value))
+            if explicit:
+                dates,kind,tokens,base,*_=explicit
+                old_day,new_day=calendar[1:]
+                token=tokens[dates.index(old_day)]
+                change=(base+token.start(),base+token.end(),relabel(token[0],old_day,new_day,kind))
+                if change not in result:
+                    result.append(change)
+            previous=label
+            witnesses.update(refs)
+    if result and declared:
+        witnesses.update(sources.scope_refs)
+        if builder.document_scope:
+            witnesses.add(builder.document_scope['source'])
+        if nearby:
+            witnesses.add(nearby[2])
+    return result,witnesses

@@ -422,6 +422,9 @@ class Builder:
                 key=label_key(row[0])
                 if not key:
                     continue
+                if (topic=='cashflow' and re.fullmatch(r'(?:经营|投资|筹资)活动产生的现金流量',key)
+                        and all(not compact(v) for v in row[1:])):
+                    continue
                 if not old.strip() and key.endswith(('资产','负债','权益')) and all(not compact(v) for v in row[1:]):
                     continue
                 axis,marker=sections.get(r,(None,None))
@@ -615,8 +618,9 @@ def classify_locked_inputs(root,data):
                 builder.table(table,context,continued)
             else:
                 builder.last_section=None
-        from . import direct_financial_ratio_schedules
+        from . import direct_asset_note_disclosures, direct_financial_ratio_schedules
         direct_financial_ratio_schedules.bind_tables(builder,blocks)
+        direct_asset_note_disclosures.bind_tables(builder)
         builder.excluded_statement_refs=defaultdict(set)
         for issue in issues:
             for label in issue.get('excluded_statement_labels',()):

@@ -120,11 +120,19 @@ def sum_changes(series, phrase, claim):
 
 
 def bind(builder, block, local_items):
+    from . import direct_asset_note_disclosures, direct_rolling_disclosures
     old=block['text']
     sources=builder.facts.component_shares
     section=block.get('entity_section')
-    if (not old or not DATE.search(old) or not MONEY.search(old) or not local_items
-            or section and section['name']!=sources.issuer):
+    if not old or section and section['name']!=sources.issuer:
+        return
+    if any(item.get('historical_share_conflict') for item in local_items):
+        # The separately dated reconciliation cites the original disputed series verbatim.
+        rolled,roll_refs=[],set()
+    else:
+        rolled,roll_refs=direct_rolling_disclosures.edits(builder,block)
+    note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items)
+    if not (rolled or note_edits) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
         return
     loc=f'docx/p/{block["index"]}'
     found={item['reason']:item for item in local_items}
@@ -133,7 +141,7 @@ def bind(builder, block, local_items):
     is_aged=details.get('other_receivable_detail',{}).get('kind')=='aging_collections'
     aged_proof=(aged.prove(sources,old,loc,section) if is_aged else None)
     deduction=found.get('current_restricted_asset_deduction',{})
-    refs={sources.base+'#'+loc,TARGET}
+    refs={sources.base+'#'+loc,TARGET,*roll_refs,*note_refs}
     if section:
         refs.add(sources.base+'#docx/p/'+str(section['index']))
     edits=[]
@@ -194,13 +202,22 @@ def bind(builder, block, local_items):
         if changes:
             edits.extend((base+a,base+b,value) for a,b,value in changes)
         last_period=qualifier_day
-    if not edits:
+    spans={}
+    for a,b,value in [*edits,*rolled,*note_edits]:
+        if (a,b) in spans:
+            if spans[a,b]!=value:
+                return
+        else:
+            if any(max(a,x)<min(b,y) or a==b and x<a<y or x==y and a<x<b for x,y in spans):
+                return
+            spans[a,b]=value
+    if not spans:
         return
     new=old
-    for start,end,value in sorted(edits,reverse=True):
+    for (start,end),value in sorted(spans.items(),reverse=True):
         new=new[:start]+value+new[end:]
     if new!=old:
-        qualifiers=any(a==b for a,b,v in edits)
+        qualifiers=any(a==b for a,b in spans)
         builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
                     extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[]))
         if qualifiers:

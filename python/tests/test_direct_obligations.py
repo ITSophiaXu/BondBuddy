@@ -81,12 +81,15 @@ class DisclosureObligations(unittest.TestCase):
             doc.add_paragraph('发行人'+title)
             doc.add_paragraph('单位：万元')
             grid(doc,[['项目','2030年1-6月'],['经营活动产生的现金流出小计',old],
-                      ['经营活动产生的现金流量净额','5.00']])
+                      ['经营活动产生的现金流量净额','5.00'],['一、经营活动产生的现金流量：',''],
+                      ['收到的其他与经营活动有关的现金','2.31'],['取得投资收益所收到的现金','1.27'],
+                      ['投资支付的现金等其他现金流出','9.01']])
             sheet=wb.create_sheet(title)
             for row in [[title],['编制单位：'+self.issuer,'2030年1-9月','单位：万元'],
                         ['项目','本期金额','上期金额'],['经营活动现金流入小计',outflow+7,80],
                         ['经营活动现金流出小计',outflow,70],['经营活动产生的现金流量净额',7,10],
-                        ['投资活动现金流出小计',12,11]]:
+                        ['投资活动现金流出小计',12,11],['收到其他与经营活动有关的现金',outflow+1,8],
+                        ['取得投资收益收到的现金',outflow+2,3],['投资支付的现金',9.99,13]]:
                 sheet.append(row)
         doc.save(self.root/'baseline.docx')
         wb.save(self.root/'statement.xlsx')
@@ -100,6 +103,11 @@ class DisclosureObligations(unittest.TestCase):
         ops=self.prepare()['plan']['operations']
         self.assertEqual([(o['old'],o['new']) for o in ops if o['old'] in ('30.00','10.00')],
                          [('30.00','47.00'),('10.00','19.00')])
+        self.assertEqual([o['new'] for o in ops if o['old']=='2.31'],['48.00','20.00'])
+        self.assertEqual([o['new'] for o in ops if o['old']=='1.27'],['49.00','21.00'])
+        self.assertFalse(any(o['old']=='9.01' and o['new']=='9.99' for o in ops))
+        titles={o['location'].rsplit('/',2)[0]+'/3/1' for o in ops if o['old']=='2.31'}
+        self.assertFalse(any(o['location'] in titles for o in ops))
 
     def test_repeated_facts_target_units_debt_details_and_source_only_row(self):
         result=self.prepare()

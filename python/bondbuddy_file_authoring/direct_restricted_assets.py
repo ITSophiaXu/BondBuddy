@@ -1,11 +1,12 @@
 """Reproduce the original deduction of restricted cash and inventories from current assets."""
 import re
 from datetime import date
+from decimal import Decimal
 
 from .direct_component_note import (AmbiguousNote,CHAPTER,DEFINITION,SUBJECT,authority,cent,cover_refs,
                                     currency,other_subject,reference,require)
 from .direct_component_share import surrounding
-from .direct_narrative_series import agrees
+from .direct_narrative_series import NON_STATUTORY, agrees, contradicted
 from .direct_obligations_narrative import MONEY,TARGET,dated,numeric
 from .direct_source_facts import CONTINUATION,DATE,FOREIGN,NOTE_CHAPTER,NOTE_ITEM,UNIT,UNIT_SCALE,amount,compact,label_key,periods
 
@@ -69,7 +70,36 @@ def restricted_row(rel,table,scale,refs):
     return money_cell(rel,table,r,c,scale,refs)
 
 
-def historical_cash(sources,before):
+def published_schedule(rel,table,scale,refs,rounded):
+    """Prove the printed total from exclusive asset rows, including their restriction reasons."""
+    c=column(table,('期末账面价值','期末受限金额','期末受限余额'))
+    why=column(table,('受限原因','限制原因'))
+    rows={}
+    tolerance=Decimal(0)
+    total=None
+    require(len(table['rows'][0])==3)
+    refs.add(reference(rel,table,0,why,True))
+    for r,row in enumerate(table['rows'][1:],1):
+        require(len(row)==3 and total is None)
+        name=compact(row[0])
+        reason=compact(row[why])
+        value=money_cell(rel,table,r,c,scale,refs)
+        refs.add(reference(rel,table,r,why))
+        if rounded:
+            tolerance+=Decimal(1).scaleb(amount(row[c]).as_tuple().exponent)*scale/2
+        if name in ('合计','总计'):
+            require(reason in ('','-','—','–'))
+            total=dict(row=r,value=value)
+        else:
+            require(bool(name) and name not in rows and not re.search('其中|小计|合计|总计',name)
+                    and reason not in ('','-','—','–'))
+            rows[name]=dict(row=r,value=value,reason=reason)
+    require(rows and '货币资金' in rows and total and
+            abs(total['value']-sum(row['value'] for row in rows.values()))<=tolerance)
+    return dict(rows=rows,total=total,column=c,basis=compact(table['rows'][0][c]))
+
+
+def historical_cash(sources,before,whole_table=False):
     results=[]
     for idx,table in sources.blocks.items():
         if 'rows' not in table:
@@ -84,9 +114,16 @@ def historical_cash(sources,before):
         group=[i for i,line in nearby if (('合并' in title and i==p) or re.search(r'发行人及(?:其)?(?:下属|合并范围内的)?子公司受限资产',line.replace(sources.issuer,'发行人'))
                and [(d,k) for d,k,_ in periods(line)]==[(before,'point')])]
         units=[(i,u) for i,s in nearby if i>=p and not FOREIGN.search(s) for u in UNIT.findall(s)]
-        require(group and len(units)==1 and not any('母公司' in s or FOREIGN.search(s) for _,s in nearby))
+        require(group and len(units)==1 and not any('母公司' in s or FOREIGN.search(s) or NON_STATUTORY.search(s)
+                or contradicted(s,sources.issuer) for _,s in nearby))
         refs={sources.para(n) for n in [p,*group,units[0][0]]}
-        results.append((restricted_row(sources.base,table,UNIT_SCALE[units[0][1]],refs),refs))
+        scale=UNIT_SCALE[units[0][1]]
+        if whole_table:
+            register=published_schedule(sources.base,table,scale,refs,rounded=True)
+            register.update(table=table,caption=p,introductions=group,unit=units[0][1])
+            results.append((register,refs))
+        else:
+            results.append((restricted_row(sources.base,table,scale,refs),refs))
     require(len(results)==1)
     return results[0]
 
@@ -122,7 +159,7 @@ def restricted_details(rel,tables,refs):
     return sum(found.values())
 
 
-def note_amount(sources,end,closing,opening):
+def note_amount(sources,end,closing,opening,whole_table=False):
     results=[]
     for rel,blocks in sources.notes:
         cover=cover_refs(blocks,sources.issuer,end)
@@ -147,6 +184,8 @@ def note_amount(sources,end,closing,opening):
                     refset.update(f'{rel}#docx/p/{i}' for i in [chapter,item,*locations])
                     if name=='detail':
                         schedules.setdefault(name,[]).append((b,scale))
+                    elif name=='restricted' and whole_table:
+                        schedules[name]=published_schedule(rel,b,scale,refset,rounded=False)
                     else:
                         schedules[name]={'cash':cash_summary,'restricted':restricted_row}[name](rel,b,scale,refset)
                     kind=None
@@ -193,7 +232,8 @@ def note_amount(sources,end,closing,opening):
         if schedules:
             require(schedules.keys()=={'cash','detail','restricted'})
             require(tuple(map(cent,schedules['cash']))==(cent(closing),cent(opening)))
-            require(cent(restricted_details(rel,schedules['detail'],refset))==cent(schedules['restricted']) and schedules['restricted']<=closing)
+            cash=schedules['restricted']['rows']['货币资金']['value'] if whole_table else schedules['restricted']
+            require(cent(restricted_details(rel,schedules['detail'],refset))==cent(cash) and cash<=closing)
             results.append((schedules['restricted'],refset))
     require(len(results)==1)
     return results[0]
