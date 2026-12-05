@@ -164,6 +164,21 @@ class DisclosureObligations(unittest.TestCase):
         self.assertIn('第4行第2列',gap['display_location'])
         self.assertIn('2030年9月末',gap['display_location'])
 
+    def test_debt_principal_reconciliation_requires_a_resolved_replacement(self):
+        from bondbuddy_file_authoring.direct_debt_disclosures import _emit
+        from bondbuddy_file_authoring.direct_obligations import Builder
+        for reason,new,expected in [
+                ('debt_component_period_unverified','逐笔余额所属期仍待核实','generic_debt_value_superseded'),
+                ('issuer_debt_perimeter_unverified','纳入范围仍待核实','generic_debt_value_superseded'),
+                ('balance','70','interest_bearing_principal_reconciled')]:
+            with self.subTest(reason=reason):
+                builder=Builder({},None,[],{}, {})
+                loc='docx/t/4/2/1'
+                builder.add('ready','table_cell',loc,'40','generic_balance',refs=['账表'],new='75')
+                _emit(builder,'debt_overall',loc,'40',new,['明细'],reason)
+                self.assertEqual([s['reason'] for s in builder.limits],[expected])
+                self.assertEqual(builder.operations[0]['new'],new)
+
     def test_completed_word_and_stale_narrative_have_different_verdicts(self):
         from bondbuddy_file_authoring.direct_obligations import verify
         from docx.oxml.ns import qn

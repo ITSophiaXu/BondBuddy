@@ -8,7 +8,7 @@ type Finding = {
 };
 export type DirectCheck = {
   ok:boolean; checked:number; documentary_gap_count?:number; required_unresolved_count?:number;
-  issues:{id?:string;code:string}[]; pending:Finding[]; source_issues:Finding[];
+  issues:{id?:string;code:string}[]; pending:Finding[]; source_issues:Finding[]; retained?:Finding[];
 };
 
 const guidance:Record<string,string> = {
@@ -182,6 +182,7 @@ export function disclosureNote(checked:DirectCheck,decisions:Record<string,unkno
   const bullets=(rows:Set<string>)=>[...rows].map(text=>'- '+text).join('\n');
   const parts=['## 自查','已检查清洁稿中的 '+checked.checked+' 个业务位置，登记 '+gaps+' 个材料缺口，另有 '+business+
     ' 项业务判断待确认。主表勾稽完成 '+compared+' 次。接受修订与清洁稿一致，拒绝本轮修订可还原原稿。'];
+  if(checked.retained?.length)parts.push('## 已复核保留',bullets(new Set(checked.retained.map(row))));
   if(verified.size)parts.push('## 已勾稽',bullets(verified));
   if(warnings.size)parts.push('## 资料核查提示',bullets(warnings));
   parts.push('## 待人工确认',bullets(pending)||'核对范围内未登记待确认事项。');

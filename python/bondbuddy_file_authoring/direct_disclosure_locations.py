@@ -76,10 +76,13 @@ CELL_GAP_REASONS={
 }
 
 
-def describe_check(root,data,anchors,reader,items,operations,pending,issues):
+def describe_check(root,data,anchors,reader,items,operations,pending,issues,retained):
     from .direct_obligations import FinalLocations
     labels=WordLabels(reader)
+    for decision in retained:
+        decision['display_location']=labels.position(decision['location'])
     materials={m['path']:m for m in data['materials']}
+    knowledge={k['local_path']:k for k in data.get('knowledge',())}
     by_id=defaultdict(list)
     by_cell={}
     for p in pending:
@@ -126,6 +129,10 @@ def describe_check(root,data,anchors,reader,items,operations,pending,issues):
             elif m:=re.match(r'pdf/(\d+)',address):
                 detail=f'第{m[1]}页'
             s['source_display']='《'+name+'》'+detail
+        elif path in knowledge:
+            title=Path(knowledge[path].get('path') or path).name
+            lines=re.fullmatch(r'text/(\d+)-(\d+)',address)
+            s['source_display']='承销知识《'+title+'》'+(f'第{lines[1]}行' if lines else '')
         ident=s.get('obligation_id')
         item=items.get(ident,{})
         related=by_id.get(ident,[])

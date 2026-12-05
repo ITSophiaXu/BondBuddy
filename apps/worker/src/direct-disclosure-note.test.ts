@@ -64,3 +64,13 @@ test('same location and obligation do not conceal another field or duplicate the
   assert.match(note,/甲合同本金.*勾稽/);
   assert.doesNotMatch(note,/ob-X|docx\/|loan_field_not_disclosed/);
 });
+
+test('carries the independently accepted retention reason outside pending business questions',()=>{
+  const disclosure='核对本期补助和利润后，保留原段已披露的补助减少风险。';
+  const check={ok:true,checked:3,issues:[],pending:[],source_issues:[],
+    retained:[{id:'ob-retain',location:'docx/p/5',display_location:'风险因素第6段',disclosure}]};
+  const note=disclosureNote(check,[{action:'retain',obligation_id:'ob-retain',reason:disclosure}],1);
+  assert.equal(note.split(disclosure).length,2);
+  assert.match(note,/已复核保留[\s\S]*风险因素第6段/);
+  assert.doesNotMatch(note.split('## 待人工确认')[1],/补助/);
+});

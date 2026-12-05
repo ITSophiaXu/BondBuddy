@@ -941,6 +941,7 @@ def verify(root,document,decisions=None):
     issues=[]
     by_id={op['obligation_id']:op for op in planned}
     pending=[]
+    retained=[]
     for op in submitted.get('operations',[]):
         ident=op.get('obligation_id')
         if ident in by_id and op==by_id[ident]:
@@ -1078,6 +1079,8 @@ def verify(root,document,decisions=None):
             ok=bool(group and reader.read(loc)==expected_anchor and
                     direct_subsidy_risk.verifies(group,groups.get(ident,{}),op,reported.get(ident),actual,anchors.read(loc),
                                                  final_anchor=expected_anchor))
+            if ok and not op:
+                retained.append(dict(id=ident,location=loc,disclosure=group['suggested_retain']))
         elif physical['kind']=='knowledge_disclosure' and op:
             group=next((g for g in actual_builder.groups if g['id']==ident),None)
             ok=bool(group and op['location']==loc and op['old']==physical['old']==anchors.read(loc)
@@ -1199,11 +1202,11 @@ def verify(root,document,decisions=None):
             if detail:
                 gap['disclosure']=detail
     from .direct_disclosure_locations import describe_check
-    source_issues=describe_check(root,data,anchors,reader,actual_items,by_id,pending,ledger['source_issues'])
+    source_issues=describe_check(root,data,anchors,reader,actual_items,by_id,pending,ledger['source_issues'],retained)
     return dict(ok=not issues,checked=len(ledger['obligations']),issues=issues,pending=pending,
                 required_unresolved_count=len({i['id'] for i in issues if i.get('code')=='disclosure_unverified'}),
                 documentary_gap_count=sum(p.get('action')=='disclosed_source_gap' for p in pending),
-                source_issues=source_issues)
+                source_issues=source_issues,retained=retained)
 
 
 def main(argv=None):
