@@ -1,4 +1,5 @@
 """Reconcile intangible-asset carrying classes, amortization and impairment across the four accounting sections."""
+from decimal import Decimal
 import re
 from .direct_asset_note_disclosures import current_balances,disclose_source_period,opening
 from .direct_carrying_component import HEADINGS
@@ -80,7 +81,7 @@ def printed_amount(raw, scale, zero_markers, *, endpoint):
     if value is None:
         mark = compact(raw)
         require(mark in DASH)
-        return 0 if ('dash' if mark else 'blank') in zero_markers else None
+        return Decimal(0) if ('dash' if mark else 'blank') in zero_markers else None
     if endpoint:
         require(exact_money(value, scale))
     else:

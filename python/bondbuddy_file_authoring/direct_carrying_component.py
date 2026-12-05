@@ -22,7 +22,7 @@ HEADINGS={'cost':re.compile('(?:账面)?(?:原价|原值|原始价值)合计'),
           'net':re.compile('账面(?:价值|净值)合计')}
 
 
-def section_values(tables,rel,part,refs,rounded_history=False,component_cells=None):
+def section_values(tables,rel,part,refs,rounded_history=False,component_cells=None,zero_markers=None):
     """Keep row section separate from class identity even when headings repeat over a page break."""
     data={}; details={}; uncertainty={}
     current=None
@@ -49,6 +49,10 @@ def section_values(tables,rel,part,refs,rounded_history=False,component_cells=No
             for c in cols:
                 v=amount(row[c])
                 require(v is not None or compact(row[c]) in EMPTY)
+                if v is None and zero_markers:
+                    marker='dash' if compact(row[c]) else 'blank'
+                    if marker in zero_markers.get((tab['index'],c),()):
+                        v=Decimal(0)
                 values.append(None if v is None else v*scale)
                 bounds.append(Decimal(1).scaleb(v.as_tuple().exponent)*scale/2 if rounded_history and v is not None else 0)
                 refs.add(reference(rel,tab,r,c))
@@ -102,15 +106,17 @@ def historical(sources,topic,part,before):
 
 def note_values(sources,topic,part,day,component_cells=None):
     from .direct_classification_scope import scoped_authority_blocks
+    from .direct_closed_intangibles import declared_zeros
+    from .direct_note_table_declarations import MARKER,attached_declaration_lines
     found=[]
     for rel,original_blocks in sources.notes:
         blocks=scoped_authority_blocks(original_blocks,topic)
-        consolidated=active=False; tables=[];refs=set()
+        consolidated=active=False; tables=[];refs=set(); zero_markers={}
         for b in blocks:
             line=compact(b.get('text',''))
             if NOTE_CHAPTER.match(line) or NOTE_ITEM.match(line):
                 if tables:
-                    found.append((*section_values(tables,rel,part,refs,component_cells=component_cells),refs))
+                    found.append((*section_values(tables,rel,part,refs,component_cells=component_cells,zero_markers=zero_markers),refs))
                     tables=[];refs=set()
                 if NOTE_CHAPTER.match(line):
                     consolidated=bool(CHAPTER.fullmatch(label_key(line)))
@@ -127,9 +133,21 @@ def note_values(sources,topic,part,day,component_cells=None):
                 starts=[i for i,s in enumerate(header) if s in ('年初余额','期初余额')]
                 ends=[i for i,s in enumerate(header) if s in ('期末余额','期末数')]
                 require(len(starts)==len(ends)==1 and header[0] in ('项目','类别'))
+                if topic=='无形资产':
+                    attached=attached_declaration_lines(blocks,[b],sources.issuer,balance_columns=True)
+                    if any(MARKER.search(line) for line in attached.values()):
+                        # Only affirmative legends add balances to the physically printed amounts.
+                        try:
+                            zeros=declared_zeros(attached,sources.issuer,day,scale)
+                        except AmbiguousNote:
+                            zeros={}
+                        for col,axis in ((ends[0],'closing'),(starts[0],'opening')):
+                            if zeros.get(axis):
+                                zero_markers[b['index'],col]=zeros[axis]
+                                refs.update(f'{rel}#docx/p/{idx}' for idx in attached)
                 tables.append((b,[ends[0],starts[0]],scale))
         if tables:
-            found.append((*section_values(tables,rel,part,refs,component_cells=component_cells),refs))
+            found.append((*section_values(tables,rel,part,refs,component_cells=component_cells,zero_markers=zero_markers),refs))
     require(len(found)==1)
     if topic=='无形资产' and component_cells:
         from .direct_closed_intangibles import dated_net_classes
