@@ -13,7 +13,7 @@ import test_direct_financial_ratio_schedules as ratio_fixtures
 class IssuanceBasis(unittest.TestCase):
     def fixture(self,*,scope='合并',rule=True,other_day=False,extra_note='',old_asset='40.00',xref_after='4.00',
                 issuer_text='发行人',unit='万元',second_axis='发行后',xref_day='2038年6月末',terms_role=None,
-                before_table='',after_boundary=''):
+                before_table='',after_boundary='',list_prefix=''):
         ratio_fixtures.RollingRatioSchedules.job(self)
         root=self.root
         data=json.loads((root/'input.json').read_bytes());d=Document(root/'base.docx')
@@ -21,8 +21,9 @@ class IssuanceBasis(unittest.TestCase):
                           '合并报表口径计算，'+issuer_text+'流动比率将由2.00增加至'+xref_after+'，详见原测算。')
         self.link=list(d.element.body).index(p._p)
         d.add_heading('本次发行公司债后资产负债结构的变化',level=2)
-        d.add_paragraph('假设本期债券发行的财务数据模拟调整基准日为2038年6月末。')
-        d.add_paragraph('假设本期债券募集资金净额10万元计入'+('2037年末' if other_day else '2038年6月末')+'的资产负债表。')
+        basis=d.add_paragraph(list_prefix+'假设本期债券发行的财务数据模拟调整基准日为2038年6月末。')
+        booking=d.add_paragraph(list_prefix+'假设本期债券募集资金净额10万元计入'+('2037年末' if other_day else '2038年6月末')+'的资产负债表。')
+        self.assumptions=[list(d.element.body).index(p._p) for p in (basis,booking)]
         d.add_paragraph('历史假设为偿还到期借款本金。')
         d.add_paragraph('表7-3 '+scope+'资产负债表结构变化情况')
         d.add_paragraph('单位：'+unit)
@@ -54,9 +55,28 @@ class IssuanceBasis(unittest.TestCase):
         self.basis=[i for i in items if i['kind']=='issuance_pre_issue_basis']
         return {i['location']:i for i in self.basis}
 
+    def test_current_basis_is_identified_at_each_dated_assumption(self):
+        self.fixture(list_prefix='（2）')
+        root=self.root
+        apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',self.ops)
+        from bondbuddy_file_authoring.direct_obligations import FinalLocations
+        old=FinalLocations(root/'base.docx',[])
+        new=FinalLocations(root/'clean.docx',self.ops)
+        for index in self.assumptions:
+            location=f'docx/p/{index}'
+            text=new.read(location)
+            self.assertIn('2038年9月30日',text)
+            self.assertIn('原测算',text)
+            self.assertTrue(text.startswith('（2）'))
+            self.assertTrue(text.endswith(old.read(location).removeprefix('（2）')))
+        self.assertIn('原测算',new.read(f'docx/p/{self.assumptions[1]}').split('10万元')[0])
+        self.assertEqual(verify_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',self.ops)['status'],'passed')
+        issues=verify(root,'clean.docx')['issues']
+        self.assertFalse([i for i in issues if i.get('id') in {b['id'] for b in self.basis}])
+
     def test_comparative_and_cross_reference_use_current_actuals_without_new_transaction(self):
         items=self.fixture()
-        self.assertEqual(len(items),3)
+        self.assertEqual(len(items),5)
         o=items[f'docx/p/{self.anchor}'];link=items[f'docx/p/{self.link}']
         column=items[f'docx/t/{self.table}/0/3']
         self.assertEqual(column['issuance_basis']['column_cells'],['2038年9月30日合并报表发行前实际数','54.00','27.00','3.00','30.00'])
@@ -85,7 +105,7 @@ class IssuanceBasis(unittest.TestCase):
 
     def test_distinct_historical_basis_and_ambiguous_link(self):
         items=self.fixture(old_asset='41.00',xref_after='4.99')
-        self.assertEqual(len(items),2)
+        self.assertEqual(len(items),4)
         item=items[f'docx/t/{self.table}/0/3']
         self.assertIn('流动资产',item['issuance_basis']['missing'])
         self.assertEqual(item['issuance_basis']['column_cells'][1:3],['待核实','27.00'])
@@ -103,12 +123,15 @@ class IssuanceBasis(unittest.TestCase):
             def __init__(self,values): self.values=values
             def read(self,location): return self.values.get(location)
         base=Reader(expected)
-        self.assertTrue(verifies(item,item,op,op['new'],base,base))
+        current={**expected,**item['issuance_basis']['statements']}
+        self.assertTrue(verifies(item,item,op,op['new'],base,Reader(current)))
         for loc in (f'docx/t/{self.table}/1/2',f'docx/t/{self.table}/1/1'):
-            self.assertFalse(verifies(item,item,op,op['new'],base,Reader({**expected,loc:'altered'})))
+            self.assertFalse(verifies(item,item,op,op['new'],base,Reader({**current,loc:'altered'})))
+        for loc in item['issuance_basis']['statements']:
+            self.assertFalse(verifies(item,item,op,op['new'],base,Reader({**current,loc:expected[loc]})))
         bad=deepcopy(item);bad['issuance_basis']['old_period']='2037-01-01'
-        self.assertFalse(verifies(item,bad,op,op['new'],base,base))
-        self.assertFalse(verifies(item,item,{**op,'evidence':op['evidence'][:-1]},op['new'],base,base))
+        self.assertFalse(verifies(item,bad,op,op['new'],base,Reader(current)))
+        self.assertFalse(verifies(item,item,{**op,'evidence':op['evidence'][:-1]},op['new'],base,Reader(current)))
 
     def test_negated_rule_and_contradiction_cannot_authorize_a_column(self):
         for rule in ('禁止按最新财务基准做发行后模拟，另列本期净额和实际用途。',
@@ -121,7 +144,7 @@ class IssuanceBasis(unittest.TestCase):
         for role in ('other','audit'):
             with self.subTest(role=role):
                 items=self.fixture(terms_role=role)
-                self.assertEqual(len(items),3)
+                self.assertEqual(len(items),5)
                 self.assertEqual(items[f'docx/t/{self.table}/0/3']['issuance_basis']['column_cells'][1],'54.00')
                 for item in (items[f'docx/p/{self.link}'],items[f'docx/p/{self.anchor}']):
                     self.assertIn('本次提供的材料',item['expected'])
@@ -156,5 +179,23 @@ class IssuanceBasis(unittest.TestCase):
                 dict(after_boundary='注：本表发行前数据为担保人管理层预测数。')):
             with self.subTest(kwargs=kwargs):
                 items=self.fixture(**kwargs)
-                self.assertEqual(len(items),3)
+                self.assertCountEqual([i['reason'] for i in self.basis],
+                                      ['current_issuance_assumption_basis']*2+['latest_actual_before_issuance']*2+
+                                      ['dated_actual_pre_issue_column'])
                 self.assertEqual(items[f'docx/t/{self.table}/0/3']['issuance_basis']['column_cells'][1],'54.00')
+
+    def test_scenario_note_can_share_anchor_with_updated_basis(self):
+        self.fixture(extra_note='注：发行后为预测数。')
+        location=f'docx/p/{self.assumptions[0]}'
+        self.assertCountEqual([op['kind'] for op in self.ops if op['location']==location],['replace','insert_after'])
+        root=self.root
+        apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',self.ops)
+        self.assertEqual(verify_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',self.ops)['status'],'passed')
+        relevant={item['id'] for item in self.basis}
+        self.assertFalse([i for i in verify(root,'clean.docx')['issues'] if i.get('id') in relevant])
+
+    def test_booked_transaction_beside_simulation_keeps_its_own_date(self):
+        booked='公司已将上期募集资金净额计入2038年6月末的资产负债表。'
+        self.fixture(before_table=booked)
+        self.assertTrue(any(op['kind']=='insert_column' for op in self.ops))
+        self.assertFalse(any(op['old']==booked and op['kind']=='replace' for op in self.ops))

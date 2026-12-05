@@ -30,6 +30,7 @@ DISABLED=re.compile(r'(?:禁止|不得|不能|不应|不允许|无需|不得再|
                     r'发行后模拟(?:规则|要求|方案|测算)?(?:已|将|暂|一律)?(?:禁止|不得|不应|无需|不使用|不采用|停用|废止|不适用)')
 TERMS=re.compile(r'本[期次](?:公司)?债券.{0,30}(?:募集资金(?:净额|用途)|发行费用|实际用途|使用计划|条款确认)|'
                  r'(?:本[期次]发行|拟发行债券).{0,16}(?:净额|费用|用途)|募集资金净额|募集资金使用计划')
+LIST_PREFIX=re.compile(r'^\s*(?:[0-9０-９]+[、.．]|[（(][0-9０-９]+[）)])\s*')
 
 def applicable_rules(knowledge):
     instructions=[]
@@ -215,6 +216,29 @@ def body_anchor(blocks,pos,context,issuer):
     # basis within the scenario, and identify the assumptions that follow by date.
     return next((b for b in context if b.get('heading_level') is None and '基准日' in b['text']),None)
 
+def current_basis_statements(context,scope,old,end):
+    """Distinguish a supported financial cutoff from the terms of a historical scenario at its source."""
+    updates={}
+    report='合并' if scope=='consolidated' else '母公司'
+    for block in context:
+        original=block['text']
+        text=compact(original)
+        if (block.get('heading_level') is not None or block.get('toc_entry') or basis_note(text)
+                or re.search('历史|原(?:测算|模拟|假设)|前次|示例|以前年度',text)
+                or [(day,kind) for day,kind,_ in periods(text)]!=[(old,'point')]):
+            continue
+        if '基准日' in text and re.search('模拟|测算|调整',text):
+            qualifier=f'本次测算的发行前财务基准日为{dated(end,"point")}，采用发行人{report}报表。'
+        elif ('募集资金' in text and '计入' in text and '资产负债表' in text
+              and re.search('假设|假定|模拟|测算',text)):
+            qualifier=f'本次测算的发行前资产负债表取自{dated(end,"point")}的{report}报表。'
+        else:
+            continue
+        prefix=LIST_PREFIX.match(original)
+        i=prefix.end() if prefix else 0
+        updates[f'docx/p/{block["index"]}']=original[:i]+qualifier+'原测算采用以下假设。'+original[i:]
+    return updates
+
 def appendable(sources,table):
     from .direct_protection import DOCUMENT, _fit, q, xml
     from .direct_protection_plan import normal_table
@@ -273,8 +297,15 @@ def bind(builder,blocks):
         canon={f'docx/t/{t["index"]}/{r}/{c}':cell for r,row in enumerate(t['rows']) for c,cell in enumerate(row)}
         canon.update({f'docx/p/{b["index"]}':b['text'] for b in [*context,*notes]})
         refs={TARGET,*transaction_refs,*(sources.base+'#'+k for k in canon)}
-        state=dict(scope=scope,old_period=old,period=end,fields=fields,missing=missing,historical=canon,
+        statements=current_basis_statements(context,scope,old,end)
+        state=dict(scope=scope,old_period=old,period=end,fields=fields,missing=missing,historical=canon,statements=statements,
                    transaction_material_refs=transaction_refs)
+        proof=sorted(refs|{e for f in fields for e in f['evidence']})
+        for loc,updated in statements.items():
+            old_text=canon[loc]
+            builder.add('ready',KIND,loc,old_text,'current_issuance_assumption_basis',refs=proof,rules=rules,
+                        new=updated,extra=dict(issuance_basis=state))
+            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind=KIND,old=old_text,new=updated))
         sname='合并' if scope=='consolidated' else '母公司'
         if appendable(sources,t):
             title=dated(end,'point')+sname+'报表发行前实际数'
@@ -282,7 +313,6 @@ def bind(builder,blocks):
             values=[title,*(field_values.get(row_label(row[0])[0],'待核实') for row in t['rows'][1:])]
             last=len(t['rows'][0])-1
             loc=f'docx/t/{t["index"]}/0/{last}'
-            proof=sorted(refs|{e for f in fields for e in f['evidence']})
             state={**state,'column':loc,'column_cells':values}
             builder.add('ready',KIND,loc,t['rows'][0][last],'dated_actual_pre_issue_column',refs=proof,rules=rules,
                         new=title,op='insert_column',extra=dict(issuance_basis=state))
@@ -316,14 +346,20 @@ def bind(builder,blocks):
 def verifies(physical,stored,op,actual,old_reader,reader):
     state=physical['issuance_basis']
     loc=physical['location']
+    rewritten=state.get('statements',{})
     if not (op and physical['id']==stored['id']==op.get('obligation_id') and
                 physical.get('disclosed_gap')==stored.get('disclosed_gap') and
                 physical['location']==stored['location']==op.get('location') and
-                physical['old']==stored['old']==op.get('old')==old_reader.read(loc)==reader.read(loc) and
+                physical['old']==stored['old']==op.get('old')==old_reader.read(loc) and
+                reader.read(loc)==rewritten.get(loc,physical['old']) and
                 physical['expected']==stored.get('expected')==op.get('new') and state==stored.get('issuance_basis') and
                 set(physical['evidence'])==set(stored.get('evidence',()))==set(op.get('evidence',())) and
-                all(reader.read(k)==old_reader.read(k)==v for k,v in state['historical'].items())):
+                all(old_reader.read(k)==v and reader.read(k)==rewritten.get(k,v) for k,v in state['historical'].items())):
         return False
+    if physical['reason']=='current_issuance_assumption_basis':
+        return (op.get('kind')=='replace' and op.get('host_authorized') is True
+                and actual==rewritten.get(loc)==op['new']
+                and op.get('field_binding')==dict(kind=KIND,old=physical['old'],new=actual))
     if loc==state.get('column'):
         return (op.get('kind')=='insert_column' and op.get('host_authorized') is True and op.get('position')=='after'
                 and actual==op.get('cells')==state['column_cells'] and actual[0]==op['new'])

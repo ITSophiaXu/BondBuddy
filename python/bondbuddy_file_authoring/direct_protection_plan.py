@@ -178,6 +178,7 @@ REBUILT_FIELD_TAGS = {
     'published_contract_estimate':'tc', 'verified_disclosure_state':'tc',
     'historical_guarantor_name_cell':'tc', 'historical_director_count_paragraph':'p',
     'paired_reporting_period':'tc', 'accounting_change_declaration':'p','financial_assessment_period':'p',
+    'issuance_pre_issue_basis':'p',
 }
 
 
