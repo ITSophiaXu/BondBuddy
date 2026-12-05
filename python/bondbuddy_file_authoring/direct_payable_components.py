@@ -151,11 +151,13 @@ def history(sources,days,compare_opening=None):
 
 
 def note_tables(sources,end,opening):
+    from .direct_classification_scope import scoped_authority_blocks
     found=[]
     for rel,blocks in sources.notes:
         cover=cover_refs(blocks,sources.issuer,end)
         if not cover:
             continue
+        blocks=scoped_authority_blocks(blocks,ACCOUNT)
         refs={f'{rel}#docx/p/{i}' for i in cover}
         chapter=item=mode=None
         global_policy,section_policy,local=[],[],[]

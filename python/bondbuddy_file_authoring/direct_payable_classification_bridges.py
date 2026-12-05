@@ -1,7 +1,7 @@
 """Date payable classification members and their subtotals through two signed statement endpoints."""
 import re
 from .direct_asset_note_disclosures import current_balances, opening
-from .direct_classification_scope import classification_scope_refs
+from .direct_classification_scope import classification_scope_refs, scoped_authority_blocks
 from .direct_component_note import AmbiguousNote, cent, cover_refs, reference, relevant_schedules, require
 from .direct_component_share import REPORT_WINDOW, SCHEDULE_PREFIX
 from .direct_financial_ratio_schedules import attached_basis, schedule_context
@@ -26,7 +26,7 @@ def schedule_contexts(sources,topic,day):
         cover=cover_refs(blocks,sources.issuer,day)
         if not cover:
             continue
-        groups=relevant_schedules(blocks,sources.issuer,topic,None,day,item_schedule='summary',
+        groups=relevant_schedules(scoped_authority_blocks(blocks,topic),sources.issuer,topic,None,day,item_schedule='summary',
                                   classify=lambda s:'detail' if title.fullmatch(s) else None)
         for g in groups:
             require(len(g['summary'])==len(g['detail'])==1)

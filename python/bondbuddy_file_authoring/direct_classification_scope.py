@@ -15,8 +15,7 @@ DENIED_MEASURE=re.compile(r'(?:未|不|不得|无需)(?:再|按|以|采用|使�
                           r'(?:进行)?(?:计量|列示|计算|核算|填列|口径)?')
 PROHIBITION=re.compile(r'(?:不得|不能|不可|禁止|无法|不应|不作为|不用于|不适用于|不支持|不具备).{0,30}'
                        r'(?:定期|认定|确定|核实|验证|确认|报告期|对应期间|时点|归属|依据|用途|使用)')
-NEW_GROUP=re.compile(r'[。,;](?=(?:(?:'+PREFIX+r')[:.]?)*(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份|'
-                     r'[\u3400-\u9fff]{2,12}?(?:分类表|明细表)))')
+STANDARD_ACCOUNTS={'存货','无形资产','其他应付款','长期应付款','专项应付款'}
 GENERAL_NOTE=re.compile(r'^(?:下列|以下)(?:财务报表)?项目附注(?:中|内)?[,，]?')
 OPEN=re.compile(r'期初|年初|上年(?:年)?末')
 CLOSE=re.compile(r'期末|年末|截止|截至')
@@ -37,6 +36,44 @@ def applies(line,topic,subheading):
     if topic and topic in owner or subheading and subheading in owner:
         return True
     return False
+
+
+def policy_groups(line,accounts):
+    """Keep a following prohibition with its subject until another explicit subject is printed."""
+    groups=[]
+    prefixes=tuple(name+suffix for name in accounts if name for suffix in ('分类','明细','的分类','的明细'))
+    for clause in re.split(r'[。,;]',line):
+        if not clause:
+            continue
+        head=POLICY_PREFIX.sub('',clause,count=1)
+        if not groups or AREA.match(head) or head.startswith(prefixes):
+            groups.append(clause)
+        else:
+            groups[-1]+=','+clause
+    return groups
+
+
+def scoped_authority_blocks(blocks,topic):
+    """Keep general authority declarations and remove only policies explicitly naming a different account."""
+    accounts={label_key(tag[2]) for b in blocks if (tag:=NOTE_ITEM.match(compact(b.get('text'))))}
+    # A note can name a different standard account even when it contains no table for that account.
+    accounts.update(STANDARD_ACCOUNTS)
+    related={topic,'专项应付款'} if topic=='长期应付款' else {topic}
+    filtered=[]
+    for block in blocks:
+        line=compact(block.get('text'))
+        if not ('分类' in line or '明细表' in line):
+            filtered.append(block)
+            continue
+        parts=policy_groups(line,accounts);kept=[]
+        for part in parts:
+            head=AREA.sub('',POLICY_PREFIX.sub('',part,count=1),count=1)
+            named=re.match(r'^([\u3400-\u9fff]{2,25}?)(?:的)?(?:分类(?:表)?|明细表)',head)
+            if named and named[1] in accounts-related:
+                continue
+            kept.append(part)
+        filtered.append(block if len(parts)==len(kept) else {**block,'text':'。'.join(kept)})
+    return filtered
 
 
 def validate(line,issuer,day):
@@ -83,7 +120,7 @@ def classification_scope_refs(blocks,table_index,issuer,day):
         require(False)
     refs=set()
     for index,line in (*cover,*chapter,*item):
-        for group in NEW_GROUP.split(line):
+        for group in policy_groups(line,STANDARD_ACCOUNTS|{topic,subheading}):
             if applies(group,topic,subheading):
                 validate(group,issuer,day)
                 refs.add(index)

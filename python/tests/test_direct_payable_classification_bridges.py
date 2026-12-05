@@ -103,6 +103,7 @@ class PayableClassificationBridges(unittest.TestCase):
             ('披露范围：以下分类表仅列示部分项目。',False,False),
             ('下列项目附注中，“期末”指2036年6月31日数据。',True,True),
             ('本章存货分类表仅列示部分项目；其他应付款分类表不得用于认定报告期归属。',False,True),
+            ('本章存货分类表仅列示部分项目；其他应付款分类不得用于认定报告期归属。',False,True),
             ('本章各分类表期末余额指2036年6月31日。',False,False),
             ('本章各分类表期末余额均为2036年9月30日。',True,True),
         ]
@@ -111,3 +112,11 @@ class PayableClassificationBridges(unittest.TestCase):
                 result=self.fields(scope=line)
                 self.assertEqual([bool(result[key]) for key in [(self.classification,3,1),(self.nature,3,1),
                                  (self.summary,2,1),(self.projects,3,4)]],[other,other,special,special])
+
+    def test_another_accounts_parent_scope_does_not_replace_the_issuers_payable_statement_scope(self):
+        for line in ('本章存货分类表按母公司口径列示。',
+                     '本章存货分类表按母公司口径列示。其他应付款分类表按合并口径列示。'):
+            with self.subTest(line=line):
+                result=self.fields(scope=line)
+                self.assertTrue(all(result[k] for k in [(self.classification,3,1),(self.nature,3,1),
+                                                        (self.summary,2,1),(self.projects,3,4)]))
