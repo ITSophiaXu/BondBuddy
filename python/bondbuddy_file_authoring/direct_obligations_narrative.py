@@ -589,7 +589,8 @@ def build(builder, block, context):
         builder.add('ready','narrative',loc,old,'current_note_component_share',refs=component['evidence'],
                     new=component['text'],op='insert_after',extra=dict(issuer=builder.facts.issuer,
                     component_share=builder.facts.component_shares.summary(component),fact_bindings=[],note_calendar_limited=component['note_calendar_limited'],
-                    documentary_gaps=component['gaps'],suggested_insert=component['text']))
+                    documentary_gaps=component['gaps'],suggested_insert=component['text'],
+                    **({'carrying_value_cells':component['carrying_value_cells']} if component.get('carrying_value_cells') else {})))
         for gap in component['gaps']:
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
         remaining=component['remaining']

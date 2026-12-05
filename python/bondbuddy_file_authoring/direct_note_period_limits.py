@@ -219,6 +219,13 @@ def same_amount(field,printed,unit):
 
 def independent_source(facts,field,day):
     from .direct_primary_income_members import MEMBERS, corroboration
+    if field.topic=='无形资产' and field.axis=='期末' and field.unit in UNIT_SCALE and field.value is not None:
+        from .direct_closed_intangibles import dated_net_classes
+        sources=getattr(facts,'component_shares',None)
+        if getattr(sources,'series',None):
+            cells,_=dated_net_classes(sources,day)
+            if any(cells.get(ref)==(label_key(field.row),field.value*UNIT_SCALE[field.unit]) for ref in field.refs):
+                return sources.principal(field.topic,day)['source']
     if field.topic=='长期应付款' and field.row in ('长期应付款','合计'):
         from .direct_payable_components import classification_total,reconciled_source
         sources=getattr(facts,'component_shares',None)
@@ -487,6 +494,12 @@ def bind(builder,blocks):
             continue
         block=sources.blocks[int(parts[2])]
         candidates={fields[ref] for ref in item['evidence'] if ref in fields}
+        # A category label can repeat at identical amounts under cost, amortization and net value.
+        # Only the net-value cell is used by a carrying-value narrative.
+        if used:=item.get('carrying_value_cells'):
+            carrying={fields[ref] for ref in used if ref in fields}
+            class_rows={(f.rel,f.topic,f.row) for f in carrying}
+            candidates={f for f in candidates if (f.rel,f.topic,f.row) not in class_rows or f in carrying}
         if not candidates:
             continue
         anchor,unit=(block,None) if parts[1]=='p' else caption_anchor(sources,block)

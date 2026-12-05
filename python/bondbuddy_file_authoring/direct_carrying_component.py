@@ -127,6 +127,12 @@ def note_values(sources,topic,part,day,component_cells=None):
         if tables:
             found.append((*section_values(tables,rel,part,refs,component_cells=component_cells),refs))
     require(len(found)==1)
+    if topic=='无形资产' and component_cells:
+        from .direct_closed_intangibles import dated_net_classes
+        physical,receipts=dated_net_classes(sources,day)
+        values,_,refs=found[0]
+        if any(physical.get(cell)==(part,values[0]) for cell in component_cells):
+            refs.update(receipts)
     return found[0]
 
 
@@ -172,6 +178,7 @@ def prove(sources,loc,block):
         if not limited:
             text=f'{dated(target,"point")}，发行人合并口径{topic}中{part}账面价值为{value}{money[2]}，占总资产的比例为{rate}。'
         return dict(text=text,remaining=raw[:match.end('day')]+raw[match.end():],topic=topic,component=part,period=target,
-                    amount=value,unit=money[2],share=rate,evidence=refs,gaps=[],note_calendar_limited=limited)
+                    amount=value,unit=money[2],share=rate,evidence=refs,gaps=[],note_calendar_limited=limited,
+                    carrying_value_cells=sorted(cells))
     except AmbiguousNote:
         return None

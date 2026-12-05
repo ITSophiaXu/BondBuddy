@@ -225,7 +225,7 @@ def subclass_disclosure(builder,block,local_items,child,child_value,rate,end,ref
         builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
 
 
-def edits(builder,block,local_items):
+def edits(builder,block,local_items,*,carrying_value_cells=None):
     from .direct_obligations import percentage,relabel,shown
     raw=block['text']
     if not any(w in raw for w in ('受限资产','受限制资产',LAND)):
@@ -290,6 +290,7 @@ def edits(builder,block,local_items):
             if disclose_source_period(builder,block,end,net_cells,f'无形资产附注列示土地使用权期末账面价值{latest:,.2f}元。',
                                       evidence,'土地使用权账面价值'):
                 return [],set()
+            if carrying_value_cells is not None:carrying_value_cells.update(net_cells)
         elif not money and rate and (mix:=LAND_MIX.fullmatch(subject)):
             require(not tail[rate.end():].strip('。 '))
             values=carrying_proof(sources,before,end)
@@ -305,6 +306,7 @@ def edits(builder,block,local_items):
                                       f'无形资产附注期末账面价值中，土地使用权为{latest:,.2f}元，占表列无形资产合计'
                                       f'{current_total:,.2f}元的{printed}%。',evidence,'土地使用权占比'):
                 return [],set()
+            if carrying_value_cells is not None:carrying_value_cells.update(net_cells)
             changes.append((offset+rate.start(1),offset+rate.end(1),printed))
             return changes,refs|evidence
         else:

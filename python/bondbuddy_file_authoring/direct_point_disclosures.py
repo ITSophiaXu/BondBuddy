@@ -151,7 +151,8 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             builder.add('unchanged' if existing else 'ready','retained_reporting_series',f'docx/p/{at["index"]}',
                         at['text'],'withdrawn_segment_inception',refs=sorted(evidence|{sources.para(at['index'])}),
                         new=text,op='insert_after',extra=dict(row_label=business,period=end,disclosed_gap=True,gap_summary=text))
-    note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items)
+    carrying_cells=set()
+    note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items,carrying_value_cells=carrying_cells)
     if not (rolled or note_edits) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
         return
     loc=f'docx/p/{block["index"]}'
@@ -260,6 +261,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             other_spans=[dict(start=a,end=b,value=v) for a,b,v in other]
         builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
                     extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[],
+                               **({'carrying_value_cells':sorted(carrying_cells)} if carrying_cells else {}),
                                **({'restricted_assets':consumed_deduction['restricted_assets']} if consumed_deduction else {}),
                                **({'note_flow_fields':note_fields} if note_fields else {}),
                                **({'ratio_cells':ratio_cells,'other_spans':other_spans} if ratio_cells else {})))

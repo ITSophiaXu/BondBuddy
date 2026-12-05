@@ -1,21 +1,24 @@
-"""Infer unprinted intangible amortization and impairment from the four complete carrying-value sections."""
+"""Reconcile intangible-asset carrying classes, amortization and impairment across the four accounting sections."""
 import re
 from .direct_asset_note_disclosures import current_balances,disclose_source_period,opening
 from .direct_carrying_component import HEADINGS
 from .direct_closed_statement_details import DASH,exact_money
 from .direct_component_note import AmbiguousNote,reference,require
+from .direct_component_share import REPORT_WINDOW,SCHEDULE_PREFIX
 from .direct_financial_ratio_schedules import attached_basis,schedule_context
 from .direct_narrative_series import agrees
 from .direct_note_backed_series import note_item_authority
 from .direct_note_schedule_rollforward import actual_sources,existing_period_gap,header_basis_safe
-from .direct_source_facts import NOTE_ITEM,NOTE_CHAPTER,UNIT_SCALE,amount,compact,label_key,periods
+from .direct_source_facts import CONTINUATION,NOTE_ITEM,NOTE_CHAPTER,UNIT,UNIT_SCALE,amount,compact,label_key,periods
 
 TOPIC='无形资产'
+OTHER_MEASURE=re.compile(r'公允价值|评估(?:值|价|口径)|逐宗|单宗|土地面积')
 
 def positions(tables):
     result={}; axis=None; labels={}
     for tab in tables:
         for i,row in enumerate(tab['rows'][1:],1):
+            require(row and len(row)==len(tab['rows'][0]))
             name=label_key(row[0]); heading=next((k for k,p in HEADINGS.items() if p.fullmatch(name)),None)
             if heading:
                 axis=heading;name='total';require(axis not in labels);labels[axis]=set()
@@ -47,6 +50,100 @@ def close_rows(values,control,operands=None):
     require(sum(values['impairment',k] for k in names)==values['impairment','total'])
     return values
 
+def signed_schedule(sources,day,balances,refs,*,date_classes=False):
+    from .direct_note_table_declarations import attached_declaration_lines,qualified,verified_marker_meanings
+    candidates=[]
+    for rel,blocks in sources.notes:
+        for start,b in enumerate(blocks):
+            marker=NOTE_ITEM.match(compact(b.get('text')))
+            if not marker or label_key(marker[2])!=TOPIC:continue
+            tables=[];axes={};scale_by={};local_lines={}
+            for item in blocks[start+1:]:
+                line=compact(item.get('text'))
+                if NOTE_ITEM.match(line) or NOTE_CHAPTER.match(line):break
+                if 'rows' not in item:
+                    if line and not CONTINUATION.fullmatch(line.strip('():')):
+                        local_lines[item['index']]=line
+                    continue
+                hdr=list(map(compact,item['rows'][0]))
+                require(hdr[0] in ('项目','类别') and hdr.count('期末余额')==1 and hdr.count('年初余额')==1)
+                scale,policy=note_item_authority(blocks,item['index'],TOPIC,sources.issuer,day)
+                if date_classes:
+                    require(header_basis_safe([hdr],sources.issuer,'consolidated')
+                            and not any(qualified(h) or OTHER_MEASURE.search(h) for h in hdr))
+                    attached=attached_declaration_lines(blocks,[item],sources.issuer,balance_columns=True)
+                    require(not any(OTHER_MEASURE.search(line) for line in attached.values()))
+                    for column in ('opening','closing'):
+                        meanings=verified_marker_meanings(attached,sources.issuer,day,'point',scale,balance_column=column)
+                        require(all(v=='zero' for v in meanings.values()))
+                    refs.update(f'{rel}#docx/p/{idx}' for idx in attached)
+                refs.update(f'{rel}#docx/p/{idx}' for idx in policy)
+                tables.append(item);axes[item['index']]=(hdr.index('期末余额'),hdr.index('年初余额'));scale_by[item['index']]=scale
+            if date_classes:
+                # Every caption in this note item must belong to the full issuer classification.
+                for idx,line in local_lines.items():
+                    require(not qualified(line) and not OTHER_MEASURE.search(line) and (f'{rel}#docx/p/{idx}' in refs or
+                            re.fullmatch(r'无形资产(?:情况|构成|分类|明细)(?:表)?[:。]?',label_key(line))))
+            data=positions(tables)
+            solved=[]; dependencies={}; closing={}
+            for axis,control in enumerate(balances):
+                values={}
+                for key,(tab,i) in data.items():
+                    g=tab['index'];col=axes[g][axis];scale=scale_by[g];v=tab['rows'][i][col];n=amount(v)
+                    require(exact_money(n,scale) if n is not None else compact(v) in DASH)
+                    values[key]=None if n is None else n*scale
+                    cell=reference(rel,tab,i,col)
+                    if axis==0:closing[key]=cell
+                    refs.update((reference(rel,tab,0,col,True),reference(rel,tab,i,0),cell))
+                solved.append(close_rows(values,control,dependencies if axis==0 else None))
+            candidates.append((solved,closing,dependencies))
+    require(len(candidates)==1)
+    return candidates[0]
+
+
+def dated_net_classes(sources,day):
+    """Corroborate only the physical net-class cells against both controls and the dated opening classification."""
+    from .direct_liability_notes import principal_history
+    from .direct_note_table_declarations import qualified
+    cache=sources.__dict__.setdefault('intangible_net_class_dates',{})
+    if day in cache:return cache[day]
+    try:
+        balances,refs=current_balances(sources,TOPIC,day)
+        require(balances[0]!=balances[1])
+        prior=opening(day)
+        principal_history(sources,TOPIC,prior,refs,current_control=balances[1])
+        (closing,opening_values),cells,_=signed_schedule(sources,day,balances,refs,date_classes=True)
+        histories=[]
+        for table in sources.blocks.values():
+            if not table.get('simple') or table.get('entity_section',{}).get('name') not in (None,sources.issuer):continue
+            context=schedule_context(sources,table)
+            titles=[]
+            for idx,line in context:
+                text=REPORT_WINDOW.sub('',SCHEDULE_PREFIX.sub('',line.replace(sources.issuer,'发行人'),count=1),count=1)
+                if re.fullmatch(r'发行人(?:合并)?(?:的)?无形资产(?:情况)?(?:明细|构成|分类)(?:情况|表)?',text):titles.append(idx)
+            if not titles:continue
+            rows=table['rows']; dates=[c for c,v in enumerate(rows[0]) if [(d,k) for d,k,_ in periods(v)]==[(prior,'point')]]
+            if not dates:continue
+            require(len(titles)==len(dates)==1)
+            units=[u for idx,line in context if idx>=titles[0] for u in UNIT.findall(line)]
+            context+=list(attached_basis(sources,table,through_section=True))
+            require(len(units)==1 and header_basis_safe([rows[0],*[[s] for _,s in context]],sources.issuer,'consolidated',units[0])
+                    and not any(qualified(s) or OTHER_MEASURE.search(s) for _,s in context))
+            dest=positions([table]);require(dest.keys()==opening_values.keys())
+            col=dates[0]
+            history={sources.cell(table,0,col),*(sources.para(i) for i,_ in context)}
+            for key,(_,r) in dest.items():
+                raw=rows[r][col]
+                require(agrees(opening_values[key]/UNIT_SCALE[units[0]],raw) if compact(raw) not in DASH else opening_values[key]==0)
+                history.update(sources.cell(table,r,c) for c in (0,col))
+            histories.append(history)
+        require(len(histories)==1)
+        refs.update(histories[0]);require(None not in refs);actual_sources(sources,refs)
+        cache[day]=({cell:(k,closing[role,k]) for (role,k),cell in cells.items() if role=='net' and k!='total'},refs)
+    except AmbiguousNote:
+        cache[day]=({},set())
+    return cache[day]
+
 def proof(sources,table,r,c,meta):
     from .direct_liability_notes import principal_history
     try:
@@ -68,48 +165,19 @@ def proof(sources,table,r,c,meta):
         historic=principal_history(sources,TOPIC,before,refs)
         principal_history(sources,TOPIC,opening(day),refs,current_control=balances[1])
         require(agrees(historic/UNIT_SCALE[unit],rows[dest['net','total'][1]][c]))
-        candidates=[]
-        for rel,blocks in sources.notes:
-            for start,b in enumerate(blocks):
-                marker=NOTE_ITEM.match(compact(b.get('text')))
-                if not marker or label_key(marker[2])!=TOPIC:continue
-                tables=[];axes={};scale_by={}
-                for item in blocks[start+1:]:
-                    line=compact(item.get('text'))
-                    if NOTE_ITEM.match(line) or NOTE_CHAPTER.match(line):break
-                    if 'rows' not in item:continue
-                    hdr=list(map(compact,item['rows'][0]))
-                    require(hdr[0] in ('项目','类别') and hdr.count('期末余额')==1 and hdr.count('年初余额')==1)
-                    scale,policy=note_item_authority(blocks,item['index'],TOPIC,sources.issuer,day)
-                    refs.update(f'{rel}#docx/p/{idx}' for idx in policy)
-                    tables.append(item);axes[item['index']]=(hdr.index('期末余额'),hdr.index('年初余额'));scale_by[item['index']]=scale
-                data=positions(tables);require(data.keys()==dest.keys())
-                solved=[]; dependencies={}; closing={}
-                for axis,control in enumerate(balances):
-                    values={}
-                    for key,(tab,i) in data.items():
-                        g=tab['index'];col=axes[g][axis];scale=scale_by[g];v=tab['rows'][i][col];n=amount(v)
-                        require(exact_money(n,scale) if n is not None else compact(v) in DASH)
-                        values[key]=None if n is None else n*scale
-                        cell=reference(rel,tab,i,col)
-                        if axis==0:
-                            closing[key]=cell
-                        refs.update((reference(rel,tab,0,col,True),reference(rel,tab,i,0),cell))
-                    solved.append(close_rows(values,control,dependencies if axis==0 else None))
-                for key,(_,i) in dest.items():
-                    prior=rows[i][dates[opening(day)]]
-                    require(agrees(solved[1][key]/UNIT_SCALE[unit],prior) if compact(prior) not in DASH else solved[1][key]==0)
-                    refs.update(sources.cell(table,i,col) for col in (0,c,dates[opening(day)]))
-                # The closing net total is separately proved by the dated issuer statement.
-                # A class balance, an original cost or an amortization amount has its own date.
-                used=dependencies.get(target,{target})-{('net','total')}
-                amount_refs={closing[key] for key in used}
-                role,name=target
-                metric='累计摊销' if role=='depreciation' else '减值准备'
-                label=metric+'合计' if name=='total' else name+metric
-                candidates.append((solved[0][target],label,amount_refs,target in dependencies))
-        require(len(candidates)==1 and None not in refs);actual_sources(sources,refs)
-        return (*candidates[0],refs,titles.pop())
+        solved,closing,dependencies=signed_schedule(sources,day,balances,refs)
+        require(dest.keys()==solved[1].keys())
+        for key,(_,i) in dest.items():
+            prior=rows[i][dates[opening(day)]]
+            require(agrees(solved[1][key]/UNIT_SCALE[unit],prior) if compact(prior) not in DASH else solved[1][key]==0)
+            refs.update(sources.cell(table,i,col) for col in (0,c,dates[opening(day)]))
+        require(None not in refs);actual_sources(sources,refs)
+        used=dependencies.get(target,{target})-{('net','total')}
+        amount_refs={closing[key] for key in used}
+        role,name=target
+        metric='累计摊销' if role=='depreciation' else '减值准备'
+        label=metric+'合计' if name=='total' else name+metric
+        return solved[0][target],label,amount_refs,target in dependencies,refs,titles.pop()
     except AmbiguousNote:
         return None
 

@@ -12,14 +12,14 @@ from test_direct_component_share import ISSUER,grid
 
 
 class IntangiblePeriod(unittest.TestCase):
-    def job(self,conflict=True,*,dated_cost=False):
+    def job(self,conflict=True,*,dated_cost=False,category=False,mutate=None):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
         base=Document()
         for line in (ISSUER,'本募集说明书的财务数据均为合并口径。','表1-1 发行人合并资产负债表','单位：元'):
             base.add_paragraph(line)
-        grid(base,[['项目','2037年6月末','2036年末'],['无形资产','85.00','80.00']])
+        grid(base,[['项目','2037年6月末','2036年末'],['无形资产','85.00','80.00'],['资产总计','400.00','380.00']])
         base.add_paragraph('表1-2 发行人无形资产明细')
         base.add_paragraph('单位：元')
         classes=['其中：软件','土地使用权']
@@ -27,6 +27,9 @@ class IntangiblePeriod(unittest.TestCase):
         old=[['105.00','65.00','40.00'],['20.00','20.00',''],['','',''],['85.00','45.00','40.00']]
         prior=[['100.00','60.00','40.00'],['20.00','20.00',''],['','',''],['80.00','40.00','40.00']]
         new=[['120.00','70.00','50.00'],['25.00','25.00',''],['','',''],['95.00','45.00','50.00']]
+        if category:
+            for record in (old,prior,new):
+                record[1][2]='0.00'
         original=[['项目','2037年6月末','2036年末']]
         note=Document()
         for line in (ISSUER+'2037年1-9月财务报表附注','五、合并财务报表项目附注','除特别说明外，金额单位为人民币元。'):
@@ -48,9 +51,17 @@ class IntangiblePeriod(unittest.TestCase):
                 all_rows.extend(section)
         grid(note,[header,*all_rows])
         grid(base,original)
+        if category:
+            base.add_paragraph('截至2037年6月末，发行人无形资产中土地使用权账面价值为40.00元，占总资产的10.00%。')
+            base.add_paragraph('截至2037年6月末，发行人的无形资产主要由软件和土地使用权构成，其中土地使用权占全部无形资产的47.06%。')
+            base.add_paragraph('截至2037年6月末，发行人无形资产中土地使用权账面价值为40.00元，其中划拨地账面价值为10.00元，占总资产的2.50%。')
+            base.add_paragraph('表1-3 截至2037年6月末发行人无形资产中土地使用权明细')
+            grid(base,[['宗地','评估公允价值（元）'],['甲宗地','12.00']])
         book=Workbook(); sheet=book.active; sheet.title='合并资产负债表'
-        for row in ([sheet.title],['编制单位：'+ISSUER,'2037年9月末','单位：元'],['项目','期末余额','年初余额'],['无形资产',95,80]):
+        for row in ([sheet.title],['编制单位：'+ISSUER,'2037年9月末','单位：元'],['项目','期末余额','年初余额'],['无形资产',95,80],['资产总计',500,380]):
             sheet.append(row)
+        if mutate:
+            mutate(base,note,sheet)
         mats=[]
         for file,role,obj in [('origin.docx','historical',base),('quarter.docx','notes',note),('book.xlsx','financial',book)]:
             path=root/file; obj.save(path)
@@ -66,9 +77,20 @@ class IntangiblePeriod(unittest.TestCase):
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         bundle=prepare(root)
         ops=json.loads((root/bundle['plan']).read_bytes())['operations']
+        decisions=[]
+        for group in json.loads((root/bundle['groups']).read_bytes())['groups']:
+            receipt=dict(obligation_id=group['id'],evidence=group['evidence'])
+            if group['allowed_actions']==['unresolved']:
+                decisions.append(dict(receipt,action='unresolved',reason=group['reason']))
+            else:
+                action,suggestion=next((action,key) for action,key in [('insert_after','suggested_insert'),('replace','suggested_replace')]
+                                       if action in group['allowed_actions'] and group.get(key))
+                ops.append(dict(receipt,kind=action,location=group['location'],old=group['old'],new=group[suggestion]))
+        (root/'decisions.json').write_text(json.dumps(dict(operations=ops,decisions=decisions)),encoding='utf-8')
         apply_protected_edits(root/'origin.docx',root/'marked.docx',root/'clean.docx','Synthetic QA',ops)
-        checked=verify(root,'clean.docx')
+        checked=verify(root,'clean.docx','decisions.json')
         self.assertTrue(checked['ok'],checked['issues'])
+        self.ops=ops
         return Document(root/'clean.docx'),checked['pending']
 
     def test_blank_amounts_take_the_periods_of_their_signed_operands(self):
@@ -109,3 +131,45 @@ class IntangiblePeriod(unittest.TestCase):
         self.assertEqual(solved['depreciation','乙'],5)
         self.assertEqual(deps['impairment','甲'],{('cost','甲'),('depreciation','甲'),('net','甲')})
         self.assertEqual(deps['impairment','乙'],{('cost','乙'),('depreciation','甲'),('depreciation','total'),('net','乙')})
+
+    def test_complete_comparative_classes_date_only_their_physical_carrying_values(self):
+        doc,pending=self.job(category=True)
+        paragraphs=[p.text for p in doc.paragraphs]
+        self.assertTrue(any('2037年9月30日，发行人合并口径无形资产中土地使用权账面价值为50.00元' in s and '10.00%' in s for s in paragraphs),paragraphs)
+        self.assertTrue(any('2037年9月末' in s and '52.63%' in s for s in paragraphs))
+        self.assertTrue(any('2037年9月末' in s and '50.00元' in s and '按截至2037年6月末的原披露，其中划拨地' in s for s in paragraphs))
+        self.assertIn('表1-3 截至2037年6月末发行人无形资产中土地使用权明细',paragraphs)
+        self.assertEqual(doc.tables[2].cell(1,1).text,'12.00')
+        self.assertFalse(any('土地使用权期末账面价值50.00元' in p.get('disclosure','') and '待核实' in p['disclosure'] for p in pending))
+        child=[p for p in pending if p.get('label')=='无形资产中划拨地账面价值']
+        self.assertEqual({p['reason'] for p in child},{'current_field_unverified','same_period_ratio_inputs_unverified'})
+        self.assertFalse(any('无形资产／土地使用权 50.00元' in p.get('disclosure','') for p in pending if p['location'] in ('docx/p/8','docx/p/10')))
+
+    def test_ambiguous_or_incomplete_carrying_controls_keep_the_category_date_open(self):
+        def incorrect_opening(base,note,book):
+            base.tables[1].cell(11,2).text='39.99'
+        def coarse(base,note,book):
+            note.tables[0].cell(1,1).text='100'
+        def incorrect_other_cost(base,note,book):
+            note.tables[0].cell(2,4).text='70.01'
+        def changed_basis(base,note,book):
+            note.add_paragraph('上表仅含部分项目。')
+        def fair_value(base,note,book):
+            note.add_paragraph('上表金额均按评估公允价值列示。')
+        def different_owner(base,note,book):
+            note.add_paragraph('上表为母公司口径。')
+        def exchanged_columns(base,note,book):
+            note.tables[0].cell(0,1).text='期末余额'
+            note.tables[0].cell(0,4).text='年初余额'
+        def contrary_day(base,note,book):
+            note.add_paragraph('上表期末余额为2037年8月31日。')
+        def same_totals(base,note,book):
+            for r,col in ((1,'105.00'),(2,'55.00'),(10,'80.00'),(11,'30.00')):
+                note.tables[0].cell(r,4).text=col
+            book['B4']=80
+        for mutation in (incorrect_opening,coarse,incorrect_other_cost,changed_basis,fair_value,different_owner,
+                         exchanged_columns,contrary_day,same_totals):
+            with self.subTest(mutation=mutation.__name__):
+                doc,_=self.job(category=True,mutate=mutation)
+                self.assertFalse(any('2037年9月末' in p.text and '52.63%' in p.text for p in doc.paragraphs))
+                self.assertFalse(any('2037年9月30日，发行人合并口径无形资产中土地使用权' in p.text for p in doc.paragraphs))
