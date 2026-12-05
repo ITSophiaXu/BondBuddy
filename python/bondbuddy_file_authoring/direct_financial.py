@@ -186,6 +186,33 @@ def docx_facts(path, issuer):
     return facts, citations, unchecked
 
 
+def stale_period_tables(path, source):
+    """Find current-year financial tables still headed by an earlier interim period."""
+    path = Path(path)
+    latest = max((key[1] for key in source), default=None)
+    if latest is None or latest[5:] == '12':
+        return []
+    root = parse_xml(package(path)['word/document.xml'])
+    body = root.find(Q('body'))
+    issues = []
+    table_no = 0
+    for child in body:
+        if child.tag != Q('tbl'):
+            continue
+        table_no += 1
+        rows = child.findall(Q('tr'))[:4]
+        header = ' '.join(text(cell) for row in rows for cell in row.findall(Q('tc')))
+        periods = {f'{match.group(1)}-{int(match.group(2) or 12):02d}'
+                   for match in PERIOD.finditer(header)}
+        if len({value[:4] for value in periods}) < 2:
+            continue
+        current = max(periods)
+        if current[:4] == latest[:4] and current < latest:
+            issues.append({'code': 'CURRENT_PERIOD_TABLE_STALE', 'table': str(table_no),
+                           'source': latest, 'document': current})
+    return issues
+
+
 def verify(path, data):
     issuer = data.get('issuer_name')
     if not isinstance(issuer, str) or not issuer.strip():
@@ -194,6 +221,8 @@ def verify(path, data):
     target, citations, unchecked = docx_facts(path, issuer.strip())
     unchecked.extend(str(item) for item in data.get('source_unchecked', []) if isinstance(item, str))
     issues = []
+    if source:
+        issues.extend(stale_period_tables(path, source))
     compared = 0
     unique = {}
     for key in sorted(source.keys() & target.keys()):
