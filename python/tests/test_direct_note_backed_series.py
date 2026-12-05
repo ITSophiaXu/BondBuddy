@@ -14,7 +14,7 @@ from bondbuddy_file_authoring.direct_protection import apply_protected_edits
 
 class NoteBackedSeries(unittest.TestCase):
     def job(self,blank='',earliest='0.00',note_current='40000',duplicate=False,negative=False,total_label='长期待摊费用',share_link='分别为',
-            closing_total=800000, tail='', reverse=False):
+            closing_total=800000, tail='', reverse=False, before_table='', after_table=''):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=self.root=Path(area.name)
@@ -46,8 +46,12 @@ class NoteBackedSeries(unittest.TestCase):
         notes.add_paragraph('（一）'+total_label)
         if negative:
             notes.add_paragraph('本节期末指2034年6月30日。')
+        if before_table:
+            notes.add_paragraph(before_table)
         self.n=table(notes,[['项目','年初余额','本期增加','期末余额'],['甲类','20000','','10000'],
                             ['乙类','30000','','30000'],['合计','50000','',note_current]])
+        if after_table:
+            notes.add_paragraph(after_table)
         if duplicate:
             table(notes,[['项目','年初余额','本期增加','期末余额'],['甲类','50000','','50000'],['合计','50000','','50000']])
         book=Workbook(); ws=book.active;ws.title='合并资产负债表'
@@ -98,6 +102,46 @@ class NoteBackedSeries(unittest.TestCase):
             with self.subTest(options=options):
                 self.job(**options)
                 self.assertFalse(any(o['location']==self.loc and o['kind']=='replace' for o in self.plan['operations']))
+
+    def test_independently_dated_contract_keeps_its_date_with_a_note_backed_pair(self):
+        fixed='合同于2033年末签署。'
+        self.job(share_link='为',closing_total=640000,tail=fixed)
+        expected=self.paragraph.replace('3.00万元','4.00万元').replace('5.00%','6.25%')
+        operations=self.plan['operations']
+        self.assertEqual([o['new'] for o in operations if o['kind']=='replace' and o['location']==self.loc],[expected])
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',operations)
+        self.assertIn(expected,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
+    def test_both_endpoints_need_the_scope_date_and_measure_of_the_actual_note_table(self):
+        declarations=[
+            ('after_table','注：本表仅列示母公司个别口径，不属于合并财务报表项目。',False),
+            ('after_table','注：本表期末余额指2034年6月末，年初余额指2033年初。',False),
+            ('before_table','本项目以下分类仅为预算测算，禁止据此认定报告期末余额。',False),
+            ('before_table','本表金额仅为公允价值的评估测算，不是账面余额。',False),
+            ('after_table','注：本表按合并口径列示，期末余额为2034年9月30日的账面余额。',True),
+        ]
+        for side,text,valid in declarations:
+            with self.subTest(side=side,text=text):
+                self.job(closing_total=640000,**{side:text})
+                changes=[op for op in self.plan['operations'] if op['location']==self.loc and op['kind']=='replace']
+                self.assertEqual(bool(self.proved),valid)
+                self.assertEqual(bool(changes),valid)
+                operations=list(self.plan['operations'])
+                groups=json.loads((self.root/self.paths['groups']).read_bytes())['groups']
+                self.assertEqual(len(groups),0 if valid else 1)
+                for group in groups:
+                    self.assertEqual(group['reason'],'narrative_business_binding_unverified')
+                    self.assertIn('insert_after',group['allowed_actions'])
+                    operations.append(dict(obligation_id=group['id'],location=group['location'],old=group['old'],
+                                           kind='insert_after',new=group['suggested_insert'],evidence=group['evidence']))
+                choices=self.root/'review.json'
+                choices.write_text(json.dumps(dict(operations=operations,decisions=[])),encoding='utf-8')
+                apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',operations)
+                checked=verify(self.root,'clean.docx',choices.name)
+                self.assertTrue(checked['ok'],checked['issues'])
+                if not valid:
+                    self.assertIn(self.paragraph,[p.text for p in Document(self.root/'clean.docx').paragraphs])
 
     def test_only_latest_verified_amount_share_and_physical_witness_are_published(self):
         self.job()

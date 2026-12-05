@@ -11,6 +11,7 @@ from .direct_source_facts import DATE, NOTE_CHAPTER, NOTE_ITEM, UNIT, UNIT_SCALE
 LIMITED_SCOPE = re.compile(r'主要(?:项目|构成|类别|明细|部分)|部分(?:项目|构成|类别|明细)|'
                            r'其他(?:项|费用)?(?:是指|系指|专指|指的是)|不完全')
 TABLE = r'(?:本表|上表|下表|该表|此表|上述表格|下列表格|表内|表中)'
+ITEM_TABLE = re.compile(r'^本项目(?:下列|以下|上述|所列)(?:的)?(?:分类|明细|分项)')
 NOTE = r'(?:注(?:\d+)?|说明|口径说明)[:.]?'
 BLANK = r'(?:空白(?:单元格|项|栏|格|处)?|空格|空栏|留白|留空|未填列(?:金额)?|未填金额)'
 DASH = r'(?:横杠|横线|短横线|短划线|破折号|[“"‘\'][-—–－][”"’\'])'
@@ -84,7 +85,7 @@ def attached_declaration_lines(blocks, tables, issuer, *, balance_columns=False)
                     break
                 if step<0 and ABOVE.match(line) or step>0 and BELOW.match(line):
                     break
-                if line and (POLICY.match(line) or re.search(TABLE,line) or MARKER.search(line)
+                if line and (POLICY.match(line) or re.search(TABLE,line) or MARKER.search(line) or ITEM_TABLE.match(line)
                              or balance_columns and AXIS_SUBJECT.match(line)
                              or CURRENT.search(line) or other_subject(line,issuer)):
                     declarations[entry['index']] = line

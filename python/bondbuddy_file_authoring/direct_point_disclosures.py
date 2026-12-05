@@ -135,7 +135,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
         return
     inception_gaps={}
     rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None,
-                                                       flow_fields,inception_gaps,period_qualifiers,local_items=local_items)
+                                                       flow_fields,inception_gaps,period_qualifiers)
     for (business,end),evidence in inception_gaps.items():
         from .direct_relationship_disclosures import attached_disclosure
         text=(f'{business}的开办年份已有更正或撤回说明。原段沿用历史期间和金额，'
@@ -230,15 +230,22 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             if any(max(a,x)<min(b,y) or a==b and x<a<y or x==y and a<x<b for x,y in spans):
                 return
             spans[a,b]=value
+    share_period_only=False
     if not any(a<b and old[a:b]!=value for (a,b),value in spans.items()):
         # A separate reconciliation already dates these exact shares. When the current balance rounds to
         # the same text, the original paragraph needs no amendment solely to repeat that qualification.
-        dated_shares={gap['historical_share_clause'] for item in local_items if item.get('historical_share_conflict')
-                      for gap in item['documentary_gaps']}
-        if dated_shares:
-            spans={(a,b):value for (a,b),value in spans.items()
-                   if not (a==b and value.startswith('按截至') and value.endswith('的原报告期披露，') and
-                           compact(direct_rolling_disclosures.historical_percentage_clause(old[a:])) in dated_shares)}
+        from .direct_obligations_narrative import dated
+        for item in local_items:
+            for gap in item.get('documentary_gaps',()) if item.get('historical_share_conflict') else ():
+                field=gap.get('historical_share_field')
+                if field and compact(old[field['start']:field['end']])==gap['historical_share_clause']:
+                    at=field['start'],field['start']
+                    if spans.get(at)=='按截至'+dated(field['before'],'point')+'的原报告期披露，':
+                        del spans[at]
+        inserted=[(a,b,value) for (a,b),value in spans.items() if old[a:b]!=value]
+        share_period_only=bool(inserted) and all(a==b and (a,b,value) in rolled and value.endswith('的原报告期披露，')
+                                                 and direct_rolling_disclosures.historical_percentage_clause(old[a:])
+                                                 for a,b,value in inserted)
     if not spans:
         return
     new=old
@@ -275,6 +282,9 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             if any((start,end) in spans for start,end,_ in period_qualifiers):
                 binding['kind']='note_period_narrative'
                 builder.obligations[-1]['note_period_narrative']=True
+            elif share_period_only:
+                binding['kind']='retained_statement_share_period'
+                builder.obligations[-1]['retained_statement_share_period']=True
             if ratio_cells:
                 binding['ratio_cells']=ratio_cells
                 binding['other_spans']=other_spans
@@ -297,6 +307,8 @@ def approved(physical, stored, op, baseline, actual):
                      old=baseline,new=actual,**({'ratio_cells':fields,'other_spans':physical['other_spans']} if fields else {}))
         if physical.get('note_period_narrative'):
             binding['kind']='note_period_narrative'
+        elif physical.get('retained_statement_share_period'):
+            binding['kind']='retained_statement_share_period'
         if (not op or op.get('host_authorized') is not True or op.get('field_binding')!=binding or fields!=stored.get('ratio_cells')
                 or physical.get('other_spans')!=stored.get('other_spans')):
             return False
@@ -305,6 +317,7 @@ def approved(physical, stored, op, baseline, actual):
                 and physical.get('note_flow_fields')==stored.get('note_flow_fields')
                 and physical.get('restricted_assets')==stored.get('restricted_assets')
                 and physical.get('note_period_narrative')==stored.get('note_period_narrative')
+                and physical.get('retained_statement_share_period')==stored.get('retained_statement_share_period')
                 and physical.get('historical_qualifiers')==stored.get('historical_qualifiers')
                 and physical['old']==stored.get('old')==op.get('old')==baseline
                 and physical['location']==stored.get('location')==op.get('location') and op.get('kind')=='replace'

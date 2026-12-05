@@ -173,6 +173,7 @@ def printed_comparative(text,day):
 REBUILT_FIELD_TAGS = {
     'zero_service_denominator':'tc',
     'note_period_narrative':'p',
+    'retained_statement_share_period':'p',
     'note_period_table_cell':'tc',
     'ranked_other_receivable_text':'tc', 'other_receivable_cell':'tc',
     'published_contract_estimate':'tc', 'verified_disclosure_state':'tc',

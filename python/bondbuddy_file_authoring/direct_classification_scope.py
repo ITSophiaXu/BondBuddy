@@ -149,6 +149,18 @@ def classification_scope_refs(blocks,table_index,issuer,day):
     return refs
 
 
+def balance_table_authority(blocks,table,issuer,day,scale):
+    """Recheck the declarations governing both dated columns at this physical balance table."""
+    from .direct_note_table_declarations import attached_declaration_lines,verified_marker_meanings
+    refs=classification_scope_refs(blocks,table['index'],issuer,day)
+    attached=attached_declaration_lines(blocks,[table],issuer,balance_columns=True)
+    for line in attached.values():
+        validate(line,issuer,day)
+    meanings=[verified_marker_meanings(attached,issuer,day,'point',scale,balance_column=axis)
+              for axis in ('closing','opening')]
+    return refs|set(attached),meanings
+
+
 def carrying_basis_refs(blocks,table,attached):
     """A source can disavow its date and still support a printed book amount, or disavow the measure itself."""
     declarations=[*governing_declarations(blocks,table['index']),*attached.items()]

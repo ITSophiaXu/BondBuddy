@@ -443,7 +443,7 @@ def profit_ratio(sources,scope,label,values,old,end,orders):
     return position,current[0],refs,'income'
 
 
-def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,period_qualifiers=None,local_items=()):
+def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,period_qualifiers=None):
     from .direct_obligations import relabel
     from .direct_obligations_narrative import dated
     from .direct_protection_plan import LEGAL_CLAUSE
@@ -472,8 +472,7 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
     component=None
     note_parents=getattr(sources,'note_flow_series',{})
     next_note_parent=None
-    paired_fields=[field for item in local_items for field in item.get('fact_bindings',())
-                   if field.get('series_proof',{}).get('unprinted_period')]
+    pair_names=getattr(builder,'series_names',None)
     result=[]
     witnesses=set()
     last_retained_stop=None
@@ -498,8 +497,8 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
             active=False
             explicit=None
         parts=list(CLAUSES.finditer(sentence[0]))
-        paired_slots=direct_note_backed_series.printed_pair_slots(
-            paired_fields,parts,sources.issuer) if paired_fields else {}
+        paired_slots=(direct_note_backed_series.printed_pair_slots(parts,pair_names,sources.issuer)
+                      if pair_names and '占' in sentence[0] and '分别' in sentence[0] else {})
         for part in parts:
             phrase=part[0]
             note_parent=next_note_parent

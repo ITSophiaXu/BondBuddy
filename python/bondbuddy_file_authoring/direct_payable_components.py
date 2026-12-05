@@ -169,16 +169,11 @@ def history(sources,days,compare_opening=None):
 
 def classification_policy(blocks,table,issuer,day,scale):
     """Use the governing chapter and both sides of this physical table, including continuations."""
-    from .direct_classification_scope import classification_scope_refs,validate
-    from .direct_note_table_declarations import attached_declaration_lines,verified_marker_meanings
-    refs=classification_scope_refs(blocks,table['index'],issuer,day)
-    attached=attached_declaration_lines(blocks,[table],issuer,balance_columns=True)
-    for line in attached.values():
-        validate(line,issuer,day)
-    for axis in ('closing','opening'):
-        meanings=verified_marker_meanings(attached,issuer,day,'point',scale,balance_column=axis)
+    from .direct_classification_scope import balance_table_authority
+    refs,columns=balance_table_authority(blocks,table,issuer,day,scale)
+    for meanings in columns:
         require(all(meaning=='zero' for meaning in meanings.values()))
-    return refs|set(attached)
+    return refs
 
 
 def note_tables(sources,end,opening,*,member_cells=None):

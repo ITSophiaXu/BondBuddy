@@ -5,9 +5,11 @@ from decimal import Decimal, ROUND_HALF_UP
 from .direct_component_note import AmbiguousNote, require
 from .direct_income_formulas import book_proof, historic_proof
 from .direct_narrative_series import OTHER_COMPANY, agrees, parse
-from .direct_narrative_subjects import issuer_named
+from .direct_narrative_subjects import following_basis_matches,issuer_named
 from .direct_obligations_narrative import CLAUSES, CONDITIONAL, RELATIVE, SCOPE, TARGET, THIRD_PARTY, dated, numeric
 from .direct_source_facts import UNIT_SCALE, amount, compact, periods, scopes
+
+SEPARATE_COVENANT=re.compile(r'[,，](?=\s*(?:'+THIRD_PARTY.pattern+r')(?:承诺|承担|应当|须|不得))')
 
 
 def one_statement(sources,key,scope,day,current,refs):
@@ -67,7 +69,18 @@ def compare(sources,spec,scope,explicit):
     for gap in conflicts:
         text+=(f'{dated(gap["period"],"point")}原列比例为{gap["printed"]}，按该期报表同口径重算为'
                f'{gap["recalculated"]}，历史披露差异待核实。')
-    return text,conflicts,refs
+    return text,conflicts,refs,subject,ordered[latest]
+
+
+def printed_share_positions(text):
+    """Keep offsets in locked Word text, including whitespace removed by the evidence parser."""
+    found={}
+    for sentence in re.finditer(r'[^；;。！？!?]+',text):
+        pieces=list(CLAUSES.finditer(sentence[0]))
+        for numerator,share in zip(pieces,pieces[1:]):
+            key=compact(numerator[0]),compact(share[0])
+            found.setdefault(key,[]).append((sentence.start()+share.start(),sentence.start()+share.end()))
+    return found
 
 
 def bind_rolling_sentences(builder,block,remaining,names):
@@ -82,7 +95,7 @@ def bind_rolling_sentences(builder,block,remaining,names):
         return
     available=compact(remaining)
     selected=[]
-    for sentence in re.finditer(r'[^；;。！？!?]+',old):
+    for sentence in re.finditer(r'[^；;。！？!?]+',SEPARATE_COVENANT.sub(';',old)):
         body=compact(sentence[0])
         pieces=list(CLAUSES.finditer(sentence[0]))
         if (body not in available or len(pieces)!=3 or not WINDOW.fullmatch(compact(pieces[0][0]))
@@ -106,11 +119,20 @@ def bind(builder,block,remaining,names,scope):
     claims=[]
     gaps=[]
     refs=set()
-    if OTHER_COMPANY.search(normalized.replace(sources.issuer,'')) or THIRD_PARTY.search(normalized.replace(sources.issuer,'')):
+    from .direct_rolling_disclosures import HISTORICAL,QUOTED,SCENARIO,prior_reporting_basis
+    nearby,scenario=prior_reporting_basis(sources,block['index'])
+    if scenario:
         return remaining
-    for sentence in re.finditer(r'[^；;。！？!?]+',normalized):
+    positions=printed_share_positions(block['text'])
+    external=bool(nearby and nearby[0])
+    # A separately named party's undertaking governs its own clause. Preserve the original offsets.
+    for sentence in re.finditer(r'[^；;。！？!?]+',SEPARATE_COVENANT.sub(';',normalized)):
         body=sentence[0]
-        if (CONDITIONAL.search(body) or section and section['name']!=sources.issuer and not issuer_named(body,sources.issuer)):
+        subjects=body.replace(sources.issuer,'发行人')
+        if OTHER_COMPANY.search(subjects) or THIRD_PARTY.search(subjects):
+            external=True
+            continue
+        if any(pattern.search(body) for pattern in (CONDITIONAL,HISTORICAL,QUOTED,SCENARIO)):
             continue
         parts=list(CLAUSES.finditer(body))
         explicit=[]
@@ -123,19 +145,30 @@ def bind(builder,block,remaining,names,scope):
             if not (relative or explicit):
                 continue
             spec=parse(piece[0],parts[i+1][0],names,sources.issuer)
-            if not spec:
+            if not spec or (external or section and section['name']!=sources.issuer) and not issuer_named(piece[0],sources.issuer):
                 continue
             marks=scopes(body)
             if len(marks)>1:
                 continue
             try:
-                text,issues,evidence=compare(sources,spec,next(iter(marks),scope),explicit)
+                text,issues,evidence,subject,before=compare(sources,spec,next(iter(marks),scope),explicit)
             except AmbiguousNote:
                 continue
+            share=parts[i+1][0]
+            located=positions.get((piece[0],share),[])
+            if not located or not all(following_basis_matches(sources,block,block['text'][end:],subject,[spec['label']])
+                                      for _,end in located):
+                continue
+            external=False
+            field={}
+            if len(located)==1:
+                start,end=located[0]
+                field=dict(historical_share_field=dict(start=start,end=end,numerator=spec['label'],
+                                                       denominator=spec['denominator'],scope=subject,before=before))
             claims.append(text)
             refs.update(evidence)
             gaps.extend(dict(**issue,label=spec['label']+'占'+spec['denominator_label']+'的历史比例',
-                             historical_share_clause=parts[i+1][0],
+                             historical_share_clause=share,**field,
                              reason='historical_share_conflict',disclosure=text) for issue in issues)
             deletions.append((sentence.start()+piece.start(),sentence.start()+parts[i+1].end()))
     if not claims:

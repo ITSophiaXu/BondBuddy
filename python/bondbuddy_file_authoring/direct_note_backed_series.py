@@ -1,6 +1,5 @@
 """Verify the latest pair in a dated series whose earliest printed statement amount is empty."""
 from datetime import date
-import re
 
 from .direct_component_note import (AmbiguousNote, CHAPTER, DEFINITION, SUBJECT, authority, cover_refs,
                                     currency, other_subject, reference)
@@ -35,6 +34,7 @@ def note_item_authority(blocks,idx,label,issuer,day):
 
 def note_refs(series,label,scope,day):
     """Tie both note endpoints and their components to the same primary-statement line."""
+    from .direct_classification_scope import balance_table_authority,scoped_authority_blocks
     from .direct_obligations_narrative import numeric
     note_index=series.index.component_shares
     start=f'{date.fromisoformat(day).year-1}-12-31'
@@ -64,10 +64,13 @@ def note_refs(series,label,scope,day):
     if scope!='consolidated':
         return None
     try:
+        blocks=scoped_authority_blocks(blocks,label)
         scale,positions=note_item_authority(blocks,idx,label,series.index.issuer,day)
         if scale!=UNIT_SCALE[close['unit']]:
             return None
         table=next(b for b in blocks if b['index']==idx)
+        governing,_=balance_table_authority(blocks,table,series.index.issuer,day,scale)
+        refs.update(f'{rel}#docx/p/{p}' for p in governing)
         for _,_,r,c,entry in selected:
             refs.update([reference(rel,table,0,c,True),reference(rel,table,r,0)])
             for source_ref in entry['component_sources']:
@@ -161,59 +164,51 @@ def current_pair(series,spec,scope_constraint):
     return proofs[0] if len(proofs)==1 else None
 
 
-def printed_pair_slots(fields, clauses, issuer):
-    """Bind the host's verified pair to the two consecutive clauses that actually print it."""
+def printed_pair_slots(clauses, names, issuer):
+    """Keep the original adjacency and owning account of both printed fields."""
     from .direct_narrative_series import parse
 
     slots={}
-    labels={field['series_proof']['spec'][key] for field in fields for key in ('label','denominator_label')}
-    names=re.compile('|'.join(re.escape(label) for label in sorted(labels)))
     for left,right in zip(clauses,clauses[1:]):
         spec=parse(compact(left[0]),compact(right[0]),names,issuer)
-        if not spec:
-            continue
-        for field in fields:
-            proof=field['series_proof']
-            if proof['spec']==spec:
-                ratio=field.get('measure')=='share'
-                position=right.start() if ratio else left.start()
-                slots.setdefault(position,[]).append(field)
+        if spec:
+            slots[left.start()]=(spec,False)
+            slots[right.start()]=(spec,True)
     return slots
 
 
-def current_printed_slot(fields, sources, scope, window, explicit, values, previous):
+def current_printed_slot(slot, sources, scope, window, explicit, values, previous):
     """Only the rolling position changes. The blank fixed-year cell never attests a zero."""
     from .direct_rolling_disclosures import formal_value
     from .direct_obligations import shown
 
+    spec,ratio=slot
     days,before,end=window
-    candidates=[]
-    for field in fields:
-        proof=field['series_proof']
-        ordered=[p['period'] for p in proof['periods']]
-        if ((proof['scope'],proof['topic'],proof['period'])!=(scope,'balance',end)
-                or sorted(ordered)!=days or len(values)!=len(ordered)
-                or explicit and (ordered!=explicit[0] or explicit[1]!='point')):
-            continue
-        label=field['label']
-        top=formal_value(sources,label,scope,end,True,'balance')
-        if not top:
-            continue
-        value,refs=top
-        refs=refs.union(field['anchor_sources'])
-        sample,unit,start,stop=values[ordered.index(before)]
-        if field.get('measure')=='share':
-            if previous!=label or unit!='%':
-                continue
-            bottom=formal_value(sources,field['denominator'],scope,end,True,'balance')
-            if not bottom or bottom[0]<=0:
-                continue
-            value=value*100/bottom[0]
-            refs.update(bottom[1])
-        elif unit in UNIT_SCALE:
-            value/=UNIT_SCALE[unit]
-        else:
-            continue
-        replacement=shown(dict(value=value,unit='元'),'元',sample)
-        candidates.append((label,(start,stop,replacement),refs,None))
-    return candidates[0] if len(candidates)==1 else None
+    label=spec['label']
+    if ratio and previous!=label:
+        return None
+    proof=current_pair(sources.series,spec,scope)
+    if not proof or proof['period']!=end:
+        return None
+    ordered=[p['period'] for p in proof['periods']]
+    if (sorted(ordered)!=days or len(values)!=len(ordered)
+            or explicit and (ordered!=explicit[0] or explicit[1]!='point')):
+        return None
+    top=formal_value(sources,label,scope,end,True,'balance')
+    if not top:
+        return None
+    value,refs=top
+    refs=refs.union(ref for p in proof['periods'] for key in ('numerator_sources','denominator_sources','scope_sources') for ref in p[key])
+    sample,unit,start,stop=values[ordered.index(before)]
+    if ratio:
+        bottom=formal_value(sources,spec['denominator'],scope,end,True,'balance')
+        if not bottom or bottom[0]<=0 or unit!='%':
+            return None
+        value=value*100/bottom[0]
+        refs.update(bottom[1])
+    elif unit in UNIT_SCALE:
+        value/=UNIT_SCALE[unit]
+    else:
+        return None
+    replacement=shown(dict(value=value,unit='元'),'元',sample)
+    return label,(start,stop,replacement),refs,None

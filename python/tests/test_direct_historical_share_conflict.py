@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import tempfile
@@ -14,7 +15,7 @@ from test_direct_component_share import ISSUER,grid
 
 class HistoricalShareConflict(unittest.TestCase):
     def job(self,issuer=ISSUER,latest='30%',middle='29%',history=True,opening='报告期内',
-            subject='发行人',amounts='10万元、24万元和45万元',rates=None,tail='',current='24'):
+            subject='发行人',amounts='10万元、24万元和45万元',rates=None,tail='',current='24',extra_account=None,ending='。'):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root=Path(area.name)
@@ -22,19 +23,24 @@ class HistoricalShareConflict(unittest.TestCase):
         base.add_paragraph(ISSUER)
         base.add_paragraph('本募集说明书中财务数据均为合并口径。')
         rates=rates or f'10%、{middle}和{latest}'
-        self.paragraph=f'{opening}，{subject}短期借款账面价值分别为{amounts}，占当期末流动资产比例为{rates}。'+tail
+        self.paragraph=f'{opening}，{subject}短期借款账面价值分别为{amounts}，占当期末流动资产比例为{rates}'+ending+tail
         p=base.add_paragraph(self.paragraph)
         self.loc='docx/p/'+str(list(base.element.body).index(p._p))
         if history:
             base.add_paragraph('发行人合并资产负债表')
             base.add_paragraph('单位：万元')
-            grid(base,[['项目','2028年末','2029年末','2030年6月末'],['短期借款','10','24','45'],['流动资产合计','100','120','150']])
+            rows=[['项目','2028年末','2029年末','2030年6月末'],['短期借款','10','24','45'],['流动资产合计','100','120','150']]
+            if extra_account:
+                rows.append(list(extra_account[:4]))
+            grid(base,rows)
         book=Workbook()
         sheet=book.active
         sheet.title='合并资产负债表'
         for row in [[sheet.title],['编制单位：'+issuer,'2030年9月末','单位：万元'],['项目','期末余额','年初余额'],
                     ['短期借款',current,'24'],['流动资产合计','96','120']]:
             sheet.append(row)
+        if extra_account:
+            sheet.append([extra_account[0],extra_account[4],extra_account[2]])
         files=[]
         for doc,name,role in [(base,'source.docx','historical'),(book,'quarter.xlsx','interimFinancial')]:
             doc.save(self.root/name)
@@ -145,3 +151,69 @@ class HistoricalShareConflict(unittest.TestCase):
                 verified=verify(self.root,'clean.docx')
                 self.assertTrue(verified['ok'])
                 self.assertTrue(any(g.get('reason')=='historical_share_conflict' for g in verified['pending']))
+
+    def test_historical_conflict_coexists_with_an_independent_guarantor_covenant(self):
+        fixed='担保人承诺偿还本息。'
+        conflict,=self.job(tail=fixed)
+        expected=self.paragraph.replace('和45万元，占','和24万元，按截至2030年6月30日的原报告期披露，占')
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+        paragraphs=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+        self.assertEqual(paragraphs[paragraphs.index(expected)+1],conflict['expected'])
+        verified=verify(self.root,'clean.docx')
+        self.assertTrue(verified['ok'],verified['issues'])
+        self.assertEqual([g['printed'] for g in verified['pending'] if g.get('reason')=='historical_share_conflict'],['29%'])
+        self.assertEqual(self.job(subject='担保人',tail=fixed),[])
+        self.assertFalse(any(o['location']==self.loc for o in self.ops))
+        self.assertEqual(self.job(tail='上述数据均为担保人口径。'),[])
+        self.assertFalse(any(o['location']==self.loc and o['kind']=='replace' for o in self.ops))
+
+    def test_duplicate_printed_percentages_keep_the_other_accounts_historical_period(self):
+        share='占当期末流动资产比例为10%、29%和30%'
+        second='报告期内，发行人应付账款账面价值分别为8万元、17万元和32万元，'+share+'。'
+        conflict,=self.job(current='45',tail=second,extra_account=('应付账款','8','17','32','32'))
+        self.assertIn('原段所列短期借款占流动资产',conflict['expected'])
+        self.assertNotIn('应付账款',conflict['expected'])
+        field=conflict['documentary_gaps'][0]['historical_share_field']
+        self.assertEqual((field['numerator'],field['denominator'],field['scope'],field['before']),
+                         ('短期借款','流动资产合计','consolidated','2030-06-30'))
+        self.assertEqual((field['start'],field['end']),(self.paragraph.index(share),self.paragraph.index(share)+len(share)))
+        cutoff='按截至2030年6月30日的原报告期披露，'
+        expected=self.paragraph.replace('和32万元，'+share,'和32万元，'+cutoff+share)
+        self.assertEqual([o['new'] for o in self.ops if o['kind']=='replace' and o['location']==self.loc],[expected])
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+        self.assertEqual(verify_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx',
+                                              'Synthetic QA',self.ops)['status'],'passed')
+        self.assertIn(expected,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        groups=json.loads((self.root/self.paths['groups']).read_bytes())['groups']
+        review,=[g for g in groups if g.get('business_questions')]
+        self.assertEqual(review['unbound_fields'],{'流动资产':'historical_series_not_reconciled'})
+        incomplete=verify(self.root,'clean.docx')
+        self.assertEqual([(i['id'],i['code']) for i in incomplete['issues']],[(review['id'],'disclosure_unverified')])
+        confirm=dict(kind='insert_after',obligation_id=review['id'],location=review['location'],old=review['old'],
+                     new=review['suggested_insert'],evidence=review['evidence'])
+        (self.root/'decisions.json').write_text(json.dumps({'operations':[confirm]}),encoding='utf-8')
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',[*self.ops,confirm])
+        verified=verify(self.root,'clean.docx','decisions.json')
+        self.assertTrue(verified['ok'],verified['issues'])
+        self.assertEqual({q['action'] for q in verified['pending']},{'disclosed_source_gap','business_confirmation'})
+        for forged in (self.paragraph.replace('和45万元，'+share,'和45万元，'+cutoff+share),
+                       expected.replace('2030年6月30日','2029年12月31日')):
+            with self.subTest(forged=forged):
+                ops=copy.deepcopy(self.ops)
+                op=next(o for o in ops if o['kind']=='replace' and o['location']==self.loc)
+                self.assertEqual(op['field_binding']['kind'],'retained_statement_share_period')
+                op['new']=op['field_binding']['new']=forged
+                with self.assertRaisesRegex(ValueError,'WORD_PROTECTION_FIELD_AUTHORITY'):
+                    apply_protected_edits(self.root/'source.docx',self.root/'bad-tracked.docx',self.root/'bad-clean.docx',
+                                          'Synthetic QA',ops)
+
+    def test_separate_contract_clause_after_a_comma_and_historical_quotation(self):
+        for fixed in ('担保人承诺偿还本息。','担保人承诺于2029年末偿还本息。'):
+            with self.subTest(fixed=fixed):
+                self.assertEqual(len(self.job(ending='，',tail=fixed)),1)
+                expected=self.paragraph.replace('和45万元，占','和24万元，按截至2030年6月30日的原报告期披露，占')
+                apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+                self.assertIn(expected,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+                self.assertTrue(verify(self.root,'clean.docx')['ok'])
+        self.assertEqual(self.job(opening='前次发行文件记载：“报告期内',ending='”。',tail='担保人承诺偿还本息。'),[])
+        self.assertFalse(any(o['location']==self.loc and o['kind']=='replace' for o in self.ops))
