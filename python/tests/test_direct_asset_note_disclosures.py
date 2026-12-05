@@ -22,6 +22,7 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
         self.inserts=[op for op in operations if op['kind']=='insert_after']
         self.ledger=json.loads((root/files['ledger']).read_bytes())
         apply_protected_edits(root/base,root/'asset-tracked.docx',root/'asset-clean.docx','Synthetic QA',operations)
+        self.clean_path=root/'asset-clean.docx'
         self.checked=verify(root,'asset-clean.docx')
 
     def restricted(self,mutation=None,historical_header='期末账面价值',period_conflict=False):
@@ -48,6 +49,7 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
         title=next(p for p in d.paragraphs if '表1-2' in p.text)
         self.risk,self.detail,self.title=idx(risk),idx(detail),idx(title)
         self.table=f'docx/t/{fixture.original}'
+        self.deduction=fixture.loc
         self.run_job(fixture,'base.docx',d)
 
     def test_rolls_each_bound_restricted_row_and_separates_historical_collateral_wording(self):
@@ -160,11 +162,24 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
             self.assertIn('待核实',text)
             self.assertIn(text,[p.get('disclosure') for p in self.checked['pending']])
         self.assertIn('存货',text)
-        adjusted=next(op for op in self.ops.values() if '若该受限金额' in op['new'])
-        self.assertTrue(adjusted['new'].startswith(adjusted['old']))
-        update=adjusted['new'][len(adjusted['old']):]
-        self.assertIn('42.00万元',update)
-        self.assertIn('60.00万元',update.split('。')[0])
-        self.assertNotIn('受限货币资金',update.split('。')[0])
-        self.assertFalse(any(op['location']==adjusted['location'] for op in self.inserts))
-        self.assertIn(update,[p.get('disclosure') for p in self.checked['pending']])
+        adjusted=self.ops[self.deduction]
+        basis,=[op for op in self.inserts if op['location']==self.deduction]
+        self.assertEqual(basis['position'],'before')
+        original_assessment,original_figures=adjusted['old'].split('。',1)
+        self.assertTrue(adjusted['new'].startswith(original_assessment+'。'))
+        self.assertIn(original_figures,basis['new'])
+        for condition in ('同日同口径','该日期不存在','待核实'):
+            self.assertIn(condition,basis['new'])
+        paragraphs=[p.text for p in Document(self.clean_path).paragraphs]
+        self.assertEqual(paragraphs.count(basis['new']),1)
+        self.assertEqual(paragraphs.count(adjusted['new']),1)
+        self.assertEqual(paragraphs.index(basis['new'])+1,paragraphs.index(adjusted['new']))
+        summary,=[p['disclosure'] for p in self.checked['pending'] if p['id']==adjusted['obligation_id']]
+        for figure in ('60.00万元','3.00万元','15.00万元','42.00万元'):
+            self.assertIn(figure,adjusted['new'])
+            self.assertIn(figure,summary)
+        self.assertIn('60.00万元',summary.split('。')[0])
+        self.assertNotIn('受限货币资金',summary.split('。')[0])
+        self.assertIn('若该受限金额与主表同日同口径',summary)
+        self.assertIn('待核实',summary)
+        self.assertTrue(self.checked['ok'],self.checked['issues'])
