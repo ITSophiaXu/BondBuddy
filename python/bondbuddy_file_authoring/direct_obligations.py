@@ -733,6 +733,8 @@ def classify_locked_inputs(root,data):
         direct_accounting_policy_disclosures.bind(builder,blocks)
         from . import direct_operating_projects
         direct_operating_projects.bind(builder,blocks)
+        from . import direct_operating_fee_history
+        direct_operating_fee_history.bind(builder,blocks)
         from . import direct_retained_reporting_series
         direct_retained_reporting_series.bind(builder,blocks)
         from . import direct_retained_compliance_period
@@ -1002,7 +1004,8 @@ def verify(root,document,decisions=None):
                                 'issuer_relationship_disclosure','interim_financial_report_status',
                                 'issuer_outbound_guarantee','issuer_related_guarantee','guarantor_solvency','retained_reporting_series',
                                 'retained_compliance_period','credit_disclosure_period','credit_assessment_period','prior_bond_proceeds',
-                                'outstanding_bond_interest','reporting_assertion_scope','operating_project_disclosure'):
+                                'outstanding_bond_interest','reporting_assertion_scope','operating_project_disclosure',
+                                'operating_fee_history'):
             ok=(physical['old']==anchors.read(loc) and reader.read(loc)==replaced.get(loc,physical['old'])
                 and set(physical['evidence'])==set(item['evidence']) and physical['row_label']==item.get('row_label')
                 and all(physical.get(k)==item.get(k) for k in ('account','period','disclosed_gap','gap_summary','placement','anchor_side','already_printed',
