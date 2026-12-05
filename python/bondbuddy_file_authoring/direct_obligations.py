@@ -970,8 +970,8 @@ def verify(root,document,decisions=None):
     from .direct_debt_disclosures import approved_narrative
     from . import direct_table_introductions
     point_anchors={}
-    qualified_ops={o['obligation_id']:o for o in actual_builder.operations
-                   if o.get('field_binding',{}).get('kind') in ('financial_assessment_period','note_period_table_cell')}
+    qualified_ops={o['obligation_id']:o for o in actual_builder.operations if o.get('field_binding',{}).get('kind')
+                   in ('financial_assessment_period','note_period_table_cell','closed_interim_report_source')}
     for stored in anchored:
         if stored.get('point_disclosure'):
             ident,loc=stored['id'],stored['location']
@@ -1000,7 +1000,17 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical['kind'] in ('referenced_note_conflict','balance_change_analysis','flow_change_analysis','parent_flow_analysis',
+        if physical['kind']=='interim_financial_report_status' and physical['reason']=='closed_interim_report_source':
+            ok=(physical==item and op and op['kind']=='replace' and op==qualified_ops.get(ident)
+                and op['location']==loc and anchors.read(loc)==op['old']==physical['old']
+                and reader.read(loc)==op['new']==physical['expected'])
+            if ok and physical.get('printed_interim_source'):
+                target, statement=physical['printed_interim_source']
+                ok=anchors.read(target)==reader.read(target)==statement
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
+                                    disclosure=physical['gap_summary']))
+        elif physical['kind'] in ('referenced_note_conflict','balance_change_analysis','flow_change_analysis','parent_flow_analysis',
                                 'issuer_relationship_disclosure','interim_financial_report_status',
                                 'issuer_outbound_guarantee','issuer_related_guarantee','guarantor_solvency','retained_reporting_series',
                                 'retained_compliance_period','credit_disclosure_period','credit_assessment_period','prior_bond_proceeds',

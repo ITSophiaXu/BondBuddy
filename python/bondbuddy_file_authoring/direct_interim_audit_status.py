@@ -73,7 +73,7 @@ def audit_section(blocks, issuer, previous):
                     and not SECTION.match(line) and not BASIS.fullmatch(label_key(line))):
                 last = block
                 continue
-            matches.append((last, [*positions, source['index'], last['index']]))
+            matches.append((source, last, [*positions, source['index'], last['index']]))
             source = last = None
         if SECTION.match(line):
             finance = bool(FINANCE.fullmatch(line))
@@ -88,7 +88,7 @@ def audit_section(blocks, issuer, previous):
                          re.match(r'^(?:\([一二三四五六七八九十\d]+\)|[一二三四五六七八九十]+[、.])', line)):
             active = False
     if source:
-        matches.append((last, [*positions, source['index'], last['index']]))
+        matches.append((source, last, [*positions, source['index'], last['index']]))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -114,6 +114,22 @@ def report_period(token, start, end):
     """A monthly or point-in-time title alone cannot date a year-to-date income and cash-flow report."""
     return bool(start.month == start.day == 1 and
                 re.fullmatch(r'\d{4}年1[-至—–~～]\d{1,2}月', token) and periods(token)[0][0] == end)
+
+
+def closed_source_prefix(raw, issuer, previous):
+    """Keep the original annual source wording when the complete interim clause closes the list."""
+    interim = re.search(r'(?<!\d)\d{4}\s*年\s*1\s*[-至—–~～－]\s*\d{1,2}\s*月', raw)
+    if not interim or [d for d,k,_ in periods(interim[0]) if k=='flow'] != [previous]:
+        return None
+    owners = r'(?:发行人|本公司|' + re.escape(issuer) + r')'
+    annual = r'\d{4}年度(?:(?:、|,|和|及|以及)\d{4}年度)*'
+    head = (r'(?:本募集说明书|本节)(?:中)?的?财务(?:数据|会计信息)(?:均)?(?:来源于|取自|引自|来自)'
+            + owners + annual + r'(?:经审计|已审计)的财务(?:报告|报表)(?:以及|及|和|、)')
+    tail = r'(?:经审计|未经审计|已审阅|未经审阅)的财务(?:报告|报表)[。.]?'
+    if (re.fullmatch(head,compact(raw[:interim.start()])) and
+            re.fullmatch(tail,compact(raw[interim.end():]))):
+        return raw[:interim.start()]
+    return None
 
 
 def status_assertions(raw, issuer, start, end, *, local):
@@ -246,7 +262,7 @@ def bind(builder, blocks):
     site = audit_section(blocks, sources.issuer, previous)
     if not site:
         return
-    anchor, positions = site
+    source, anchor, positions = site
     refs, sheets = statement_evidence(builder, end)
     if not sheets:
         return
@@ -276,7 +292,7 @@ def bind(builder, blocks):
     else:
         period = f'{start.isoformat()}至{end}'
     basis = '财务报表及同期财务报表附注' if note_refs else '财务报表'
-    text = f'发行人{period}财务数据取自发行人本期{basis}。'
+    current_source = f'发行人{period}财务数据取自发行人本期{basis}。'
     states, gaps = [], []
     for kind in KINDS:
         values = observed[kind]
@@ -286,9 +302,10 @@ def bind(builder, blocks):
             gap = ('材料表述不一致，' if values else '') + kind + '状态待核实'
             states.append(gap)
             gaps.append(gap)
-    text += '该期财务报表' + '，'.join(states) + '。'
+    assurance = '该期财务报表' + '，'.join(states) + '。'
     if partial:
-        text += '按已核实的报表范围，'+'，'.join(partial)+'。'
+        assurance += '按已核实的报表范围，'+'，'.join(partial)+'。'
+    text = current_source + assurance
     location = f'docx/p/{anchor["index"]}'
     siblings = [op['new'] for op in builder.operations if op['location'] == location and op['kind'] == 'insert_after']
     existing = attached_disclosure(sources, siblings, anchor, text)
@@ -298,6 +315,21 @@ def bind(builder, blocks):
     extra = dict(row_label='interim_financial_report_status', period=end, disclosed_gap=bool(gaps))
     if gaps:
         extra['gap_summary'] = f'发行人{period}财务报表' + '，'.join(gaps) + '。'
+    prefix = closed_source_prefix(source['text'], sources.issuer, previous)
+    if prefix is not None:
+        # A previous edit may already have printed the signed interim disclosure
+        # beside the history. Refer to it once instead of repeating its source and assurance.
+        current = prefix + period + basis + '。' + assurance
+        printed = existing or attached_disclosure(sources,siblings,anchor,current)
+        if printed:
+            refs.add(sources.para(printed['index']))
+            extra['printed_interim_source'] = [f'docx/p/{printed["index"]}',printed['text']]
+            current = prefix + '下文所述的' + period + '财务资料。'
+        kind = 'closed_interim_report_source'
+        builder.add('ready','interim_financial_report_status',f'docx/p/{source["index"]}',source['text'],
+                    kind,refs=sorted(refs),rules=rules,new=current,extra=extra)
+        builder.operations[-1].update(host_authorized=True,field_binding=dict(kind=kind,old=source['text'],new=current))
+        return
     builder.add('unchanged' if existing else 'ready', 'interim_financial_report_status',
                 f'docx/p/{at["index"]}', at['text'], 'interim_financial_report_status',
                 refs=sorted(refs), rules=rules, new=text, op='insert_after', extra=extra)

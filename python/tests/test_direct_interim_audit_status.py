@@ -7,7 +7,7 @@ from pathlib import Path
 from docx import Document
 from openpyxl import Workbook
 
-from bondbuddy_file_authoring.direct_obligations import prepare, verify
+from bondbuddy_file_authoring.direct_obligations import OUT, prepare, verify
 from bondbuddy_file_authoring.direct_protection import apply_protected_edits, verify_protected_edits
 
 
@@ -21,12 +21,12 @@ KIND = 'interim_financial_report_status'
 class InterimReportStatus(unittest.TestCase):
     def job(self, notes=(), sheet_status='', historical_status='', note_owner=ISSUER,
             sheet_owner=ISSUER, existing='', rules=RULE, note_day='2032年1-9月',
-            section='第五节 发行人主要财务情况', separate_report=(), extra_sheet=(), preamble=()):
+            section='第五节 发行人主要财务情况', separate_report=(), extra_sheet=(), preamble=(), source=SOURCE):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         base = Document()
-        for line in (ISSUER, section, '一、财务报告编制及审计情况', '（一）审计情况', SOURCE, HISTORY):
+        for line in (ISSUER, section, '一、财务报告编制及审计情况', '（一）审计情况', source, HISTORY):
             base.add_paragraph(line)
         if existing:
             base.add_paragraph(existing)
@@ -79,11 +79,37 @@ class InterimReportStatus(unittest.TestCase):
         ops=json.loads((root/paths['plan']).read_bytes())['operations']
         return root,[o for o in ledger['obligations'] if o['kind']==KIND],ops
 
+    def test_closed_issuer_basis_replaces_only_the_signed_interim_in_place(self):
+        annual = '本募集说明书中的财务数据来源于发行人2030年度、2031年度经审计的财务报告以及'
+        original = annual + '2032年1-6月未经审计的财务报告。'
+        root, items, ops = self.job(source=original)
+        op, = [op for op in ops if op['location']=='docx/p/4' and op['kind']=='replace']
+        self.assertEqual(op['old'],original)
+        self.assertTrue(op['new'].startswith(annual+'2032年1-9月财务报表及同期财务报表附注。'))
+        self.assertIn('审计状态待核实',op['new'])
+        self.assertNotIn('未经审计',op['new'])
+        self.assertEqual([o['id'] for o in items],[op['obligation_id']])
+        self.assertFalse(any(o['location']=='docx/p/5' for o in ops))
+        clean, marked = root/'clean.docx',root/'marked.docx'
+        apply_protected_edits(root/'draft.docx',marked,clean,'QA',ops)
+        self.assertTrue(verify(root,clean)['ok'])
+        text=[p.text for p in Document(clean).paragraphs]
+        self.assertEqual(text[4:6],[op['new'],HISTORY])
+        self.assertEqual(text.count(HISTORY),2)
+        self.assertEqual(text.count(SOURCE),1)
+        _,current_items,current_ops=self.job(source=op['new'])
+        self.assertFalse(current_items)
+        self.assertFalse(any(o['location'] in ('docx/p/4','docx/p/5') for o in current_ops))
+        damaged=dict(op,new=op['new'].replace('年度经审计','年度未经审计'))
+        damaged['field_binding']=dict(op['field_binding'],new=damaged['new'])
+        with self.assertRaisesRegex(ValueError,'FIELD_AUTHORITY'):
+            apply_protected_edits(root/'draft.docx',marked,clean,'QA',[damaged])
+
     def test_unknown_audit_and_review_are_separate_and_reach_the_physical_location_and_summary(self):
         root,items,ops=self.job(notes=['本公司财务报表依企业会计准则编制。'])
         self.assertEqual(len(items),1)
         item=items[0]
-        self.assertEqual(item['old'],HISTORY)
+        self.assertEqual(item['old'],SOURCE)
         self.assertIn('2032年1-9月',item['expected'])
         self.assertIn('财务报表及同期财务报表附注',item['expected'])
         for term in ('审计状态待核实','审阅状态待核实'):
@@ -95,7 +121,8 @@ class InterimReportStatus(unittest.TestCase):
         apply_protected_edits(root/'draft.docx',marked,clean,'QA',ops)
         self.assertEqual(verify_protected_edits(root/'draft.docx',marked,clean,'QA',ops)['status'],'passed')
         text=[p.text for p in Document(clean).paragraphs]
-        self.assertEqual(text[text.index(SOURCE):text.index(SOURCE)+3],[SOURCE,HISTORY,item['expected']])
+        self.assertEqual(text[4:6],[item['expected'],HISTORY])
+        self.assertEqual(text.count(SOURCE),1)
         self.assertEqual(text.count(item['expected']),1)
         checked=verify(root,clean)
         self.assertTrue(checked['ok'],checked['issues'])
@@ -140,8 +167,8 @@ class InterimReportStatus(unittest.TestCase):
         duplicate=items[0]['expected']
         _,again,ops=self.job(existing=duplicate)
         self.assertEqual(len(again),1)
-        self.assertEqual(again[0]['status'],'unchanged')
-        self.assertFalse(any(op['obligation_id']==again[0]['id'] for op in ops))
+        self.assertEqual(again[0]['printed_interim_source'][1],duplicate)
+        self.assertTrue(any(op['kind']=='replace' and op['new'].endswith('下文所述的2032年1-9月财务资料。') for op in ops))
 
     def test_professional_report_binds_the_named_client_and_disclosed_engagement(self):
         for client,expected in ((ISSUER,'已审阅'),('发行人','审阅状态待核实'),('合成北河投资有限公司','审阅状态待核实')):
@@ -154,7 +181,41 @@ class InterimReportStatus(unittest.TestCase):
         notes=['本公司2032年1-9月财务报表未经审计、未经审阅。']
         _,items,_=self.job(notes=notes)
         _,again,_=self.job(notes=notes,existing=items[0]['expected'])
-        self.assertEqual(again[0]['status'],'unchanged')
+        self.assertEqual(again[0]['printed_interim_source'][1],items[0]['expected'])
+
+    def test_partial_or_historical_lists_retain_their_own_dates_and_use_the_adjacent_disclosure(self):
+        for source in (SOURCE.replace('本募集说明书','上期募集说明书'),SOURCE.replace('来源于','部分来源于'),
+                       SOURCE.replace('。','，并参考其他资料。')):
+            with self.subTest(source=source):
+                root,items,ops=self.job(source=source)
+                self.assertEqual([o['kind'] for o in ops if o['obligation_id']==items[0]['id']],['insert_after'])
+                self.assertEqual(items[0]['old'],HISTORY)
+                clean=root/'clean.docx'
+                apply_protected_edits(root/'draft.docx',root/'marked.docx',clean,'QA',ops)
+                self.assertTrue(verify(root,clean)['ok'])
+                self.assertIn(source,[p.text for p in Document(clean).paragraphs])
+
+    def test_plan_type_scope_and_printed_source_are_verified_against_the_frozen_documents(self):
+        summary='发行人2032年1-9月财务数据取自发行人本期财务报表及同期财务报表附注。该期财务报表审计状态待核实，审阅状态待核实。'
+        root,items,ops=self.job(existing=summary)
+        clean=root/'clean.docx'
+        apply_protected_edits(root/'draft.docx',root/'marked.docx',clean,'QA',ops)
+        self.assertTrue(verify(root,clean)['ok'])
+        self.assertEqual([p.text for p in Document(clean).paragraphs].count(summary),1)
+        plan=root/OUT/'plan.json'
+        original=plan.read_bytes()
+        for change in (dict(kind='insert_after'),dict(evidence=[]),dict(location='docx/p/5')):
+            with self.subTest(change=change):
+                tampered=json.loads(original)
+                next(op for op in tampered['operations'] if op['obligation_id']==items[0]['id']).update(change)
+                plan.write_text(json.dumps(tampered),encoding='utf-8')
+                self.assertFalse(verify(root,clean)['ok'])
+        plan.write_bytes(original)
+        for pos,wrong in ((4,SOURCE),(6,'本期财务资料已审计。')):
+            doc=Document(clean)
+            doc.paragraphs[pos].text=wrong
+            doc.save(root/'damaged.docx')
+            self.assertFalse(verify(root,root/'damaged.docx')['ok'])
 
     def test_local_declarations_override_an_issuers_cover(self):
         stated='报告主体：合成其他乙有限公司'

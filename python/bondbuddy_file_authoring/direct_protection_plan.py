@@ -180,6 +180,7 @@ REBUILT_FIELD_TAGS = {
     'historical_governance_risk_paragraph':'p',
     'paired_reporting_period':'tc', 'accounting_change_declaration':'p','financial_assessment_period':'p',
     'issuance_pre_issue_basis':'p',
+    'closed_interim_report_source':'p',
 }
 
 
