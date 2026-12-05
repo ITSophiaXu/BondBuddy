@@ -3,7 +3,7 @@ import re
 
 from .direct_source_facts import FINANCIAL_ROLES, compact, periods, scopes
 from .direct_narrative_subjects import issuer_named
-from .direct_obligations_narrative import BALANCE_TOTALS, CLAUSES, MONEY, SCOPE, TARGET, THIRD_PARTY
+from .direct_obligations_narrative import BALANCE_TOTALS, CLAUSES, MONEY, SCOPE, TARGET, THIRD_PARTY, dated
 
 
 CONFIRM = {
@@ -61,18 +61,38 @@ def requested_detail(old,label,reason):
     return label
 
 
+def field_periods(text,label,pairs):
+    observed=[]
+    for sentence in re.split('[；;。！？]',text):
+        current=[]
+        for clause in CLAUSES.finditer(sentence):
+            part=compact(clause[0])
+            current=periods(part) or current
+            if label in part:
+                observed.extend(current)
+    if not observed:
+        targets=sorted({after for _,after in pairs})
+        return (targets,'本次目标报告日 '+targets[0]) if len(targets)==1 else ([], '本项适用期间待核对')
+    descriptions=[]
+    due=set()
+    for end,kind,token in dict.fromkeys(observed):
+        for before,after in pairs:
+            if end!=before:
+                continue
+            due.add(after)
+            descriptions.append('原段期间 '+token+'，目标期间 '+dated(after,'flow') if kind=='flow' else
+                                '原段列示期末 '+before+'，目标期末 '+after)
+    return sorted(due),'；'.join(dict.fromkeys(descriptions))
+
+
 def questions(builder,block,context,fields,scope,comparison_issues=()):
     """Retain the period, exact outstanding measure, and what was searched for each field."""
     if not (fields or comparison_issues) or set(fields.values())-CONFIRM.keys():
         return []
     old=block['text']
-    original_dates={end for end,_,_ in periods(old)}
-    due=sorted({after for (s,before),after in builder.pairs.items()
-                if before!=after and (not scope or s==scope) and (not original_dates or before in original_dates)})
-    if not due and fields:
+    pairs=sorted({(before,after) for (s,before),after in builder.pairs.items() if before!=after and (not scope or s==scope)})
+    if not pairs and fields:
         return []
-    printed_dates=sorted({before for (s,before),after in builder.pairs.items()
-                          if (not scope or s==scope) and before in original_dates and after in due and before!=after})
     anchor=f'{builder.data["baseline_path"]}#docx/p/{block["index"]}'
     files=[f'input.json#materials/{i}' for i,m in enumerate(builder.data['materials'])
            if m['path']!=builder.data['baseline_path'] and m.get('role') in FINANCIAL_ROLES]
@@ -92,6 +112,9 @@ def questions(builder,block,context,fields,scope,comparison_issues=()):
         questions.append(dict(label=label,reason='ratio_or_change_not_bound',subject=subject,periods=[day],
                               measure=measure,comparison=issue,evidence=refs,disclosure=text))
     for label,reason in sorted(fields.items()):
+        due,period=field_periods(old,label,pairs)
+        if not period:
+            return []
         subject,subject_refs=subject_at(builder,block,label)
         measure=requested_detail(old,label,reason)
         key=BALANCE_TOTALS.get(label,label)
@@ -99,10 +122,8 @@ def questions(builder,block,context,fields,scope,comparison_issues=()):
                            if f['period'] in due})
         basis=sorted(getattr(builder,'excluded_statement_refs',{}).get(key,()))
         refs=sorted({anchor,TARGET,*files,*candidates,*basis,*subject_refs})
-        period='、'.join(due)
         requirement=CONFIRM[reason]
-        history='原段列示期末 '+'、'.join(printed_dates)+'，' if printed_dates else ''
-        text=f'{subject}的{measure}（{history}目标期末 {period}）待人工确认：{requirement}。'
+        text=f'{subject}的{measure}（{period}）待人工确认：{requirement}。'
         questions.append(dict(label=label,reason=reason,subject=subject,periods=due,measure=measure,
                               evidence=refs,disclosure=text))
     return questions

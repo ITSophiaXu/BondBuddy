@@ -85,6 +85,31 @@ class NarrativeReview(unittest.TestCase):
             self.assertTrue(any('短期借款为11万元' in p for p in visible))
             self.assertFalse(any('待人工确认' in p for p in visible))
 
+    def test_staff_question_uses_its_own_clause_and_preserves_a_flow_period(self):
+        baseline=('截至2029年6月末，合并短期借款为7万元，已质押债券为2万元，占流动资产比例为4%。'
+                  '截至2030年6月末，合并长期借款为17万元。债权人有权提前要求偿付。')
+        period_axes=(['2029-06-30','2030-06-30'],['2029-09-30','2030-09-30'])
+        rows=[['项目','2029年6月末','2029年9月末','2030年6月末','2030年9月末'],
+              ['短期借款',7,11,8,12],['流动资产合计',70,50,80,60],['长期借款',15,21,17,23]]
+        self.job([baseline],[('合并资产负债表',rows)],periods=period_axes)
+        group,=(g for g in self.groups if g.get('business_questions'))
+        checked=self.render(group)
+        question,=(r for r in checked['pending'] if r['label']=='流动资产' and r['action']=='business_confirmation')
+        self.assertEqual(question['periods'],['2029-09-30'])
+        self.assertIn('2029-06-30',question['disclosure'])
+        self.assertNotIn('2030',question['disclosure'])
+        self.assertIn(baseline,[p.text for p in Document(self.root/'result.docx').paragraphs])
+        for marker in ('短期借款为11万元','长期借款为23万元'):
+            self.assertTrue(any(marker in op['new'] for op in self.ops),marker)
+        flow='2030年1-6月，合并营业收入为7万元。'
+        self.job(['二、蓝天投资有限公司',flow],[('合并利润表',[['项目','2030年1-6月','2030年1-9月'],['营业收入',7,12]])])
+        group,=(g for g in self.groups if g.get('business_questions'))
+        checked=self.render(group)
+        q,=(r for r in checked['pending'] if r['action']=='business_confirmation')
+        self.assertIn('2030年1-6月',q['disclosure'])
+        self.assertIn('2030年1-9月',q['disclosure'])
+        self.assertNotIn('期末',q['disclosure'])
+
     def render(self, group, notice=None, evidence=None):
         decision=dict(action='retain',obligation_id=group['id'],
                       reason=group['suggested_retain'] if notice is None else notice,
