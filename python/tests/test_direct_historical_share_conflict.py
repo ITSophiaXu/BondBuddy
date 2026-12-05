@@ -8,19 +8,21 @@ from docx import Document
 from openpyxl import Workbook
 
 from bondbuddy_file_authoring.direct_obligations import prepare,verify
-from bondbuddy_file_authoring.direct_protection import apply_protected_edits
+from bondbuddy_file_authoring.direct_protection import apply_protected_edits,verify_protected_edits
 from test_direct_component_share import ISSUER,grid
 
 
 class HistoricalShareConflict(unittest.TestCase):
-    def job(self,issuer=ISSUER,latest='30%',middle='29%',history=True,opening='报告期内'):
+    def job(self,issuer=ISSUER,latest='30%',middle='29%',history=True,opening='报告期内',
+            subject='发行人',amounts='10万元、24万元和45万元',rates=None,tail=''):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root=Path(area.name)
         base=Document()
         base.add_paragraph(ISSUER)
         base.add_paragraph('本募集说明书中财务数据均为合并口径。')
-        self.paragraph=f'{opening}，发行人短期借款账面价值分别为10万元、24万元和45万元，占当期末流动资产比例为10%、{middle}和{latest}。'
+        rates=rates or f'10%、{middle}和{latest}'
+        self.paragraph=f'{opening}，{subject}短期借款账面价值分别为{amounts}，占当期末流动资产比例为{rates}。'+tail
         p=base.add_paragraph(self.paragraph)
         self.loc='docx/p/'+str(list(base.element.body).index(p._p))
         if history:
@@ -55,11 +57,24 @@ class HistoricalShareConflict(unittest.TestCase):
         self.assertIn('20%',item['expected'])
         self.assertTrue(any(g['reason']=='historical_share_conflict' for g in self.ledger['source_issues']))
         apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
-        self.assertIn(self.paragraph,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        expected=self.paragraph.replace('和45万元，占','和24万元，按截至2030年6月30日的原报告期披露，占')
+        self.assertIn(expected,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        self.assertEqual(verify_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx',
+                                              'Synthetic QA',self.ops)['status'],'passed')
         checked=verify(self.root,'clean.docx')
         self.assertTrue(checked['ok'],checked['issues'])
         gap,=[p for p in checked['pending'] if p.get('reason')=='historical_share_conflict']
         self.assertEqual(gap.get('disclosure'),item['expected'])
+        self.assertEqual((gap['period'],gap['printed'],gap['recalculated']),('2029-12-31','29%','20%'))
+        self.assertEqual(sorted(gap['evidence']),sorted(item['documentary_gaps'][0]['evidence']))
+        self.assertTrue({'source.docx#'+self.loc,'source.docx#docx/t/5/1/2','source.docx#docx/t/5/2/2',
+                         'source.docx#docx/t/5/0/2'}<=set(gap['evidence']))
+        forged=Document(self.root/'clean.docx')
+        next(p for p in forged.paragraphs if p.text==expected).text=expected.replace('29%','20%')
+        forged.save(self.root/'forged.docx')
+        altered=verify(self.root,'forged.docx')
+        self.assertFalse(altered['ok'])
+        self.assertFalse(any(p.get('reason')=='historical_share_conflict' for p in altered['pending']))
         clean=Document(self.root/'clean.docx')
         next(p for p in clean.paragraphs if p.text==item['expected']).text=item['expected'].replace('20%','18%')
         clean.save(self.root/'clean.docx')
@@ -76,8 +91,10 @@ class HistoricalShareConflict(unittest.TestCase):
         obligation,=self.job()
         apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
         paragraphs=[p.text for p in Document(self.root/'clean.docx').paragraphs]
-        update=paragraphs[paragraphs.index(self.paragraph)+1]
+        expected=self.paragraph.replace('和45万元，占','和24万元，按截至2030年6月30日的原报告期披露，占')
+        update=paragraphs[paragraphs.index(expected)+1]
         self.assertIn('短期借款',update)
+        self.assertIn('原段所列短期借款占流动资产的比例',update)
         self.assertIn('2028年12月31日、2029年12月31日、2030年6月30日',update)
         self.assertIn('2030年9月30日',update)
         self.assertEqual(obligation['expected'],update)
@@ -87,3 +104,31 @@ class HistoricalShareConflict(unittest.TestCase):
         obligation,=self.job(opening='2028年末、2029年末及2030年6月末')
         self.assertIn('2030年9月30日',obligation['expected'])
         self.assertNotIn('依次对应',obligation['expected'])
+        self.assertFalse(any(o['kind']=='replace' and o['location']==self.loc for o in self.ops))
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+        self.assertIn(self.paragraph,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
+    def test_descending_order_preserves_fixed_amounts_percentage_spacing_and_contract(self):
+        fixed='发行人承诺按原合同于2029年末支付45万元。'
+        item,=self.job(amounts='45.00 万元、24.00万元和10.00万元',rates='30.0%、 29.0% 和10.0%',tail=fixed)
+        expected=self.paragraph.replace('分别为45.00','分别为24.00').replace('，占当期','，按截至2030年6月30日的原报告期披露，占当期')
+        self.assertEqual([o['new'] for o in self.ops if o['kind']=='replace' and o['location']==self.loc],[expected])
+        self.assertIn('2030年6月30日、2029年12月31日、2028年12月31日',item['expected'])
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+        self.assertIn(expected,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
+    def test_conflict_cannot_authorize_unproved_amount_or_foreign_subject(self):
+        for options in [dict(amounts='10万元、25万元和45万元'),dict(amounts='10万元、24万元和44万元'),
+                        dict(subject='担保人'),dict(issuer='另一家科技有限公司'),dict(history=False)]:
+            with self.subTest(options=options):
+                self.assertEqual(self.job(**options),[])
+                self.assertFalse(any(o['kind']=='replace' and o['location']==self.loc for o in self.ops))
+
+    def test_independent_contract_date_does_not_authorize_forecast_or_uncertain_historical_amount(self):
+        fixed='合同于2029年末签署。'
+        for options in (dict(opening='预计报告期内'),dict(subject='担保人'),dict(amounts='10万元、24万元和43万元')):
+            with self.subTest(options=options):
+                self.assertEqual(self.job(tail=fixed,**options),[])
+                self.assertFalse(any(o['kind']=='replace' and o['location']==self.loc for o in self.ops))

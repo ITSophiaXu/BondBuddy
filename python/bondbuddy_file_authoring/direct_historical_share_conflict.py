@@ -62,12 +62,38 @@ def compare(sources,spec,scope,explicit):
           f'占{spec["denominator_label"]}的比例为{rate}。')
     if not explicit:
         original_dates='、'.join(dated(period,'point') for period in ordered)
-        text=(f'原段所列{spec["label"]}及其占{spec["denominator_label"]}的比例，'
+        text=(f'原段所列{spec["label"]}占{spec["denominator_label"]}的比例，'
               f'依次对应{original_dates}。')+text
     for gap in conflicts:
         text+=(f'{dated(gap["period"],"point")}原列比例为{gap["printed"]}，按该期报表同口径重算为'
                f'{gap["recalculated"]}，历史披露差异待核实。')
     return text,conflicts,refs
+
+
+def bind_rolling_sentences(builder,block,remaining,names):
+    """Keep an independent contract date outside the proven running balance and its retained shares."""
+    from .direct_rolling_disclosures import WINDOW,edits
+    old=block['text']
+    if not ('占' in old and '分别' in old and RELATIVE.search(old)):
+        return
+    spans,_=edits(builder,block)
+    retained={start for start,end,value in spans if start==end and value.endswith('的原报告期披露，')}
+    if not retained:
+        return
+    available=compact(remaining)
+    selected=[]
+    for sentence in re.finditer(r'[^；;。！？!?]+',old):
+        body=compact(sentence[0])
+        pieces=list(CLAUSES.finditer(sentence[0]))
+        if (body not in available or len(pieces)!=3 or not WINDOW.fullmatch(compact(pieces[0][0]))
+                or sentence.start()+pieces[2].start() not in retained):
+            continue
+        amount_start=sentence.start()+pieces[1].start()
+        amount_end=sentence.start()+pieces[1].end()
+        if any(amount_start<=a<b<=amount_end and old[a:b]!=value for a,b,value in spans):
+            selected.append(body)
+    if selected:
+        bind(builder,block,'。'.join(selected),names,(builder.document_scope or {}).get('scope'))
 
 
 def bind(builder,block,remaining,names,scope):

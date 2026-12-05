@@ -13,7 +13,8 @@ from bondbuddy_file_authoring.direct_protection import apply_protected_edits
 
 
 class NoteBackedSeries(unittest.TestCase):
-    def job(self,blank='',earliest='0.00',note_current='40000',duplicate=False,negative=False,total_label='长期待摊费用',share_link='分别为'):
+    def job(self,blank='',earliest='0.00',note_current='40000',duplicate=False,negative=False,total_label='长期待摊费用',share_link='分别为',
+            closing_total=800000, tail='', reverse=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=self.root=Path(area.name)
@@ -22,7 +23,11 @@ class NoteBackedSeries(unittest.TestCase):
         base.add_paragraph(issuer)
         base.add_paragraph('除明确说明外，本募集说明书的财务指标均为合并口径。')
         text=f'最近两年及一期末，发行人{total_label}分别为{earliest}万元、5.00万元和3.00万元，占期末非流动资产的比例{share_link}0.00%、10.00%和5.00%。'
-        p=base.add_paragraph(text)
+        if reverse:
+            text=text.replace(f'{earliest}万元、5.00万元和3.00万元',f'3.00万元、5.00万元和{earliest}万元')
+            text=text.replace('0.00%、10.00%和5.00%','5.00%、10.00%和0.00%')
+        self.paragraph=text+tail
+        p=base.add_paragraph(self.paragraph)
         self.loc='docx/p/'+str(list(base.element.body).index(p._p))
         def table(doc,rows):
             t=doc.add_table(rows=0,cols=len(rows[0]))
@@ -47,7 +52,7 @@ class NoteBackedSeries(unittest.TestCase):
             table(notes,[['项目','年初余额','本期增加','期末余额'],['甲类','50000','','50000'],['合计','50000','','50000']])
         book=Workbook(); ws=book.active;ws.title='合并资产负债表'
         for row in [['合并资产负债表'],['编制单位：'+issuer,'2034年9月末','单位：元'],['项目','期末余额','年初余额'],
-                    [total_label,40000,50000],['非流动资产合计',800000,500000]]:
+                    [total_label,40000,50000],['非流动资产合计',closing_total,500000]]:
             ws.append(row)
         entries=[]
         for name,obj,role in [('base.docx',base,'historical'),('notes.docx',notes,'notes'),('amounts.xlsx',book,'financial')]:
@@ -70,6 +75,29 @@ class NoteBackedSeries(unittest.TestCase):
         self.assertEqual(len(self.proved),1)
         amount_share=[b for b in self.proved[0]['fact_bindings'] if b.get('measure')=='share']
         self.assertEqual(len(amount_share),1)
+
+    def test_signed_current_balance_and_share_roll_at_their_original_positions(self):
+        from bondbuddy_file_authoring.direct_protection import verify_protected_edits
+        for reverse in [False, True]:
+            with self.subTest(reverse=reverse):
+                tail='发行人应按原协议支付本息。'
+                self.job(closing_total=640000,tail=tail,reverse=reverse)
+                expected=self.paragraph.replace('3.00万元','4.00万元').replace('5.00%','6.25%')
+                operations=self.plan['operations']
+                self.assertEqual([o['new'] for o in operations if o['kind']=='replace' and o['location']==self.loc],[expected])
+                base,tracked,clean=(self.root/name for name in ['base.docx','tracked.docx','clean.docx'])
+                apply_protected_edits(base,tracked,clean,'Synthetic QA',operations)
+                self.assertEqual(verify_protected_edits(base,tracked,clean,'Synthetic QA',operations)['status'],'passed')
+                self.assertIn(expected,[p.text for p in Document(clean).paragraphs])
+                self.assertIn(self.paragraph,[p.text for p in Document(base).paragraphs])
+                checked=verify(self.root,'clean.docx')
+                self.assertTrue(checked['ok'],checked['issues'])
+
+    def test_unreconciled_history_or_conflicting_note_does_not_authorize_an_in_place_change(self):
+        for options in [dict(blank='—'), dict(earliest='1.00'), dict(note_current='49000'),dict(negative=True)]:
+            with self.subTest(options=options):
+                self.job(**options)
+                self.assertFalse(any(o['location']==self.loc and o['kind']=='replace' for o in self.plan['operations']))
 
     def test_only_latest_verified_amount_share_and_physical_witness_are_published(self):
         self.job()

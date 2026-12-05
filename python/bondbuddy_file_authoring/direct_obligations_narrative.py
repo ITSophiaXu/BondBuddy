@@ -587,7 +587,11 @@ def build(builder, block, context):
     if not matched:
         return
     due = {before for (_,before),end in builder.pairs.items() if before!=end}
-    if not due or dates and not any(d in due for d,_,_ in dates) and not (RELATIVE.search(old) and old.count('分别')>=2):
+    if not due:
+        return
+    if dates and not any(d in due for d,_,_ in dates) and not (RELATIVE.search(old) and old.count('分别')>=2):
+        from .direct_historical_share_conflict import bind_rolling_sentences
+        bind_rolling_sentences(builder,block,remaining,names)
         return
     loc = f'docx/p/{block["index"]}'
     entity_section=block.get('entity_section')

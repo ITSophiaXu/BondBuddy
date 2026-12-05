@@ -133,24 +133,20 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     section=block.get('entity_section')
     if not old or section and section['name']!=sources.issuer:
         return
-    if any(item.get('historical_share_conflict') for item in local_items):
-        # The separately dated reconciliation cites the original disputed series verbatim.
-        rolled,roll_refs=[],set()
-    else:
-        inception_gaps={}
-        rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None,
-                                                           flow_fields,inception_gaps,period_qualifiers)
-        for (business,end),evidence in inception_gaps.items():
-            from .direct_relationship_disclosures import attached_disclosure
-            text=(f'{business}的开办年份已有更正或撤回说明。原段沿用历史期间和金额，'
-                  f'截至{end}的可比期间及该段收入的归属仍待经营台账核实。')
-            loc=f'docx/p/{block["index"]}'
-            siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
-            existing=attached_disclosure(sources,siblings,block,text)
-            at=existing or block
-            builder.add('unchanged' if existing else 'ready','retained_reporting_series',f'docx/p/{at["index"]}',
-                        at['text'],'withdrawn_segment_inception',refs=sorted(evidence|{sources.para(at['index'])}),
-                        new=text,op='insert_after',extra=dict(row_label=business,period=end,disclosed_gap=True,gap_summary=text))
+    inception_gaps={}
+    rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None,
+                                                       flow_fields,inception_gaps,period_qualifiers,local_items=local_items)
+    for (business,end),evidence in inception_gaps.items():
+        from .direct_relationship_disclosures import attached_disclosure
+        text=(f'{business}的开办年份已有更正或撤回说明。原段沿用历史期间和金额，'
+              f'截至{end}的可比期间及该段收入的归属仍待经营台账核实。')
+        loc=f'docx/p/{block["index"]}'
+        siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
+        existing=attached_disclosure(sources,siblings,block,text)
+        at=existing or block
+        builder.add('unchanged' if existing else 'ready','retained_reporting_series',f'docx/p/{at["index"]}',
+                    at['text'],'withdrawn_segment_inception',refs=sorted(evidence|{sources.para(at['index'])}),
+                    new=text,op='insert_after',extra=dict(row_label=business,period=end,disclosed_gap=True,gap_summary=text))
     carrying_cells=set()
     note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items,carrying_value_cells=carrying_cells)
     if not (rolled or note_edits) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
