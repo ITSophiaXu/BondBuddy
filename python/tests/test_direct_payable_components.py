@@ -14,7 +14,8 @@ class PayableComponents(unittest.TestCase):
 
     def job(self,*,old_amount='16',old_delta='4',basis='长期应付款',special='90000',
             note_scope='合并',old_scope='合并',close='240000',book_close='330000',wrong_name=False,extra=False,
-            intro_party='',history_row='9',calendar=''):
+            intro_party='',history_row='9',calendar='',equal_periods=False,
+            note_issuer=ISSUER,book_issuer=ISSUER,book_open='270000',detail_title='长期应付款按性质列示'):
         baseline=Document()
         baseline.add_paragraph(ISSUER)
         order=['2036年6月末','2035年末','2034年末']
@@ -35,20 +36,23 @@ class PayableComponents(unittest.TestCase):
         baseline.add_paragraph('单位：万元')
         grid(baseline,[['项目',*order],['甲方有限公司固定资产融资租赁',history_row,'11','4'],['乙方有限公司融资租赁','7','9','6'],['合计','16','20','10']])
         note=Document()
-        note.add_paragraph(ISSUER+'2036年1-9月财务报表附注')
+        note.add_paragraph(note_issuer+'2036年1-9月财务报表附注')
         note.add_paragraph('五、'+note_scope+'财务报表主要项目注释')
         note.add_paragraph(calendar+'金额单位为人民币元。')
         note.add_paragraph('（一）长期应付款')
-        self.summary=grid(note,[['项目','期末余额','年初余额'],['长期应付款',close,'200000'],['专项应付款',special,'70000'],['合计','330000','270000']])
+        total='270000' if equal_periods else '330000'
+        if equal_periods:
+            close,special,book_close='200000','70000',total
+        self.summary=grid(note,[['项目','期末余额','年初余额'],['长期应付款',close,'200000'],['专项应付款',special,'70000'],['合计',total,'270000']])
         note.add_paragraph('1、长期应付款')
-        note.add_paragraph('长期应付款按性质列示')
+        note.add_paragraph(detail_title)
         head=['项目','期末余额','年初余额']
         self.detail=grid(note,[head,['丙方有限公司融资租赁' if wrong_name else '甲方有限公司融资租赁','70000','110000']])
-        self.last=grid(note,[head,['乙方有限公司融资租赁','170000','90000'],['合计','240000','200000']])
+        self.last=grid(note,[head,['乙方有限公司融资租赁','130000' if equal_periods else '170000','90000'],['合计','200000' if equal_periods else '240000','200000']])
         book=Workbook()
         sheet=book.active
         sheet.title='合并资产负债表'
-        for row in [['合并资产负债表'],['编制单位：'+ISSUER,'2036年9月末','单位：元'],['项目','期末余额','年初余额'],['长期应付款',book_close,'270000']]:
+        for row in [['合并资产负债表'],['编制单位：'+book_issuer,'2036年9月末','单位：元'],['项目','期末余额','年初余额'],['长期应付款',book_close,book_open]]:
             sheet.append(row)
         materials=[]
         for file,role,obj in [('base.docx','historical',baseline),('notes.docx','notes',note),('book.xlsx','interimFinancial',book)]:
@@ -95,11 +99,53 @@ class PayableComponents(unittest.TestCase):
         text=item['suggested_insert']
         for term in ('330,000.00元','6月31日','7万元','17万元','待核'):
             self.assertIn(term,text)
-        self.assertNotIn('2036年9月30日，发行人合并报表附注中长期应付款分项',text)
+        self.assertIn('上述融资租赁明细的余额、占比和变动在2036年9月30日的归属待核实',text)
+
+    def test_two_distinct_principal_dates_and_cross_footed_details_identify_only_the_ordinary_subaccount(self):
+        item,=self.job(calendar='资产负债表项目“期末”指2036年6月31日。')
+        text=item['suggested_insert']
+        self.assertIn('2036年9月30日',text)
+        self.assertIn('分项（不含专项应付款）余额为24万元，较年初增加4万元，增幅为20%',text)
+        self.assertNotIn('上述分项余额、占比和变动',text)
+        self.assertIn('融资租赁明细',text)
+        self.assertIn('待核实',text)
+        for loc in (f'notes.docx#docx/t/{self.summary}/1/1',f'notes.docx#docx/t/{self.summary}/1/2',
+                    f'notes.docx#docx/t/{self.last}/2/1',f'notes.docx#docx/t/{self.last}/2/2'):
+            self.assertIn(loc,item['evidence'])
+        self.assertTrue(any(ref.startswith('book.xlsx#xlsx/') for ref in item['evidence']))
+        from bondbuddy_file_authoring import direct_obligations as ob
+        from bondbuddy_file_authoring.direct_note_period_limits import source_columns,independent_source
+        from dataclasses import replace
+        data=ob.load(self.root/'input.json')
+        builder,applicable,*_=ob.classify_locked_inputs(self.root,data)
+        self.assertTrue(applicable)
+        facts=builder.facts
+        day='2036-09-30'
+        fields=source_columns(facts.component_shares,day)
+        def field(table,row):
+            return fields[f'notes.docx#docx/t/{table}/{row}/1']
+        ordinary,subtotal=field(self.summary,1),field(self.last,2)
+        for f in (ordinary,subtotal,field(self.summary,3)):
+            self.assertTrue(independent_source(facts,f,day))
+        for f in (field(self.detail,1),field(self.last,1),field(self.summary,2),
+                  replace(ordinary,refs=field(self.last,1).refs),replace(ordinary,refs=subtotal.refs),
+                  replace(ordinary,unit='万元'),replace(ordinary,value=field(self.summary,3).value)):
+            self.assertIsNone(independent_source(facts,f,day))
+        op=dict(kind='insert_after',old=item['old'],new=text,location=item['location'],obligation_id=item['id'],evidence=item['evidence'])
+        other=[o for o in self.plan if o['obligation_id']!=item['id']]
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',other+[op])
+        (self.root/'decisions.json').write_text(json.dumps(dict(operations=[op])),encoding='utf-8')
+        result=verify(self.root,'clean.docx','decisions.json')
+        self.assertFalse(any(x.get('id')==item['id'] for x in result['issues']),result['issues'])
+        same,=self.job(calendar='资产负债表项目“期末”指2036年6月31日。',equal_periods=True)
+        self.assertIn('上述分项余额、占比和变动',same['suggested_insert'])
 
     def test_no_borrowing_primary_statement_or_other_scope_for_component(self):
         for change in (dict(note_scope='母公司'),dict(old_scope='母公司'),dict(old_delta='3'),dict(old_amount='25'),
-                       dict(basis='专项应付款'),dict(special='40000'),dict(close='330000'),dict(book_close='240000')):
+                       dict(basis='专项应付款'),dict(special='40000'),dict(close='330000'),dict(book_close='240000'),
+                       dict(note_issuer='另一家企业有限公司'),dict(book_issuer='另一家企业有限公司'),
+                       dict(book_open=''),dict(book_open='260000'),dict(detail_title='长期应付款按性质列示（部分）'),
+                       dict(calendar='资产负债表项目“期末”指2036年6月30日。')):
             with self.subTest(change=change):
                 self.assertEqual(self.job(**change),[])
 

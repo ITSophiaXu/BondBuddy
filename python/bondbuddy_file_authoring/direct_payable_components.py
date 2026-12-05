@@ -96,7 +96,7 @@ def printed_detail_reconciles(block,cols):
     return True
 
 
-def history(sources,days):
+def history(sources,days,compare_opening=None):
     result={}
     refs=set()
     for idx,table in sources.blocks.items():
@@ -127,6 +127,11 @@ def history(sources,days):
         require(len(units)==1 and kind not in result and not any('母公司' in s or FOREIGN.search(s) for _,s in nearby))
         refs.update((sources.para(pos),sources.para(units[0][0])))
         result[kind]=read_table(sources.base,table,{d:axis[d] for d in days},UNIT_SCALE[units[0][1]],refs)
+        if kind=='classification' and compare_opening:
+            opening,declared=compare_opening
+            for row in table['rows'][1:]:
+                key=compact(row[0])
+                require(key in declared and agrees(declared[key][opening]/UNIT_SCALE[units[0][1]],row[axis[opening]]))
         if kind=='detail':
             result['detail_checked']=printed_detail_reconciles(table,[axis[d] for d in days])
     require(result.keys()=={'classification','detail','detail_checked'})
@@ -157,6 +162,7 @@ def note_tables(sources,end,opening):
         seen_chapter=seen_item=False
         classification=None
         detail={}
+        ordinary_cells={}
         for block in blocks:
             p=block['index']
             if 'rows' in block:
@@ -176,6 +182,10 @@ def note_tables(sources,end,opening):
                 else:
                     require(not (detail.keys()&table.keys()) and '合计' not in detail)
                     detail.update(table)
+                subaccount=ACCOUNT if mode=='classification' else '合计'
+                for r,row in enumerate(block['rows'][1:],1):
+                    if compact(row[0])==subaccount:
+                        ordinary_cells[reference(rel,block,r,closing[0])]=(subaccount,table[subaccount][end])
                 continue
             line=compact(block.get('text',''))
             if not line or CONTINUATION.fullmatch(line.strip('():')):
@@ -214,9 +224,53 @@ def note_tables(sources,end,opening):
                         and cent(sum(v for v in values if v is not None))==cent(claimed))
                 if d==end:
                     require(None not in values)
-            found.append((classification,detail,refs))
+            found.append((classification,detail,refs,ordinary_cells))
     require(len(found)==1)
     return found[0]
+
+
+def dated_ordinary_cells(sources,end):
+    """Only the ordinary line and its own subtotal share this two-date proof."""
+    cache=sources.__dict__.setdefault('payable_subaccount_calendars',{})
+    if end not in cache:
+        try:
+            opening=year_end(end)
+            classification,_,refs,cells=note_tables(sources,end,opening)
+            controls=[sources.principal(ACCOUNT,d) for d in (end,opening)]
+            require(all(controls))
+            book=sources.book_headers(controls,end)
+            require(book and len(cells)==2)
+            ordinary,special,total=(classification[k] for k in (ACCOUNT,SPECIAL,'合计'))
+            require(total[end]!=total[opening] and ordinary[end]!=ordinary[opening] and
+                    all(special[d]>0 and cent(total[d])==cent(numeric(control))
+                        for d,control in zip((end,opening),controls)))
+            _,_,prior_refs=history(sources,[opening],compare_opening=(opening,classification))
+            cache[end]=(cells,controls[0]['source'],refs|prior_refs|set(book))
+        except AmbiguousNote:
+            cache[end]=({},None,set())
+    return cache[end]
+
+
+def ordinary_source(sources,field,end):
+    if not getattr(sources,'series',None) or field.axis!='期末' or field.unit not in UNIT_SCALE or field.value is None:
+        return None
+    cells,source,_=dated_ordinary_cells(sources,end)
+    if any(cells.get(r)==(field.row,field.value*UNIT_SCALE[field.unit]) for r in field.refs):
+        return source
+    return None
+
+
+def classification_total(sources,field):
+    """Only the physical total of ordinary and special payables is the primary-statement line."""
+    for rel,blocks in getattr(sources,'notes',()):
+        if rel!=field.rel:
+            continue
+        tables={int(ref.rsplit('/',3)[1]) for ref in field.refs if ref.startswith(rel+'#docx/t/')}
+        for block in blocks:
+            rows=block.get('rows',[])
+            if block['index'] in tables and len(rows)==4 and {compact(r[0]) for r in rows[1:] if r}=={ACCOUNT,SPECIAL,'合计'}:
+                return True
+    return False
 
 
 def original_change(claim,balances):
@@ -302,7 +356,7 @@ def prove(sources,text,loc):
         require(all(agrees(h[d]/UNIT_SCALE[u],v) for d,(v,u) in zip(days,samples)))
         for change in changes:
             original_change(change,h)
-        classification,detail,note_refs=note_tables(sources,end,opening)
+        classification,detail,note_refs,ordinary_cells=note_tables(sources,end,opening)
         principals=[sources.principal(ACCOUNT,d) for d in (end,opening)]
         require(all(principals))
         book_refs=sources.book_headers(principals,end)
@@ -324,16 +378,25 @@ def prove(sources,text,loc):
     sample,display_unit=samples[-1]
     sentence=f'{dated(end,"point")}，发行人合并报表附注中长期应付款分项（不含专项应付款）余额为'+format_amount(current,display_unit,sample)+'，'+change+'。'
     names,gaps=named_leases(composition,latest['cause'],old_detail,detail,day,opening,end,sample,display_unit)
-    sentence+=names
     from .direct_note_period_limits import cited_calendar, source_columns
     fields=source_columns(sources,end)
     included={r for r in note_refs if (f:=fields.get(r)) and f.topic==ACCOUNT and
               (f.row==ACCOUNT or f.row in detail and lease_name(f.row) in names)}
-    if definition:=cited_calendar(sources,end,included,note_refs):
-        sentence=(f'{dated(end,"point")}合并资产负债表列示长期应付款总额{numeric(principals[0]):,.2f}元。'
+    definition=cited_calendar(sources,end,included,note_refs)
+    if definition:
+        verified,_,evidence=dated_ordinary_cells(sources,end)
+        if verified and verified==ordinary_cells:
+            note_refs.update(evidence)
+            sentence+=(f'合并资产负债表期末列示总额{numeric(principals[0]):,.2f}元，期末、年初余额分别与附注两列分类合计相符，'
+                       '普通分项也分别与两列明细合计相符。'
+                       f'附注列明{definition}。'+names+f'上述融资租赁明细的余额、占比和变动在{dated(end,"point")}的归属待核实。')
+        else:
+            sentence=(f'{dated(end,"point")}合并资产负债表列示长期应付款总额{numeric(principals[0]):,.2f}元。'
                   f'附注列明{definition}。按附注两列列示，长期应付款分项（不含专项应付款）余额为'
                   +format_amount(current,display_unit,sample)+'，'+change+'。'+names+
                   f'上述分项余额、占比和变动在{dated(end,"point")}的归属待核实。')
+    else:
+        sentence+=names
     if gaps:
         sentence+='原段提及的'+'、'.join(gaps)+'与本期明细的对应关系待核实。'
     refs=sorted({sources.base+'#'+loc,TARGET,*old_refs,*note_refs,*book_refs})
