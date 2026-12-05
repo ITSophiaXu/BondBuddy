@@ -144,6 +144,23 @@ class IntangiblePeriod(unittest.TestCase):
             anchor.insert_paragraph_before('本章无形资产分类表所列金额不反映账面价值。')
         self.assert_category_date(chapter_disclaims_book_amounts, False)
 
+    def test_caveating_the_date_cannot_make_a_nonbook_measure_a_carrying_value(self):
+        declarations = (
+            ('本表所列金额不代表账面余额。', False),
+            ('本表并非不使用公允价值。', False),
+            ('本表不得用于认定报告期归属。', True),
+        )
+        for line, permits_book_amount in declarations:
+            with self.subTest(line=line):
+                doc, pending = self.job(category=True, mutate=lambda b, n, s: n.add_paragraph('注：' + line))
+                paragraphs = [p.text for p in doc.paragraphs]
+                notices = [p['disclosure'] for p in pending if p.get('disclosure')]
+                for texts in (paragraphs, notices):
+                    for claim in ('土地使用权账面价值为50.00元', '土地使用权期末账面价值50.00元',
+                                  '期末账面价值中，土地使用权为50.00元'):
+                        self.assertEqual(any(claim in text for text in texts), permits_book_amount, claim)
+                self.assertTrue(any('土地使用权账面价值为40.00元' in p for p in paragraphs))
+
     def test_disclosed_movements_must_reconcile_to_both_ends_of_each_class(self):
         for label, flows, expected in (
             ('each printed row closes', [('20','0'),('10','0'),('10','0')], True),

@@ -82,13 +82,14 @@ def scoped_authority_blocks(blocks,topic):
     return filtered
 
 
-def different_basis(line):
+def different_basis(line, *, measurement_only=False):
     """An explicit exclusion of fair value can support book amounts only when that exclusion stands."""
     for clause in re.split(r'[。,，;；]',line):
         def drop_excluded(match):
             return match[0] if UNDONE_EXCLUSION.search(clause[:match.start()]) else ''
         remaining=DENIED_MEASURE.sub(drop_excluded,clause)
-        if re.search(MEASURE,remaining) or DENIED_BOOK_BASIS.search(remaining) or PROHIBITION.search(remaining):
+        if (re.search(MEASURE,remaining) or DENIED_BOOK_BASIS.search(remaining)
+                or not measurement_only and PROHIBITION.search(remaining)):
             return True
     return False
 
@@ -116,8 +117,8 @@ def validate(line,issuer,day):
             previous=stamp.end()
 
 
-def classification_scope_refs(blocks,table_index,issuer,day):
-    """Validate governing classification declarations and return their physical paragraph positions."""
+def governing_declarations(blocks,table_index):
+    """Find declarations at cover, chapter and item scope for this physical classification."""
     cover=[];chapter=[];item=[];active=cover;topic=subheading=''
     for b in blocks:
         if b['index']==table_index:
@@ -134,10 +135,23 @@ def classification_scope_refs(blocks,table_index,issuer,day):
             active.append((b['index'],line))
     else:
         require(False)
-    refs=set()
     for index,line in (*cover,*chapter,*item):
         for group in policy_groups(line,STANDARD_ACCOUNTS|{topic,subheading}):
             if applies(group,topic,subheading):
-                validate(group,issuer,day)
-                refs.add(index)
+                yield index,group
+
+
+def classification_scope_refs(blocks,table_index,issuer,day):
+    refs=set()
+    for index,line in governing_declarations(blocks,table_index):
+        validate(line,issuer,day)
+        refs.add(index)
     return refs
+
+
+def carrying_basis_refs(blocks,table,attached):
+    """A source can disavow its date and still support a printed book amount, or disavow the measure itself."""
+    declarations=[*governing_declarations(blocks,table['index']),*attached.items()]
+    lines=[*(line for _,line in declarations),*(compact(cell) for cell in table['rows'][0])]
+    require(not any(different_basis(line,measurement_only=True) for line in lines))
+    return {index for index,_ in declarations}

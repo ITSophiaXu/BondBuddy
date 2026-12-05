@@ -3,7 +3,7 @@ from decimal import Decimal
 import re
 from .direct_asset_note_disclosures import current_balances,disclose_source_period,opening
 from .direct_carrying_component import HEADINGS
-from .direct_classification_scope import classification_scope_refs,different_basis,scoped_authority_blocks
+from .direct_classification_scope import carrying_basis_refs,classification_scope_refs,different_basis,scoped_authority_blocks
 from .direct_closed_statement_details import DASH,exact_money
 from .direct_component_note import AmbiguousNote,CHAPTER,reference,require
 from .direct_component_share import REPORT_WINDOW,SCHEDULE_PREFIX
@@ -159,15 +159,17 @@ def signed_schedule(sources,day,balances,refs,*,date_classes=False):
                 hdr=list(map(compact,item['rows'][0]))
                 require(hdr[0] in ('项目','类别') and hdr.count('期末余额')==1 and hdr.count('年初余额')==1)
                 scale,policy=note_item_authority(blocks,item['index'],TOPIC,sources.issuer,day)
+                attached=attached_declaration_lines(blocks,[item],sources.issuer,balance_columns=True)
                 if date_classes:
                     governing=classification_scope_refs(original_blocks,item['index'],sources.issuer,day)
                     refs.update(f'{rel}#docx/p/{idx}' for idx in governing)
                     require(header_basis_safe([hdr],sources.issuer,'consolidated')
                             and not any(qualified(h) or different_basis(h) for h in hdr))
-                    attached=attached_declaration_lines(blocks,[item],sources.issuer,balance_columns=True)
                     require(not any(different_basis(line) for line in attached.values()))
                     zeros[item['index']]=declared_zeros(attached,sources.issuer,day,scale)
                     refs.update(f'{rel}#docx/p/{idx}' for idx in attached)
+                else:
+                    refs.update(f'{rel}#docx/p/{idx}' for idx in carrying_basis_refs(blocks,item,attached))
                 refs.update(f'{rel}#docx/p/{idx}' for idx in policy)
                 tables.append(item);axes[item['index']]=(hdr.index('期末余额'),hdr.index('年初余额'));scale_by[item['index']]=scale
             if date_classes:

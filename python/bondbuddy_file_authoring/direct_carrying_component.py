@@ -105,7 +105,7 @@ def historical(sources,topic,part,before):
 
 
 def note_values(sources,topic,part,day,component_cells=None):
-    from .direct_classification_scope import scoped_authority_blocks
+    from .direct_classification_scope import carrying_basis_refs,scoped_authority_blocks
     from .direct_closed_intangibles import declared_zeros
     from .direct_note_table_declarations import MARKER,attached_declaration_lines
     found=[]
@@ -133,8 +133,9 @@ def note_values(sources,topic,part,day,component_cells=None):
                 starts=[i for i,s in enumerate(header) if s in ('年初余额','期初余额')]
                 ends=[i for i,s in enumerate(header) if s in ('期末余额','期末数')]
                 require(len(starts)==len(ends)==1 and header[0] in ('项目','类别'))
+                attached=attached_declaration_lines(blocks,[b],sources.issuer,balance_columns=True)
+                refs.update(f'{rel}#docx/p/{idx}' for idx in carrying_basis_refs(blocks,b,attached))
                 if topic=='无形资产':
-                    attached=attached_declaration_lines(blocks,[b],sources.issuer,balance_columns=True)
                     if any(MARKER.search(line) for line in attached.values()):
                         # Only affirmative legends add balances to the physically printed amounts.
                         try:
