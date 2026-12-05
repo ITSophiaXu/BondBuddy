@@ -27,7 +27,7 @@ def digest(path):
 
 class GovernanceRiskHistory(unittest.TestCase):
     def job(self, detail=EVENT+STATE+CONDITION, summary=None, rule=RULE, new_note=None,
-            heading='（二）管理风险', end='2033-09-30', current_context=()):
+            heading='（二）管理风险', end='2033-09-30', current_context=(), note_owner=ISSUER):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -50,9 +50,9 @@ class GovernanceRiskHistory(unittest.TestCase):
                           source_information=dict(issuer_name=ISSUER, relation='same_issuer', reporting_periods=old))]
         if new_note:
             note = Document()
-            note.add_paragraph(ISSUER+'2033年1-9月财务报表附注')
+            note.add_paragraph(note_owner+'2033年1-9月财务报表附注')
             note.add_paragraph('一、公司基本情况')
-            note.add_paragraph('公司名称：'+ISSUER)
+            note.add_paragraph('公司名称：'+note_owner)
             for line in new_note:
                 note.add_paragraph(line)
             note.save(root/'notes.docx')
@@ -85,16 +85,75 @@ class GovernanceRiskHistory(unittest.TestCase):
         self.assertIn(EVENT+STATE,delivered)  # unrelated chapter
         self.assertFalse(any('2033年9月' in i['expected'] for i in items))
 
-    def test_no_new_summary_or_forwarded_status_when_current_records_differ(self):
-        for note in (None, ['2033年8月1日，公司股东任命郑航为发行人董事长。'],
-                     ['截至2033年9月30日，发行人董事长为郑航。','截至2033年9月30日，发行人董事长空缺。']):
+    def test_current_appointment_and_incumbency_keep_their_own_dates_and_sources(self):
+        appointment='2033年8月1日，公司股东任命郑航为发行人董事长。'
+        incumbent='截至2033年9月30日，发行人董事长为郑航。'
+        vacant='截至2033年9月30日，发行人董事长空缺。'
+        for note in (None,[appointment],[incumbent],[appointment,incumbent],[incumbent,vacant]):
             with self.subTest(note=note):
                 root, plan, items = self.job(new_note=note)
                 self.assertEqual(len(items),1)
                 self.assertEqual(items[0]['old'],EVENT+STATE+CONDITION)
                 self.assertNotIn('目前',items[0]['expected'])
-                self.assertNotIn('郑航',items[0]['expected'])
+                disclosure=items[0]['expected']
+                self.assertTrue(disclosure.startswith(EVENT))
+                for original in note or ():
+                    self.assertIn(original,disclosure)
+                self.assertEqual('2033年9月30日' in disclosure,incumbent in (note or ()))
+                self.assertEqual('财务报表附注' in disclosure,bool(note))
+                self.assertEqual('待核实' in disclosure,note==[incumbent,vacant])
+                self.assertEqual(bool(items[0]['disclosed_gap']),note==[incumbent,vacant])
+                for index in range(len(note or ())):
+                    self.assertIn(f'notes.docx#docx/p/{3+index}',items[0]['evidence'])
                 self.assertTrue(all(op['kind']=='replace' for op in plan if op['obligation_id']==items[0]['id']))
+                if note==[incumbent,vacant]:
+                    word.apply_protected_edits(root/'old.docx',root/'marked.docx',root/'clean.docx','QA',plan)
+                    checked=ob.verify(root,root/'clean.docx')
+                    self.assertTrue(checked['ok'],checked['issues'])
+                    self.assertIn(items[0]['gap_summary'],[p.get('disclosure') for p in checked['pending']])
+
+    def test_current_records_require_same_owner_role_finality_and_date(self):
+        rejected=('2033年8月1日，公司股东拟任命郑航为发行人董事长。',
+                  '2033年8月1日，公司股东未任命郑航为发行人董事长。',
+                  '若2033年8月1日，公司股东任命郑航为发行人董事长。',
+                  '2033年8月1日，公司股东任命郑航为子公司董事长。',
+                  '2033年8月1日，公司股东任命郑航为控股股东董事长。',
+                  '2033年8月1日，公司股东任命郑航为发行人副董事长。',
+                  '2033年6月1日，公司股东任命郑航为发行人董事长。',
+                  '2033年10月1日，公司股东任命郑航为发行人董事长。',
+                  '截至2033年8月31日，发行人董事长为郑航。',
+                  '截至2033年9月30日，发行人董事长为候选人。')
+        _,_,items=self.job(new_note=rejected)
+        self.assertNotIn('财务报表附注',items[0]['expected'])
+        _,_,items=self.job(new_note=('2033年8月1日，公司股东任命郑航为发行人董事长。','上述任命已被撤销。'))
+        self.assertNotIn('任命郑航',items[0]['expected'])
+        for options in (dict(note_owner='合成医疗有限公司',new_note=('截至2033年9月30日，本公司董事长为郑航。',)),
+                        dict(new_note=('二、子公司基本情况','截至2033年9月30日，本公司董事长为郑航。'))):
+            with self.subTest(options=options):
+                _,_,items=self.job(**options)
+                self.assertNotIn('财务报表附注',items[0]['expected'])
+        old='截至2033年6月30日，发行人董事长仍空缺。'
+        now='截至2033年9月30日，发行人董事长为郑航。'
+        _,_,items=self.job(detail=EVENT+old,new_note=(now,))
+        self.assertEqual(len(items),1)
+        self.assertIn(EVENT+old,items[0]['expected'])
+        self.assertIn(now,items[0]['expected'])
+        arrival='2033年8月1日，公司股东任命郑航为发行人董事长。'
+        account='截至2033年9月30日，郑航担任发行人董事长。'
+        _,_,items=self.job(new_note=(arrival+account,))
+        self.assertIn(arrival+account,items[0]['expected'])
+        self.assertIn('notes.docx#docx/p/3',items[0]['evidence'])
+
+    def test_same_mandate_prohibition_vetoes_only_that_directive(self):
+        options=(('原有“保留仍成立的历史风险”规定已废止。',0),
+                 ('禁止按“任职/监事安排仍须当期核验”处理。',0),
+                 ('“重大事项最后回写”规则已废止。',1),
+                 ('无须复核土地出让规则，保留仍成立的历史风险。',2),
+                 ('原有“保留旧担保条款”规定已废止。',2))
+        for change,count in options:
+            with self.subTest(change=change):
+                _,_,items=self.job(summary=SUMMARY,rule=RULE+'\n'+change)
+                self.assertEqual(len(items),count)
 
     def test_independently_dated_historical_and_later_appointments_are_untouched(self):
         dated = '截至2033年6月30日，发行人董事长仍空缺。'
@@ -114,6 +173,20 @@ class GovernanceRiskHistory(unittest.TestCase):
         _, _, items = self.job(detail=EVENT+state)
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]['expected'],EVENT+state.replace('目前','在原募集说明书披露时'))
+        condition='虽然发行人目前公司治理机制正常运作，但在董事长、董事缺位问题上如长期无法解决，可能造成管理风险。'
+        _,_,items=self.job(detail=EVENT+state+condition)
+        self.assertEqual(items[0]['expected'],EVENT+(state+condition).replace('目前','在原募集说明书披露时'))
+
+    def test_departure_does_not_time_qualify_another_officer_or_unrelated_clause(self):
+        examples = (
+            '目前，发行人副董事长尚未任命。',
+            '发行人目前统一使用新商标，公司章程规定董事长空缺时由副董事长代行职权。',
+            '目前，发行人章程规定，董事长缺位时由副董事长代行职权。',
+            '发行人董事长尚未任命，公司目前统一使用新商标。',
+        )
+        for description in examples:
+            with self.subTest(description=description):
+                self.assertEqual(self.job(detail=EVENT+description)[2], [])
 
     def test_ambiguous_events_or_unrelated_sections_do_not_trigger(self):
         unrelated = SUMMARY.replace('沈平','顾新')
