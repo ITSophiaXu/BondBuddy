@@ -683,6 +683,7 @@ def bind(builder,block,context):
     prefix=f'docx/t/{block["index"]}'
     from .direct_note_period_limits import segment_fields, source_columns, independently_dated
     fields_by_cell=source_columns(sources,end) if detail_refs else {}
+    primary_members={}
     done=set()
     for measure,c in fields.items():
         header=f'{prefix}/{h}/{coords[h][c]}'
@@ -719,6 +720,17 @@ def bind(builder,block,context):
                                 for rr,cc in ((r,periods_fields['amount']),(r,periods_fields['share']),(selected,periods_fields['amount'])):
                                     evidence.add(sources.cell(block,rr,cc))
                     value=direct_segment_note.value_for(row,metric,measure,divisor)
+                    if value is None and metric=='营业毛利润及毛利率' and owner is not None:
+                        path=(compact(rows[first+owner][0]),label.removeprefix('其中:'))
+                        proof=withheld_products.get(path,{})
+                        if '收入' in proof and (measure=='margin' or '成本' in proof):
+                            basis='附注口径不适用（收入为零）' if measure=='margin' else '按附注收入减成本暂算0.00'
+                            new=f'{basis}；本期归属未核实（原{before}列示{old if old else "空白"}）'
+                            builder.add('ready','table_cell',loc,old,'schedule_component_calendar_unverified',
+                                        refs=sorted(evidence),new=new,extra=dict(statement_schedule=metric,
+                                        disclosed_gap=True,row_label=label,period=end))
+                            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='note_period_table_cell',old=old,new=new))
+                            continue
                 else:
                     value=members.get(label)
                     if measure!='amount':
@@ -730,6 +742,12 @@ def bind(builder,block,context):
                         field=metric.removeprefix('营业')
                         path=(compact(rows[first+owner][0]),row_name) if owner is not None else (row_name,)
                         limited.update(segment_fields(sources,dict(end=end,path=path,field=field,current=dict(refs=detail_refs))))
+                    if metric in ('投资收益','营业外收入'):
+                        from .direct_primary_income_members import corroboration
+                        for printed in limited:
+                            if primary:=corroboration(builder.facts,printed,end):
+                                primary_members[printed]=primary
+                                evidence.update(primary.refs)
                     limited={f for f in limited if not independently_dated(builder.facts,f,end)}
                     if limited:
                         sources.__dict__.setdefault('withheld_table_periods',{}).setdefault(i,set()).update(limited)
@@ -777,11 +795,18 @@ def bind(builder,block,context):
             asset=metric in ASSETS
             statement='合并资产负债表' if asset else '合并利润表'
             field='账面价值' if asset else '本期金额'
+            names=('上述分项' if asset else
+                   '、'.join(compact(row[0]) for row in rows[first:-1] if compact(row[0]) in withheld_details))
             text=(f'截至{end}，{statement}列示{metric}总额{total:,.2f}元。'
-                  +'；'.join(period.details)+f'。上述分项在目标期的{field}仍待核实。')
+                  +'；'.join(period.details)+f'。{names}在目标期的{field}仍待核实。')
             disclose_source_period(builder,sources.blocks[i],end,period.cited,text,refs|detail_refs,
                                    metric+field+'分项',statement_can_date_fields=False,
+                                   pending_subject=names+'的附注差额' if not asset else '上述附注数据',
                                    reason='carrying_component_period_unverified' if asset else 'income_component_period_unverified')
+    if primary_members:
+        from .direct_primary_income_members import disclose
+        for field,primary in primary_members.items():
+            disclose(builder,sources.blocks[i],end,primary,field)
     if metric=='投资收益' and scope=='consolidated' and detail_refs:
         from .direct_closed_statement_details import add_investment_rows
         add_investment_rows(builder,sources,block,first,dates,before,end,unit,members,refs|detail_refs)

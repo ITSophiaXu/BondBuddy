@@ -197,7 +197,6 @@ class Coverage(unittest.TestCase):
     def test_proofs_stay_in_account_entity_and_actual_period(self):
         for options,absent in (({'wrong_payment':True},'bond_interest_settlement'),
                                ({'other_owner':True},'bond_interest_settlement'),
-                               ({'missing_payment':True},'bond_interest_settlement'),
                                ({'withdrawn':'interest'},'bond_interest_settlement'),
                                ({'withdrawn':'payables'},'source_related_payable'),
                                ({'simulated':True},'source_related_payable'),
@@ -209,6 +208,13 @@ class Coverage(unittest.TestCase):
                                ({'branch':'母公司'},'investee_register_identity')):
             with self.subTest(options=options):
                 self.assertNotIn(absent,self.job(**options)[1])
+
+    def test_blank_paid_amount_keeps_the_named_coupon_open_without_printing_a_zero_payment(self):
+        item=self.job(missing_payment=True)[1]['bond_interest_settlement']
+        self.assertTrue(item['disclosed_gap'])
+        self.assertIn('本期应计利息5,000.00元，实付栏为空白',item['gap_summary'])
+        self.assertIn(BOND,item['gap_summary'])
+        self.assertNotIn('实付栏列示0.00元',item['gap_summary'])
 
     def test_explicit_balance_date_qualifies_the_subset_and_keeps_full_account_open(self):
         _,items,_=self.job(period='2030年9月30日')

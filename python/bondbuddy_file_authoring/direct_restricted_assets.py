@@ -285,14 +285,34 @@ def prove(sources,text,loc,section):
 
 def disclose_uncertain_deduction(builder,loc,proof):
     from .direct_asset_note_disclosures import disclose_source_period
+    from .direct_obligations import relabel
     block=builder.facts.component_shares.blocks[int(loc.split('/')[-1])]
     day=proof['period']
     total,restricted,stock,difference=proof['values']
     text=(f'{dated(day,"point")}合并资产负债表列示流动资产余额{total}、存货{stock}。受限资产附注的期末账面价值栏列示'
           f'受限货币资金{restricted}，与货币资金附注的受限明细加总一致。'
           f'若该受限金额与主表同日同口径，扣除受限货币资金和存货后的流动资产余额为{difference}。')
+    issuer=builder.facts.component_shares.issuer
+    # Roll only the independently reconstructed four-field sentence. Keep the
+    # original prose and preserve the historical figures in the basis note.
+    segments=re.split(r'(?<=[。；;！？])',block['text'])
+    matches=[i for i,s in enumerate(segments) if original(s,issuer,block.get('entity_section'))]
+    update=None
+    if len(matches)==1 and len(list(MONEY.finditer(segments[matches[0]])))==len(proof['values']):
+        i=matches[0]
+        history=segments[i]
+        values=iter(proof['values'])
+        def rolled_amount(match):
+            number=next(values).removesuffix(match[2])
+            return number+match[0][len(match[1]):]
+        segments[i]=MONEY.sub(rolled_amount,relabel(history,proof['before'],day,'point'))
+        basis=(f'下段财务数据中，流动资产及存货取自{dated(day,"point")}合并资产负债表。'
+               '受限货币资金取自附注受限资产账面价值，并已与货币资金附注的受限明细总额核对。'
+               '下段所列受限金额和扣减后的余额仅在附注与主表同日同口径的假设下适用。')
+        history_note=f'原稿的流动性判断沿用其原报告期口径，原稿当时列示：“{history}”'
+        update=(''.join(segments),basis,history_note)
     return disclose_source_period(builder,block,day,proof['cash_cells'],text,proof['evidence'],'扣除受限资金后的流动资产',
-                                  lists_each_field=True,in_original=True)
+                                  lists_each_field=True,qualified_update=update)
 
 
 def verifies(index,item,op,text):

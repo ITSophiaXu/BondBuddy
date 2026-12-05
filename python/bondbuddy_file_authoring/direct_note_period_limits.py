@@ -218,6 +218,10 @@ def same_amount(field,printed,unit):
 
 
 def independent_source(facts,field,day):
+    from .direct_primary_income_members import MEMBERS, corroboration
+    if (field.topic,field.row) in MEMBERS:
+        primary=corroboration(facts,field,day)
+        return primary.source if primary else None
     if field.topic=='财务费用' and field.row in ('利息支出','减:利息收入','手续费支出'):
         from .direct_referenced_note_conflicts import dated_finance_member
         return dated_finance_member(getattr(facts,'component_shares',None),field,day)
@@ -308,9 +312,13 @@ def printed_matches(item,block,fields,table_unit=None):
     parts=item['location'].split('/')
     words=''
     derived=False
+    loan_class=None
     if parts[1]=='t':
         r=int(parts[3])
         row=block['rows'][r]
+        if item.get('reason')=='verified_security_class' and item.get('statement_schedule') in ('短期借款','长期借款'):
+            from .direct_closed_statement_details import security_class
+            loan_class=security_class(row[0])
         labels=[compact(v) for v in row if re.search(r'[\u3400-\u9fff]{2}',compact(v)) and not DATE.search(compact(v))]
         words='、'.join([compact(item.get('row_label')),*labels]) or compact(row[0])
         samples=[(n,u) for n,u in QUANTITY.findall(text)]
@@ -334,6 +342,8 @@ def printed_matches(item,block,fields,table_unit=None):
     for field in fields:
         claim=words or text.replace('产品业务','业务')
         specific=field.row not in TOTAL and len(field.row)>1 and field.row in claim
+        if loan_class and (source_class:=security_class(field.row)):
+            specific=field.topic==item['statement_schedule'] and source_class==loan_class
         account=field.topic in (claim+(item.get('statement_schedule') or '')+(item.get('topic') or '')) or (field.topic in ('营业收入及营业成本','营业收入和营业成本') and
                 any(v in claim for v in ('营业收入','营业成本','毛利率','毛利润')))
         matches=any(same_amount(field,n,u) for n,u in samples)
@@ -407,6 +417,10 @@ def bind(builder,blocks):
     fields=source_columns(sources,day)
     if not fields:
         return
+    from .direct_segment_note import disclose_product_period
+    for when,path,index in sorted(getattr(sources,'note_zero_margin_paragraphs',())):
+        limits,refs=sources.note_zero_margin_basis[when,path]
+        disclose_product_period(builder,sources.blocks[index],'营业毛利润及毛利率',when,{path:limits},refs,narrative=True)
     groups=defaultdict(set)
     aggregations=defaultdict(set)
     operands=defaultdict(set)

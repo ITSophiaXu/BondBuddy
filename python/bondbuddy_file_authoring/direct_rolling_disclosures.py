@@ -629,13 +629,15 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
                 labels=account_names(head)
                 if head=='毛利率' and previous and previous.endswith(('毛利润','毛利')):
                     labels=[re.sub('毛利润?$','毛利率',previous)]
-                eligible=[(label,proof) for label in labels if len(paths:=unavailable.get((calendar[2],label),{}))==1
-                          for proof in paths.values()]
+                eligible=[(label,path,proof) for label in labels if len(paths:=unavailable.get((calendar[2],label),{}))==1
+                          for path,proof in paths.items()]
                 if len(eligible)==1:
                     from .direct_retained_reporting_series import original_windows
                     original=original_windows(builder.obligations).get(window_term)
                     if original and original[0][1:]==(calendar[1],calendar[2],'flow'):
-                        previous,proof=eligible[0]
+                        previous,path,proof=eligible[0]
+                        if previous.endswith(('毛利率','毛利润','毛利')) and (calendar[2],path) in getattr(sources,'note_zero_margin_basis',{}):
+                            sources.__dict__.setdefault('note_zero_margin_paragraphs',set()).add((calendar[2],path,block['index']))
                         date_text='按截至'+dated(calendar[1],'point')+'的原报告期披露，'
                         if last_retained_stop is None or old[last_retained_stop:offset].strip() not in ('，',','):
                             # The date qualifies the whole relative window where it is immediately attached.

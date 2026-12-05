@@ -109,7 +109,7 @@ def bind(builder,block,remaining,names,scope):
             claims.append(text)
             refs.update(evidence)
             gaps.extend(dict(**issue,label=spec['label']+'占'+spec['denominator_label']+'的历史比例',
-                             reason='historical_share_conflict') for issue in issues)
+                             reason='historical_share_conflict',disclosure=text) for issue in issues)
             deletions.append((sentence.start()+piece.start(),sentence.start()+parts[i+1].end()))
     if not claims:
         return remaining

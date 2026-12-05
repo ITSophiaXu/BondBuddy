@@ -787,12 +787,14 @@ class FinalLocations:
     """Translate baseline physical positions only for independently checked insertions."""
     def __init__(self,path,operations):
         self.blocks={b['index']:b for b in word_content(path)}
+        self.before=defaultdict(list)
         self.after=defaultdict(list)
         self.rows=defaultdict(list)
         for op in operations:
             parts=op['location'].split('/')
             if op['kind']=='insert_after' and len(parts)==3 and parts[1]=='p':
-                self.after[int(parts[2])].append(op)
+                side=self.before if op.get('position')=='before' else self.after
+                side[int(parts[2])].append(op)
             if op['kind']=='insert_row' and len(parts)==5 and parts[1]=='t':
                 self.rows[int(parts[2]),int(parts[3])].append(op)
 
@@ -800,8 +802,11 @@ class FinalLocations:
         op=op or {}
         parts=loc.split('/')
         block=int(parts[2])
-        absolute=block+sum(len(v) for i,v in self.after.items() if i<block)
-        if op.get('kind')=='insert_after':
+        absolute=(block+sum(len(v) for i,v in self.after.items() if i<block)
+                  +sum(len(v) for i,v in self.before.items() if i<=block))
+        if op.get('kind')=='insert_after' and op.get('position')=='before':
+            absolute+=self.before[block].index(op)-len(self.before[block])
+        elif op.get('kind')=='insert_after':
             absolute+=1+self.after[block].index(op)
         entry=self.blocks.get(absolute,{})
         if parts[1]=='p':
@@ -1000,10 +1005,11 @@ def verify(root,document,decisions=None):
                                 'outstanding_bond_interest','reporting_assertion_scope','operating_project_disclosure'):
             ok=(physical['old']==anchors.read(loc) and reader.read(loc)==replaced.get(loc,physical['old'])
                 and set(physical['evidence'])==set(item['evidence']) and physical['row_label']==item.get('row_label')
-                and all(physical.get(k)==item.get(k) for k in ('account','period','disclosed_gap','gap_summary','placement','already_printed',
+                and all(physical.get(k)==item.get(k) for k in ('account','period','disclosed_gap','gap_summary','placement','anchor_side','already_printed',
                                                                 'composition_supported','business_reason_supported','note_period_calculations'))
                 and (not op and physical['status']=='unchanged' or op and op['kind']=='insert_after' and
-                     op['location']==loc and op['old']==physical['old'] and actual==op['new']==physical['expected']
+                     op['location']==loc and op.get('position','after')==physical.get('anchor_side','after')
+                     and op['old']==physical['old'] and actual==op['new']==physical['expected']
                      and set(op['evidence'])==set(physical['evidence'])))
             if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],

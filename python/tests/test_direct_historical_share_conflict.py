@@ -56,10 +56,19 @@ class HistoricalShareConflict(unittest.TestCase):
         self.assertTrue(any(g['reason']=='historical_share_conflict' for g in self.ledger['source_issues']))
         apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
         self.assertIn(self.paragraph,[p.text for p in Document(self.root/'clean.docx').paragraphs])
-        self.assertTrue(verify(self.root,'clean.docx')['ok'])
+        checked=verify(self.root,'clean.docx')
+        self.assertTrue(checked['ok'],checked['issues'])
+        gap,=[p for p in checked['pending'] if p.get('reason')=='historical_share_conflict']
+        self.assertEqual(gap.get('disclosure'),item['expected'])
+        clean=Document(self.root/'clean.docx')
+        next(p for p in clean.paragraphs if p.text==item['expected']).text=item['expected'].replace('20%','18%')
+        clean.save(self.root/'clean.docx')
+        altered=verify(self.root,'clean.docx')
+        self.assertFalse(altered['ok'])
+        self.assertFalse(any(p.get('reason')=='historical_share_conflict' for p in altered['pending']))
 
     def test_no_salvage_with_missing_subject_history_or_rolling_period_mismatch(self):
-        for options in [dict(issuer='另一家科技有限公司'),dict(latest='80%'),dict(history=False)]:
+        for options in [dict(issuer='另一家科技有限公司'),dict(latest='80%'),dict(history=False),dict(middle='20%')]:
             with self.subTest(options=options):
                 self.assertEqual(self.job(**options),[])
 

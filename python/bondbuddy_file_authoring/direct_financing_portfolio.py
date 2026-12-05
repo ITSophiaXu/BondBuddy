@@ -21,7 +21,8 @@ RANGE = rf'({debt.DATES.pattern})[-—–~～至]({debt.DATES.pattern})'
 RULE = re.compile('债[务務]类型、期限|信用[/、]担保结构|借款担保方式')
 INACTIVE = re.compile('示例|样例|反例|不适用|无需|不必|停用|废止|已撤回|仅供参考')
 STARTS = ('按合并附注列示金额及报表勾稽，已列融资工具小计', '按借款附注逐笔列示余额（含一年内到期部分）及担保组合归类',
-          '沿用原稿银行分类，按可与历史分类金额勾稽的各笔贷款汇总')
+          '沿用原稿银行分类，按可与历史分类金额勾稽的各笔贷款汇总','本表融资细类按附注列示的账面金额计算。')
+BOND_CLASSES = ('公司债券', '企业债券', '债务融资工具')
 
 
 def published_paragraph(text):
@@ -43,6 +44,196 @@ def money(yuan):
 def shares(groups, denominator):
     return '、'.join(f'{label}{money(value)}（{number(value * 100 / denominator)}%）'
                     for label, value in groups.items())
+
+
+def bond_groups(balances, history, full_control, due_control):
+    """Zero for a class is meaningful only in a closed, classified inventory."""
+    members = {name: row for name, row in balances.items() if row['total'] or row['current']}
+    if not members:
+        return None
+    classes = defaultdict(set)
+    refs = set()
+    for name, category, evidence in history:
+        if name in members and category in BOND_CLASSES:
+            classes[name].add(category)
+            refs.update(evidence)
+    full = dict.fromkeys(BOND_CLASSES, Decimal(0))
+    due = full.copy()
+    for name, row in members.items():
+        if len(classes[name]) != 1 or not 0 <= row['current'] <= row['total']:
+            return None
+        category, = classes[name]
+        full[category] += row['total']
+        due[category] += row['current']
+    if sum(full.values()) == full_control and sum(due.values()) == due_control:
+        return full, due, refs
+
+
+def security_label(record):
+    source = record.get('category', '')
+    printed = record.get('printed_security_category', '')
+    group = security_class(source or printed)
+    if not group or record.get('security_disputes') or printed and security_class(printed) != group:
+        return None
+    if '信用' in group and len(group) != 1:
+        return None
+    return '、'.join(s for s in ('信用','保证','抵押','质押') if s in group) + '借款'
+
+
+def loan_security_balances(records):
+    groups = {'short': {}, 'long': {}}
+    for row in records:
+        group = security_label(row)
+        kind, gross = row.get('kind'), row.get('gross')
+        if not group or kind not in groups or gross is None or gross < 0 or row.get('conflict'):
+            return None
+        net = Decimal(0) if kind == 'short' else row.get('net')
+        if net is None or not 0 <= net <= gross:
+            return None
+        due = gross-net
+        if row.get('current', due) != due:
+            return None
+        previous = groups[kind].get(group, (0,0,0))
+        groups[kind][group] = tuple(x+y for x,y in zip(previous, (gross,due,net)))
+    if all(groups.values()):
+        return groups
+
+
+def security_controls(groups, line_items):
+    """Reconcile the contract labels to the note's independent carrying-value breakdowns."""
+    if not groups:
+        return None
+    refs = set()
+    axes = (('短期借款', 'short', 0), ('长期借款', 'long', 2), ('一年内到期的非流动负债', 'long', 1))
+    for section, kind, axis in axes:
+        found = {}
+        for (topic,label), amounts in line_items.items():
+            if topic != section:
+                continue
+            category = security_label({'category': label.removeprefix('其中:')})
+            if not category:
+                continue
+            if category in found or len(amounts) != 1 or amounts[0][0] < 0:
+                return None
+            found[category], ref = amounts[0]
+            refs.add(ref)
+        expected = {key: values[axis] for key, values in groups[kind].items()}
+        if section == '一年内到期的非流动负债':
+            # Some notes give only the current subtotal. A printed class must
+            # still agree, but a missing split does not contradict the contracts.
+            if any(money(value) != money(expected.get(key, 0)) for key,value in found.items()):
+                return None
+            continue
+        summary = line_items.get((section,'合计'), ())
+        if (len(summary) != 1 or money(sum(expected.values())) != money(summary[0][0])
+                or any(money(found.get(key,0)) != money(expected.get(key,0)) for key in found.keys() | expected.keys())):
+            return None
+        refs.add(summary[0][1])
+    return refs
+
+
+def financing_denominators(totals):
+    axes = (('bank','bonds','lease'), ('bank_current','bonds_current','lease_current'))
+    if not all(key in totals and totals[key][0] >= 0 for axis in axes for key in axis):
+        return None
+    full, due = (sum(totals[key][0] for key in axis) for axis in axes)
+    if 0 < due <= full:
+        return full, due
+
+
+def security_breakdown(groups, totals):
+    denominators = financing_denominators(totals)
+    if not groups or not denominators:
+        return ''
+    all_groups = [item for section in groups.values() for item in section.items()]
+    # Contracts are printed with their own precision. Compare to the independently
+    # reconciled bank controls at the same precision used for this disclosure.
+    for axis, key in enumerate(('bank','bank_current')):
+        if money(sum(v[axis] for _,v in all_groups)) != money(totals[key][0]):
+            return ''
+    full, due = denominators
+    secured = [v for label,v in all_groups if label != '信用借款']
+    secured_full, secured_due = (sum((v[a] for v in secured),Decimal(0)) for a in range(2))
+    text = (f'在已列融资工具小计{money(full)}中，{shares({"担保贷款":secured_full},full)}。'
+            f'在一年内列示小计{money(due)}中，{shares({"担保贷款":secured_due},due)}。')
+    due_by_security = defaultdict(Decimal)
+    for label, values in all_groups:
+        due_by_security[label] += values[1]
+    loan_due = sum(due_by_security.values())
+    if loan_due:
+        text += (f'短期及长期借款一年内列示额合计{money(loan_due)}，'
+                 f'各借款类别的金额及占该借款小计的比重为{shares(due_by_security,loan_due)}。')
+    long = groups['long']
+    amounts = tuple(sum(v[a] for v in long.values()) for a in range(3))
+    text += (f'长期借款逐笔列示余额{money(amounts[0])}，其中一年内到期{money(amounts[1])}、'
+             f'非流动净额{money(amounts[2])}。以下按长期借款对应栏小计计算各担保方式的占比。')
+    for label, row in long.items():
+        fields = []
+        for field, value, total in zip(('列示余额','一年内到期','非流动净额'),row,amounts):
+            part = field + money(value)
+            if total:
+                part += f'（{number(value*100/total)}%）'
+            fields.append(part)
+        text += label+'、'.join(fields)+'。'
+    return text
+
+
+def tenor_subclasses(builder, table, anchor, totals, index, before, end, refs):
+    from .direct_bond_carrying_values import issue_history, read_balances
+    from .direct_debt_tenor import TENOR_TITLE, caption_and_unit
+    from .direct_narrative_series import agrees
+    sources = builder.facts.component_shares
+    t, _, unit, _, _ = table
+    mode = financing_denominators(totals)
+    if not mode:
+        return
+    try:
+        printed, proof, _, _ = caption_and_unit(sources,t,TENOR_TITLE,before,end)
+    except AmbiguousNote:
+        return
+    if printed != unit:
+        return
+    labels = {compact(row[0]).removeprefix('其中:') for row in t['rows'][2:]}
+    full, due = mode
+    refs = set(refs) | proof
+    for key in ('bank','bank_current','bonds','bonds_current','lease','lease_current'):
+        refs.update(totals[key][1])
+    pieces = []
+    if labels >= set(BOND_CLASSES):
+        try:
+            balances, bond_refs = read_balances(sources,end)
+            history = ((name,category,cells) for name,row,scale,title,cells in issue_history(sources,set(balances))
+                       if agrees(balances[name]['issue_amount']/scale,row[3])
+                       for category in BOND_CLASSES if category in title)
+            grouped = bond_groups(balances,history,totals['bonds'][0],totals['bonds_current'][0])
+            if grouped:
+                by_balance, by_due, class_refs = grouped
+                refs.update(bond_refs | class_refs)
+                pieces.append(f'以已列融资工具小计{money(full)}为分母，逐券归类为{shares(by_balance,full)}。'
+                              f'以一年内列示小计{money(due)}为分母，一年内到期的各类债券为{shares(by_due,due)}。')
+        except AmbiguousNote:
+            pass
+    if labels & {'其中担保贷款','担保贷款'}:
+        books = [*index['short'],*index['long']]
+        groups = loan_security_balances(books)
+        controls = security_controls(groups,index['line_items'])
+        text = security_breakdown(groups,totals) if controls else ''
+        if text:
+            pieces.append(text)
+            refs.update(controls)
+            refs.update(r for kind in ('short','long') for r in index['controls'][kind])
+    if not pieces:
+        return
+    try:
+        actual_sources(sources,refs,header_reader=loan_headers)
+    except AmbiguousNote:
+        return
+    text = '本表融资细类按附注列示的账面金额计算。'+''.join(pieces)
+    text += '合同未偿本金和实际还本安排须逐笔核实。'
+    for axis, population in (('interest','有息债务'),('current','一年内到期有息债务')):
+        if axis in totals.get('unverified_perimeter',()):
+            text += f'各项占发行人全口径{population}的比例待核实。'
+    emit(builder,anchor,'financing_tenor_subclasses',text+date_note(index,end),refs)
 
 
 def maturity_band(term, point, explicit_end=''):
@@ -99,14 +290,8 @@ def contract_groups(entries, end):
         value = record['gross']
         if value < 0:
             return '', ''
-        category = security_class(record.get('category', ''))
-        printed = record.get('printed_security_category')
-        leaf = security_class(printed) if printed else None
-        if printed:
-            category = leaf if not record.get('category') or leaf == category else None
-        if category and not record.get('security_disputes'):
-            order = ('信用', '保证', '抵押', '质押')
-            label = '、'.join(s for s in order if s in category) + '借款'
+        label = security_label(record)
+        if label:
             security[label] += value
         else:
             missing_security.append(record)
@@ -242,12 +427,15 @@ def bind(builder, tables, totals, index, before, end):
     boundary = date_note(index, end)
     for table in tables:
         t, kind, _, fields, ctx = table
-        if kind not in ('bank', 'interest'):
+        if kind not in ('bank', 'interest', 'tenor'):
             continue
         anchor = unit_anchor(builder, table, before)
         if not anchor:
             continue
         base_refs = {sources.para(i) for i, _ in ctx}
+        if kind == 'tenor':
+            tenor_subclasses(builder,table,anchor,totals,index,before,end,base_refs)
+            continue
         if kind == 'interest':
             result = instrument_text(totals, t)
             if result:

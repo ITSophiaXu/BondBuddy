@@ -140,12 +140,15 @@ def product_amounts(rel, table, rows, subtotal, exact_axes, period_fields):
         # A printed subtotal dates the entire physical column, including cells with no number to index.
         if total_ref not in period_fields:
             continue
+        printed_amounts={name:values[axis] for name,values in rows.items()}
         for r, (name, values) in enumerate(rows.items(), 1):
             if values[axis] != 0:
                 continue
             mark = compact(table['rows'][r][column])
             if name == residual:
-                origin = ('空白' if not mark else '横线') + '，按分产品合计扣除其余实列项目后为0.00元'
+                siblings='、'.join(f'{other}{value:,.2f}元' for other,value in printed_amounts.items() if other!=name)
+                origin=(('空白' if not mark else '横线')+f'，按分产品合计{subtotal[axis]:,.2f}元扣除'
+                        f'{siblings}，差额为0.00元')
             elif amount(mark) is None:
                 origin = ('空白' if not mark else '横线') + '，按该表图例为零'
             else:
@@ -239,7 +242,7 @@ def verified_rows(sources, day, labels, *, withheld=None):
     return bound, refs
 
 
-def disclose_product_period(builder, caption, metric, day, withheld, refs):
+def disclose_product_period(builder, caption, metric, day, withheld, refs, *, narrative=False):
     from .direct_asset_note_disclosures import disclose_source_period
     fields = ('收入', '成本') if metric == '营业毛利润及毛利率' else (metric.removeprefix('营业'),)
     findings = []
@@ -250,15 +253,20 @@ def disclose_product_period(builder, caption, metric, day, withheld, refs):
                 origin, total_ref = limits[field]
                 findings.append(f'{parent}分产品表中，{name}的{field}本期栏列示{origin}')
                 cells.add(total_ref)
+        if metric=='营业毛利润及毛利率' and '收入' in limits:
+            profit='毛利润为0.00元，' if '成本' in limits else ''
+            findings.append(f'按附注自身口径，{name}{profit}营业收入为零，毛利率不适用（分母为零）')
     if findings:
         scope = '。该分项的目标期间毛利润和毛利率待核实' if metric == '营业毛利润及毛利率' else ''
         disclosed=disclose_source_period(builder, caption, day, cells, '。'.join(findings) + scope + '。', refs,
                                          '分产品明细／' + metric, reason='product_component_period_unverified')
-        if disclosed:
+        if disclosed and not narrative:
             from .direct_segment_disclosure_records import aliases_for,measure_names
             sources=builder.facts.component_shares
             limited=sources.__dict__.setdefault('undated_product_aliases',{})
             for path,limits in withheld.items():
+                if metric=='营业毛利润及毛利率' and '收入' in limits:
+                    sources.__dict__.setdefault('note_zero_margin_basis',{})[day,path]=(limits,refs)
                 for _,field in measure_names(metric):
                     if field not in limits and field in ('收入','成本'):
                         continue

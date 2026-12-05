@@ -292,6 +292,11 @@ def field_lookup(index, slot):
     from .direct_note_period_limits import column_definition,dated_candidates,field_text
     found,limited=dated_candidates(index,found,end)
     refs = sorted({f['source'] for f in found})
+    if not found:
+        from .direct_primary_income_members import narrative_binding
+        primary=narrative_binding(index,slot)
+        if primary:
+            return primary,None
     if limited and not found:
         affected=slot.get('denominator_label')
         measure='及其占'+affected+'的比例' if affected else '及其较年初变动' if slot.get('measure') else ''

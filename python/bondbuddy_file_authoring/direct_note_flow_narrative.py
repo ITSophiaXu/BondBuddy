@@ -46,13 +46,20 @@ def register(sources,table,parent,unit,plan,witness,members,previous_amounts,cur
         if len(history)!=len(columns):
             continue
         fields=source_columns(sources,end)
-        limited={fields[ref] for ref in cells if ref in fields and not independently_dated(sources.series.index,fields[ref],end)}
+        printed={fields[ref] for ref in cells if ref in fields}
+        limited={f for f in printed if not independently_dated(sources.series.index,f,end)}
         current_refs=refs|{ref for f in limited for ref in f.refs}
+        from .direct_primary_income_members import corroboration
+        primary_cells=set()
+        for field in printed-limited:
+            if primary:=corroboration(sources.series.index,field,end):
+                current_refs.update(primary.refs)
+                primary_cells.add(primary.source)
         records=sources.__dict__.setdefault('note_flow_series',{})
         records.setdefault(parent,[]).append(dict(aliases=(label,),issuer=sources.issuer,scope=scope,kind='flow',
             field='amount',before=before,end=end,path=(parent,label),row_ref=row_ref,row_refs=(row_ref,),
             source_identity=source_ids,history=history,
-            current=dict(value=current,unit='元',refs=tuple(sorted(current_refs)),amount_refs=tuple(cells),
+            current=dict(value=current,unit='元',refs=tuple(sorted(current_refs)),amount_refs=tuple(sorted(set(cells)|primary_cells)),
                          period_definitions=sorted({column_definition(f) for f in limited}))))
 
 

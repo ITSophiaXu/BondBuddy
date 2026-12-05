@@ -23,8 +23,9 @@ def caption_and_unit(sources,t,pattern,*permitted_days):
         # A previously written bank-portfolio calculation can sit immediately
         # after this table's unit. Read the original unit/title pair again.
         index=t['index']-1
-        if sources.blocks.get(index,{}).get('text','').startswith('沿用原稿银行分类，'):
+        while sources.blocks.get(index,{}).get('text','').startswith(('沿用原稿银行分类，','本表融资细类按附注列示的账面金额计算。')):
             ctx=schedule.schedule_context(sources,{'index':index})
+            index-=1
     matches=[(i,s) for i,s in ctx if pattern.fullmatch(compact(s).replace(sources.issuer,'发行人'))]
     require(len(matches)==1)
     i,title=matches[0]

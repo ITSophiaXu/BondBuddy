@@ -41,7 +41,7 @@ def restricted_proof(sources,before,end):
 
 def disclose_source_period(builder,block,day,source_cells,explanation,refs,label,*,lists_each_field=False,
                            reason='asset_component_period_unverified',statement_can_date_fields=True,markers_only=False,
-                           pending_subject='上述附注数据',in_original=False):
+                           pending_subject='上述附注数据',qualified_update=None):
     from .direct_note_period_limits import column_definition,independently_dated,relevant_rules,source_columns
     from .direct_relationship_disclosures import attached_disclosure
     sources=builder.facts.component_shares
@@ -51,7 +51,8 @@ def disclose_source_period(builder,block,day,source_cells,explanation,refs,label
     if not unresolved:
         return False
     definitions='；'.join(sorted({column_definition(f) for f in unresolved}))
-    text=explanation+f'附注列明{definitions}。{pending_subject}能否归入截至{day}的报告期，仍待核实。'
+    calendar=f'附注列明{definitions}。{pending_subject}能否归入截至{day}的报告期，仍待核实。'
+    text=explanation+calendar
     loc=f'docx/p/{block["index"]}'
     siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
     existing=attached_disclosure(sources,siblings,block,text)
@@ -59,15 +60,17 @@ def disclose_source_period(builder,block,day,source_cells,explanation,refs,label
     evidence=set(refs)|{sources.para(at['index']),sources.para(block['index'])}
     evidence.update(ref for f in unresolved for ref in f.refs)
     extra=dict(row_label=label,period=day,disclosed_gap=True,gap_summary=text)
-    if in_original and not existing and not any(op['location']==loc and op['kind']=='replace' for op in builder.operations):
+    if qualified_update and not existing and not any(op['location']==loc and op['kind']=='replace' for op in builder.operations):
         old=block['text']
-        already=old.endswith(text)
-        new=old if already else old+('' if old.endswith(('。','；','！','？')) else '。')+text
+        new,basis,history=qualified_update
+        builder.add('ready','referenced_note_conflict',loc,old,'conditional_deduction_basis',
+                    refs=sorted(evidence),rules=relevant_rules(builder),new=basis+calendar+history,op='insert_after',
+                    extra=dict(row_label=label,period=day,anchor_side='before'))
+        builder.operations[-1]['position']='before'
         kind='financial_assessment_period'
-        builder.add('unchanged' if already else 'ready',kind,loc,old,reason,refs=sorted(evidence),
+        builder.add('ready',kind,loc,old,reason,refs=sorted(evidence),
                     rules=relevant_rules(builder),new=new,extra=extra)
-        if not already:
-            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind=kind,old=old,new=new))
+        builder.operations[-1].update(host_authorized=True,field_binding=dict(kind=kind,old=old,new=new))
     else:
         builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',at['text'],
                     reason,refs=sorted(evidence),rules=relevant_rules(builder),new=text,op='insert_after',extra=extra)

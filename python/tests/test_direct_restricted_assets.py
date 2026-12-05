@@ -117,21 +117,32 @@ class RestrictedAssets(unittest.TestCase):
         self.assertEqual(sum('扣除受限货币资金和存货后的流动资产余额为42.00万元' in p for p in paragraphs),1)
         self.assertTrue(verify(self.root,'clean.docx')['ok'])
 
-    def test_conflicting_cutoff_keeps_one_dated_conditional_deduction_in_the_financial_paragraph(self):
+    def test_conflicting_cutoff_introduces_the_assumption_before_updating_the_original_financial_sentence(self):
         self.job(detail='16000',summary='26000',definition='本节“期末”指2036年6月31日。')
         at=[o for o in self.plan if o['location']==self.loc]
-        self.assertEqual([o['kind'] for o in at],['replace'])
-        op,=at
-        self.assertIn(op['old'],op['new'])
+        op,=[o for o in at if o['kind']=='replace']
+        note,=[o for o in at if o.get('position')=='before']
+        self.assertIn('同日同口径',note['new'])
+        self.assertIn('6月31日',note['new'])
+        self.assertIn('待核',note['new'])
+        self.assertIn(op['old'].split('。',1)[1],note['new'])
+        self.assertTrue(op['new'].startswith(op['old'].split('。',1)[0]+'。'))
+        self.assertIn('2036年9月末，公司',op['new'])
         self.assertIn('42.40万元',op['new'])
         self.assertEqual(op['new'].count('2.60万元'),1)
-        self.assertIn('同日同口径',op['new'])
-        self.assertIn('6月31日',op['new'])
-        self.assertIn('待核',op['new'])
         apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan)
+        doc=Document(self.root/'clean.docx')
+        rendered=[p.text for p in doc.paragraphs]
+        self.assertEqual(rendered[rendered.index(op['new'])-1],note['new'])
         checked=verify(self.root,'clean.docx')
         self.assertTrue(checked['ok'],checked['issues'])
-        self.assertTrue(any('42.40万元' in p.get('disclosure','') for p in checked['pending']))
+        rows=[p['disclosure'] for p in checked['pending'] if '42.40万元' in p.get('disclosure','')]
+        self.assertEqual(len(rows),1)
+        self.assertTrue(all(word in rows[0] for word in ('60.00万元','15.00万元','2.60万元','同日同口径','6月31日','待核')))
+        p=doc.paragraphs[rendered.index(note['new'])]
+        p._p.getparent().remove(p._p)
+        doc.save(self.root/'unqualified.docx')
+        self.assertFalse(verify(self.root,'unqualified.docx')['ok'])
 
     def test_ambiguous_or_different_sources_cannot_prove_deduction(self):
         for changes in (dict(detail='10000'),dict(summary=''),dict(cash='280000'),dict(opening='250001'),

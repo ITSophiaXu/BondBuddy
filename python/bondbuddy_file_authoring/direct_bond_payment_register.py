@@ -157,7 +157,7 @@ def word_rows(blocks, rel):
                        for v,col in zip(row,b['source_coords'][i])]
 
 
-def verified_registers(sources, day, amounts, issuers):
+def verified_registers(sources, day, amounts, issuers, windows):
     observed=defaultdict(list)
     retired=set()
     cached=dict(sources.notes)
@@ -189,14 +189,20 @@ def verified_registers(sources, day, amounts, issuers):
         if key not in retired:
             current[key[1]].extend(entries)
     confirmed={}
+    no_due={}
     unresolved={}
     for name, values in current.items():
         variants=list(dict.fromkeys(rows for rows,_ in values))
         proof=set.union(*(refs for _,refs in values))
         coupons=variants[0]
-        if (len(variants)==1 and all(c.actual and c.due==c.paid and c.paid>0 for c in coupons)
-                and sum(c.paid for c in coupons)==amounts[name][0]):
+        first,last=windows[name]
+        supported=len(variants)==1 and all(first<=c.scheduled<=last for c in coupons)
+        if (supported and all(c.actual and c.due==c.paid and c.paid>0 for c in coupons)
+                and sum(c.paid for c in coupons)==amounts[name]):
             confirmed[name]=(coupons,proof)
+        elif (supported and amounts[name] in (None, Decimal(0))
+              and all(c.due==c.paid==0 and c.actual is None for c in coupons)):
+            no_due[name]=(coupons,proof)
         else:
             unresolved[name]=(variants,proof)
-    return confirmed,unresolved
+    return confirmed,no_due,unresolved
