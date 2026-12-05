@@ -13,6 +13,8 @@ from .direct_source_facts import CONTINUATION,NOTE_ITEM,NOTE_CHAPTER,UNIT,UNIT_S
 
 TOPIC='无形资产'
 OTHER_MEASURE=re.compile(r'公允价值|评估(?:值|价|口径)|逐宗|单宗|土地面积')
+SCOPE_DECLARATION=re.compile(r'^(?:(?:附注|说明)[:.]?)?(?:本附注|本章|本节|(?:以下|下列)(?:各项?|各表|报表|所有|分类)|'
+                             r'本(?:报告|次|份)(?:的)?(?:各项|所有|附注|分类)|无形资产(?:项目|附注|分类|明细))')
 
 def positions(tables):
     result={}; axis=None; labels={}
@@ -57,6 +59,20 @@ def signed_schedule(sources,day,balances,refs,*,date_classes=False):
         for start,b in enumerate(blocks):
             marker=NOTE_ITEM.match(compact(b.get('text')))
             if not marker or label_key(marker[2])!=TOPIC:continue
+            if date_classes:
+                # Declarations before the first item govern every classification in that chapter.
+                cover=[];chapter=[];active=cover
+                for prior in blocks[:start]:
+                    line=compact(prior.get('text'))
+                    if NOTE_CHAPTER.match(line):
+                        chapter=[];active=chapter
+                    elif NOTE_ITEM.match(line):
+                        active=None
+                    elif active is not None and SCOPE_DECLARATION.match(line):
+                        active.append((prior['index'],line))
+                for idx,line in (*cover,*chapter):
+                    require(not qualified(line) and not OTHER_MEASURE.search(line))
+                    refs.add(f'{rel}#docx/p/{idx}')
             tables=[];axes={};scale_by={};local_lines={}
             for item in blocks[start+1:]:
                 line=compact(item.get('text'))

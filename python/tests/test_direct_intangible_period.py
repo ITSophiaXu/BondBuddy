@@ -154,6 +154,10 @@ class IntangiblePeriod(unittest.TestCase):
             note.tables[0].cell(2,4).text='70.01'
         def changed_basis(base,note,book):
             note.add_paragraph('上表仅含部分项目。')
+        def partial_chapter(base,note,book):
+            next(p for p in note.paragraphs if '金额单位' in p.text).insert_paragraph_before('本节各项分类表只含部分项目。')
+        def estimated_chapter(base,note,book):
+            next(p for p in note.paragraphs if '金额单位' in p.text).insert_paragraph_before('本章各项分类表均按评估公允价值列示。')
         def fair_value(base,note,book):
             note.add_paragraph('上表金额均按评估公允价值列示。')
         def different_owner(base,note,book):
@@ -167,7 +171,7 @@ class IntangiblePeriod(unittest.TestCase):
             for r,col in ((1,'105.00'),(2,'55.00'),(10,'80.00'),(11,'30.00')):
                 note.tables[0].cell(r,4).text=col
             book['B4']=80
-        for mutation in (incorrect_opening,coarse,incorrect_other_cost,changed_basis,fair_value,different_owner,
+        for mutation in (incorrect_opening,coarse,incorrect_other_cost,changed_basis,partial_chapter,estimated_chapter,fair_value,different_owner,
                          exchanged_columns,contrary_day,same_totals):
             with self.subTest(mutation=mutation.__name__):
                 doc,_=self.job(category=True,mutate=mutation)
