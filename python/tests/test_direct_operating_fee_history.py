@@ -22,7 +22,7 @@ CALC = ('2029年和2030年，发行人' + FEE + '涉及项目金额分别为200.
 
 class OperatingFeeHistory(unittest.TestCase):
     def job(self, *, terms=TERMS, calculation=CALC, policy=POLICY, second=REVENUE,
-            rule=RULE, extra=(), first_section='一、与发行人相关的重大事项', later=None):
+            rule=RULE, extra=(), first_section='一、与发行人相关的重大事项', later=None, renames=(), first_risk=RISK):
         from test_direct_income_schedules import IncomeSchedules
         setup = IncomeSchedules()
         setup.setUp()
@@ -32,7 +32,7 @@ class OperatingFeeHistory(unittest.TestCase):
         path = root/'base.docx'
         base = Document(path)
         base.add_paragraph(first_section)
-        base.add_paragraph('3、' + PAYMENT + '。' + REVENUE + RISK)
+        base.add_paragraph('3、' + PAYMENT + '。' + REVENUE + first_risk)
         base.add_paragraph('第一节 风险提示及说明')
         base.add_paragraph('二、发行人的相关风险')
         base.add_paragraph('1、资金占用费收入回款风险')
@@ -42,6 +42,13 @@ class OperatingFeeHistory(unittest.TestCase):
         base.add_paragraph('1）' + FEE)
         for line in (terms, policy, calculation, *extra):
             base.add_paragraph(line)
+        if renames:
+            for p in base.paragraphs:
+                body = p.text
+                for before, after in renames:
+                    body = body.replace(before,after)
+                if body != p.text:
+                    p.text = body
         base.save(path)
         if later:
             path = root/'note.docx'
@@ -92,3 +99,46 @@ class OperatingFeeHistory(unittest.TestCase):
         self.assertEqual(len(self.job(second=REVENUE.replace('18.00万元','19.00万元'))[1]),1)
         self.assertEqual(len(self.job(first_section='一、与担保人相关的重大事项')[1]),1)
         self.assertEqual(len(self.job(later=TERMS.replace('2029年度和2030年度','2032年度和2033年度').replace('6.00%','4.25%'))[1]),2)
+
+    def test_only_effective_mandates_authorize_writing(self):
+        prohibition = '本项目严禁执行下述操作：' + RULE
+        retired = '风险和重大事项依据更新后的事实回写这一旧版要求已废止。'
+        example = '反例：' + RULE
+        for rule in (prohibition,retired,example,RULE + '\n' + prohibition,prohibition + '\n' + RULE,
+                     RULE.rstrip('。') + '；' + prohibition, RULE + '\n本项目不得回写风险和重大事项。'):
+            with self.subTest(rule=rule):
+                self.assertEqual(self.job(rule=rule)[1],[])
+        self.assertEqual(len(self.job(rule=RULE + '\n' + example)[1]),2)
+
+    def test_signed_single_year_change_cannot_validate_two_unchanged_annual_rates(self):
+        names = ((FEE,'工程项目资金占用费'), (PARTY,'虚岚市财政局'), ('2029年','2027年'), ('2030年','2028年'))
+        change = '虚岚市财政局与发行人已签署补充协议，2028年度工程项目资金占用费的计费比例由6.00%调整为5.00%。'
+        self.assertEqual(self.job(later=change,renames=names)[1],[])
+        for before, after in (('2028年度','2032年度'),('虚岚市财政局','南岭市财政局'),
+                              ('与发行人','与其他公司'),('工程项目资金占用费','工程项目管理费'),
+                              ('已签署','拟签署'),('已签署','尚未签署'),('与发行人已签署','如与发行人签署'),
+                              ('调整为','未调整为'),('5.00%','6.00%')):
+            with self.subTest(change=(before,after)):
+                self.assertEqual(len(self.job(later=change.replace(before,after),renames=names)[1]),2)
+
+    def test_receipt_reclassification_and_withdrawals_follow_the_same_fee_and_parties(self):
+        names = ((FEE,'工程项目资金占用费'), (PARTY,'虚岚市财政局'), ('2029年','2027年'), ('2030年','2028年'),
+                 ('12.00万元','6.00万元'),('18.00万元','12.00万元'),('200.00万元','100万元'),('300.00万元','200万元'))
+        cash = '虚岚市财政局与发行人核对确认，2027年度和2028年度工程项目资金占用费6.00万元和12.00万元均为当年实际收款，其他业务收入分别为8.00万元和15.00万元。'
+        self.assertEqual(self.job(later=cash,renames=names)[1],[])
+        for kwargs in (
+                {'later':'虚岚市财政局已撤回虚构云塔客运有限公司2028年度工程项目资金占用费的历史计费比例。'},
+                {'later':'发行人另向虚岚市财政局支付2028年度工程项目资金占用费，其计费比例已撤回。'},
+                {'extra':('发行人已撤回与虚构云塔客运有限公司无关本项费用的仓库租赁仲裁申请。',)},
+                {'later':cash.replace('8.00万元和15.00万元','6.00万元和12.00万元')}):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(len(self.job(renames=names,**kwargs)[1]),2)
+
+    def test_income_wording_names_the_earned_amounts_and_owns_its_risk(self):
+        cash = '上述两年，发行人实际收到政府建设项目资金占用费分别为4.00万元和9.00万元。'
+        _, items, _ = self.job(first_risk=cash + RISK)
+        self.assertEqual(len(items),2)
+        for value in ('12.00万元','18.00万元'):
+            self.assertIn(value,items[0]['expected'])
+        other = '发行人已在当年收讫全部款项。虚构云塔客运有限公司目前存在资金占用费回款风险。'
+        self.assertEqual(len(self.job(first_risk=other)[1]),1)
