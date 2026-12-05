@@ -4,9 +4,19 @@ from .direct_component_note import AmbiguousNote,cover_refs,require
 from .direct_source_facts import NOTE_CHAPTER,UNIT,UNIT_SCALE,amount,compact,periods,scopes
 
 
+PRINCIPAL=r'(?:合同)?(?:未偿(?:还)?|待偿(?:还)?|剩余)?本金'
+CARRYING=r'账面(?:余额|净额|价值|金额)'
+BASIS=re.compile(r'(?P<principal>'+PRINCIPAL+r')|'+CARRYING)
+FORWARD_TABLE=re.compile(r'^(?:(?:注|说明)[:、.]?)?(?:下表|下列表|以下表)')
+NOTE_PREFIX=r'^(?:(?:注\d*|说明)[:、.]?)?'
+TABLE_WORD=r'(?:本表|上表|下表|该表|此表|上述表格|下列表格)'
+AMOUNT_WORD=r'(?:金额|余额|数据|统计口径|计量口径|口径)'
+BASIS_NOTE=re.compile(NOTE_PREFIX+'(?:'+TABLE_WORD+'|所列金额|'+AMOUNT_WORD+')')
+TABLE_MEASURE=re.compile(NOTE_PREFIX+r'(?:'+TABLE_WORD+r'(?:所列|列示的|所载|各项)?'+AMOUNT_WORD+r'?|所列金额|'
+                         +AMOUNT_WORD+r')(?:均|全部|统一)?(?:按照|按|为|系|指|以|采用|列示)(?:'+PRINCIPAL+'|'+CARRYING+')')
 DISCLOSURE=re.compile(r'截至(?P<day>(?:19|20)\d{2}年\d{1,2}月(?:末|\d{1,2}日)),'
                       r'发行人合并口径(?P<due>一年以内到期的|一年内到期的)?'
-                      r'有息(?:债务|负债)(?P<principal>本金)?(?:余额|总额|合计)为'
+                      r'有息(?:债务|负债)(?:(?P<principal>'+PRINCIPAL+r')|账面)?(?:余额|总额|合计)为'
                       r'(?P<amount>[\d,]+(?:\.\d+)?)(?P<unit>亿元|万元|千元|元)[。.]?')
 LIMITED=re.compile(r'仅|只(?:含|计|包括|统计)|(?:未|不)(?:含|包括|包含|涵盖|计入|纳入|覆盖|考虑)|'
                    r'剔除|除外|局限于|预测|预计|假设|非实际|预算|备考|模拟|(?:借款|银行贷款|债券|租赁)(?:口径|范围)')
@@ -15,7 +25,8 @@ POLICY=re.compile(r'^(?:(?:发行人|本集团|本公司|公司)(?:的)?)?(?:注
 DAY=r'(?:19|20)\d{2}年\d{1,2}月(?:末|\d{1,2}日)'
 DEBT_TITLE=re.compile(r'(?:表\d+(?:[-.－]\d+)*[.:、]?)?(?:截至'+DAY+r')?'
                       r'(?:发行人|本集团|本公司)(?:合并(?:口径)?)?有息(?:负债|债务)'
-                      r'(?:期限结构|总体情况|余额情况|构成情况|构成|明细|情况)?(?:表)?')
+                      r'(?:'+PRINCIPAL+'|'+CARRYING+r')?(?:期限结构|总体情况|余额情况|构成情况|构成|明细|情况)?(?:表)?'
+                      r'(?:\((?:按)?(?:'+PRINCIPAL+'|'+CARRYING+r')(?:口径)?(?:列示)?\))?')
 ALL_AXIS={'全部','全期限','全部期限','全部余额','总额','全部金额','合计','期末余额'}
 DUE_AXIS={'一年内到期','一年以内到期','一年内到期金额','一年以内到期金额','一年以内(含1年)','一年以内(含一年)'}
 FORMAL_LABELS={'interest':('有息债务总额','有息负债总额','有息债务合计','有息负债合计','有息债务本金总额','有息负债本金总额',
@@ -46,6 +57,15 @@ def safe_context(context,issuer,end,unit=None):
             all(not LIMITED.search(s) and all(d==end and k=='point' for d,k,_ in periods(s)) for _,s in context))
 
 
+def declared_bases(text):
+    return {'principal' if m['principal'] else 'carrying' for m in BASIS.finditer(text)}
+
+
+def axis_without_basis(text):
+    text=re.sub(r'\((?:按)?(?:'+PRINCIPAL+'|'+CARRYING+r')(?:口径)?\)','',text)
+    return BASIS.sub('',text)
+
+
 def as_note_table(sources,rel,blocks,pos,covers,end,chapter):
     from .direct_note_schedule_rollforward import actual_sources,header_basis_safe
     from .direct_debt_disclosures_source import locator
@@ -64,10 +84,27 @@ def as_note_table(sources,rel,blocks,pos,covers,end,chapter):
     title=nearby[-1][1]
     require(scopes(title)=={'consolidated'} or not scopes(title) and chapter and scopes(chapter[1])=={'consolidated'})
     if chapter:require('母公司' not in chapter[1] and '本部' not in chapter[1])
-    after=attached(blocks,pos,1,sources.issuer)
+    after=[row for row in attached(blocks,pos,1,sources.issuer) if not FORWARD_TABLE.match(row[1])]
     title_pos=next(j for j in range(pos-1,-1,-1) if blocks[j]['index']==nearby[-1][0])
     lead=attached(blocks,title_pos,-1,sources.issuer)
+    first_lead=lead[-1][0] if lead else blocks[title_pos]['index']
+    preceding=next((b for b in reversed(blocks[:title_pos]) if b['index']<first_lead
+                    and ('rows' in b or compact(b.get('text')))),{})
+    if 'rows' in preceding:
+        lead=[row for row in lead if not BASIS_NOTE.match(row[1]) or FORWARD_TABLE.match(row[1])]
     context=lead+nearby+after
+    table_bases=declared_bases(title)
+    for _,line in context:
+        if BASIS_NOTE.match(line):
+            found=declared_bases(line)
+            if found:
+                # Only a positive statement governing the table can define the accounting basis.
+                require(TABLE_MEASURE.match(line) and
+                        not re.search(r'若|假如|是否|待(?:核|确认)|暂未|尚未确认|拟按|并非|不按',line))
+                table_bases.update(found)
+            elif re.search(r'面值|面额|名义价值|发行规模',line):
+                raise AmbiguousNote()
+    require(len(table_bases)<=1)
     units={u for _,s in nearby for u in UNIT.findall(s)}
     require(len(units)==1)
     unit=next(iter(units))
@@ -76,20 +113,28 @@ def as_note_table(sources,rel,blocks,pos,covers,end,chapter):
     require(not declared or set(declared)=={(end,'point')})
     last=len(rows)-1
     require(compact(rows[last][0]) in ('合计','总计') and sum(compact(r[0]) in ('合计','总计') for r in rows)==1)
-    two=len(rows)>2 and compact(rows[1][0])=='' and any(compact(v) in ('金额','余额','占比','比例') for v in rows[1])
+    two=len(rows)>2 and compact(rows[1][0])=='' and any(
+        compact(v) in ('金额','余额','占比','比例') or BASIS.search(compact(v)) for v in rows[1])
     headers=rows[:2] if two else rows[:1]
     require(all(len(r)==len(rows[0]) for r in headers+[rows[last]]))
     require(header_basis_safe(headers,sources.issuer,'consolidated',unit) and
             not any(LIMITED.search(compact(cell)) for row in headers for cell in row))
     qualified={}
     for c in range(1,len(rows[0])):
-        if two and compact(rows[1][c]) not in ('金额','余额'):continue
         text=compact(rows[0][c])
+        lower=compact(rows[1][c]) if two else ''
+        if two and axis_without_basis(lower) not in ('金额','余额','总额','合计',''):continue
+        if two and not lower:continue
+        column_bases=table_bases|declared_bases(text)|declared_bases(lower)
+        if len(column_bases)>1:continue
+        text=axis_without_basis(text)
         days=[(d,k) for d,k,_ in periods(text)]
         if days and days!=[(end,'point')]:continue
         is_day=days and re.fullmatch(r'(?:'+DAY+r'|(?:19|20)\d{2}年末)',text)
-        key='interest' if text in ALL_AXIS or is_day else 'current' if text in DUE_AXIS else None
+        all_debt=text in ALL_AXIS or is_day or column_bases and text in ('','余额','期末')
+        key='interest' if all_debt else 'current' if text in DUE_AXIS else None
         if not key:continue
+        if 'principal' in column_bases:key+='_principal'
         require(key not in qualified)
         value=amount(rows[last][c]);require(value is not None and value>=0)
         refs={f'{rel}#docx/p/{i}' for i in [*covers,*(i for i,_ in context)]}
@@ -104,7 +149,9 @@ def as_note_table(sources,rel,blocks,pos,covers,end,chapter):
     if not declared:
         stamps={(d,k) for cell in rows[0][1:] for d,k,_ in periods(cell)}
         require((end,'point') in stamps or '期末余额' in map(compact,rows[0]))
-        if stamps and stamps!={(end,'point')}:qualified.pop('current',None)
+        if stamps and stamps!={(end,'point')}:
+            qualified.pop('current',None)
+            qualified.pop('current_principal',None)
     return qualified
 
 
@@ -152,7 +199,7 @@ def published_totals(sources,end):
             if 'rows' in b:
                 try:table=as_note_table(sources,rel,blocks,i,covers,end,chapter)
                 except AmbiguousNote:continue
-                for key,reading in table.items():result[key].append(reading)
+                for key,reading in table.items():result.setdefault(key,[]).append(reading)
                 continue
             s=compact(b.get('text')).replace(sources.issuer,'发行人')
             if NOTE_CHAPTER.match(s):chapter=(b['index'],s)
