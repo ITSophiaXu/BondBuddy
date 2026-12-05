@@ -13,7 +13,7 @@ import test_direct_income_schedules as fixture
 
 class IncomeDisclosurePeriod(unittest.TestCase):
     def project(self, topic, period, legend='',*,interest_note=None,previous_interest=6,dated_fee=False,
-                finance_members=(),finance_interest='70000.00',finance_other='-'):
+                finance_members=(),finance_interest='70000.00',finance_other='-',prior_other='0.50'):
         case=fixture.IncomeSchedules()
         case.setUp()
         self.addCleanup(case.doCleanups)
@@ -42,7 +42,7 @@ class IncomeDisclosurePeriod(unittest.TestCase):
         note.paragraphs[3].text='（三）'+topic
         if topic=='财务费用':
             old=[['利息支出','3.00','4.00','5.00'],['减：利息收入','1.00','1.00','1.00'],
-                 ['手续费支出','0.50','0.50','0.50'],['其他','0.50','0.50','0.50']]
+                 ['手续费支出','0.50','0.50','0.50'],['其他','0.50',prior_other,'0.50']]
             source=[['利息支出',finance_interest,'60000.00'],['减：利息收入','15000.00','15000.00'],
                     ['手续费支出','5000.00','5000.00'],*finance_members]
             if finance_other is not None:
@@ -111,6 +111,32 @@ class IncomeDisclosurePeriod(unittest.TestCase):
         column,text=self.project('财务费用','2031年1-9月',finance_other=None)
         self.assertIn('原2031-06-30列示0.50',column[-2])
         self.assertIn('附注未单列“其他”',text)
+
+    def test_signed_other_does_not_replace_a_differently_grouped_historical_other(self):
+        examples=[('2031年1-9月','60000.00','汇兑损失','6000.00','10,000.00元'),
+                  ('2031年1-9月','72000.00','减：利息补贴','6000.00','-2,000.00元'),
+                  ('2031年1-6月','60000.00','汇兑损失','6000.00','10,000.00元')]
+        for period,interest,name,value,total in examples:
+            with self.subTest(period=period,member=name):
+                column,text=self.project('财务费用',period,finance_interest=interest,
+                                         finance_other='4000.00',finance_members=[[name,value,'-']])
+                self.assertIn('原2031-06-30列示0.50',column[-2])
+                self.assertIn('其余项目合计净额为'+total,text)
+                self.assertIn('附注“其他”本期栏单列4,000.00元',text)
+                self.assertNotIn('不能据此确定附注“其他”单项金额',text)
+                if period.endswith('1-6月'):
+                    self.assertIn('能否归入截至2031-09-30的报告期',text)
+
+    def test_each_historical_column_validates_the_group_while_a_direct_match_still_updates(self):
+        column,text=self.project('财务费用','2031年1-9月',finance_interest='66000.00',finance_other='4000.00')
+        self.assertEqual(column[-2:],['0.40','6.00'])
+        self.assertNotIn('其余项目合计净额',text)
+        column,text=self.project('财务费用','2031年1-9月',finance_interest='60000.00',finance_other='4000.00',
+                                 finance_members=[['汇兑损失','6000.00','-']],prior_other='2.00')
+        self.assertIn('原2031-06-30列示0.50',column[-2])
+        self.assertIn('附注“其他”本期栏单列4,000.00元',text)
+        self.assertIn('原稿比较列',text)
+        self.assertNotIn('其余项目合计净额为',text)
 
     def test_expensed_interest_requires_the_primary_rows_note_reference_and_comparative(self):
         for ref,prior,unproved in [('五（三）',6,False),('五（四）',6,True),('五（三）',5,True)]:

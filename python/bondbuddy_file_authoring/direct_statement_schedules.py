@@ -676,6 +676,11 @@ def bind(builder,block,context):
         else:
             members,detail_refs,previous_amounts=note_members(sources,metric,end,total,amount_refs=current_cells,
                                                              withheld_details=withheld_details)
+            if metric=='财务费用' and '其他' in members:
+                # A note's named Other line can be narrower than the template's residual row.
+                destination={compact(row[0]) for row in rows[first:-1]}
+                if any(name not in destination and value!=0 for name,value in members.items()):
+                    members['其他']=None
     refs.update(local_refs)
     if metric=='货币资金' and scope=='consolidated':
         correct_cash_comparative(builder,block,plan,end,unit,previous_amounts,refs|detail_refs,i)

@@ -90,6 +90,45 @@ def residual_amount(labels,core,residual,cols,published,total,scale):
     return (total-sum(core[k]*v for k,v in operands.items()))*scale
 
 
+def finance_residual(originals,cols,published,scale,meanings,cells,claim):
+    remaining=[name for name in published if name not in {*FINANCE,'其他','合计'}]
+    split='其他' not in published or any(amount(published[k])!=0 and meanings.get(k)!='zero' for k in remaining)
+    operands=['合计',*FINANCE]
+    refs=[cells[k] for k in operands]
+    net=None
+    if not split or historical_closed(originals,FINANCE,'其他',cols):
+        net=residual_amount(originals,FINANCE,'其他',cols,published,amount(published['合计']),scale)
+    if claim is None:
+        return None if split else net
+    if net is not None:
+        values=[amount(published[k])*scale for k in operands]
+        formula=f'{values[0]:,.2f} − {values[1]:,.2f} ＋ {values[2]:,.2f} − {values[3]:,.2f}'
+        if not split:
+            text=(f'财务费用附注本期金额列中，按合计减利息支出、加利息收入、减手续费支出，'
+                  f'“其他”的净额暂算为{net:,.2f}元（{formula}，单位为元）。')
+            claim.update(cells=refs,text=text)
+            return net
+        text=(f'财务费用附注本期金额列中，按原稿分类从合计扣除利息支出、加回利息收入、扣除手续费支出，'
+              f'其余项目合计净额为{net:,.2f}元（{formula}，单位为元）。')
+    else:
+        text='原稿比较列的分类和合计未能逐列核实，本表“其他”的归并范围及本期金额待核实。'
+    if remaining:
+        text+='附注另列'+'、'.join('“'+k+'”' for k in remaining)+'。'
+    if '其他' not in published:
+        text+='附注未单列“其他”。'
+    else:
+        raw=published['其他'].strip()
+        printed=amount(raw)
+        if printed is not None:
+            text+=f'附注“其他”本期栏单列{printed*scale:,.2f}元。'
+            refs.append(cells['其他'])
+        else:
+            text+='附注“其他”本期栏'+(f'列示“{raw}”。' if raw else '为空白。')
+            text+='不能据此确定附注“其他”单项金额。'
+    claim.update(unallocated=True,residual_proved=net is not None,cells=refs,text=text)
+    return None
+
+
 def note_rows(sources,topic,day,refs,*,source_cells=None):
     matches=[]
     for rel,blocks in sources.notes:
@@ -184,30 +223,7 @@ def replacement(sources,table,r,c,topic,day,old_day,refs,*,allow_undated_due=Fal
     if topic==COST:
         require(label=='其他' and set(FINANCE)<=published.keys())
         cols=[j for j,h in enumerate(rows[0]) if periods(h)]
-        net=residual_amount(originals,FINANCE,label,cols,published,amount(published['合计']),scale)
-        # A complement of the template's three named lines may include several distinct note accounts.
-        remaining=[name for name in published if name not in {*FINANCE,label,'合计'}]
-        split=label not in published or any(amount(published[name])!=0 and meanings.get(name)!='zero' for name in remaining)
-        if period_claim is not None:
-            operands=['合计',*FINANCE]
-            values=[amount(published[k])*scale for k in operands]
-            formula=f'{values[0]:,.2f} − {values[1]:,.2f} ＋ {values[2]:,.2f} − {values[3]:,.2f}'
-            if split:
-                names='、'.join('“'+k+'”' for k in remaining)
-                listed=f'附注另列{names}。' if names else ''
-                if label not in published:
-                    marker=f'附注未单列“{label}”。'
-                else:
-                    raw=published[label].strip()
-                    marker=f'附注“{label}”本期栏'+(f'列示“{raw}”。' if raw else '为空白。')
-                text=(f'{topic}附注本期金额列中，按原稿分类从合计扣除利息支出、加回利息收入、扣除手续费支出，'
-                      f'其余项目合计净额为{net:,.2f}元（{formula}，单位为元）。'
-                      f'{listed}{marker}不能据此确定附注“{label}”单项金额。')
-                period_claim['unallocated']=True
-            else:
-                text=(f'{topic}附注本期金额列中，按合计减利息支出、加利息收入、减手续费支出，'
-                      f'“{label}”的净额暂算为{net:,.2f}元（{formula}，单位为元）。')
-            period_claim.update(cells=[cells[k] for k in operands],text=text)
+        net=finance_residual(originals,cols,published,scale,meanings,cells,period_claim)
     else:
         from .direct_liability_notes import hierarchy
         require(topic==DUE and label==OTHER_DUE)
@@ -224,7 +240,7 @@ def replacement(sources,table,r,c,topic,day,old_day,refs,*,allow_undated_due=Fal
                             for src in evidence))
     for rr in range(1,len(rows)):
         refs.update(sources.cell(table,rr,j) for j in range(len(rows[rr])))
-    if topic==COST and split:
+    if net is None:
         return None
     from .direct_obligations import shown
     return shown(dict(value=net,unit='元'),unit,rows[r][c])
@@ -273,7 +289,9 @@ def bind(builder):
                         unresolved.append(ref)
                 affected=unresolved
                 residual='其余项目合计净额' if period_claim.get('unallocated') else '其他净额'
-                subject='、'.join(columns[ref].row for ref in affected)+'及据此暂算的'+residual
+                subject='、'.join(columns[ref].row for ref in affected)
+                if period_claim.get('residual_proved',True):
+                    subject+='及据此暂算的'+residual
             if affected:
                 anchor,_=caption_anchor(sources,table)
                 if anchor and None not in refs:
