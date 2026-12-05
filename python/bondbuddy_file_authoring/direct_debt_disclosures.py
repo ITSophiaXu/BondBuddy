@@ -8,6 +8,7 @@ from . import direct_debt_component_periods as component_periods
 from .direct_source_facts import UNIT, UNIT_SCALE, amount, checked_path, compact, periods, word_content
 
 TERM_NOTE='本表借款期限说明。'
+BALANCE_NOTE='本表借款余额期间说明。'
 
 
 def _controls(builder, cutoff):
@@ -80,7 +81,8 @@ def _emit(builder, kind, loc, old, new, refs, reason, **extra):
     if not loc:return
     if not refs:return
     existing=[item for item in builder.obligations if item['location']==loc and item['kind'] not in
-              ('missing_row','debt_missing_row') and kind!='debt_missing_row']
+              ('missing_row','debt_missing_row') and kind!='debt_missing_row' and
+              not (kind=='debt_caption' and item['kind']=='referenced_note_conflict')]
     if existing:
         # A more specific independently reconciled value supersedes a generic
         # pending/review item. Two disagreeing ready values need investigation.
@@ -112,7 +114,7 @@ def _tables(blocks, old, target=None, issuer=None):
     names={}
     for b in blocks:
         if 'text' in b:
-            if b['text'].strip() and not b['text'].startswith(TERM_NOTE) and not published_paragraph(b['text']):
+            if b['text'].strip() and not b['text'].startswith((TERM_NOTE,BALANCE_NOTE)) and not published_paragraph(b['text']):
                 ctx.append((b['index'],b['text']))
             continue
         recent=ctx[-6:];ctx=[]
@@ -274,6 +276,7 @@ def _term_note(builder,table,missing,old,cutoff):
     descriptions=[]
     labels={'term':'借款期限','start':'起始日','end':'到期日'}
     identity_unconfirmed=False
+    balance_unconfirmed=False
     for r,contract,fields_missing,controls in missing:
         row=b['rows'][r]
         pair=contract['borrower']+'向'+contract['lender']+'的借款'
@@ -303,7 +306,11 @@ def _term_note(builder,table,missing,old,cutoff):
         for f in ('start','end'):
             if contract.get(f) and _dates(contract[f]):
                 records.append(labels[f]+contract[f])
-        descriptions.append(pair+'，原稿列示'+history+'，本期借款明细列示'+'、'.join(v for v in records if v)+'。')
+        limits=contract.get('balance_period_limits',{})
+        if 'gross' in limits:
+            balance_unconfirmed=True
+            refs.add(limits['gross'][1])
+        descriptions.append(pair+'，原稿列示'+history+'，财务附注借款明细列示'+'、'.join(v for v in records if v)+'。')
         refs.update(contract['evidence'])
         refs.update(controls)
         for f in ('borrower','lender','gross',*fields_missing):
@@ -311,8 +318,10 @@ def _term_note(builder,table,missing,old,cutoff):
                 loc=_grid_loc(b,n,fields[f])
                 if loc:refs.add(base+'#'+loc)
     identity=('缺少对应合同编号的记录是否为同一合同、' if identity_unconfirmed else '')
-    text=(TERM_NOTE+''.join(descriptions)+f'以上期限来自截至{old}的原稿。借款主体、贷款机构及余额可与截至{cutoff}的'
-          f'财务资料核对。{identity}历史起止日期是否延续仍待核实，依据为本期借款合同、展期或续借记录。')
+    qualification=(f'附注可核对借款主体和贷款机构，缺少截至{cutoff}的逐笔对账依据，相关余额所属期仍待核实。'
+                   if balance_unconfirmed else f'借款主体、贷款机构及余额可与截至{cutoff}的财务资料核对。')
+    text=(TERM_NOTE+''.join(descriptions)+f'以上期限来自截至{old}的原稿。'+qualification+
+          f'{identity}历史起止日期是否延续仍待核实，依据为本期借款合同、展期或续借记录。')
     sources=getattr(builder.facts,'component_shares',None)
     where=f'docx/p/{i}'
     found=None
@@ -326,6 +335,50 @@ def _term_note(builder,table,missing,old,cutoff):
     builder.add('unchanged' if found else 'ready','referenced_note_conflict',where,found['text'] if found else caption,
                 'historical_loan_term_unconfirmed',refs=sorted(refs),new=text,op='insert_after',
                 extra=dict(row_label='原借款合同期限',period=cutoff,disclosed_gap=True,gap_summary=text))
+
+
+def _roster_calendar(builder,table,index,old,cutoff):
+    b,kind,unit,fields,ctx=table
+    contracts=index['long']+index['short'] if kind=='bank' else index[kind]
+    restricted=[(c,f,limit) for c in contracts for f,limit in c.get('balance_period_limits',{}).items() if f in fields]
+    if not restricted:
+        return False
+    captions=[(i,s) for i,s in ctx if re.match(r'^表\s*[\d一二三四五六七八九十]',s.strip())
+              and re.search('借款|贷款',s) and old in {d for d,_,_ in periods(s)}]
+    if len(captions)!=1:
+        return True
+    i,caption=captions[0]
+    base=builder.data['baseline_path']
+    loc=f'docx/p/{i}'
+    labels={'gross':'借款余额','net':'期末净额','current':'一年内到期金额'}
+    names='、'.join(labels[f] for f in labels if any(x[1]==f for x in restricted))
+    definitions='、'.join(sorted({calendar[0] for _,_,calendar in restricted}))
+    refs={base+'#'+loc,*(calendar[1] for _,_,calendar in restricted),*(r for c in contracts for r in c['evidence']),
+          *(r for c in contracts for r in index['controls'][c['kind']])}
+    for r,row in enumerate(b['rows']):
+        for field in ('borrower','lender','gross','net','current','term','start','end'):
+            if field in fields and (cell:=_grid_loc(b,r,fields[field])):
+                refs.add(base+'#'+cell)
+    sample=next((r[fields['gross']] for r in b['rows'][1:] if len(r)>fields['gross'] and amount(r[fields['gross']]) is not None),'0')
+    total=_shown(sum(c['gross'] for c in contracts),unit,sample).strip()
+    affected=[c for c in contracts if set(c.get('balance_period_limits',{}))&fields.keys()]
+    coverage='表列各笔' if len(affected)==len(contracts) else '、'.join(dict.fromkeys(c['borrower']+'向'+c['lender'] for c in affected))+'的借款'
+    text=(BALANCE_NOTE+f'原表日期为{old}。借款主体、贷款机构及附注明列的合同期限按所引合同明细列示。'
+          f'附注借款余额列示金额合计{total}{unit}，其中{names}适用的附注“期末”定义为“{definitions}”。'
+          f'合并报表可核对{cutoff}借款科目总额。{coverage}余额所属期仍待核实，须补充同日逐笔余额清单或对账记录。')
+    sources=getattr(builder.facts,'component_shares',None)
+    found=None
+    if sources:
+        from .direct_relationship_disclosures import attached_disclosure
+        siblings=[o['new'] for o in builder.operations if o['kind']=='insert_after' and o['location']==loc]
+        found=attached_disclosure(sources,siblings,sources.blocks[i],text)
+    if found:
+        loc=f'docx/p/{found["index"]}'
+        refs.add(base+'#'+loc)
+    builder.add('unchanged' if found else 'ready','referenced_note_conflict',loc,found['text'] if found else caption,
+                'loan_roster_balance_period_unconfirmed',refs=sorted(refs),new=text,op='insert_after',
+                extra=dict(row_label='逐笔借款余额所属期',period=cutoff,disclosed_gap=True,gap_summary=text))
+    return True
 
 
 def _apply_contracts(builder,table,index,totals,historical,old,cutoff,missing):
@@ -856,13 +909,14 @@ def bind_debt_disclosures(root,data,builder,blocks):
         elif kind=='overall':_overall(builder,table,totals,control,old,cutoff)
         elif kind=='bank' and kind not in totals:continue
         elif not _apply_contracts(builder,table,index,totals,historical,old,cutoff,missing):continue
-        if kind in totals:
+        _term_note(builder,table,missing,old,cutoff)
+        calendar_gap=kind in ('short','long','bank') and _roster_calendar(builder,table,index,old,cutoff)
+        if kind in totals and not calendar_gap:
             # Captions and accompanying text describe the same scoped schedule.
             for i,s in ctx:
                 if len(s)>100 or not re.match(r'^表\s*[\d一二三四五六七八九十]',s.strip()):continue
                 updated=relabel(s,old,cutoff,'point')
                 if updated!=s:_emit(builder,'debt_caption',f'docx/p/{i}',s,updated,totals[kind][1],'bound_period')
-        _term_note(builder,table,missing,old,cutoff)
     debt_narratives(builder,blocks,tables,totals,old,cutoff,maturity_sources)
     from . import direct_financing_portfolio
     direct_financing_portfolio.bind(builder,tables,totals,index,old,cutoff)

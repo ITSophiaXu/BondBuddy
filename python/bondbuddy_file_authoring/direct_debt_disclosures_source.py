@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 from decimal import Decimal
 
-from .direct_source_facts import FOREIGN, UNIT, UNIT_SCALE, amount, compact, periods
+from .direct_source_facts import DATE, FOREIGN, UNIT, UNIT_SCALE, amount, compact, periods
 
 
 FIELDS = {
@@ -23,6 +23,9 @@ LOCAL_BASIS = re.compile(r'编制单位|编报单位|核算主体|编制主体|�
                          r'截至|截止|报告日|报表日|报告期|数据期间|口径|预测数|备考数据')
 SECURITY_EVENT = re.compile(r'撤回|撤销|作废|有误|不实|未经核实|待核实|尚待确定')
 NOT_EVENT = re.compile(r'(?:未(?:曾)?|没有|并非|并无|无须|无需|不应)(?:被|予以|正式|作出)?$')
+BALANCE_CALENDAR = re.compile(r'(?:注[:：]?)?(?:(?:本表|下表|上表|该表|本明细表)(?:列示的?)?)?'
+                              r'(?:借款|贷款)?(?:期末余额|余额|金额|数据)?(?:截至|截止至?)@|'
+                              r'(?:(?:本表|下表|上表|该表)的?)?(?:报告日|报表日|余额日|[“"]?期末[”"]?)(?:是指|指|为|是)@(?:数据)?')
 
 
 def field_map(row):
@@ -70,11 +73,13 @@ def loan_declarations(blocks,table,rel,issuer,cutoff,unit):
     declarations=attached_declaration_lines(blocks,[table],issuer)
     refs=[]
     notices=[]
+    dated=False
     for i,line in declarations.items():
         ref=f'{rel}#docx/p/{i}'
         if SECURITY.search(line) and SECURITY_EVENT.search(line):
             notices.append((line,ref))
-        if not LOCAL_BASIS.search(line):
+        balance_declaration=BALANCE_CALENDAR.fullmatch(DATE.sub('@',line).rstrip('。'))
+        if not LOCAL_BASIS.search(line) and not balance_declaration:
             continue
         # A note about an individual security field is not a declaration of the whole table's basis.
         if (SECURITY.search(line) and SECURITY_EVENT.search(line)
@@ -82,9 +87,12 @@ def loan_declarations(blocks,table,rel,issuer,cutoff,unit):
             continue
         if (other_subject(line,issuer) or not header_basis_safe([[line]],issuer,'consolidated',unit)
                 or re.search('截至|截止|报告日|报表日|数据期间',line) and not dated_basis(line,cutoff,'point')):
-            return None,()
+            return None,(),False
         refs.append(ref)
-    return refs,notices
+        # A local declaration dates the balances, never merely a guarantee or maturity date.
+        if balance_declaration and periods(line) and dated_basis(line,cutoff,'point'):
+            dated=True
+    return refs,notices,dated
 
 
 def security_notes(notices,rows,fields,values):
@@ -113,6 +121,8 @@ def security_notes(notices,rows,fields,values):
 
 
 def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
+    from .direct_note_period_limits import definitions,declaration_scopes
+    from .direct_note_table_declarations import dated_basis
     result={'short':[], 'long':[], 'verified':{'short':False,'long':False}, 'controls':{},
             'line_items':defaultdict(list), 'bonds':[], 'lease_members':[], 'issues':[],
             'complete_contract_inventory':{'short':False,'long':False},'inventory_sources':{'short':[],'long':[]},
@@ -126,6 +136,7 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
         return result
     cover_ref=f'{rel}#docx/p/{covers[0]["index"]}'
     scope=section=category=unit=None
+    chapter_calendar=item_calendar=None
     scope_ref=section_ref=category_ref=None
     inventories=defaultdict(list)
     all_loans={}
@@ -144,6 +155,7 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
                     scope='consolidated'
                     section=None
                     scope_ref=f'{rel}#docx/p/{block["index"]}'
+                chapter_calendar=item_calendar=None
             if UNIT.search(text):
                 unit=_unit(text,None)
             for m in re.finditer(r'期末.{0,8}?(20\d\d)年(\d{1,2})月(\d{1,2})日',text):
@@ -159,6 +171,16 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
                 category=''
                 category_ref=None
                 section_ref=f'{rel}#docx/p/{block["index"]}'
+                item_calendar=None
+            definition=definitions(text).get('期末')
+            calendar_scope=declaration_scopes(text).get('期末','')
+            if (scope=='consolidated' and definition and (not calendar_scope or '资产负债表' in calendar_scope)
+                    and not re.search(r'本表|上表|下表|该表|此表|上述表格|下列表格',text)):
+                calendar=(definition,f'{rel}#docx/p/{block["index"]}')
+                if section:
+                    item_calendar=calendar
+                else:
+                    chapter_calendar=calendar
             if section in ('短期借款','长期借款') and bare not in ('短期借款','长期借款') and re.fullmatch(
                     r'(?:保证|担保|抵押|质押|信用|抵质押)(?:[、和及+](?:保证|担保|抵押|质押|信用))*借款(?:明细)?',bare):
                 category=bare.removesuffix('明细')
@@ -199,7 +221,7 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
         kind='short' if section=='短期借款' else 'long'
         fields=field_map(rows[0])
         contract_table='borrower' in fields and bool({'gross','net','term','start','end'}.intersection(fields))
-        basis,notices=loan_declarations(blocks,block,rel,issuer,cutoff,unit) if contract_table else ([],[])
+        basis,notices,dated=loan_declarations(blocks,block,rel,issuer,cutoff,unit) if contract_table else ([],[],False)
         if basis is None:
             previous.pop((kind,category),None)
             continue
@@ -242,6 +264,9 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
                     if number is not None and field_unit in UNIT_SCALE:
                         entry[f+'_quantum']=Decimal(1).scaleb(number.as_tuple().exponent)*UNIT_SCALE[field_unit]
                     value=_value(value,field_unit)
+                    calendar=item_calendar or chapter_calendar
+                    if value is not None and calendar and not dated and not dated_basis(calendar[0],cutoff,'point'):
+                        entry.setdefault('balance_period_limits',{})[f]=calendar
                 _slot(entry,f,value,ref)
             # Attribute a printed security description to the same named borrower and lender.
             # Split pages or number-only lines cannot independently identify the guarantor.

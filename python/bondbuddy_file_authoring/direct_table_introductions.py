@@ -44,13 +44,42 @@ def changed_axis(op,old,end):
     return before[0] if len(before)==1 and before==after else None
 
 
+def column_coverage(table,axes):
+    """Every physical amount under a relabelled header needs a dated source, including equal balances."""
+    required=set()
+    index=table['index']
+    columns=[]
+    for axis in axes:
+        parts=axis['location'].split('/')
+        if parts[:2]!=['docx','t']:
+            continue
+        row,col=map(int,parts[-2:])
+        logical=[c for c,v in enumerate(table['coords'][row]) if v==col]
+        columns.append((row,logical))
+    if axes and not columns:
+        # A dated roster caption governs all of its balance columns.
+        logical=[c for c,label in enumerate(table['rows'][0]) if re.search('余额|金额|净额|本金',compact(label))]
+        columns.append((0,logical))
+    for row,logical in columns:
+        for r in range(row+1,len(table['rows'])):
+            for c in logical:
+                if c>=len(table['rows'][r]):
+                    continue
+                raw=table['rows'][r][c]
+                if amount(raw) is None and compact(raw) not in ('-','—','–'):
+                    continue
+                physical=table.get('source_coords',table['coords'])[r][c]
+                required.add(f'docx/t/{index}/{r}/{physical}')
+    return required
+
+
 def table_index(builder,blocks,old,end):
     cells=defaultdict(list)
     byloc=defaultdict(list)
     replacements={op['obligation_id'] for op in builder.operations if op['kind']=='replace'}
     edited_tables={int(op['location'].split('/')[2]) for op in builder.operations if op['location'].startswith('docx/t/')}
     for item in builder.obligations:
-        if item['id'] not in replacements:
+        if item['id'] not in replacements and item['status']!='unchanged' and not item.get('disclosed_gap'):
             continue
         parts=item['location'].split('/')
         if parts[:2]==['docx','t'] and len(parts)==5:
@@ -90,22 +119,46 @@ def table_index(builder,blocks,old,end):
         nearby_basis.extend(attached_basis(sources,table))
         if not header_basis_safe([[s] for _,s in nearby_basis]+[[o['old']] for o in axes],issuer,scope):
             continue
+        debt=bool(re.search('借款|贷款|有息债务|有息负债',caption_subject(title,issuer)))
+        coverage=column_coverage(table,axes) if debt else set()
         changed_cols={int(o['location'].rsplit('/',1)[1]) for o in axes if o['location'].startswith('docx/t/')}
-        amount_rows=[o for o in cells[i] if o['status']=='ready' and amount(o.get('expected')) is not None and
-                     (not changed_cols or int(o['location'].rsplit('/',1)[1]) in changed_cols) and source_refs(builder,[o])]
+        amount_rows=[o for o in cells[i] if not o.get('disclosed_gap')
+                     and amount(o.get('expected')) is not None and source_refs(builder,[o]) and
+                     (debt and o['status'] in ('ready','unchanged') and o['location'] in coverage and o.get('period',end)==end or
+                      not debt and o['id'] in replacements and o['status']=='ready' and
+                      (not changed_cols or int(o['location'].rsplit('/',1)[1]) in changed_cols))]
+        gaps=[o for o in cells[i] if o.get('disclosed_gap') and o['location'] in coverage]
+        roster=next((o for o in caprefs if o['reason']=='loan_roster_balance_period_unconfirmed'),None)
+        if roster:
+            gaps.append(roster)
+        uncovered=coverage-{o['location'] for o in amount_rows}
         raw_dates=periods(title)
-        refs=source_refs(builder,[*axes,*amount_rows])
+        refs=source_refs(builder,[*axes,*amount_rows,*gaps])
+        refs.update(ref for gap in gaps for ref in gap['evidence'])
+        refs.update(baseline+'#'+where for where in uncovered)
         refs.update(f'{baseline}#docx/p/{n}' for n,_ in nearby_basis)
         latest=next((o['expected'] for o in axes if o['location']==loc),title)
-        date=end if axes and amount_rows else None
-        if not axes and i not in edited_tables and [(v,k) for v,k,_ in raw_dates]==[(old,'point')]:
+        date=end if axes and amount_rows and not (uncovered or gaps) else None
+        if not axes and not gaps and i not in edited_tables and [(v,k) for v,k,_ in raw_dates]==[(old,'point')]:
             date=old
+        uncertain=set(uncovered)
+        uncertain.update(o['location'] for o in gaps if o['location'].startswith('docx/t/'))
+        labels=list(dict.fromkeys(compact(table['rows'][r][0]) for r in sorted({int(x.split('/')[3]) for x in uncertain})
+                                  if compact(table['rows'][r][0])))
+        confirmed=[]
+        unit=next((m[1] for _,line in nearby_basis if (m:=UNIT.match(line))),'')
+        for item in amount_rows if debt and (gaps or uncovered) else ():
+            r=int(item['location'].split('/')[3])
+            value=item['expected'].strip()
+            suffix='%' if item.get('ratio') or item['reason']=='share' else unit
+            confirmed.append(compact(table['rows'][r][0])+value+(suffix if suffix and not value.endswith(suffix) else ''))
         axis_rows={int(o['location'].split('/')[3]) for o in axes if o['location'].startswith('docx/t/')}
         printed_dates={(day,kind) for r in axis_rows for cell in table['rows'][r] for day,kind,_ in periods(cell)}
         witnesses={loc:latest,**{o['location']:o['expected'] for o in [*axes,*amount_rows]}}
         indexed[i]=dict(index=i,title=title,caption=caption['index'],subject=caption_subject(title,issuer),
                         lead=nearby[cut-1] if cut else None,scope=scope,date=date,latest=latest,
-                        kinds={changed_axis(o,old,end) for o in axes},
+                        kinds={changed_axis(o,old,end) for o in axes},partial=bool(gaps or uncovered),unconfirmed=labels,
+                        confirmed=list(dict.fromkeys(confirmed)),roster=roster,
                         witnesses=witnesses,printed_dates=printed_dates,
                         refs=sorted(refs|{baseline+'#'+o['location'] for o in [*axes,*amount_rows]}|{baseline+'#'+loc}))
     return indexed
@@ -123,7 +176,9 @@ def original_point(date_text,old):
 
 def local_date(builder,entry,old,end):
     p=entry['lead']
-    if entry['date']!=end or entry['kinds']!={'point'} or not p or p.get('heading_level') is not None or p.get('toc_entry'):
+    partial=entry.get('partial')
+    if (not partial and (entry['date']!=end or entry['kinds']!={'point'}) or
+            not p or p.get('heading_level') is not None or p.get('toc_entry')):
         return None
     issuer=builder.facts.issuer
     if (p.get('entity_section') or {}).get('name',issuer)!=issuer:
@@ -155,6 +210,21 @@ def local_date(builder,entry,old,end):
     elif not owner or owner!=target or re.search(r'[，,;；:：]',what) or what.startswith(('担保','其他发行人')):
         return None
     return clause,m['date'],refs
+
+
+def disclose_dates(builder,p,text,refs):
+    from .direct_relationship_disclosures import attached_disclosure
+    sources=builder.facts.component_shares
+    loc=f"docx/p/{p['index']}"
+    refs={*refs,f"{builder.data['baseline_path']}#{loc}"}
+    siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
+    found=attached_disclosure(sources,siblings,p,text)
+    if found:
+        loc=f"docx/p/{found['index']}"
+        refs.add(f"{builder.data['baseline_path']}#{loc}")
+    builder.add('unchanged' if found else 'ready','referenced_note_conflict',loc,found['text'] if found else p['text'],
+                'table_introduction_reporting_period_unconfirmed',new=text,op='insert_after',refs=sorted(refs),
+                extra=dict(row_label='表列余额所属期',disclosed_gap=True,gap_summary=text))
 
 
 def store_change(builder,p,replacements,refs,group):
@@ -232,6 +302,7 @@ def primary_group(builder,blocks,position,entries,old,end):
 
 
 def mixed_group(builder,blocks,pos,entries,old,end):
+    from .direct_obligations import relabel
     p=blocks[pos]
     m=DIRECT.fullmatch(p.get('text','').strip())
     if (not m or not re.fullmatch(r'(?:发行人)?有息债务(?:的)?债务类别',compact(m['what'])) or
@@ -243,7 +314,7 @@ def mixed_group(builder,blocks,pos,entries,old,end):
     for b in blocks[pos+1:]:
         if 'rows' in b:
             e=entries.get(b['index'])
-            if not in_child or not e or e['date'] not in (old,end) or not periods(e['latest']):
+            if not in_child or not e or e['scope']!='consolidated' or not (e.get('partial') or e['date'] in (old,end)):
                 return
             linked.append(e)
             in_child=False
@@ -255,24 +326,35 @@ def mixed_group(builder,blocks,pos,entries,old,end):
             in_child=True
         elif not in_child and b.get('text','').strip():
             return
-    if in_child or {e['date'] for e in linked}!={old,end} or len({e['subject'] for e in linked})!=len(linked):
+    if in_child or not linked:
+        return
+    refs={r for e in linked for r in e['refs']}
+    if all(e['date']==end and not e.get('partial') for e in linked):
+        store_change(builder,p,[(m['date'],relabel(m['date'],old,end,'point'))],refs,
+                     dict(tables=[e['index'] for e in linked],from_period=old,to_period=end,
+                          witnesses={loc:v for e in linked for loc,v in e['witnesses'].items()}))
         return
     by_date=defaultdict(list)
     for e in linked:
-        timestamps=periods(e['latest'])
-        if len(timestamps)!=1:
-            return
-        stamp=timestamps[0]
-        if stamp[:2]!=(e['date'],'point'):
-            return
-        by_date[stamp[2]].append(e['subject'])
-    loc=f"docx/p/{p['index']}"
-    refs={r for e in linked for r in e['refs']}
-    refs.add(f"{builder.data['baseline_path']}#{loc}")
-    builder.add('ready','table_periods_note',loc,p['text'],'subtables_have_different_reporting_dates',
-                refs=sorted(refs),new='，'.join('、'.join(labels)+'截至'+date for date,labels in by_date.items())+'。',op='insert_after',
-                extra={'table_introduction':dict(tables=[e['index'] for e in linked],periods=[e['date'] for e in linked],
-                                                 witnesses={loc:v for e in linked for loc,v in e['witnesses'].items()})})
+        number=CAPTION.match(compact(e['title']))
+        label=(number[0]+' ' if number else '')+e['subject']
+        by_date[None if e.get('partial') else e['date']].append(label)
+    if set(by_date)=={old}:
+        return
+    parts=[]
+    for day,labels in by_date.items():
+        parts.append('、'.join(labels)+(f'沿用截至{old}的明细' if day==old else
+                     f'列示截至{end}的余额' if day==end else f'逐项按资料列示，归属于{end}的完整余额待核实'))
+    text=f'原导语中的{old}为历史披露日。'+'；'.join(parts)+'。'
+    if None in by_date:
+        disclose_dates(builder,p,text,refs)
+    else:
+        loc=f"docx/p/{p['index']}"
+        refs.add(f"{builder.data['baseline_path']}#{loc}")
+        builder.add('ready','table_periods_note',loc,p['text'],'subtables_have_different_reporting_dates',
+                    refs=sorted(refs),new=text,op='insert_after',
+                    extra={'table_introduction':dict(tables=[e['index'] for e in linked],periods=[e['date'] for e in linked],
+                                                     witnesses={loc:v for e in linked for loc,v in e['witnesses'].items()})})
 
 
 def bind(builder,blocks):
@@ -286,8 +368,20 @@ def bind(builder,blocks):
         found=local_date(builder,entry,old,end)
         if found:
             clause,when,refs=found
-            store_change(builder,entry['lead'],[(clause,clause.replace(when,relabel(when,old,end,'point'),1))],refs,
-                         dict(tables=[entry['index']],from_period=old,to_period=end,witnesses=entry['witnesses']))
+            if entry['partial']:
+                if not re.search('借款|贷款|有息债务|有息负债',entry['subject']):
+                    continue
+                subject=entry['subject']
+                unresolved='、'.join(entry['unconfirmed'])+'的金额或占比' if entry['unconfirmed'] else '逐笔借款余额'
+                known=('截至'+end+'已核对的表列数为'+'、'.join(entry['confirmed'])+'。') if entry['confirmed'] else ''
+                if entry['roster']:
+                    known='附注明列的借款主体、贷款机构与合同资料可供核对。'
+                text=(f'原导语中的{old}为历史披露日。下表{subject}逐项按所引资料列示。'+known+
+                      f'{unresolved}归属于{end}的依据仍待核实；表内标有原期日期的金额仅作历史比较。')
+                disclose_dates(builder,entry['lead'],text,refs)
+            else:
+                store_change(builder,entry['lead'],[(clause,clause.replace(when,relabel(when,old,end,'point'),1))],refs,
+                             dict(tables=[entry['index']],from_period=old,to_period=end,witnesses=entry['witnesses']))
     for pos,p in enumerate(blocks):
         text=p.get('text','')
         if not p.get('toc_entry') and p.get('heading_level') is None and ('如下' in text or '下表' in text):
