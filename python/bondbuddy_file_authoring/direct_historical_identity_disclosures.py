@@ -249,8 +249,9 @@ def director_counts(builder,sources,blocks):
 
 
 def bind(builder,blocks):
-    from . import direct_issuer_representative
+    from . import direct_governance_risk_history, direct_issuer_representative
     direct_issuer_representative.bind(builder,blocks)
+    direct_governance_risk_history.bind(builder,blocks)
     sources=builder.facts.component_shares
     for collect in (guarantor,director_counts):
         try:
@@ -261,9 +262,12 @@ def bind(builder,blocks):
 
 
 def verifies(physical,stored,op,actual,original):
+    from . import direct_governance_risk_history
     if not op:
         return False
     binding=BIND_CELL if physical['location'].startswith('docx/t/') else BIND_PARA
+    if physical['reason']==direct_governance_risk_history.REASON:
+        binding=direct_governance_risk_history.BINDING
     return (physical['kind']==stored['kind']==KIND and physical['id']==stored['id']==op['obligation_id']
             and physical['location']==stored['location']==op['location'] and op['kind']=='replace'
             and physical['old']==stored['old']==op['old']==original
