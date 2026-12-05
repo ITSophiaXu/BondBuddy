@@ -612,7 +612,8 @@ class Builder:
                 # Another table in a note may use the same account heading for an aging,
                 # counterparty, or subtotal breakdown. A shared topic alone does not
                 # establish a missing row in this physical presentation.
-                self.limits.append(dict(location=loc,reason='source_row_schedule_not_reconciled',
+                self.limits.append(dict(location=loc,reason='source_row_schedule_not_reconciled',label=row_label,
+                                        scope=scope,required_periods=sorted({f['period'] for f in facts}),
                                         evidence=[f['source'] for f in facts]))
                 continue
             self.add('ready' if possible else 'review','missing_row',loc,rows[anchor][0],'source_detail_row_missing',
@@ -800,22 +801,29 @@ class FinalLocations:
             if op['kind']=='insert_row' and len(parts)==5 and parts[1]=='t':
                 self.rows[int(parts[2]),int(parts[3])].append(op)
 
-    def read(self,loc,op=None):
+    def block_position(self,block,op=None):
         op=op or {}
-        parts=loc.split('/')
-        block=int(parts[2])
         absolute=(block+sum(len(v) for i,v in self.after.items() if i<block)
                   +sum(len(v) for i,v in self.before.items() if i<=block))
         if op.get('kind')=='insert_after' and op.get('position')=='before':
             absolute+=self.before[block].index(op)-len(self.before[block])
         elif op.get('kind')=='insert_after':
             absolute+=1+self.after[block].index(op)
+        return absolute
+
+    def row_position(self,block,row):
+        return row+sum(len(v) for (b,r),v in self.rows.items() if b==block and r<row)
+
+    def read(self,loc,op=None):
+        op=op or {}
+        parts=loc.split('/')
+        block=int(parts[2])
+        absolute=self.block_position(block,op)
         entry=self.blocks.get(absolute,{})
         if parts[1]=='p':
             return entry.get('text')
         row,col=map(int,parts[3:])
-        shift=sum(len(v) for (b,r),v in self.rows.items() if b==block and r<row)
-        pos=row+shift
+        pos=self.row_position(block,row)
         if op.get('kind')=='insert_row':
             pos+=1+self.rows[block,row].index(op)
         data=entry.get('rows',[])
@@ -1190,10 +1198,12 @@ def verify(root,document,decisions=None):
             detail=readable_gap(physical,anchors,reader,by_id.get(gap['id']))
             if detail:
                 gap['disclosure']=detail
+    from .direct_disclosure_locations import describe_check
+    source_issues=describe_check(root,data,anchors,reader,actual_items,by_id,pending,ledger['source_issues'])
     return dict(ok=not issues,checked=len(ledger['obligations']),issues=issues,pending=pending,
                 required_unresolved_count=len({i['id'] for i in issues if i.get('code')=='disclosure_unverified'}),
                 documentary_gap_count=sum(p.get('action')=='disclosed_source_gap' for p in pending),
-                source_issues=ledger['source_issues'])
+                source_issues=source_issues)
 
 
 def main(argv=None):

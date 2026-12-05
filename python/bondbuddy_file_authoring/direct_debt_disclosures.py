@@ -94,8 +94,11 @@ def _emit(builder, kind, loc, old, new, refs, reason, **extra):
             # interest even when its label is identical to the balance sheet.
             # _overall verifies coverage and reconciliation to the independently
             # derived total before granting this narrower measurement basis.
-            builder.limits.append(dict(location=loc,reason='interest_bearing_principal_reconciled',
-                                       evidence=refs))
+            if reason in ('issuer_debt_perimeter_unverified', component_periods.REASON):
+                builder.limits.append(dict(location=loc,reason='generic_debt_value_superseded',
+                                           qualification=reason,evidence=refs))
+            else:
+                builder.limits.append(dict(location=loc,reason='interest_bearing_principal_reconciled',evidence=refs))
         ids={i['id'] for i in existing}
         builder.groups[:]=[g for g in builder.groups if g['id'] not in ids]
         builder.operations[:]=[o for o in builder.operations if o['obligation_id'] not in ids]
@@ -334,7 +337,8 @@ def _term_note(builder,table,missing,old,cutoff):
         refs.add(base+'#'+where)
     builder.add('unchanged' if found else 'ready','referenced_note_conflict',where,found['text'] if found else caption,
                 'historical_loan_term_unconfirmed',refs=sorted(refs),new=text,op='insert_after',
-                extra=dict(row_label='原借款合同期限',period=cutoff,disclosed_gap=True,gap_summary=text))
+                extra=dict(row_label='原借款合同期限',period=cutoff,disclosed_gap=True,gap_summary=text,
+                           covered_loan_fields=[[_grid_loc(b,r,fields[f]),f] for r,_,absent,_ in missing for f in absent]))
 
 
 def _roster_calendar(builder,table,index,old,cutoff):

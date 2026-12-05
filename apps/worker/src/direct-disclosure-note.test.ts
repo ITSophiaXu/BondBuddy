@@ -28,3 +28,39 @@ test('downloadable artifacts publish the full verified note even when the last g
   assert.ok(published.includes(pending.at(-1)!.disclosure));
   assert.equal(published,result.markdown);
 });
+
+test('separates a bad input formula, an unmapped historic column and reconciled debt principal',()=>{
+  const issues=[
+    {source:'materials/m0.xlsx#xlsx/%E6%A8%A1%E6%8B%9F/D7',reason:'financial_source_formula_error',
+      key:'营业费用',scope:'parent',period:'2030-09-30',error:'#DIV/0!'},
+    {location:'docx/t/37/0/1',reason:'historic_column_without_verified_mapping',display_location:'销售收入明细表第2列',
+      original_header:'2029年末',delivered_header:'2030年9月末'},
+    {location:'docx/t/28/2/1',reason:'interest_bearing_principal_reconciled',display_location:'债务构成表，银行借款本金'},
+  ];
+  const result=directDeliveryNotes({ok:true,checked:3,issues:[],pending:[],source_issues:issues},[],1);
+  assert.equal(result.markdown,result.authoring_summary.join('\n\n'));
+  assert.doesNotMatch(result.markdown,/materials\/|docx\/|_unverified|_error|_reconciled|_mapping/);
+  const formula=result.markdown.split('\n').find(row=>row.includes('#DIV/0!'))!;
+  for(const term of ['营业费用','母公司','2030-09-30','模拟','D7','公式'])assert.ok(formula.includes(term),term);
+  const historic=result.markdown.split('\n').find(row=>row.includes('销售收入明细表'))!;
+  assert.match(historic,/2029年末/);
+  assert.match(historic,/2030年9月末/);
+  const pending=result.markdown.split('## 待人工确认')[1].split('\n## ')[0];
+  assert.doesNotMatch(pending,/银行借款本金/);
+  assert.match(result.markdown,/银行借款本金.*勾稽/);
+});
+
+test('same location and obligation do not conceal another field or duplicate the same evidenced gap',()=>{
+  const pending=[{id:'ob-X',location:'docx/t/12/3/1',reason:'loan_field_not_disclosed',field:'end',label:'甲合同',
+    action:'disclosed_source_gap',disclosure:'甲合同的到期日请核对借款合同。'}];
+  const issues=[
+    {obligation_id:'ob-X',location:'docx/t/12/3/1',label:'甲合同',reason:'loan_field_not_disclosed',field:'end'},
+    {obligation_id:'ob-X',location:'docx/t/12/3/1',label:'甲合同',reason:'loan_field_not_disclosed',field:'net'},
+    {location:'docx/t/12/3/1',reason:'interest_bearing_principal_reconciled',display_location:'甲合同本金'},
+  ];
+  const note=disclosureNote({ok:true,checked:3,issues:[],pending,source_issues:issues},[],1);
+  assert.equal((note.match(/到期日/g)??[]).length,1);
+  assert.match(note,/甲合同.*(?:净额|扣除)/);
+  assert.match(note,/甲合同本金.*勾稽/);
+  assert.doesNotMatch(note,/ob-X|docx\/|loan_field_not_disclosed/);
+});

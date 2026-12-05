@@ -131,6 +131,39 @@ class DisclosureObligations(unittest.TestCase):
         self.assertFalse(report['ok'])
         self.assertGreaterEqual(len(report['issues']),5)
 
+    def test_delivery_source_locations_keep_formula_identity_and_checked_table_labels(self):
+        from openpyxl import load_workbook
+        from bondbuddy_file_authoring.direct_obligations import verify
+        from bondbuddy_file_authoring.direct_protection import apply_protected_edits
+        book=load_workbook(self.root/'statement.xlsx')
+        book.active.append(['租赁费用','#DIV/0!',None])
+        book.save(self.root/'statement.xlsx')
+        book.close()
+        doc=Document(self.root/'baseline.docx')
+        row=doc.tables[0].add_row()
+        row.cells[0].text='待核对的材料款'
+        row.cells[1].text='78.00'
+        doc.save(self.root/'baseline.docx')
+        for material in self.data['materials']:
+            material['sha256']=hashlib.sha256((self.root/material['path']).read_bytes()).hexdigest()
+        self.data['materials'][1]['filename']='合成财务报表.xlsx'
+        self.data['baseline_sha256']=self.data['materials'][0]['sha256']
+        dump(self.root/'input.json',self.data)
+        result=self.prepare()
+        plan=result['plan']['operations']
+        response=self.root/'signed.json'
+        dump(response,dict(operations=plan))
+        clean=self.root/'clean.docx'
+        apply_protected_edits(self.root/'baseline.docx',self.root/'tracked.docx',clean,'测试',plan)
+        check=verify(self.root,clean,response)
+        self.assertTrue(check['ok'],check['issues'])
+        formula,=[s for s in check['source_issues'] if s['reason']=='financial_source_formula_error']
+        self.assertEqual((formula['key'],formula['error'],formula['period']),('租赁费用','#DIV/0!','2030-09-30'))
+        self.assertEqual(formula['source_display'],'《合成财务报表.xlsx》工作表“合并资产负债表” B6')
+        gap=next(p for p in check['pending'] if '待核对的材料款' in p['display_location'])
+        self.assertIn('第4行第2列',gap['display_location'])
+        self.assertIn('2030年9月末',gap['display_location'])
+
     def test_completed_word_and_stale_narrative_have_different_verdicts(self):
         from bondbuddy_file_authoring.direct_obligations import verify
         from docx.oxml.ns import qn
