@@ -9,15 +9,23 @@ from openpyxl.utils.cell import coordinate_to_tuple
 
 from .direct_component_note import AmbiguousNote, require
 from .direct_income_formulas import FLOW, book_proof, cell, workbook_rows
-from .direct_source_facts import HEADERS, UNIT_SCALE, amount, checked_path, compact, label_key
+from .direct_source_facts import HEADERS, UNIT_SCALE, amount, checked_path, compact, label_key, periods
 
 
 MEMBERS = {
     ('投资收益','权益法核算的长期股权投资收益'): '对联营企业和合营企业的投资收益',
     ('营业外收入','与日常活动无关的政府补助'): '政府补助',
 }
-WITHDRAWN = re.compile(r'作废|撤回|无效|不(?:得|能|应)(?:再)?(?:使用|引用|采用)|禁止(?:使用|引用)|'
-                       r'不作为.{0,12}依据|仅供参考|暂估|草稿|尚未确认|待确认|金额有误')
+AMOUNT_STATUS = (r'(?:仍|尚|暂)?(?:未知|不明|不详|待定|待核实|未(?:经|能|获)?'
+                 r'(?:核实|确认|取得|提供|确定)|无法(?:核实|确定))')
+UNCONFIRMED_AMOUNT = re.compile(
+    r'作废|撤回|无效|不(?:得|能|应)(?:再)?(?:使用|引用|采用)|禁止(?:使用|引用)|'
+    r'不作为.{0,12}依据|仅供参考|暂估|草稿|尚未确认|待确认|金额有误|'
+    r'代填|暂填|占位|暂(?:用|取|按|列|以)(?:上年|上期|去年|历史|前期)|'
+    r'(?:(?:本期|当期|本格|本单元格|该数字)(?:的)?(?:实际|真实|最终)?'
+    r'(?:发生额|金额|余额|数额|数值|数据|数)?|(?:^|[,。;:])(?:实际|真实|最终)?'
+    r'(?:发生额|金额|余额|数额|数值))' + AMOUNT_STATUS
+)
 
 
 @dataclass(frozen=True)
@@ -106,11 +114,14 @@ def primary_member(index,parent,member,day):
         reminders=[]
         for r in (p,row):
             for c,raw in enumerate(rows[r]):
+                column_heading=compact(rows[header][c])
+                if c not in (label,col) and (periods(column_heading) or re.match(r'上期|上年|同期|前期',column_heading)):
+                    continue
                 notes=[raw] if isinstance(raw,str) and c!=label else []
-                if c in (label,col) or not compact(rows[header][c]) or compact(rows[header][c])=='备注':
+                if c in (label,col) or not column_heading or re.search('备注|说明|意见',column_heading):
                     notes.append(metadata.get((r,c),('',''))[1])
                 for note in filter(None,notes):
-                    require(not WITHDRAWN.search(compact(note)))
+                    require(not UNCONFIRMED_AMOUNT.search(compact(note)))
                     if re.search('核对|核实|校对|补充',note):
                         reminders.append(note.strip())
                         evidence.add(cell(prefix,r,c))

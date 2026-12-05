@@ -20,7 +20,8 @@ class PrimaryIncomeMembers(unittest.TestCase):
 
     def book(self, *, parent='投资收益', child='其中：对联营企业和合营企业的投资收益',
              memo='注意标颜色的部分根据最终版附注补充', issuer=None, scope='合并',
-             period='2031年1-9月', header=None, figure=-142.5678, fmt='#,##0.00;[Red](#,##0.00)',comment=''):
+             period='2031年1-9月', header=None, figure=-142.5678, fmt='#,##0.00;[Red](#,##0.00)',comment='',
+             comparative=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -31,7 +32,7 @@ class PrimaryIncomeMembers(unittest.TestCase):
         sheet.append(['编制单位：' + (issuer or self.owner), period, '金额单位：人民币元'])
         sheet.append(['项目', '附注', header or period, '2030年1-9月', '备注'])
         sheet.append([parent, '五、（一）', 700, 500])
-        sheet.append([child, None, figure, None, memo])
+        sheet.append([child, None, figure, comparative, memo])
         sheet['C5'].number_format = fmt
         if comment:
             sheet['C5'].comment=Comment(comment,'合成编制人')
@@ -73,3 +74,17 @@ class PrimaryIncomeMembers(unittest.TestCase):
         for kwargs in (dict(comment='本行金额已撤回。'),dict(fmt='#,##0.00;[Red](#,##0.0000)')):
             with self.subTest(kwargs=kwargs):
                 self.assertIsNone(independent_source(self.book(**kwargs),self.field(),self.day))
+
+    def test_substitute_values_and_unknown_current_figures_cannot_date_a_note(self):
+        for field in ('comment', 'memo'):
+            for notice in ('暂以上期数代填。', '本期实际发生额尚未取得。',
+                           '本期金额未经核实。', '该数字为占位值。', '金额未知。'):
+                with self.subTest(field=field, notice=notice):
+                    result = independent_source(self.book(**{field: notice}), self.field(), self.day)
+                    self.assertIsNone(result)
+        for reminder in ('请与最终版附注核对。', '本期金额经复核与上期相同。', '仅附注分类尚待核对。',
+                         '上期金额未知，本期金额已核对。'):
+            with self.subTest(reminder=reminder):
+                result = independent_source(self.book(comment=reminder), self.field(), self.day)
+                self.assertTrue(result)
+        self.assertTrue(independent_source(self.book(comparative='比较数暂以上年数字代填。'), self.field(), self.day))

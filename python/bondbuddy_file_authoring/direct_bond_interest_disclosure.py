@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 from . import direct_bond_carrying_values as bonds
 from .direct_bond_payment_register import verified_registers
-from .direct_component_note import AmbiguousNote, require
+from .direct_component_note import AmbiguousNote, EMPTY, require
 from .direct_investee_note_disclosures import active_schedule, cited_rules
 from .direct_note_period_limits import cited_calendar, source_columns
 from .direct_note_schedule_rollforward import actual_sources
@@ -22,6 +22,7 @@ RETRACTED = re.compile(r'(?:已(?:经)?|现|予以|确认|属记载)(?:撤回|�
 UNCERTAIN = re.compile(r'假设|示例|模拟|如若|倘若|如果|预计|尚待核实|未能|不能确认|无法确认|未按|并非|不代表')
 COUPON_SUBJECT = re.compile(r'付息|支付本息|偿还情况|偿付情况')
 OWNER = re.compile(r'([^,、。;“”‘’「」《》"]*(?:有限责任公司|有限公司|集团公司|股份公司|合伙企业|发行人|本公司|担保人|其他公司))(?:所?发行)?的?$')
+OUTSTANDING = re.compile(r'^(?:尚?未到期|正常存续|仍在存续期内|存续中)(?:$|[,。;(])')
 
 
 class Interest(NamedTuple):
@@ -75,14 +76,27 @@ def historical_scope(sources, anchor, names, owners):
     return active, proof
 
 
-def note_interest_rows(sources, day):
+def schedule_columns(rel, entries, shape, numeric, refs, allow_empty):
+    parts=[entry for entry in entries if tuple(map(compact,entry[0]['rows'][0]))==shape]
+    if allow_empty and sum(len(table['rows'])-1 for table,_,_ in parts)==1:
+        head,_,rows=bonds.ranked.schedule_rows(rel,parts,refs)
+        row=rows[0][2]
+        if compact(row[0])=='合计':
+            totals={c:amount(row[c]) for c in numeric}
+            require(all(v==0 or v is None and compact(row[c]) in EMPTY for c,v in totals.items()))
+            bonds.ranked.cite(rel,parts,rows,list(range(len(head))),refs)
+            return {},totals
+    return bonds.columns(rel,entries,shape,numeric,refs)
+
+
+def interest_schedules(sources, day, *, allow_missing=False):
     rel, entries, refs = bonds.schedule_groups(sources, day)
     parts = [t for t, _, _ in entries if tuple(map(compact,t['rows'][0])) == INTEREST]
     blocks = dict(sources.notes)[rel]
     require(parts and all(active_schedule(blocks,t['index']) for t in parts))
-    interests, totals = bonds.columns(rel, entries, INTEREST, (1,2,3,4), refs)
-    principals, _ = bonds.columns(rel, entries, bonds.OPEN_HEAD, (1,4), refs)
-    require(set(interests) == set(principals))
+    interests, totals = schedule_columns(rel,entries,INTEREST,(1,2,3,4),refs,allow_missing)
+    principals, _ = schedule_columns(rel,entries,bonds.OPEN_HEAD,(1,4),refs,allow_missing)
+    require(allow_missing or interests.keys()==principals.keys())
     actual_sources(sources, refs)
     # The table must reconcile; unprinted cells are never described as confirmed zero balances or payments.
     def movement(fields):
@@ -90,9 +104,17 @@ def note_interest_rows(sources, day):
     require(movement(totals) and all(movement(values) for values, _ in interests.values()))
     rows={}
     for name,(values,raw) in interests.items():
+        if name not in principals:
+            continue
         principal,contract=principals[name]
         rows[name]=Interest(values[2],values[3],compact(raw[3]),principal[1],contract[3])
-    return rows,totals[3],refs
+    printed={name:values[3] for name,(values,_) in interests.items() if values[3]}
+    return rows,interests.keys()-principals.keys(),principals.keys()-interests.keys(),printed,totals[3],refs
+
+
+def note_interest_rows(sources, day):
+    notes,_,_,_,total,refs=interest_schedules(sources,day)
+    return notes,total,refs
 
 
 def interest_rows(sources, day):
@@ -124,20 +146,17 @@ def bind(builder, blocks):
     sources = builder.facts.component_shares
     day = max(days)
     try:
-        notes, total, refs = note_interest_rows(sources, day)
+        notes, interest_only, principal_only, printed, total, refs=interest_schedules(sources,day,allow_missing=True)
     except AmbiguousNote:
         return
     issuer_refs = set()
     aliases, meanings = bonds.issuer_definitions(sources, issuer_refs)
     buckets = defaultdict(list)
-    printed = {name:note.paid for name,note in notes.items() if note.paid}
+    absent = defaultdict(list)
     histories = list(bonds.issue_history(sources))
     names = {name for name,*_ in histories}
     scopes = {}
     for name,row,scale,caption,proof in histories:
-        note=notes.get(name)
-        if note is None:
-            continue
         issuer = compact(row[1])
         company, local = bonds.legal_issuer(issuer, meanings)
         if issuer in aliases:
@@ -145,14 +164,13 @@ def bind(builder, blocks):
         elif not ('及其子公司' in caption and company):
             continue
         size = amount(row[3])
-        if size is None or size<=0 or size*scale!=note.face:
+        if size is None or size<=0:
             continue
         try:
-            original_days, note_days = bonds.term_dates(row[2]), bonds.term_dates(note.term)
+            original_days=bonds.term_dates(row[2])
         except AmbiguousNote:
             continue
-        if ([v.year for v in original_days] != [v.year for v in note_days]
-                or max(original_days[0],note_days[0]).isoformat()>day):
+        if original_days[0].isoformat()>day:
             continue
         table_ids={int(v.split('#docx/t/',1)[1].split('/')[0]) for v in proof if '#docx/t/' in v}
         if len(table_ids)!=1:
@@ -165,6 +183,25 @@ def bind(builder, blocks):
             owners=aliases if company==sources.issuer else {company,issuer}
             scopes[key]=historical_scope(sources,anchor,names,owners)
         named,scope_refs=scopes[key]
+        note=notes.get(name)
+        if note is None:
+            if name in named and OUTSTANDING.match(compact(row[5])):
+                if name in interest_only:
+                    reason='在附注发行明细未见可核对的合同行，同名利息行的归属待核实'
+                elif name in principal_only:
+                    reason='在附注利息明细未见对应行，尚需核对同名发行行与原稿的合同'
+                else:
+                    reason='在附注发行明细与利息明细均未见对应行'
+                absent[anchor['index'],name].append((reason,proof|local|scope_refs))
+            continue
+        if size*scale!=note.face:
+            continue
+        try:
+            note_days=bonds.term_dates(note.term)
+        except AmbiguousNote:
+            continue
+        if [v.year for v in original_days]!=[v.year for v in note_days] or note_days[0].isoformat()>day:
+            continue
         if name in named or note.paid is not None and note.paid>0:
             terms=(original_days,note_days)
             buckets[name].append((anchor,note,terms,proof|local|scope_refs,company))
@@ -176,17 +213,25 @@ def bind(builder, blocks):
             anchor, note, terms, local, issuers[name] = matches[0]
             windows[name]=(max(term[0] for term in terms), min(term[1] for term in terms))
             sites[anchor['index']].append((name,note,terms,local))
-    if not sites:
+    missing_rows=defaultdict(list)
+    for (index,name),matches in absent.items():
+        reason=matches[0][0]
+        if len(matches)>1:
+            reason+='，原稿同名券的发行主体与合同对应关系待核实'
+        missing_rows[index].append((name,reason,set.union(*(proof for _,proof in matches))))
+    if not sites and not missing_rows:
         return
     amounts={name:notes[name].paid for name in issuers}
-    confirmed,no_due,unresolved=verified_registers(sources,day,amounts,issuers,windows)
+    confirmed,no_due,unresolved=verified_registers(sources,day,amounts,issuers,windows) if issuers else ({},{},{})
     calendar_cells=[ref for ref,field in source_columns(sources,day).items()
                     if ref in refs and field.topic=='应付债券' and field.column in INTEREST[2:4]]
     calendar=cited_calendar(sources,day,calendar_cells,refs)
     matched={name for group in sites.values() for name,_,_,_ in group}
     unmatched=printed.keys()-matched
-    first=min(sites,default=None)
-    for index, records in sites.items():
+    indices=sorted(sites.keys() | missing_rows.keys())
+    first=indices[0]
+    for index in indices:
+        records=sites[index]
         anchor=sources.blocks[index]
         evidence=refs|issuer_refs|{sources.para(index)}
         lines=[]
@@ -235,21 +280,30 @@ def bind(builder, blocks):
             else:
                 missing.append(name)
         named = [name for name,*_ in records if name in scopes[index,issuers[name]][0]]
+        for name,reason,proof in missing_rows[index]:
+            named.append(name)
+            missing.append(name)
+            other_rows.append(f'“{name}”{reason}')
+            evidence.update(proof)
         text=('前述付息判断截至原募集说明书签署日。' if named else '')
         text+='发行人合并财务报表附注中，'
         if lines:
             text+='应付债券明细在“本期已付利息”栏列示'+'、'.join(lines)+'。'
         if other_rows:
             text+='；'.join(other_rows)+'。'
-        shows_total=index==first and (len(printed)>1 or bool(matched-printed.keys()))
+        shows_total=index==first and (len(printed)>1 or bool(matched-printed.keys()) or bool(absent))
         if shows_total:
             text+=(f'附注该栏合计{total:,.2f}元。' if total is not None else '附注该栏合计行未列明金额。')
             evidence.update(ref for group in sites.values() for _,_,_,proof in group for ref in proof)
             if unmatched:
-                details='、'.join(f'“{name}”{printed[name]:,.2f}元' for name in sorted(unmatched))
-                subtotal=sum(printed[name] for name in printed.keys() & matched)
-                text+=(f'与原稿逐券核对的小计为{subtotal:,.2f}元；未匹配至原稿偿还记录的附注列示金额为{details}，'
-                       '对应关系需另核。')
+                if printed.keys() & matched:
+                    subtotal=sum(printed[name] for name in printed.keys() & matched)
+                    text+=f'与原稿逐券核对的小计为{subtotal:,.2f}元。'
+                details='、'.join(f'“{name}”{printed[name]:,.2f}元' for name in sorted(unmatched-interest_only))
+                if details:
+                    text+=f'未匹配至原稿偿还记录的附注列示金额为{details}，对应关系需另核。'
+                if unmatched & interest_only:
+                    text+='附注合计包含尚未与发行合同核对的利息行，该部分金额归属待核实。'
         if calendar:
             text+=f'附注列明{calendar}，上述附注金额归属截至{day}的报告期间待核实。'
         if settlements:
@@ -257,7 +311,9 @@ def bind(builder, blocks):
         if differences:
             text+='；'.join(differences)+'。'
         if missing:
-            text+=('上述金额对应附注列报范围。'+ '、'.join('“'+n+'”' for n in missing)+
+            if records or shows_total and total is not None:
+                text+='上述金额对应附注列报范围。'
+            text+=('、'.join('“'+n+'”' for n in missing)+
                    f'截至{day}的到期应付金额、实际付款金额及所属期间、合同付息日、实际划款日及是否按期足额付息待核实，需逐券对照发行条款及付息凭证。')
         if named:
             text+='、'.join('“'+n+'”' for n in named)+'的报告期后付息情况须按期后合同付息日及付款凭证另行核对。'
