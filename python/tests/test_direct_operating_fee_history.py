@@ -149,3 +149,24 @@ class OperatingFeeHistory(unittest.TestCase):
             self.assertIn(value,items[0]['expected'])
         other = '发行人已在当年收讫全部款项。虚构云塔客运有限公司目前存在资金占用费回款风险。'
         self.assertEqual(len(self.job(first_risk=other)[1]),1)
+
+    def test_signed_historical_rate_is_bounded_by_report_and_effective_dates(self):
+        from types import SimpleNamespace
+        from decimal import Decimal
+        from bondbuddy_file_authoring.direct_operating_fee_history import conflicts
+        issuer = '虚构河川实业有限公司'
+        party = '虚岚市财政局'
+        name = '工程项目资金占用费'
+        key = (party,name,'2027','2028',Decimal('60000'),Decimal('120000'))
+        change = '虚岚市财政局与发行人已签署补充协议，2028年度工程项目资金占用费的计费比例由6.00%调整为5.00%。'
+        for owner, stamp, qualification, expected in (
+                (issuer,'2029年6月30日','',True),(issuer,'2029年9月30日','',True),
+                (issuer,'2029年12月31日','',False),(issuer,'2027年12月31日','',False),
+                ('虚构云塔客运有限公司','2029年9月30日','',False),
+                (issuer,'2029年6月30日','本补充协议自2029年6月1日起生效。',True),
+                (issuer,'2029年6月30日','本补充协议自2030年1月1日起生效。',False)):
+            with self.subTest(owner=owner,stamp=stamp,qualification=qualification):
+                lines = [owner,stamp,'财务报表附注','一、基本情况',change + qualification]
+                blocks = [dict(index=i,text=s) for i,s in enumerate(lines)]
+                sources = SimpleNamespace(issuer=issuer,notes=[('n.docx',blocks)])
+                self.assertEqual(bool(conflicts(sources,key,'6.00','2029-09-30',[])),expected)

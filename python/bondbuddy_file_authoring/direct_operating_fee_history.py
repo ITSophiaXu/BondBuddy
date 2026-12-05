@@ -8,7 +8,7 @@ from .direct_issuer_representative import actual_withdrawal
 from .direct_narrative_series import agrees
 from .direct_narrative_subjects import enclosing_entity
 from .direct_relationship_disclosures import attached_disclosure
-from .direct_source_facts import UNIT_SCALE, compact
+from .direct_source_facts import UNIT_SCALE, compact, periods
 
 
 FEE = r'(?:政府建设项目|政府项目|建设项目|工程项目)?资金占用费'
@@ -47,6 +47,7 @@ RULE_ACTION = re.compile(r'(?:以下|下列|下述|如下)(?:的)?(?:要求|规�
 RATE_FIELD = r'(?:历史)?(?:计费比例|费率|计费口径)'
 RETRACTION = r'(?:的|已|已经|予以|正式|被)*(?:撤回|撤销|作废|更正)[。]?'
 INEFFECTIVE = re.compile(r'(?:本|该|上述|前述)(?:补充)?协议(?:至今|仍|目前)?(?:尚未生效|未生效|尚待审批|已被撤销|已作废)')
+EFFECTIVE_DATE = re.compile(r'(?:本|该|上述|前述)(?:补充)?协议(?:自|于)(?P<day>\d{4}年\d{1,2}月\d{1,2}日)(?:起)?(?:正式)?生效')
 
 
 def effective_mandates(knowledge):
@@ -151,6 +152,29 @@ def risk_and_business_sections(blocks, issuer):
     return sites, sections
 
 
+def report_date(blocks, issuer, cutoff):
+    """Validate the note's own dated cover even when it predates the new report."""
+    front = [b for b in blocks if b['index'] < 12]
+    if not any('财务报表附注' in b.get('text','') for b in front):
+        return cutoff, []
+    days = {day for b in front for day,_,_ in periods(b.get('text','')) if day <= cutoff}
+    for day in sorted(days):
+        refs = cover_refs(blocks,issuer,day)
+        if refs:
+            return day, refs
+    return None, []
+
+
+def could_apply_by(qualifier, cutoff):
+    if INEFFECTIVE.fullmatch(qualifier):
+        return False
+    if dated := EFFECTIVE_DATE.fullmatch(qualifier):
+        ds = periods(dated['day'])
+        # A malformed effective date leaves conflicting signed terms unresolved.
+        return len(ds) != 1 or ds[0][0] <= cutoff
+    return True
+
+
 def conflicts(sources, key, printed_rate, cutoff, historical_section):
     """Keep provenance for competing evidence about this issuer's *receivable* fee for the same years."""
     party, name, first, last, first_amount, last_amount = key
@@ -161,14 +185,17 @@ def conflicts(sources, key, printed_rate, cutoff, historical_section):
                            + r'(?:由|从)\d+(?:\.\d+)?%(?:调整|变更|改)为(?P<new>\d+(?:\.\d+)?)%[。]?')
     receipts = re.compile(participants + r'(?:已)?(?:核对|共同)确认,' + YEARS + re.escape(name) + amounts('cash') +
                           r'均为(?:当年)?实际收款,(?:确认的)?其他业务收入分别为' + amounts('fee') + r'[。]?')
-    withdrawal = re.compile(r'(?:' + participants + '|' + re.escape(party) + r'(?:对(?:于)?|向)发行人)(?:的)?(?:' + first + '|' + last +
+    withdrawal = re.compile(r'(?:' + participants + '|' + re.escape(party) + r'(?:对(?:于)?|向)发行人)(?:的)?(?P<year>' + first + '|' + last +
                             r')年(?:度)?' + re.escape(name) + r'(?:的)?' + RATE_FIELD + RETRACTION)
-    conflicts = set()
+    evidence = set()
     baseline = [b for b,_ in historical_section]
     for path, blocks in [(None,baseline), *sources.notes]:
-        if path and any('财务报表附注' in b.get('text','') for b in blocks[:8]) and not cover_refs(blocks,sources.issuer,cutoff):
+        asof, cover = report_date(blocks,sources.issuer,cutoff) if path else (cutoff,[])
+        eligible = {year for year in expected if asof and year + '-12-31' <= asof}
+        if not eligible:
             continue
         sections = []
+        local = set()
         for block in blocks:
             if 'text' not in block or block.get('toc_entry'):
                 continue
@@ -183,22 +210,25 @@ def conflicts(sources, key, printed_rate, cutoff, historical_section):
             sentences = line.rstrip('。').split('。')
             for sentence, following in zip(sentences,[*sentences[1:],'']):
                 if change := amendment.fullmatch(sentence):
-                    if Decimal(change['new']) != Decimal(printed_rate) and not INEFFECTIVE.fullmatch(following):
-                        conflicts.add(ref)
+                    if change['year'] in eligible and Decimal(change['new']) != Decimal(printed_rate) and could_apply_by(following,cutoff):
+                        local.add(ref)
                 if classification := receipts.fullmatch(sentence):
                     for i in (1,2):
                         year = classification[f'y{i}']
                         value = Decimal(classification[f'fee{i}'].replace(',','')) * UNIT_SCALE[classification[f'feeu{i}']]
-                        if year in expected and value != expected[year]:
-                            conflicts.add(ref)
-                if withdrawal.fullmatch(sentence) and actual_withdrawal(sentence):
-                    conflicts.add(ref)
+                        if year in eligible and value != expected[year]:
+                            local.add(ref)
+                if (notice := withdrawal.fullmatch(sentence)) and notice['year'] in eligible and actual_withdrawal(sentence):
+                    local.add(ref)
                 payer, earned = TERMS.fullmatch(sentence), EARNED.fullmatch(following)
                 if (payer and earned and payer['party'] == party and earned['fee'] == name and
-                        set((first,last)).intersection((earned['y1'],earned['y2'])) and
+                        eligible.intersection((earned['y1'],earned['y2'])) and
                         Decimal(payer['rate']) != Decimal(printed_rate)):
-                    conflicts.add(ref)
-    return conflicts
+                    local.add(ref)
+        if local:
+            evidence.update(local)
+            evidence.update(f'{path}#docx/p/{i}' for i in cover)
+    return evidence
 
 
 def bind(builder, blocks):
