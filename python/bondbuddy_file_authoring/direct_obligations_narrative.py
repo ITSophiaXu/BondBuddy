@@ -282,6 +282,16 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
 
 
 def field_lookup(index, slot):
+    binding,gap=_field_lookup(index,slot)
+    if binding and binding.get('topic') in ('其他应付款','长期应付款') and binding.get('period_kind')=='point':
+        from .direct_payable_classification_bridges import cited_receipts
+        refs=cited_receipts(getattr(index,'component_shares',None),binding['period'],binding['sources'])
+        if refs:
+            binding['statement_refs']=sorted(refs|set(binding.get('statement_refs',())))
+    return binding,gap
+
+
+def _field_lookup(index, slot):
     if 'comparison' in slot:
         return comparisons.lookup(index,slot)
     label,scope,end,kind,topic = (slot[k] for k in ('label','scope','period','period_kind','topic'))

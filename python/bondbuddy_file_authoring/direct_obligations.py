@@ -553,6 +553,10 @@ class Builder:
                     new,style_refs=original_grouping(block,r,c,first,set(cols)-set(ratios),new,self.data['baseline_path'])
                     if amount(old) is not None and amount(old)==amount(new):
                         new=old
+                    if topic in ('长期应付款','其他应付款') and key in ('合计','专项应付款','其他应付款'):
+                        from .direct_payable_classification_bridges import cited_receipts
+                        style_refs=style_refs+sorted(cited_receipts(self.facts.component_shares,info['period'],
+                                                                 (f['source'] for f in proven)))
                     self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'locked_source_amount',
                              facts=proven,refs=scope_evidence+section_refs+style_refs,new=new,extra=info)
                     by_row[r]=proven

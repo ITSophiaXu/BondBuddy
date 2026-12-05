@@ -219,6 +219,16 @@ def same_amount(field,printed,unit):
 
 def independent_source(facts,field,day):
     from .direct_primary_income_members import MEMBERS, corroboration
+    if field.topic in ('其他应付款','长期应付款') and field.row in ('其他应付款','专项应付款','合计'):
+        from .direct_payable_classification_bridges import receipt
+        sources=getattr(facts,'component_shares',None)
+        if receipt(sources,field,day):
+            return sources.principal(field.topic,day)['source']
+        if field.topic=='其他应付款' and getattr(sources,'series',None):
+            # The identically named subaccount excludes interest and dividends. A by-nature
+            # subtotal may equal the formal line even when its scope or history is unverified.
+            if field.row=='其他应付款' or field.row=='合计' and '性质' in field.caption:
+                return None
     if field.topic=='无形资产' and field.axis=='期末' and field.unit in UNIT_SCALE and field.value is not None:
         from .direct_closed_intangibles import dated_net_classes
         sources=getattr(facts,'component_shares',None)

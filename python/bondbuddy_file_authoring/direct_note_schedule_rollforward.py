@@ -219,6 +219,9 @@ def verified_rows(sources,topic,kind,day):
             values=two_period_rows(rel,g['summary'][0],{'款项性质','项目','类别'},refs)
             simple_sum(values)
             require(values[TOTAL]==base[AP])
+        from .direct_payable_classification_bridges import resolved
+        _,classification_refs=resolved(sources,topic,day)
+        refs.update(classification_refs)
     actual_sources(sources,refs)
     blocks=next(blocks for path,blocks in sources.notes if path==rel)
     cited_tables={int(ref.split('#docx/t/')[1].split('/')[0]) for ref in refs if ref.startswith(rel+'#docx/t/')}
