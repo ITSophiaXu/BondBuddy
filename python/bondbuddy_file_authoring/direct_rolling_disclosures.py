@@ -348,10 +348,10 @@ def short_segment_clause(sources,block,scope,head,values,explicit,inception_gaps
     if not record:
         return None,None
     pos,value,refs=segment_value(record,explicit[0].index(calendar[1]),values)
-    printed,_,start,stop=values[pos]
+    printed,unit,start,stop=values[pos]
     replacement=shown(dict(value=value,unit='元'),'元',printed)
     return calendar,(alias,(start,stop,replacement),refs|inception_refs|{sources.para(heading['index'])},
-                     dict(segment_record=record))
+                     dict(segment_record=record,printed=printed,unit=unit))
 
 
 def schedule_ratio(sources, table, scope, label, values, old, end, orders, kind):
@@ -419,7 +419,7 @@ def prove_clause(sources,scope,head,values,window,previous,explicit,starts,table
                 field=dict(label=numerator,denominator=denominator,topic=topic[0],scope=scope,before=old,
                            period=end,unit=unit,printed=sample)
             elif topic and topic[0]=='segment':
-                field=dict(segment_record=topic[1])
+                field=dict(segment_record=topic[1],printed=sample,unit=unit)
             candidates.append((previous if share else label,(start,stop,replacement),refs,field))
     return candidates[0] if len(candidates)==1 else None
 
@@ -662,7 +662,8 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
                     sources.__dict__.setdefault('withheld_segment_periods',{}).setdefault(block['index'],set()).update(uncertain)
                     if 'segment_record' in field:
                         from .direct_note_period_limits import retain_segment_calculation
-                        retain_segment_calculation(sources,block['index'],field['segment_record'],uncertain)
+                        retain_segment_calculation(sources,block['index'],field['segment_record'],uncertain,
+                                                   field['printed'],field['unit'])
                     if not explicit:
                         # The signed history identifies every printed position. Keep the sequence and date it
                         # locally, even when another series in this sentence advances with the primary statement.

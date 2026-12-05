@@ -303,7 +303,7 @@ def segment_fields(sources,record):
             and f.row==record['path'][-1] and matching_schedule(f) and any(word in f.column for word in wanted)}
 
 
-def retain_segment_calculation(sources,index,record,fields):
+def retain_segment_calculation(sources,index,record,fields,printed,display_unit):
     """Keep the matched operating measure with the two operands on its own printed note calendar."""
     metric=record['field']
     if metric not in ('毛利润','毛利率') or len(fields)!=2:
@@ -318,11 +318,22 @@ def retain_segment_calculation(sources,index,record,fields):
     amounts=(revenue.value*UNIT_SCALE[revenue.unit],cost.value*UNIT_SCALE[cost.unit])
     value=value_for(amounts,'营业毛利润及毛利率','amount' if metric=='毛利润' else 'margin',None)
     quantity=record['current']
-    scale=1 if metric=='毛利率' and quantity['unit']=='%' else UNIT_SCALE.get(quantity['unit'])
+    if metric=='毛利率':
+        if quantity['unit']!='%' or display_unit!='%':
+            return
+        scale=1
+        rendering_unit='元'  # Unit scale 1, just as in the schedule's percentage column.
+    else:
+        scale=UNIT_SCALE.get(quantity['unit'])
+        rendering_unit=display_unit
     if not scale or value is None or value/scale!=quantity['value']:
         return
+    from .direct_obligations import shown
+    rendered=shown(dict(value=value,unit='元'),rendering_unit,printed)
+    if rendered is None:
+        return
     name='／'.join(record['path'])
-    text=f'{name}{metric}为{quantity["value"]:,.2f}{quantity["unit"]}'
+    text=f'{name}{metric}为{rendered}{display_unit}'
     key=(record['end'],index,'p',revenue.rel,revenue.axis,revenue.definition)
     calculations=sources.__dict__.setdefault('withheld_segment_calculations',{})
     calculations.setdefault(key,{})[text]=fields

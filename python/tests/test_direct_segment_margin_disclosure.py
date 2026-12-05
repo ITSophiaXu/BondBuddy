@@ -104,13 +104,40 @@ class SegmentMarginDisclosure(unittest.TestCase):
         record = dict(field='毛利率',end='2034-09-30',path=('零售业务','甲产品'),current=dict(unit='%',value=Decimal(45)))
         def result(fields, row=record):
             source = SimpleNamespace()
-            retain_segment_calculation(source, 5, row, fields)
+            retain_segment_calculation(source, 5, row, fields, '0.00', '%')
             return getattr(source, 'withheld_segment_calculations', {})
         self.assertIn('零售业务／甲产品毛利率为45.00%', next(iter(result({revenue,cost}).values())))
         for fields in ({cost}, {revenue, replace(cost,definition='2034年1-3月')},
                        {revenue, replace(cost,row='乙产品')}, {replace(revenue,value=Decimal(0)),cost}):
             self.assertFalse(result(fields))
         self.assertFalse(result({revenue,cost},{**record,'current':dict(unit='%',value=Decimal(50))}))
+
+    def test_note_margin_uses_the_same_financial_rounding_as_the_table(self):
+        from bondbuddy_file_authoring.direct_note_period_limits import Printed, retain_segment_calculation
+        revenue = Printed('note.docx','本期','2034年1-6月','营业收入及营业成本','分产品',
+                          '甲产品','本期营业收入',Decimal(100000),'元',('note#income',))
+        for cost_value, percentage, sample, expected in (
+            ('97655','2.345','1.00','2.35%'),
+            ('102345','-2.345','1.00','-2.35%'),
+            ('100001','-0.001','1.00','0.00%'),
+            ('97655','2.345','1.000','2.345%'),
+        ):
+            with self.subTest(percentage=percentage):
+                source = SimpleNamespace()
+                cost = replace(revenue, column='本期营业成本', value=Decimal(cost_value), refs=('note#cost',))
+                record = dict(field='毛利率',end='2034-09-30',path=('甲产品',),
+                              current=dict(unit='%',value=Decimal(percentage)))
+                retain_segment_calculation(source, 5, record, {revenue,cost}, sample, '%')
+                disclosure, = next(iter(source.withheld_segment_calculations.values()))
+                self.assertEqual(disclosure, '甲产品毛利率为'+expected)
+
+        source = SimpleNamespace()
+        cost = replace(revenue, column='本期营业成本', value=Decimal('87654.5'), refs=('note#cost',))
+        record = dict(field='毛利润',end='2034-09-30',path=('甲产品',),
+                      current=dict(unit='万元',value=Decimal('1.23455')))
+        retain_segment_calculation(source, 5, record, {revenue,cost}, '1,000.00', '元')
+        disclosure, = next(iter(source.withheld_segment_calculations.values()))
+        self.assertEqual(disclosure, '甲产品毛利润为12,345.50元')
 
 
 if __name__ == '__main__':
