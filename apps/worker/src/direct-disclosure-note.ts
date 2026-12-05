@@ -60,7 +60,6 @@ const guidance:Record<string,string> = {
   generic_debt_value_superseded:'初步匹配的金额未用于确认此格，有息债务的纳入范围或分项日期须按该格的披露核对。',
   financial_pdf_page_needs_original_review:'此页未能提取可核对的财务表格，请查阅原页。',
   financial_evidence_not_identified:'这份材料未能识别出可用财务事实，请核对材料中的报表或明细。',
-  non_issuer_or_pro_forma_statement:'此表涉及其他主体或备考口径，已从发行人本期主表取数中排除。',
   equity_component_reconciliation_failed:'权益组成与权益合计尚未勾稽，请核对相关列。',
   equity_rollforward_net_assets_conflict:'权益变动表的净资产与报表不同，请核对期初和期末。',
   equity_rollforward_reported_value_conflict:'权益变动表与已列报权益金额不同，请核对相应期间和科目。',
@@ -87,6 +86,7 @@ const loanFields:Record<string,string> = {
   current:'一年内到期金额',lender:'贷款机构',
 };
 const reconciled:Record<string,string> = {
+  non_issuer_or_pro_forma_statement:'此表涉及其他主体或备考口径，已从发行人本期主表取数中排除。',
   interest_bearing_principal_reconciled:'有息债务本金口径已勾稽。',
   bond_issue_term_reconciled:'债券发行期限已经核对一致。',
   note_existing_target_verified:'附注与原表已列本期数据核对一致。',

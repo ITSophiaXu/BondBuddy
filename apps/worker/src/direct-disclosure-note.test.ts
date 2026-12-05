@@ -44,6 +44,21 @@ test('delivery note carries each qualified determination and each documentary ga
   assert.match(note,/2 项业务判断待确认/);
 });
 
+test('completed statement exclusions stay in the review while real missing data remains open',()=>{
+  const excluded={reason:'non_issuer_or_pro_forma_statement',source_display:'备考报表 B1',period:'2030-09-30'};
+  const missing={reason:'financial_source_formula_error',source_display:'发行人利润表 F6',error:'#REF!'};
+  for(const issues of [[excluded],[excluded,missing]]){
+    const result=directDeliveryNotes({ok:true,checked:4,issues:[],pending:[],source_issues:issues},[],1);
+    const [review,open]=result.markdown.split('## 待人工确认');
+    assert.match(review,/备考报表 B1/);
+    assert.match(review,/2030-09-30/);
+    assert.doesNotMatch(open,/备考报表 B1/);
+    if(issues.length===1)assert.match(open,/未登记待确认事项/);
+    else assert.match(open,/发行人利润表 F6.*#REF!/);
+    assert.deepEqual(result.authoring_summary,[result.markdown]);
+  }
+});
+
 test('downloadable artifacts publish the full verified note even when the last gap is far down the page',()=>{
   const pending=Array.from({length:500},(_,i)=>({id:'ob-'+i,location:'docx/p/'+i,
     action:'disclosed_source_gap',disclosure:'第'+i+'项期末明细与比较期资料的口径待核对。'}));
