@@ -93,7 +93,7 @@ class ShortOperatingSeries(unittest.TestCase):
                     current=dict(value=Decimal(current), unit="万元", refs=("notes#segment",)))
 
     def render(self, sentence=None, introduction=None, heading=None, rows=None, other_issuer=False, preceding=(),
-               gap_evidence=None):
+               gap_evidence=None, note_period=None):
         from bondbuddy_file_authoring import direct_rolling_disclosures as rolling
 
         sentence = self.short if sentence is None else sentence
@@ -109,13 +109,32 @@ class ShortOperatingSeries(unittest.TestCase):
         source = SimpleNamespace(issuer=self.issuer, scope_refs={"scope#1"}, blocks=blocks,
                                  series=SimpleNamespace(pairs=pairs), segment_disclosure_records=rows or [self.row()],
                                  para=lambda i: "base#p/" + str(i))
+        if note_period:
+            from test_direct_asset_note_columns import block as note_table
+            source.notes=[('notes', [dict(index=0,text=self.issuer+'2034年1-9月财务报表附注'),
+                dict(index=1,text='三、合并财务报表项目附注'),dict(index=2,text=f'“本期”指{note_period}，单位：元。'),
+                dict(index=3,text='（一）营业收入及营业成本'),dict(index=4,text='主营业务收入及成本（分产品）'),
+                note_table(5,[['项目','本期营业收入','本期营业成本'],['轻工业务','330000','40000']])])]
+            for record in source.segment_disclosure_records:
+                record['current']['refs']=('notes#docx/t/5/1/1','notes#docx/t/5/1/2')
         builder = SimpleNamespace(facts=SimpleNamespace(component_shares=source),
-                                  document_scope=dict(scope="consolidated", source="scope#1"))
+                                  document_scope=dict(scope="consolidated", source="scope#1"),obligations=[])
         with patch.object(rolling, "formal_value", return_value=None):
-            edits, refs = rolling.edits(builder, blocks[n + 1],inception_gaps=gap_evidence)
+            edits, refs = rolling.edits(builder, blocks[n + 1],inception_gaps=gap_evidence,
+                                        period_qualifiers=[] if note_period else None)
         for start, stop, value in sorted(edits, reverse=True):
             text = text[:start] + value + text[stop:]
         return text, refs
+
+    def test_composition_after_another_period_window_uses_the_retained_segment_calendar(self):
+        series='最近两年及一期，发行人轻工业务收入分别为11.00万元、24.00万元和15.00万元，'
+        tail='报告期内，发行人轻工业务收入主要为维修费和租金。其中，维修费毛利率较高。'
+        def render(tail,period):
+            return self.render(sentence=series+tail,rows=[self.row(earliest='11')],introduction='',note_period=period)[0]
+        self.assertIn('截至2034年6月30日的原'+tail,render(tail,'2034年1-6月'))
+        self.assertIn(tail,render(tail,'2034年1-9月'))
+        other=tail.replace('轻工业务','仓储业务')
+        self.assertNotIn('的原'+other,render(other,'2034年1-6月'))
 
     def test_explicit_two_periods_inside_one_business_section(self):
         expected = self.short.replace("1-6月", "1-9月").replace("15.00万元", "33.00万元")

@@ -54,6 +54,7 @@ def retained_claim(sentence, issuer):
 
 def zero_margin(sources, label, scope, before, end):
     """Use only the current operating-row records, independently of historical blank/dash conventions."""
+    from .direct_note_period_limits import segment_fields
     stem = re.sub(r'毛利润?$','',label)
     if not stem or stem == label or not scope:
         return None
@@ -63,22 +64,29 @@ def zero_margin(sources, label, scope, before, end):
                and (r['scope'],r['kind'],r['before'],r['end'])==(scope,'flow',before,end)]
     if len({(r['path'],r['source_identity']) for r in records}) != 1:
         return None
-    income = [r['current'] for r in records if r['field']=='收入']
-    if not income or any(v['value'] != 0 for v in income):
+    income = [r for r in records if r['field']=='收入']
+    if not income or any(r['current']['value'] != 0 or segment_fields(sources,r) for r in income):
         return None
-    profit = [r['current'] for r in records if r['field']=='毛利润']
-    amounts = {v['value']*UNIT_SCALE[v['unit']] for v in profit if v['value'] is not None}
+    profit = [r for r in records if r['field']=='毛利润']
     profit_text = ''
-    if len(amounts)==1 and all(v['value'] is not None for v in profit):
-        value, = amounts
-        profit_text = f'毛利润为{value:,.2f}元，'
+    cited = list(income)
+    if profit and all(r['current']['value'] is not None and not segment_fields(sources,r) for r in profit):
+        amounts = {r['current']['value']*UNIT_SCALE[r['current']['unit']] for r in profit}
+        if len(amounts)==1:
+            value, = amounts
+            profit_text = f'毛利润为{value:,.2f}元，'
+            cited.extend(profit)
     text = f'{dated(end,"flow")}，{SCOPE[scope]}{stem}营业收入为零，{profit_text}毛利率不适用。'
-    return text,{ref for r in records for ref in r['current']['refs']}
+    return text,{ref for r in cited for ref in r['current']['refs']}
 
 
 def current_amount(items, label, scope, before, end, kind):
     refs = set()
     for item in items:
+        for field in item.get('documentary_gaps',()):
+            if (field.get('reason')=='note_calendar_unverified' and field['label']==label and
+                    (field['period'],field['period_kind'])==(end,kind) and scope in (None,field['scope'])):
+                refs.update(field['evidence'])
         for field in item.get('fact_bindings',()):
             if (not field.get('measure') and (field['label'],field['period'],field['period_kind'])==(label,end,kind)
                     and scope in (None,field['scope'])):
@@ -118,7 +126,8 @@ def bind(builder, blocks):
             continue
         paragraph_scopes = scopes(normalized)
         qualified = set()
-        for sentence in re.split(r'[。；;！？!?]',compact(old)):
+        sentences=re.split(r'[。；;！？!?]',compact(old))
+        for position,sentence in enumerate(sentences):
             if not sentence or sentence not in current:
                 continue
             text = sentence.replace(sources.issuer,'发行人')
@@ -152,7 +161,12 @@ def bind(builder, blocks):
             if key in qualified:
                 continue
             qualified.add(key)
-            note = f'原段所列{fields}的各期数据沿用截至{dated(before,"point")}的原报告期。'+extra
+            previous_sentence=sentences[position-1] if position else ''
+            composition=bool(previous_sentence and previous_sentence in current and
+                             re.match(rf'报告期内,?(?:发行人|本公司|本集团)的?{re.escape(label)}(?:的构成)?主要(?:为|是|包括|由)',
+                                      previous_sentence.replace(sources.issuer,'发行人')))
+            description='各期数据及其主要构成' if composition else '各期数据'
+            note = f'原段所列{fields}的{description}沿用截至{dated(before,"point")}的原报告期。'+extra
             refs = {sources.para(block['index']),*definition,*evidence,*sources.scope_refs}
             if local:
                 refs.add(local[2])

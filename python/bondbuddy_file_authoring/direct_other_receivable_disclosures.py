@@ -4,7 +4,7 @@ from datetime import date
 
 from openpyxl import load_workbook
 
-from .direct_component_note import AmbiguousNote, EMPTY, cent, cover_refs, relevant_schedules, require
+from .direct_component_note import AmbiguousNote, EMPTY, cent, cover_refs, reference, relevant_schedules, require
 from .direct_component_share import surrounding
 from .direct_counterparty_collections import current_receipt,original_anchor,same_subject_until
 from .direct_narrative_series import agrees
@@ -184,7 +184,7 @@ def component_net(rel,tables,closing,opening,refs):
     return results
 
 
-def current_ages(sources,record,end,closing,opening,refs):
+def current_ages(sources,record,end,closing,opening,refs,age_cells=None):
     results=[]
     require(cent(closing)!=cent(opening))
     for rel,blocks in sources.notes:
@@ -207,6 +207,9 @@ def current_ages(sources,record,end,closing,opening,refs):
                 hits=[row for row in rows if age_name(row[2][label])==band]
                 require(len(hits)==1)
                 selections.append(amount(hits[0][2][c])*scale)
+                if age_cells is not None:
+                    table,r,_=hits[0]
+                    age_cells.add(reference(rel,table,r,c))
             results.append(selections)
     require(len(results)==1)
     return results[0]
@@ -235,6 +238,7 @@ def prove(sources,text,loc,section):
         require(current)
         facts=[current]
         ages=[]
+        age_cells=set()
         if mode in ('aging_collections','counterparty_collections'):
             old=sources.principal(TOPIC,before,True)
             require(old and agrees(numeric(old)/UNIT_SCALE[unit],record['value']))
@@ -246,7 +250,7 @@ def prove(sources,text,loc,section):
             opening=sources.principal(TOPIC,f'{date.fromisoformat(end).year-1}-12-31')
             require(opening)
             facts.append(opening)
-            ages=current_ages(sources,record,end,numeric(current),numeric(opening),refs)
+            ages=current_ages(sources,record,end,numeric(current),numeric(opening),refs,age_cells)
         book_refs=sources.book_headers(facts,end)
         require(book_refs)
         refs.update(book_refs)
@@ -254,12 +258,16 @@ def prove(sources,text,loc,section):
         return None
     value=shown(current,unit,record['value'])+unit
     disclosure=f'截至{dated(end,"point")}，发行人合并资产负债表列示的其他应收款总额为{value}。'
+    from .direct_note_period_limits import cited_calendar
+    age_calendar=cited_calendar(sources,end,age_cells,refs) if age_cells else ''
     gap=None
     if mode in ('counterparty_collections','aging_collections'):
         label=f'{party}对发行人的其他应收款本期实际回款金额'
         if mode=='aging_collections':
             parts=[b+'为'+shown(dict(value=v,unit='元'),u,sample)+u for (b,sample,u),v in zip(record['bands'],ages)]
-            disclosure+='按账龄披露的其他应收款账面余额中，'+'，'.join(parts)+'。'
+            disclosure+=('附注按账龄列示的其他应收款账面余额中，' if age_calendar else '按账龄披露的其他应收款账面余额中，')+'，'.join(parts)+'。'
+            if age_calendar:
+                disclosure+=f'附注列明{age_calendar}，目标期各账龄余额的归属待核实。'
         else:
             disclosure=''
         if receipt:
@@ -276,11 +284,11 @@ def prove(sources,text,loc,section):
     if not receipt:
         gap=dict(reason=mode+'_unverified',label=label,period=end,evidence=sorted(refs))
     current_values=[value]
-    if mode=='aging_collections':
+    if mode=='aging_collections' and not age_calendar:
         current_values.extend(shown(dict(value=v,unit='元'),u,sample)+u for (_,sample,u),v in zip(record['bands'],ages))
     return dict(summary=dict(kind=mode,period=end,before=before,party=party),text=disclosure,remaining=record['remaining'],
                 evidence=sorted(refs),gap=gap,current_values=current_values,financial_clause=record['financial_clause'],
-                receipt_sentence=record['receipt_sentence'])
+                receipt_sentence=record['receipt_sentence'],note_calendar_limited=bool(age_calendar))
 
 
 def bind(builder,block,remaining):
@@ -289,7 +297,8 @@ def bind(builder,block,remaining):
     if proof:
         builder.add('ready','narrative',loc,block['text'],'current_other_receivable_detail',refs=proof['evidence'],
                     new=proof['text'],op='insert_after',extra=dict(issuer=builder.facts.issuer,fact_bindings=[],
-                    other_receivable_detail=proof['summary'],documentary_gaps=[proof['gap']] if proof['gap'] else [],suggested_insert=proof['text']))
+                    other_receivable_detail=proof['summary'],note_calendar_limited=proof['note_calendar_limited'],
+                    documentary_gaps=[proof['gap']] if proof['gap'] else [],suggested_insert=proof['text']))
         if proof['gap']:
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**proof['gap']))
         return proof['remaining']

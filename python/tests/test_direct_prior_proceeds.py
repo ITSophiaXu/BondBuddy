@@ -1,3 +1,4 @@
+import hashlib
 import json
 import unittest
 
@@ -28,6 +29,68 @@ class PriorProceeds(unittest.TestCase):
         ledger = json.loads((root / bundle['ledger']).read_bytes())['obligations']
         ops = json.loads((root / bundle['plan']).read_bytes())['operations']
         return root, {item['old']:item for item in ledger if item['kind'] == 'prior_bond_proceeds'}, ops
+
+    def multi_issue(self, *, extra=False, withdrawn=False, proof=False):
+        names = ('云岭短债甲', '云岭长债乙', '云岭另债丙')
+        day = '2035年3月4日'
+        history = original(OTHER, day)
+        claim = (f'截至2035年9月30日，{ISSUER}的“{names[0]}”募集资金累计实际使用0.52亿元，'
+                 '实际用于偿还银行借款，专项账户余额0.13亿元，用途未发生变更。')
+        root, _, _ = self.fixture(sites=(TITLE,history),entries=(claim,) if proof else (),rules=(RULE,))
+        draft = Document(root/'draft.docx')
+        draft.add_heading('发行人报告期内债券偿还情况',level=2)
+        draft.add_paragraph('表7-1 发行人已发行公司债券情况')
+        draft.add_paragraph('单位：亿元')
+        rows = [(names[0], '1.23','2037'), (names[1], '1.77','2039')]
+        if extra:
+            rows.append((names[2], '0.41','2040'))
+        credit_fixture.grid(draft,[['债券名称','发行人','债券期限','发行规模','票面利率','截至本募集说明书签署日偿还情况'],
+            *[[n,ISSUER,f'2035/3/4-{end}/3/4',size,'3.12','尚未到期'] for n,size,end in rows]])
+        draft.save(root/'draft.docx')
+        note = Document()
+        for line in (ISSUER,'2035年1-9月财务报表附注','六、合并财务报表主要项目注释',
+                     '本附注金额单位为人民币亿元。','（一）应付债券','应付债券的增减变动','单位：亿元'):
+            note.add_paragraph(line)
+        credit_fixture.grid(note,[['债券名称','面值','发行日期','债券期限','发行金额','年初余额（含一年内到期）'],
+            *[[n,size,'2035-3-4',f'2035/3/4-{end}/3/4',size,''] for n,size,end in rows],
+            ['合计','3.41' if extra else '3.00','','','3.41' if extra else '3.00','']])
+        if withdrawn:
+            note.add_paragraph('上表发行明细已撤回。')
+        note.save(root/'notes.docx')
+        manifest=json.loads((root/'input.json').read_bytes())
+        manifest['materials'].append(dict(path='notes.docx',role='notes'))
+        for material in manifest['materials']:
+            material['sha256']=hashlib.sha256((root/material['path']).read_bytes()).hexdigest()
+        manifest['baseline_sha256']=manifest['materials'][0]['sha256']
+        (root/'input.json').write_text(json.dumps(manifest),encoding='utf-8')
+        bundle=prepare(root)
+        items=json.loads((root/bundle['ledger']).read_bytes())['obligations']
+        item,=[i for i in items if i['kind']=='prior_bond_proceeds']
+        ops=json.loads((root/bundle['plan']).read_bytes())['operations']
+        apply_protected_edits(root/'draft.docx',root/'marked.docx',root/'clean.docx','QA',ops)
+        checked=verify(root,root/'clean.docx')
+        self.assertTrue(checked['ok'],checked['issues'])
+        self.assertIn(item['expected'],[p.text for p in Document(root/'clean.docx').paragraphs])
+        self.assertIn(item['expected'],[p.get('disclosure') for p in checked['pending']])
+        return names,item
+
+    def test_same_day_named_securities_disclose_allocation_limits_and_separate_evidence(self):
+        (first,second,_),item=self.multi_issue(proof=True)
+        body=item['expected']
+        self.assertIn(first,body)
+        self.assertIn(second,body)
+        self.assertIn('分配',body)
+        self.assertIn('0.52亿元',body.split(first)[-1].split(second)[0])
+        self.assertNotIn('0.52亿元',body.split(second)[-1])
+        self.assertIn('待核',body.split(second)[-1])
+        self.assertTrue(any(ref.startswith('notes.docx#docx/t/') for ref in item['evidence']))
+
+    def test_other_same_day_issuance_or_withdrawn_schedule_cannot_bind_subsets(self):
+        for options in ({'extra':True},{'withdrawn':True}):
+            with self.subTest(options=options):
+                names,item=self.multi_issue(proof=True,**options)
+                self.assertTrue(all(name not in item['expected'] for name in names))
+                self.assertNotIn('0.52亿元',item['expected'])
 
     def test_historical_uses_are_retained_and_the_two_current_evidence_gaps_are_readable(self):
         first, second = original(OLD, '2034年2月1日'), original(OTHER, '2035年3月4日')

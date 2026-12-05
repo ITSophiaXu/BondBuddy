@@ -106,12 +106,14 @@ def _emit(builder, kind, loc, old, new, refs, reason, **extra):
 
 
 def _tables(blocks, old, target=None, issuer=None):
+    from .direct_financing_portfolio import published_paragraph
     tables=[]
     ctx=[]
     names={}
     for b in blocks:
         if 'text' in b:
-            if b['text'].strip() and not b['text'].startswith(TERM_NOTE):ctx.append((b['index'],b['text']))
+            if b['text'].strip() and not b['text'].startswith(TERM_NOTE) and not published_paragraph(b['text']):
+                ctx.append((b['index'],b['text']))
             continue
         recent=ctx[-6:];ctx=[]
         caption=next(((i,s) for i,s in reversed(recent) if re.search('借款|贷款|有息[债负]|债券|融资工具',s)),(0,''))
@@ -619,6 +621,8 @@ def debt_narratives(builder,blocks,tables,totals,before,end,maturity_sources):
     from .direct_obligations import percentage,relabel
     sources=getattr(builder.facts,'component_shares',None)
     if not sources:return
+    from .direct_financing_terms import lease_rosters
+    lease_rosters(builder,sources,blocks,totals,before,end)
     original=original_composition(sources,tables,before)
     baselines={key:value for key,(value,_) in original.items()}
     pattern=debt_pattern(sources.issuer)
@@ -638,7 +642,25 @@ def debt_narratives(builder,blocks,tables,totals,before,end,maturity_sources):
                     if len(maturity_sources)!=1 or not {'current','interest'}<=totals.keys():continue
                     prior,whole,anchor,proof=maturity_sources[0]
                     nref=PRINTED_AMOUNT.fullmatch(claim['short']);unit=nref[2]
-                    if not agrees(prior*100/whole,claim['short_ratio'].strip('%％ ')):continue
+                    stated_ratio=claim['short_ratio'].strip('%％ ')
+                    if not any(agrees(value*100/whole,stated_ratio)
+                               for value in (prior,amount(nref[1])*UNIT_SCALE[unit])):continue
+                    history_text=''
+                    if not agrees(prior/UNIT_SCALE[unit],nref[1]):
+                        prior_table=int(anchor.rsplit('#docx/t/',1)[1].split('/')[0])
+                        intervening=[sources.blocks[i] for i in range(prior_table+1,b['index']) if i in sources.blocks]
+                        if prior_table>=b['index'] or any('rows' in x or compact(x.get('text')) for x in intervening):continue
+                        old_table=_shown(prior,unit,nref[1])
+                        total=_shown(whole,unit,nref[1])
+                        # Reproduce the calculation from the two displayed inputs at their printed precision.
+                        denominator_printed=amount(total)
+                        if denominator_printed is None or denominator_printed<=0:continue
+                        narrative_ratio=percentage(amount(nref[1]),denominator_printed,claim['short_ratio'])
+                        table_ratio=percentage(amount(old_table),denominator_printed,claim['short_ratio'])
+                        history_text=(f'{before}的原正文列示一年以内到期债务{nref[0]}，原有息负债期限结构表'
+                                      f'列示{old_table}{unit}，两处金额不一致。以原表有息债务总额{total}{unit}为分母，'
+                                      f'按正文金额复算为{narrative_ratio}，按表列金额复算为{table_ratio}，'
+                                      f'正文原列占比为{claim["short_ratio"]}。请核实历史到期金额及占比口径。')
                     current,inputs=totals['current'];denominator,more=totals['interest']
                     open_axes=totals.get('unverified_perimeter',set())
                     if open_axes:
@@ -650,33 +672,19 @@ def debt_narratives(builder,blocks,tables,totals,before,end,maturity_sources):
                         text=(f'{end}，已核实的银行借款、债券和融资租赁本金合计{_shown(known.get("interest",denominator),unit,nref[1])}{unit}，'
                               f'其中一年以内到期{_shown(known.get("current",current),unit,nref[1])}{unit}。发行人合并口径'
                               f'{"、".join(fields)}及相关占比待核实。')
-                        history_text=''
-                        if not agrees(prior/UNIT_SCALE[unit],nref[1]):
-                            prior_table=int(anchor.rsplit('#docx/t/',1)[1].split('/')[0])
-                            intervening=[sources.blocks[i] for i in range(prior_table+1,b['index']) if i in sources.blocks]
-                            if prior_table>=b['index'] or any('rows' in x or compact(x.get('text')) for x in intervening):continue
-                            history_text=(f'{before}的原正文列示一年以内到期债务{nref[0]}，原有息负债期限结构表'
-                                          f'列示{_shown(prior,unit,nref[1])}{unit}，两处金额不一致。')
-                            text=history_text+text
+                        text=history_text+text
                         if component_periods.disclose(builder,b,totals,('interest','current'),unit,nref[1],end,
                                 prefix=history_text,suffix=f'发行人合并口径{"、".join(fields)}及相关占比待核实。',
                                 subtotal=True,evidence=evidence):
                             continue
                         builder.add('ready','debt_scope_gap',f'docx/p/{b["index"]}',s,'issuer_debt_perimeter_unverified',
-                                    refs=evidence,new=text,op='insert_after',extra=dict(disclosed_gap=True))
+                                    refs=evidence,new=text,op='insert_after',extra=dict(disclosed_gap=True,gap_summary=text))
                         continue
                     printed=_shown(current,unit,nref[1]);ratio=percentage(current,denominator,claim['short_ratio'])
                     if not ratio:continue
                     evidence={*inputs,*more,*proof,anchor}
-                    if not agrees(prior/UNIT_SCALE[unit],nref[1]):
-                        # The sentence immediately explaining this physical table
-                        # corroborates the ratio but quotes a different prior balance.
-                        # Disclose both historical figures before rolling its values.
-                        prior_table=int(anchor.rsplit('#docx/t/',1)[1].split('/')[0])
-                        intervening=[sources.blocks[i] for i in range(prior_table+1,b['index']) if i in sources.blocks]
-                        if prior_table>=b['index'] or any('rows' in x or compact(x.get('text')) for x in intervening):continue
-                        old_table=_shown(prior,unit,nref[1])
-                        supplements.append((f'{before}的原正文列示一年以内到期债务{nref[0]}，原有息负债期限结构表列示{old_table}{unit}，两处金额不一致。'
+                    if history_text:
+                        supplements.append((history_text+
                             f'{end}，发行人合并口径一年以内到期债务为{printed}{unit}，占有息债务总额的比例为{ratio}。',evidence))
                     pos=claim.start('short')+nref.start(1)
                     changes[pos,pos+len(nref[1])]=printed
@@ -768,8 +776,9 @@ def debt_narratives(builder,blocks,tables,totals,before,end,maturity_sources):
                 supplements.append((''.join(receipts),set(refs)))
         if supplements:
             evidence=sorted({sources.base+'#'+loc,*(r for _,proof in supplements for r in proof)})
+            text=''.join(v for v,_ in supplements)
             builder.add('ready','debt_historical_conflict',loc,s,'maturity_sentence_and_table_disagree',refs=evidence,
-                        new=''.join(v for v,_ in supplements),op='insert_after')
+                        new=text,op='insert_after',extra=dict(disclosed_gap=True,gap_summary=text) if '正文原列占比' in text else {})
 
 
 def approved_narrative(physical,stored,op,old,actual):
@@ -855,6 +864,8 @@ def bind_debt_disclosures(root,data,builder,blocks):
                 if updated!=s:_emit(builder,'debt_caption',f'docx/p/{i}',s,updated,totals[kind][1],'bound_period')
         _term_note(builder,table,missing,old,cutoff)
     debt_narratives(builder,blocks,tables,totals,old,cutoff,maturity_sources)
+    from . import direct_financing_portfolio
+    direct_financing_portfolio.bind(builder,tables,totals,index,old,cutoff)
 
 
 def verifies_debt(group,op,actual):

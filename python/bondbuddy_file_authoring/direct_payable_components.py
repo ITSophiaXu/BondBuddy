@@ -325,10 +325,19 @@ def prove(sources,text,loc):
     sentence=f'{dated(end,"point")}，发行人合并报表附注中长期应付款分项（不含专项应付款）余额为'+format_amount(current,display_unit,sample)+'，'+change+'。'
     names,gaps=named_leases(composition,latest['cause'],old_detail,detail,day,opening,end,sample,display_unit)
     sentence+=names
+    from .direct_note_period_limits import cited_calendar, source_columns
+    fields=source_columns(sources,end)
+    included={r for r in note_refs if (f:=fields.get(r)) and f.topic==ACCOUNT and
+              (f.row==ACCOUNT or f.row in detail and lease_name(f.row) in names)}
+    if definition:=cited_calendar(sources,end,included,note_refs):
+        sentence=(f'{dated(end,"point")}合并资产负债表列示长期应付款总额{numeric(principals[0]):,.2f}元。'
+                  f'附注列明{definition}。按附注两列列示，长期应付款分项（不含专项应付款）余额为'
+                  +format_amount(current,display_unit,sample)+'，'+change+'。'+names+
+                  f'上述分项余额、占比和变动在{dated(end,"point")}的归属待核实。')
     if gaps:
         sentence+='原段提及的'+'、'.join(gaps)+'与本期明细的对应关系待核实。'
     refs=sorted({sources.base+'#'+loc,TARGET,*old_refs,*note_refs,*book_refs})
-    return dict(period=end,before=day,base_period=opening,text=sentence,remaining=remaining,evidence=refs,
+    return dict(period=end,before=day,base_period=opening,text=sentence,remaining=remaining,evidence=refs,note_calendar_limited=bool(definition),
                 gaps=[dict(label=k,reason='lease_component_unreconciled',period=end,evidence=refs) for k in gaps])
 
 

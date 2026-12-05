@@ -229,6 +229,7 @@ def enrich(sources,t,tables,index,pairs,before,end,unit,old_all,old_due,new_all,
                 elif agrees(amount(value.rstrip('%')),compact(original).removeprefix(APPROXIMATE).rstrip('%')):
                     data[r,c]=(original,original,None)
     refs.update(local)
+    return assignments
 
 
 def preserve_unnamed_template(sources,table,data,refs):

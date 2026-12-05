@@ -443,7 +443,7 @@ def profit_ratio(sources,scope,label,values,old,end,orders):
     return position,current[0],refs,'income'
 
 
-def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
+def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,period_qualifiers=None):
     from .direct_obligations import relabel
     from .direct_obligations_narrative import dated
     from .direct_protection_plan import LEGAL_CLAUSE
@@ -462,6 +462,7 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
     businesses={m[1] for m in INCEPTION.finditer(QUOTED.sub('引文',old))}
     starts={name:set(effective_inception(sources,block,name,declared,len(old))) for name in businesses}
     active=False
+    window_term=None
     needs_issuer=bool(nearby and nearby[0])
     count=None
     explicit=None
@@ -472,6 +473,7 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
     next_note_parent=None
     result=[]
     witnesses=set()
+    last_retained_stop=None
     table=next((i for i in range(block['index']-1,-1,-1) if 'rows' in sources.blocks.get(i,{})),None)
     def restore_snapshot(window):
         del result[window[4]:]
@@ -535,6 +537,7 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
                     n=int(window[1]) if window[1].isdigit() else COUNT.get(window[1])
                     count=n+1 if n else -1
                 active=True
+                window_term=window[0]
                 scope=declared
                 previous=component=explicit=None
                 offset+=window.end()
@@ -573,6 +576,18 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
                 continue
             parsed=print_series(phrase)
             if not parsed:
+                if (not explicit and previous and period_qualifiers is not None and
+                        re.search(r'主要(?:是|系|为|由|构成|原因)',text) and not periods(phrase)):
+                    from .direct_note_period_limits import independently_dated,source_columns
+                    days=dates_for(sources,scope,count,count) if count else dates_for(sources,scope)
+                    if days:
+                        matched={f for f in source_columns(sources,days[2]).values() if f.topic==previous and
+                                 len(f.row)>1 and f.row in text and not independently_dated(builder.facts,f,days[2])}
+                        if matched:
+                            edit=(offset,offset,'按截至'+dated(days[1],'point')+'的原报告期披露，')
+                            result.append(edit)
+                            period_qualifiers.append(edit)
+                            witnesses.update(ref for f in matched for ref in f.refs)
                 # This same date header governs every following monetary or
                 # quantified subclaim, even when the clause uses another verb.
                 if explicit and (re.search(r'\d',text) or text.startswith(('其中','占','较同期'))):
@@ -607,14 +622,69 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
                 found=prove(sources,note_parent,scope,head,values,calendar,explicit)
             else:
                 found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts,witnessed_table)
-            if found and found[3] and 'segment_record' in found[3]:
-                from .direct_note_period_limits import segment_fields
-                uncertain=segment_fields(sources,found[3]['segment_record'])
+            if not found and not explicit and window_term and calendar and scope=='consolidated' and period_qualifiers is not None:
+                # The original reporting glossary can date a quoted series even when a dash or
+                # residual in its source table cannot establish either a zero or a current rate.
+                unavailable=getattr(sources,'undated_product_aliases',{})
+                labels=account_names(head)
+                if head=='毛利率' and previous and previous.endswith(('毛利润','毛利')):
+                    labels=[re.sub('毛利润?$','毛利率',previous)]
+                eligible=[(label,proof) for label in labels if len(paths:=unavailable.get((calendar[2],label),{}))==1
+                          for proof in paths.values()]
+                if len(eligible)==1:
+                    from .direct_retained_reporting_series import original_windows
+                    original=original_windows(builder.obligations).get(window_term)
+                    if original and original[0][1:]==(calendar[1],calendar[2],'flow'):
+                        previous,proof=eligible[0]
+                        date_text='按截至'+dated(calendar[1],'point')+'的原报告期披露，'
+                        if last_retained_stop is None or old[last_retained_stop:offset].strip() not in ('，',','):
+                            # The date qualifies the whole relative window where it is immediately attached.
+                            start=offset-window.end() if window and window.end()<=offset else offset
+                            edit=(start,start,date_text)
+                            result.append(edit)
+                            period_qualifiers.append(edit)
+                        last_retained_stop=offset+len(phrase)
+                        witnesses.update(original[1]|proof)
+                        continue
+            if found and found[3]:
+                from .direct_note_period_limits import segment_fields,source_columns
+                field=found[3]
+                uncertain=set()
+                if 'segment_record' in field:
+                    uncertain=segment_fields(sources,field['segment_record'])
+                    found=(*found[:3],None)
+                elif 'limited_period_cells' in field:
+                    fields=source_columns(sources,calendar[2])
+                    uncertain={fields[ref] for ref in field['limited_period_cells'] if ref in fields}
                 if uncertain:
                     sources.__dict__.setdefault('withheld_segment_periods',{}).setdefault(block['index'],set()).update(uncertain)
+                    if not explicit:
+                        # The signed history identifies every printed position. Keep the sequence and date it
+                        # locally, even when another series in this sentence advances with the primary statement.
+                        cutoff=dated(calendar[1],'point')
+                        edit=(offset,offset,'按截至'+cutoff+'的原报告期披露，')
+                        if last_retained_stop is None or old[last_retained_stop:offset].strip() not in ('，',','):
+                            result.append(edit)
+                            if period_qualifiers is not None:
+                                period_qualifiers.append(edit)
+                        last_retained_stop=offset+len(phrase)
+                        if 'segment_record' in field and period_qualifiers is not None:
+                            # A new relative window can reopen the same segment's qualitative composition.
+                            segment=re.escape(field['segment_record']['path'][-1])
+                            issuer=re.escape(sources.issuer)
+                            tail=re.match(rf'[，,]\s*(报告期内)\s*[，,]?\s*(?:发行人|本集团|本公司|{issuer})(?:的)?{segment}'
+                                          r'(?:营业)?(?:收入|成本|毛利润|毛利率)(?:的构成)?主要(?:为|是|由|包括)',
+                                          old[last_retained_stop:])
+                            if tail:
+                                start=last_retained_stop+tail.start(1)
+                                edit=(start,start,'截至'+cutoff+'的原')
+                                result.append(edit)
+                                period_qualifiers.append(edit)
+                        witnesses.update(found[2])
+                        witnesses.update(ref for f in uncertain for ref in f.refs)
+                        previous=found[0]
+                        continue
                     found=None
-                else:
-                    found=(*found[:3],None)
             if not found:
                 if explicit:
                     # Multiple facts governed by one explicit date must roll together.

@@ -91,6 +91,27 @@ class TablePeriod(unittest.TestCase):
         fields=dict(limits.table_prints('notes.docx',matrix,'应收款项','明细',periods,{},'元',self.day))
         self.assertEqual(set(fields),{'notes.docx#docx/t/8/2/1','notes.docx#docx/t/8/2/4'})
 
+    def test_generic_subaccount_binding_uses_its_note_calendar_and_a_primary_witness_remains_current(self):
+        from bondbuddy_file_authoring.direct_obligations_narrative import field_lookup,disclosure_text
+        src=self.notes()
+        fact=dict(source='notes.docx#docx/t/5/1/1',value='6250',unit='元',issuer=self.owner,scope='consolidated',
+                  period=self.day,period_kind='point',unique_column=True,key='合成对象甲',topic='预付款项')
+        slot=dict(label='合成对象甲',scope='consolidated',period=self.day,period_kind='point',topic='预付款项',
+                  display_unit='元',precision_example='0.00',anchor_sources=['base#anchor'])
+        index=Facts([fact],self.owner)
+        index.component_shares=src
+        binding,gap=field_lookup(index,slot)
+        self.assertIsNone(binding)
+        self.assertIn('6月31日',disclosure_text([],[gap]))
+        self.assertIn('6,250.00元',disclosure_text([],[gap]))
+        primary={**fact,'source':'book.xlsx#xlsx/sheet/D6','issuer_statement_evidence':['book.xlsx#xlsx/sheet/A3'],
+                 'topic':'balance'}
+        index=Facts([fact,primary],self.owner)
+        index.component_shares=src
+        binding,gap=field_lookup(index,{**slot,'topic':'balance'})
+        self.assertIsNone(gap)
+        self.assertEqual(binding['value'],'6250.00')
+
     def test_computed_amount_uses_its_operands_even_when_an_unrelated_row_equals_the_sum(self):
         source=self.notes()
         fields=limits.source_columns(source,self.day)

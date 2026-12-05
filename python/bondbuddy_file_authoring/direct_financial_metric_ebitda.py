@@ -1,4 +1,5 @@
 """Reconcile current EBITDA under the formula printed alongside two dated issuer disclosures."""
+import re
 from .direct_component_note import AmbiguousNote, cent, cover_refs, reference, relevant_schedules, require
 from .direct_income_formulas import book_proof
 from .direct_obligations_narrative import numeric
@@ -7,6 +8,8 @@ from .direct_source_facts import UNIT, UNIT_SCALE, amount, compact, label_key, p
 EXPRESSION='利润总额+计入财务费用的利息支出+固定资产折旧+无形资产摊销+长期待摊费用摊销'
 DEPRECIATION='固定资产折旧、油气资产折耗、生产性生物资产折旧'
 OPERATING='经营活动产生的现金流量净额'
+COVERAGE_NAMES={'EBITDA利息倍数','EBITDA利息保障倍数'}
+COVERAGE_FORMULA='息税折旧摊销前利润/(资本化利息+计入财务费用的利息支出)'
 
 
 def statement_value(sources,key,scope,period,day,refs):
@@ -135,6 +138,71 @@ def publish_period_disclosure(builder,sources,day,disclosure,refs):
     builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',
                 at['text'],'ebitda_operand_period',refs=sorted({*refs,sources.para(at['index'])}),rules=rules,
                 new=text,op='insert_after',extra=dict(row_label='EBITDA',period=day,disclosed_gap=True,gap_summary=text))
+
+
+def remember_coverage_gap(sources,table,head,row,before,day,scope):
+    from .direct_financial_ratio_schedules import printed_formulas
+    definitions=printed_formulas(sources,table,COVERAGE_NAMES)
+    formulas=[(expr,ref) for values in definitions.values() for expr,ref in values]
+    if scope!='consolidated' or len(formulas)!=1 or formulas[0][0]!=COVERAGE_FORMULA:
+        return
+    annual=[]
+    refs=set(row['refs'])|{formulas[0][1]}
+    for column,(period,value) in enumerate(row['history'],1):
+        if period.endswith('-12-31') and period!=before and value is not None:
+            annual.append(value)
+            refs.update((sources.cell(table,head,column),sources.cell(table,row['row'],column)))
+    if annual and None not in refs:
+        sources.__dict__.setdefault('_interest_coverage_gaps',{})[table['index']]=(
+            before,day,annual,refs)
+
+
+def qualify_coverage(builder,block):
+    from .direct_narrative_series import NON_STATUTORY, OTHER_COMPANY
+    from .direct_obligations_narrative import CONDITIONAL, THIRD_PARTY
+    from .direct_protection_plan import LEGAL_CLAUSE
+    sources=builder.facts.component_shares
+    text=block['text']
+    raw=compact(text).replace(sources.issuer,'发行人')
+    if (block.get('toc_entry') or block.get('entity_section',{}).get('name',sources.issuer)!=sources.issuer
+            or any(p.search(raw) for p in (CONDITIONAL,THIRD_PARTY,NON_STATUTORY,OTHER_COMPANY,LEGAL_CLAUSE))
+            or '原稿' in raw):
+        return False
+    clauses=re.split(r'[。；;！？]',raw)
+    series=re.compile(r'(?:上年|最近[一二两三四五六七八九十\d]+年),?发行人EBITDA利息(?:保障)?倍数(?:分别)?为'
+                      r'(\d+(?:\.\d+)?(?:[、,和及]\d+(?:\.\d+)?)*)(?:倍)?$')
+    claims=[series.fullmatch(c) for c in clauses]
+    figures=[amount(s) for m in claims if m for s in re.split(r'[、,和及]',m[1])]
+    if not figures or not any(re.match(r'(?:报告期内|本报告期内|本期),?发行人.{0,12}利息保障倍数',c)
+                             and re.search(r'覆盖.{0,8}利息|偿债能力|维持|保持',c) for c in clauses):
+        return False
+    headings=set()
+    for pos in range(block['index']-1,-1,-1):
+        prev=sources.blocks.get(pos,{})
+        if prev.get('heading_level') is not None:
+            if not re.fullmatch(r'(?:\d+[、.]|\([一二三四五六七八九十\d]+\))?(?:短期|长期)?偿债能力(?:分析)?',
+                                compact(prev.get('text',''))):
+                return False
+            headings.add(sources.para(pos))
+        if 'rows' in prev:
+            break
+    else:
+        return False
+    state=getattr(sources,'_interest_coverage_gaps',{}).get(pos)
+    if not state:
+        return False
+    before,end,annual,refs=state
+    if figures not in (annual,annual[::-1]):
+        return False
+    loc=f'docx/p/{block["index"]}'
+    gap=(f'截至{end}的EBITDA利息保障倍数尚待核实。应按同一期间的EBITDA及资本化利息、'
+         '计入财务费用的利息支出核算，现有年度倍数不能证明本期利息覆盖水平。')
+    qualified=f'原稿（数据截至{before}）载明：“{text}”{gap}'
+    kind='financial_assessment_period'
+    builder.add('ready',kind,loc,text,'interest_coverage_period',refs=sorted(refs|headings|{sources.para(block['index'])}),
+                new=qualified,extra=dict(period=end,disclosed_gap=True,gap_summary=gap,row_label='EBITDA利息保障倍数'))
+    builder.operations[-1].update(host_authorized=True,field_binding=dict(kind=kind,old=text,new=qualified))
+    return True
 
 
 def prior_disclosures(sources,scope,before,unit,old):

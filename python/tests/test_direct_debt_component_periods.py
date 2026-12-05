@@ -209,6 +209,8 @@ class PhysicalDebtPeriods(unittest.TestCase):
                     self.assertIn(value,actual)
             self.assertIn('25.40万元',statements['docx/p/13'])
             self.assertIn('25.00万元',statements['docx/p/13'])
+            for value in ('100.00万元','25.40%','25.00%','原列占比'):
+                self.assertIn(value,statements['docx/p/13'])
 
     def test_components_and_derived_debt_require_their_own_reporting_date(self):
         for definition, dated_bank, conflict in [('2034年6月31日', False, True),

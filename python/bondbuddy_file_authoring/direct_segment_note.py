@@ -252,5 +252,16 @@ def disclose_product_period(builder, caption, metric, day, withheld, refs):
                 cells.add(total_ref)
     if findings:
         scope = '。该分项的目标期间毛利润和毛利率待核实' if metric == '营业毛利润及毛利率' else ''
-        disclose_source_period(builder, caption, day, cells, '。'.join(findings) + scope + '。', refs,
-                               '分产品明细／' + metric, reason='product_component_period_unverified')
+        disclosed=disclose_source_period(builder, caption, day, cells, '。'.join(findings) + scope + '。', refs,
+                                         '分产品明细／' + metric, reason='product_component_period_unverified')
+        if disclosed:
+            from .direct_segment_disclosure_records import aliases_for,measure_names
+            sources=builder.facts.component_shares
+            limited=sources.__dict__.setdefault('undated_product_aliases',{})
+            for path,limits in withheld.items():
+                for _,field in measure_names(metric):
+                    if field not in limits and field in ('收入','成本'):
+                        continue
+                    for alias in aliases_for(path[-1],field):
+                        limited.setdefault((day,alias),{}).setdefault(path,set()).update(
+                            {sources.para(caption['index']),*(v[1] for v in limits.values())})

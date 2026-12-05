@@ -30,8 +30,11 @@ def interest_rows(sources, day):
     def movement(fields):
         return (fields[1] or 0) + (fields[2] or 0) - (fields[3] or 0) == (fields[4] or 0)
     require(movement(totals) and all(movement(values) for values, _ in interests.values()))
-    return {name:(values[3],principals[name][0][1],principals[name][1][3])
-            for name,(values, _) in interests.items() if isinstance(values[3],Decimal) and values[3]>0},refs
+    printed={name:values[3] for name,(values,_) in interests.items()
+             if isinstance(values[3],Decimal) and values[3]!=0}
+    paid={name:(value,principals[name][0][1],principals[name][1][3])
+          for name,value in printed.items() if value>0}
+    return paid,printed,totals[3],refs
 
 
 def disclosure_anchor(sources,table_id):
@@ -55,7 +58,7 @@ def bind(builder, blocks):
     sources = builder.facts.component_shares
     day = max(days)
     try:
-        paid, refs = interest_rows(sources, day)
+        paid, printed, total, refs = interest_rows(sources, day)
     except AmbiguousNote:
         return
     issuer_refs = set()
@@ -90,6 +93,9 @@ def bind(builder, blocks):
             anchor, money, changed, local, issuers[name] = matches[0]
             sites[anchor['index']].append((name, money, changed, local))
     confirmed=verified_registers(sources,day,paid,issuers) if sites else {}
+    matched={name for group in sites.values() for name,_,_,_ in group}
+    unmatched=printed.keys()-matched
+    first=min(sites,default=None)
     for index, records in sites.items():
         anchor=sources.blocks[index]
         evidence=refs|issuer_refs|{sources.para(index)}
@@ -108,6 +114,15 @@ def bind(builder, blocks):
             else:
                 missing.append(name)
         text='发行人合并财务报表附注的应付债券明细在“本期已付利息”栏列示'+ '、'.join(lines)+'。'
+        shows_total=index==first and len(printed)>1
+        if shows_total:
+            text+=f'附注该栏合计{total:,.2f}元。'
+            evidence.update(ref for group in sites.values() for _,_,_,proof in group for ref in proof)
+            if unmatched:
+                details='、'.join(f'“{name}”{printed[name]:,.2f}元' for name in sorted(unmatched))
+                subtotal=sum(printed[name] for name in matched)
+                text+=(f'与原稿逐券核对的小计为{subtotal:,.2f}元；未匹配至原稿偿还记录的附注列示金额为{details}，'
+                       '对应关系需另核。')
         if settlements:
             text+=f'截至{day}，本期付息台账与对应已付利息金额勾稽。台账列示'+ '；'.join(settlements)+'。'
         if missing:
@@ -118,8 +133,9 @@ def bind(builder, blocks):
         existing=attached_disclosure(sources,siblings,anchor,text)
         target=existing or anchor
         evidence.add(sources.para(target['index']))
-        extra=dict(row_label='债券实付利息',period=day,disclosed_gap=bool(missing))
-        if missing:
+        gap=bool(missing or shows_total and unmatched)
+        extra=dict(row_label='债券实付利息',period=day,disclosed_gap=gap)
+        if gap:
             extra['gap_summary']=text
         builder.add('unchanged' if existing else 'ready','outstanding_bond_interest',f'docx/p/{target["index"]}',
                     target['text'],'bond_interest_settlement',refs=sorted(evidence),rules=rule+fields,

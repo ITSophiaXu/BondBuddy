@@ -16,7 +16,8 @@ class OtherReceivableDetails(unittest.TestCase):
     def job(self, *, party='澄川管理局', actor='管理局', current='1200000', band='700000', old_band='50.00',
             debtor_subject='发行人', scope='合并', same_source_detail=False, aged=True, age_label='1年以内（含1年）',
             collection_only=False,collection_subject='发行人',collection_book=None,intervening='',
-            other_receipt=None,receipt_issuer=None,receipt_note=None,note_date=True,receipt_header='本期实际回款金额'):
+            other_receipt=None,receipt_issuer=None,receipt_note=None,note_date=True,receipt_header='本期实际回款金额',
+            closing_day='6月31日'):
         baseline=Document()
         baseline.add_paragraph(ISSUER)
         baseline.add_paragraph('本募集说明书中财务数据均为合并口径。')
@@ -40,7 +41,7 @@ class OtherReceivableDetails(unittest.TestCase):
         note=Document()
         note.add_paragraph(ISSUER+'2038年1-9月财务报表附注')
         note.add_paragraph('六、'+scope+'财务报表主要项目注释')
-        note.add_paragraph('“期末”指2038年6月31日，金额单位为人民币元。')
+        note.add_paragraph('“期末”指2038年'+closing_day+'，金额单位为人民币元。')
         note.add_paragraph('（六）其他应收款')
         grid(note,[['项目','期末余额','年初余额'],['应收利息','',''],['其他应收款',current,'1000000'],['合计',current,'1000000']])
         note.add_paragraph('1、其他应收款')
@@ -84,7 +85,7 @@ class OtherReceivableDetails(unittest.TestCase):
         return {i['other_receivable_detail']['kind']:i for i in self.items if i.get('other_receivable_detail')}
 
     def test_scoped_business_gaps_and_documented_amounts_remain_separate(self):
-        proved=self.job()
+        proved=self.job(closing_day='9月30日')
         self.assertEqual(set(proved),{'debtor_classification','aging_collections'})
         split,age=(proved[k] for k in ('debtor_classification','aging_collections'))
         self.assertIn('120.00万元',split['suggested_insert'])
@@ -118,6 +119,16 @@ class OtherReceivableDetails(unittest.TestCase):
         for changes in (dict(debtor_subject='发行人子公司'),dict(same_source_detail=True)):
             with self.subTest(changes=changes):
                 self.assertNotIn('debtor_classification',self.job(aged=False,**changes))
+
+    def test_conflicting_aging_dates_preserve_the_old_age_bands_and_new_primary_total(self):
+        age=self.job()['aging_collections']
+        text=age['suggested_insert']
+        self.assertIn('6月31日',text)
+        self.assertIn('120.00万元',text)
+        self.assertIn('目标期',text)
+        body=next((o['new'] for o in self.plan if o['kind']=='replace' and o['location']==age['location']),self.age)
+        self.assertIn('2038年6月末',body)
+        self.assertIn('50.00万元',body)
 
     def test_collection_amount_and_closing_balance_have_distinct_evidence(self):
         proof=self.job(aged=False,collection_only=True)

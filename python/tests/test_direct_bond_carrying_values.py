@@ -105,6 +105,16 @@ class OutstandingBonds(unittest.TestCase):
         self.assertTrue(result['ok'],result['issues'])
         return root,Document(clean)
 
+    def test_contract_dates_show_both_sources_and_identified_balances_in_user_summary(self):
+        root,document=self.run_case()
+        records=[item.get('disclosure') for item in verify(root,root/'clean.docx')['pending']
+                 if item.get('reason')=='outstanding_security_terms']
+        self.assertEqual(len(records),1)
+        self.assertIn(records[0],[p.text for p in document.paragraphs])
+        for token in ('合成甲债','2031/2/1-2036/2/2','2031-02-01','2036-02-01','合成乙债',
+                      '15.01万元','5.01万元','20.02万元','发行文件'):
+            self.assertIn(token,records[0])
+
     def test_outstanding_security_issuer_conflict_is_local_and_in_verified_summary(self):
         root,document=self.run_case(history={})
         paragraphs=[p.text for p in document.paragraphs]

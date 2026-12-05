@@ -208,6 +208,11 @@ def historical_metric_values(sources,table,tables,scope,col,period,unit,position
             return {},''
         ratio_text=(f'以同期所有者权益{printed_equity.strip()}{unit}复算债务资本比率为{rate_value}%'
                     f'（原列{printed_ratio.strip()}%）。')
+        financing=history['合计']
+        if financing!=total and financing+confirmed_equity>0:
+            principal_rate=100*financing/(financing+confirmed_equity)
+            printed_rate=shown(dict(value=principal_rate,unit='元'),'元',printed_ratio)
+            ratio_text+=f'使用同一权益金额，按融资本金口径复算为{printed_rate}%。'
     except AmbiguousNote:
         ratio_text='同期权益或比率的原列口径待核实，保留原列比例。'
     principal=shown(dict(value=history['合计'],unit='元'),unit,printed_debt)

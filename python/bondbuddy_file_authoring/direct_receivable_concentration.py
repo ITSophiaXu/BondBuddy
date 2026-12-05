@@ -126,7 +126,7 @@ def compatible_rounded_sum(values, printed):
     return abs(sum(values)-printed)<half_units
 
 
-def top_five(rel, tables, refs, gross=None):
+def top_five(rel, tables, refs, gross=None, operand_cells=None):
     head,scale,rows = schedule_rows(rel,tables,refs)
     name = select_column(head,{'单位名称','欠款单位','客户名称','欠款方名称'}.__contains__)
     money = select_column(head,{'期末余额','期末账面余额','账面余额'}.__contains__)
@@ -144,6 +144,8 @@ def top_five(rel, tables, refs, gross=None):
         require(sum(values[:-1])==values[-1] and 0<values[-1]*scale<=gross)
         require(all(agrees(v*scale*100/gross,str(p)) for v,p in zip(values,rates)))
     cite(rel,tables,rows,[name,money,share],refs)
+    if operand_cells is not None:
+        operand_cells.update(reference(rel,t,r,c) for t,r,_ in rows for c in (money,share))
     return values[-1]*scale,rates[-1]
 
 
@@ -168,7 +170,7 @@ def history(sources,before,sample,unit,share,refs):
     require(len(hits)==1 and agrees(hits[0][0]/UNIT_SCALE[unit],sample) and agrees(hits[0][1],share))
 
 
-def note(sources,end,closing,opening,refs):
+def note(sources,end,closing,opening,refs,operand_cells=None):
     require(cent(closing)!=cent(opening))
     hits = []
     for rel,blocks in sources.notes:
@@ -179,7 +181,7 @@ def note(sources,end,closing,opening,refs):
             require(len(g['summary'])==len(g['detail'])==1)
             refs.update(f'{rel}#docx/p/{i}' for i in [*covers,*g['refs']])
             gross = aging(rel,g['summary'][0],closing,opening,refs)
-            value,_ = top_five(rel,g['detail'][0],refs,gross)
+            value,_ = top_five(rel,g['detail'][0],refs,gross,operand_cells)
             hits.append((value,gross))
     require(len(hits)==1)
     return hits[0]
@@ -202,7 +204,8 @@ def prove(sources,text,loc,section):
         book_refs = sources.book_headers(facts,end)
         require(book_refs)
         refs.update(book_refs)
-        value,gross = note(sources,end,*map(numeric,facts),refs)
+        cells=set()
+        value,gross = note(sources,end,*map(numeric,facts),refs,cells)
     except AmbiguousNote:
         return None
     from .direct_obligations import shown, percentage
@@ -210,7 +213,13 @@ def prove(sources,text,loc,section):
     ratio = percentage(value,gross,sample_rate+'%')
     disclosure = (f'截至{dated(end,"point")}，发行人合并口径前五名客户的应收账款账面余额为{balance}，'
                   f'占应收账款账面余额的比例为{ratio}。')
-    return dict(period=end,before=before,amount=balance,share=ratio,text=disclosure,remaining=remaining,evidence=sorted(refs))
+    from .direct_note_period_limits import cited_calendar
+    if definition:=cited_calendar(sources,end,cells,refs):
+        disclosure=(f'{dated(end,"point")}合并资产负债表列示应收账款{numeric(facts[0]):,.2f}元。'
+                    f'附注列示前五名客户应收账款账面余额{balance}，占表列账面余额的比例为{ratio}。'
+                    f'附注列明{definition}，目标期前五名余额、占比及客户集中度待核实。')
+    return dict(period=end,before=before,amount=balance,share=ratio,text=disclosure,remaining=remaining,evidence=sorted(refs),
+                note_calendar_limited=bool(definition))
 
 
 def verifies(index,item,op,text):

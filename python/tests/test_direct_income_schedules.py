@@ -128,11 +128,12 @@ class IncomeSchedules(unittest.TestCase):
         self.assertEqual(self.cells.get(f'docx/t/{self.detail}/3/1'),'6.00')
         self.assertIn('原2031-06-30列示1.00',self.cells.get(f'docx/t/{self.detail}/1/1',''))
 
-    def test_conflicting_note_period_requires_both_independent_statement_columns(self):
+    def test_conflicting_note_period_keeps_reconciled_components_under_the_printed_note_calendar(self):
         self.build(note_period='2031年1-6月',note_prior=4)
         self.assertIn('原2031-06-30列示1.00',self.cells.get(f'docx/t/{self.detail}/1/1',''))
         self.build(note_period='2031年1-6月')
-        self.assertEqual(self.cells.get(f'docx/t/{self.detail}/1/1'),'2.00')
+        self.assertEqual(self.cells.get(f'docx/t/{self.detail}/1/1'),'附注列示2.00；本期归属未核实（原2031-06-30列示1.00）')
+        self.assertEqual(self.cells.get(f'docx/t/{self.detail}/3/1'),'6.00')
 
     def test_explicit_comparator_header_must_be_the_same_window_in_the_prior_year(self):
         self.build(previous_header='2030年1-9月')

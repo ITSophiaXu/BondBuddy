@@ -166,7 +166,7 @@ def reference(rel, table, row, col, header=False):
     return f'{rel}#docx/t/{table["index"]}/{row}/{coords[col]}'
 
 
-def summary_cells(rel, tables, component, refs):
+def summary_cells(rel, tables, component, refs, component_cells=None):
     found = {}
     for table, scale, unit_refs in tables:
         rows = table['rows']
@@ -194,6 +194,8 @@ def summary_cells(rel, tables, component, refs):
             require(period not in found and {'账面余额', '账面价值'} <= set(measures))
             gross_col, net_col = measures['账面余额'], measures['账面价值']
             gross = amount(rows[selected][gross_col])
+            if period=='closing' and component_cells is not None:
+                component_cells.add(reference(rel,table,selected,gross_col))
             net = amount(rows[-1][net_col])
             require(gross is not None and net is not None)
             # The independent statement is net. Only the component's gross amount
@@ -248,7 +250,7 @@ def detail_total(rel, tables, expected, refs):
     require(printed and total == sum(printed) == expected)
 
 
-def note_balance(materials, issuer, topic, component, end, closing, opening, previous):
+def note_balance(materials, issuer, topic, component, end, closing, opening, previous, component_cells=None):
     """Return one gross balance in yuan and its physical witnesses from one locked note."""
     if not issuer or any(v is None for v in (closing, opening, previous)):
         return None
@@ -263,7 +265,7 @@ def note_balance(materials, issuer, topic, component, end, closing, opening, pre
             for group in relevant_schedules(blocks, issuer, topic, component, end):
                 require(len(group['summary']) == len(group['detail']) == 1)
                 refs = {f'{rel}#docx/p/{i}' for i in [*covers, *group['refs']]}
-                amounts = summary_cells(rel, group['summary'][0], component, refs)
+                amounts = summary_cells(rel, group['summary'][0], component, refs,component_cells)
                 gross, net = amounts['closing']
                 require(cent(net) == cent(closing) and cent(amounts['opening'][1]) == cent(opening))
                 detail_total(rel, group['detail'][0], gross, refs)

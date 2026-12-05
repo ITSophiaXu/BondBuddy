@@ -143,7 +143,7 @@ def cash_summary(rel,table,scale,refs):
     return tuple(results)
 
 
-def restricted_details(rel,tables,refs):
+def restricted_details(rel,tables,refs,total_cells=None):
     found={}
     total=None
     for table,scale in tables:
@@ -154,6 +154,8 @@ def restricted_details(rel,tables,refs):
             value=money_cell(rel,table,r,c,scale,refs)
             if name in ('合计','总计'):
                 total=value
+                if total_cells is not None:
+                    total_cells.add(reference(rel,table,r,c))
             else:
                 require(name not in found and RESTRICTION.search(name) and not re.search('不受限|未受限|非受限|未冻结|解除|解冻|可随时',name))
                 found[name]=value
@@ -237,7 +239,7 @@ def note_amount(sources,end,closing,opening,whole_table=False,cash_cells=None):
             require(schedules.keys()=={'cash','detail','restricted'})
             require(tuple(map(cent,schedules['cash']))==(cent(closing),cent(opening)))
             cash=schedules['restricted']['rows']['货币资金']['value'] if whole_table else schedules['restricted']
-            require(cent(restricted_details(rel,schedules['detail'],refset))==cent(cash) and cash<=closing)
+            require(cent(restricted_details(rel,schedules['detail'],refset,cash_cells))==cent(cash) and cash<=closing)
             results.append((schedules['restricted'],refset))
     require(len(results)==1)
     return results[0]
@@ -287,8 +289,10 @@ def disclose_uncertain_deduction(builder,loc,proof):
     day=proof['period']
     total,restricted,stock,difference=proof['values']
     text=(f'{dated(day,"point")}合并资产负债表列示流动资产余额{total}、存货{stock}。受限资产附注的期末账面价值栏列示'
-          f'受限货币资金{restricted}。若该受限金额与主表同日同口径，扣除受限货币资金和存货后的流动资产余额为{difference}。')
-    return disclose_source_period(builder,block,day,proof['cash_cells'],text,proof['evidence'],'扣除受限资金后的流动资产')
+          f'受限货币资金{restricted}，与货币资金附注的受限明细加总一致。'
+          f'若该受限金额与主表同日同口径，扣除受限货币资金和存货后的流动资产余额为{difference}。')
+    return disclose_source_period(builder,block,day,proof['cash_cells'],text,proof['evidence'],'扣除受限资金后的流动资产',
+                                  lists_each_field=True,in_original=True)
 
 
 def verifies(index,item,op,text):

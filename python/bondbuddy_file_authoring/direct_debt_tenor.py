@@ -19,6 +19,12 @@ GUARANTEED='其中担保贷款'
 
 def caption_and_unit(sources,t,pattern,*permitted_days):
     ctx=schedule.schedule_context(sources,t)
+    if pattern is TENOR_TITLE:
+        # A previously written bank-portfolio calculation can sit immediately
+        # after this table's unit. Read the original unit/title pair again.
+        index=t['index']-1
+        if sources.blocks.get(index,{}).get('text','').startswith('沿用原稿银行分类，'):
+            ctx=schedule.schedule_context(sources,{'index':index})
     matches=[(i,s) for i,s in ctx if pattern.fullmatch(compact(s).replace(sources.issuer,'发行人'))]
     require(len(matches)==1)
     i,title=matches[0]
@@ -392,7 +398,12 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
                 entries.append(('period_header',f'docx/p/{caption_idx}',title,relabel(title,before,end,'point'),None))
         if new_all and new_due:
             from .direct_bank_type_balances import enrich,preserve_unnamed_template
-            enrich(sources,t,tables,index,pairs,before,end,unit,old_all,old_due,new_all,new_due,data,refs,caption_day)
+            assignments=enrich(sources,t,tables,index,pairs,before,end,unit,old_all,old_due,new_all,new_due,data,refs,caption_day)
+            if assignments and (totals.get('component_periods') or totals.get('unverified_perimeter')):
+                from .direct_financing_portfolio import bank_disclosure
+                unit_block=next((sources.blocks[i] for i in range(caption_idx+1,t['index'])
+                                 if UNIT.fullmatch(compact(sources.blocks.get(i,{}).get('text')).rstrip('、%'))),None)
+                if unit_block:bank_disclosure(builder,unit_block,assignments,index,end,refs)
             for axis,role in (('interest',end if end in pairs else before),('current','short')):
                 if axis not in totals.get('unverified_perimeter',()):continue
                 if role=='short' and end in pairs and caption_day==before:continue

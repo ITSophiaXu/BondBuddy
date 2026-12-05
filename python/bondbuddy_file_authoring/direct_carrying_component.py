@@ -156,17 +156,22 @@ def prove(sources,loc,block):
         history,subtotal,old_refs=historical(sources,topic,part,before)
         require(subtotal==previous and agrees(history/UNIT_SCALE[money[2]],money[1])
                 and agrees(history*100/old_assets,match['rate']))
-        values,totals,note_refs=note_values(sources,topic,part,target)
+        cells=set()
+        values,totals,note_refs=note_values(sources,topic,part,target,cells)
         require(totals==[latest,opening])
         historic_statements=[sources.historical_statement_refs(f) for f in old]
         sheet=sources.book_headers(current,target)
         require(all(historic_statements) and sheet)
         value=shown(dict(value=values[0],unit='元'),money[2],money[1])
         rate=percentage(values[0],assets,match['rate']+'%')
+        from .direct_note_period_limits import component_ratio_text
+        text=component_ratio_text(sources,target,note_refs,cells,topic+'中'+part+'账面价值',value+money[2],rate,assets)
         refs=sorted({sources.base+'#'+loc,TARGET,*sources.scope_refs,*old_refs,*note_refs,*sheet,
                      *(ref for group in historic_statements for ref in group)})
-        text=f'{dated(target,"point")}，发行人合并口径{topic}中{part}账面价值为{value}{money[2]}，占总资产的比例为{rate}。'
+        limited=bool(text)
+        if not limited:
+            text=f'{dated(target,"point")}，发行人合并口径{topic}中{part}账面价值为{value}{money[2]}，占总资产的比例为{rate}。'
         return dict(text=text,remaining=raw[:match.end('day')]+raw[match.end():],topic=topic,component=part,period=target,
-                    amount=value,unit=money[2],share=rate,evidence=refs,gaps=[])
+                    amount=value,unit=money[2],share=rate,evidence=refs,gaps=[],note_calendar_limited=limited)
     except AmbiguousNote:
         return None

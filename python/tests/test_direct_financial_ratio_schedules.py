@@ -17,7 +17,8 @@ from test_direct_component_share import ISSUER, grid
 class RollingRatioSchedules(unittest.TestCase):
     def job(self, *, formula='营业总收入/应收账款平均余额', owner=ISSUER, latest='1.00',
             paragraph=None, other_caption=False, reverse_period=False, summary=False, summary_foreign=False,
-            cash_owner=ISSUER, earnings=None, before_caption=None, after_caption=None, enclosing_owner=None):
+            cash_owner=ISSUER, earnings=None, before_caption=None, after_caption=None, enclosing_owner=None, servicing=None,
+            service_formulas=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -28,6 +29,8 @@ class RollingRatioSchedules(unittest.TestCase):
                  ('流动负债合计','20','15','18'),('资产总计','80','100','90'),('负债合计','20','25','27')]
         profit=[('营业总收入','10','12','24'),('营业收入','10','12','24'),('营业成本','8','9','24')]
         cash=[('经营活动产生的现金流量净额','4','7','9')]
+        if servicing is not None:
+            cash.extend((label,'1','1',value) for label,value in servicing)
         if earnings is not None:
             profit.extend([('净利润','5','6','8'),('财务费用','9','4','12'),('利息费用','5','3','7'),
                            ('利润总额','6','6','5')])
@@ -47,12 +50,16 @@ class RollingRatioSchedules(unittest.TestCase):
                            ['主要财务指标','2038年1-6月','2037年度'],['营业收入','10','12'],['流动比率','2.00','2.00'],
                            ['资产负债率（%）','25.00','25.00'],['应收账款周转率',latest,'1.30'],
                            ['经营活动产生的现金流量净额','4','7']]+
-                        ([['EBITDA','15.00','18.00']] if earnings is not None else []))
+                        ([['EBITDA','15.00','18.00']] if earnings is not None else [])+
+                        ([['贷款偿还率（%）','98.00','99.00'],['利息偿还率（%）','99.00','99.00']] if servicing is not None else []))
             d.add_paragraph('注：上述各指标的具体计算公式如下：')
             for j,right in enumerate(['流动比率=流动资产/流动负债','资产负债率=负债总额/资产总额','应收账款周转率='+formula],1):
                 d.add_paragraph(f'{j}.'+right)
             if earnings is not None:
                 d.add_paragraph('EBITDA='+expression)
+            if service_formulas:
+                d.add_paragraph('贷款偿还率=本期实际偿还贷款本金/本期应偿还贷款本金×100%')
+                d.add_paragraph('利息偿还率=本期实际支付利息/本期应支付利息×100%')
         if enclosing_owner:
             d.add_heading(enclosing_owner,level=1)
             d.add_heading('营运能力分析',level=2)
@@ -73,15 +80,24 @@ class RollingRatioSchedules(unittest.TestCase):
         d.add_paragraph('表3-1 发行人偿债能力指标')
         if earnings is not None:
             d.add_paragraph('单位：万元')
-        self.s=grid(d,[['项目','2038年6月末','2037年末'],['流动比率（倍）','2.00','2.00'],
+        solvency=[['项目','2038年6月末','2037年末'],['流动比率（倍）','2.00','2.00'],
                        ['速动比率（倍）','0.50','1.33'],['资产负债率（%）','25.00','25.00'],
                        [earnings.get('label','EBITDA'),earnings.get('prior','15.00'),'18.00'] if earnings is not None else
-                       ['息税折旧摊销前利润','15','18']])
+                       ['息税折旧摊销前利润','15','18']]
+        if earnings and 'assessment' in earnings:
+            solvency.append(['EBITDA利息倍数','—','1.82'])
+        self.s=grid(d,solvency)
         d.add_paragraph('注：')
         for expr in ['流动比率=流动资产/流动负债','速动比率=（流动资产-存货）/流动负债','资产负债率=负债总额/资产总额×100%']:
             d.add_paragraph(expr)
         if earnings is not None:
             d.add_paragraph('EBITDA='+earnings.get('formula',expression))
+            if 'assessment' in earnings:
+                d.add_paragraph('EBITDA利息保障倍数=息税折旧摊销前利润/（资本化利息+计入财务费用的利息支出）')
+                d.add_heading(earnings.get('assessment_heading','（二）长期偿债能力分析'),level=2)
+                self.assessment=earnings['assessment']
+                assessment=d.add_paragraph(self.assessment)
+                self.assessment_pos=list(d.element.body).index(assessment._p)
         book=Workbook()
         book.remove(book.active)
         for title,rows,date,colnames in [('资产负债表',balance,'2038年9月末',['期末余额','年初余额']),
@@ -137,6 +153,25 @@ class RollingRatioSchedules(unittest.TestCase):
         ledger=json.loads((root/paths['ledger']).read_bytes())
         self.items,self.issues=ledger['obligations'],ledger['source_issues']
         return {op['location']:op for op in self.ops}
+
+    def test_debt_service_rates_use_actual_and_due_for_the_same_period(self):
+        for operands,terms,formulas in [
+                ([],('实际偿还贷款本金','应偿还贷款本金','实际支付利息','应支付利息','待核实'),False),
+                ([('本期实际偿还贷款本金',8),('本期应偿还贷款本金',10),
+                  ('本期实际支付利息',0),('本期应支付利息',0)],('80.00%','分母为零','不适用'),False),
+                ([('本期实际偿还贷款本金',98),('本期应偿还贷款本金',100),
+                  ('本期实际支付利息',99),('本期应支付利息',100)],('98.00%','99.00%'),True)]:
+            with self.subTest(operands=operands):
+                self.job(summary=True,servicing=operands,service_formulas=formulas)
+                clean=self.root/'clean.docx'
+                apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',clean,'Synthetic QA',self.ops)
+                verified=verify(self.root,clean)
+                self.assertTrue(verified['ok'],verified['issues'])
+                explanation=next((p.text for p in Document(clean).paragraphs if '本表贷款偿还率' in p.text),'')
+                for term in terms:
+                    self.assertIn(term,explanation)
+                if not operands:
+                    self.assertIn(explanation,[entry.get('disclosure') for entry in verified['pending']])
 
     def test_computes_dated_ratios_and_updates_the_same_statement_in_prose(self):
         plan=self.job()
@@ -233,7 +268,8 @@ class RollingRatioSchedules(unittest.TestCase):
             with self.subTest(rows=rows):
                 ops=self.job(summary=True,earnings=dict(definition=definition,independent_operands=rows))
                 for table,r in ((self.m,9),(self.s,4)):
-                    self.assertEqual(ops[f'docx/t/{table}/{r}/1']['new'],'18.00')
+                    self.assertEqual(ops[f'docx/t/{table}/{r}/1']['new'],
+                                     '本期未核实（原2038-06-30列示15.00）' if missing else '18.00')
                 notes=[i for i in self.items if i['reason']=='ebitda_operand_period']
                 self.assertEqual(len(notes),2 if missing else 0)
                 apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.ops)
@@ -246,3 +282,26 @@ class RollingRatioSchedules(unittest.TestCase):
                     self.assertEqual({k for k in labels if k in gaps[i['id']]},missing)
                     for term in ('EBITDA','暂算','2038年1-6月','待核','利润总额','利息费用','180,000.00元'):
                         self.assertIn(term,gaps[i['id']])
+
+    def test_historical_coverage_conclusion_is_scoped_in_its_original_paragraph(self):
+        source='上年发行人EBITDA利息倍数为1.82。报告期内，发行人利息保障倍数保持稳定，利润可覆盖债务利息。'
+        config=dict(assessment=source,definition='本节“本期”指2038年1-6月。')
+        ops=self.job(summary=True,earnings=config)
+        loc=f'docx/p/{self.assessment_pos}'
+        self.assertIn(loc,ops)
+        historical=next(o for o in self.ops if o['location']==loc and o['kind']=='replace')
+        self.assertIn('原稿',historical['new'])
+        self.assertIn(source.split('。')[0],historical['new'])
+        self.assertIn('2038-09-30',historical['new'])
+        self.assertIn('资本化利息',historical['new'])
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.ops)
+        result=verify(self.root,'clean.docx')
+        self.assertTrue(result['ok'],result['issues'])
+        self.assertIn(historical['new'],[p.text for p in Document(self.root/'clean.docx').paragraphs])
+        self.assertTrue(any(p.get('disclosure') and '资本化利息' in p['disclosure'] for p in result['pending']))
+        for line in ('报告期内，若发行人EBITDA利息保障倍数下降，债权人有权要求立即清偿。',
+                     '2037年度，发行人EBITDA利息保障倍数为1.82，发行人能够覆盖债务利息。'):
+            ops=self.job(summary=True,earnings={**config,'assessment':line})
+            self.assertNotIn(f'docx/p/{self.assessment_pos}',ops)
+        ops=self.job(summary=True,earnings={**config,'assessment_heading':'担保方偿债能力分析'})
+        self.assertNotIn(f'docx/p/{self.assessment_pos}',ops)

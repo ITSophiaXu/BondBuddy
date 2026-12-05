@@ -127,6 +127,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     sources=builder.facts.component_shares
     ratio_cells=[]
     flow_fields=[]
+    period_qualifiers=[]
     point_fields=[]
     consumed_deduction=None
     section=block.get('entity_section')
@@ -138,7 +139,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
     else:
         inception_gaps={}
         rolled,roll_refs=direct_rolling_disclosures.edits(builder,block,ratio_cells if allow_ratio_cells else None,
-                                                           flow_fields,inception_gaps)
+                                                           flow_fields,inception_gaps,period_qualifiers)
         for (business,end),evidence in inception_gaps.items():
             from .direct_relationship_disclosures import attached_disclosure
             text=(f'{business}的开办年份已有更正或撤回说明。原段沿用历史期间和金额，'
@@ -264,6 +265,9 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
                                **({'ratio_cells':ratio_cells,'other_spans':other_spans} if ratio_cells else {})))
         if qualifiers or ratio_cells:
             binding=dict(kind='historical_point_qualifiers' if qualifiers else 'verified_ratio_series',old=old,new=new)
+            if any((start,end) in spans for start,end,_ in period_qualifiers):
+                binding['kind']='note_period_narrative'
+                builder.obligations[-1]['note_period_narrative']=True
             if ratio_cells:
                 binding['ratio_cells']=ratio_cells
                 binding['other_spans']=other_spans
@@ -284,6 +288,8 @@ def approved(physical, stored, op, baseline, actual):
         fields=physical.get('ratio_cells')
         binding=dict(kind='historical_point_qualifiers' if physical.get('historical_qualifiers') else 'verified_ratio_series',
                      old=baseline,new=actual,**({'ratio_cells':fields,'other_spans':physical['other_spans']} if fields else {}))
+        if physical.get('note_period_narrative'):
+            binding['kind']='note_period_narrative'
         if (not op or op.get('host_authorized') is not True or op.get('field_binding')!=binding or fields!=stored.get('ratio_cells')
                 or physical.get('other_spans')!=stored.get('other_spans')):
             return False
@@ -291,6 +297,7 @@ def approved(physical, stored, op, baseline, actual):
                 and stored.get('point_disclosure') is True and physical['issuer']==stored.get('issuer')
                 and physical.get('note_flow_fields')==stored.get('note_flow_fields')
                 and physical.get('restricted_assets')==stored.get('restricted_assets')
+                and physical.get('note_period_narrative')==stored.get('note_period_narrative')
                 and physical.get('historical_qualifiers')==stored.get('historical_qualifiers')
                 and physical['old']==stored.get('old')==op.get('old')==baseline
                 and physical['location']==stored.get('location')==op.get('location') and op.get('kind')=='replace'

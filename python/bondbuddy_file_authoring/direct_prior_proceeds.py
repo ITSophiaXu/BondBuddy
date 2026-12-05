@@ -3,11 +3,14 @@ from collections import defaultdict
 import re
 
 from . import direct_bond_carrying_values as bonds
+from .direct_component_note import AmbiguousNote, require
 from .direct_credit_disclosure_period import CONDITION, MONEY, OTHER_SECTION, OWNER, UNRELIABLE, material_lines, section_key
+from .direct_investee_note_disclosures import active_schedule
+from .direct_note_schedule_rollforward import actual_sources
 from .direct_obligations_narrative import dated
 from .direct_relationship_disclosures import attached_disclosure
 from .direct_retained_compliance_period import reporting_window
-from .direct_source_facts import compact
+from .direct_source_facts import DATE, UNIT_SCALE, amount, compact, periods
 
 
 MANDATE = re.compile(r'(?:前次|历次)(?:公司)?债券(?:应|须|应当)?逐只(?:更新|核对|核实)实际使用[、,]余额[、,]专户(?:及|和)变更程序')
@@ -117,6 +120,69 @@ def current_reports(sources, day, issues):
     return result
 
 
+def same_day_issues(sources, actors, cutoff, day, event):
+    """Reconcile the complete same-day inventory without assigning the group's proceeds to its members."""
+    issue = bonds.instrument_key(event['instrument'])
+    if not event['amount'] or not re.fullmatch(re.escape(sources.issuer) + day[:4] +
+            r'年(?:面向专业投资者)?(?:非公开|公开)发行公司债券\(' + bonds.TRANCHE.pattern + r'\)', issue):
+        return {},set()
+    size_in_units = amount(event['amount'])
+    if size_in_units is None or size_in_units <= 0:
+        return {},set()
+    declared = size_in_units * UNIT_SCALE[event['unit']]
+    history = {}
+    proof = set()
+    try:
+        for name,row,scale,caption,refs in bonds.issue_history(sources):
+            if compact(row[1]) not in actors or '已发行公司债券' not in caption:
+                continue
+            start,_ = bonds.term_dates(row[2])
+            if start.isoformat() == day:
+                size = amount(row[3])
+                require(name not in history and size is not None and size > 0)
+                history[name] = size * scale
+                proof.update(refs)
+        require(len(history) > 1 and sum(history.values()) == declared)
+        rel,entries,refs = bonds.schedule_groups(sources,cutoff)
+        note = dict(sources.notes)[rel]
+        tables = [t for t,_,_ in entries if tuple(map(compact,t['rows'][0])) == bonds.OPEN_HEAD]
+        require(tables and all(active_schedule(note,t['index']) for t in tables))
+        entries_by_name,_ = bonds.columns(rel,entries,bonds.OPEN_HEAD,(4,),refs)
+        on_day = {}
+        for name,(figures,row) in entries_by_name.items():
+            date_match = DATE.fullmatch(compact(row[2]))
+            stamps = periods(row[2])
+            require(date_match and (date_match['d'] or date_match['iso_d']) and len(stamps) == 1)
+            if stamps[0][0] == day:
+                on_day[name] = figures[4]
+        require(on_day == history)
+        actual_sources(sources,refs)
+        return history,proof | refs
+    except AmbiguousNote:
+        return {},set()
+
+
+def use_at_cutoff(proofs, refs, cutoff):
+    fields = defaultdict(set)
+    for declarations, locations, _ in proofs:
+        refs.update(locations)
+        for field, statements in declarations.items():
+            fields[field].update(statements)
+    text = f'截至{dated(cutoff,"point")}，'
+    if any(invalid for _,_,invalid in proofs):
+        text += '材料中的用款说明有撤回或更正，涉及部分按有效凭据重新核对。'
+    known = [next(iter(fields[field])) for field in FIELDS if len(fields[field]) == 1]
+    if known:
+        text += '本次材料载明该债券募集资金' + '，'.join(known) + '。'
+    for field in FIELDS:
+        if len(fields[field]) > 1:
+            text += field + '在材料中不一致，分别记载为“' + '”和“'.join(sorted(fields[field])) + '”。'
+    missing = [field for field in FIELDS if len(fields[field]) != 1]
+    if missing:
+        text += '、'.join(missing) + '待核实，需逐券核对专户流水、使用凭证和用途变更记录。'
+    return text,bool(missing)
+
+
 def bind(builder, blocks):
     clauses = [(rule, compact(clause)) for rule in builder.knowledge
                for clause in re.split(r'[。；;\n]', rule['text'])]
@@ -133,7 +199,11 @@ def bind(builder, blocks):
     aliases = set()
     actors, _ = bonds.issuer_definitions(sources, aliases)
     sites = []
-    for block, event, issue_day, heads in bonds.named_issue_statements(sources, actors):
+    statements = list(bonds.named_issue_statements(sources, actors))
+    names_by_day = defaultdict(set)
+    for _,event,day,_ in statements:
+        names_by_day[day].add(bonds.instrument_key(event['instrument']))
+    for block, event, issue_day, heads in statements:
         paragraph = compact(block['text'])
         following = event.re.search(paragraph, event.end())
         description = paragraph[event.end():following.start() if following else len(paragraph)]
@@ -142,32 +212,25 @@ def bind(builder, blocks):
         if not any(USE_SECTION.search(compact(sources.blocks[int(ref.rsplit('/',1)[1])]['text'])) for ref in heads):
             continue
         name = bonds.instrument_key(event['instrument'])
-        sites.append((block, name, heads | aliases))
+        members, evidence = same_day_issues(sources,actors,end,issue_day,event) if len(names_by_day[issue_day]) == 1 else ({},set())
+        sites.append((block, name, heads | aliases | evidence, members))
     if not sites:
         return
-    records = current_reports(sources, end, {name for _, name, _ in sites})
-    for block, name, refs in sites:
-        proofs = records.get(name, ())
+    names = {label for _,name,_,members in sites for label in (name,*members)}
+    records = current_reports(sources, end, names)
+    for block, name, refs, members in sites:
         refs = set(refs) | set(term_refs) | {sources.para(block['index'])}
-        fields = defaultdict(set)
-        for declarations, locations, _ in proofs:
-            refs.update(locations)
-            for field, statements in declarations.items():
-                fields[field].update(statements)
         text = f'原稿对“{name}”募集资金用途的记载属于原稿时点。'
-        text += f'截至{dated(end,"point")}，'
-        if any(invalid for _,_,invalid in proofs):
-            text += '材料中的用款说明有撤回或更正，涉及部分按有效凭据重新核对。'
-        known = [next(iter(fields[field])) for field in FIELDS if len(fields[field]) == 1]
-        if known:
-            text += '本次材料载明该债券募集资金' + '，'.join(known) + '。'
-        for field in FIELDS:
-            if len(fields[field]) > 1:
-                text += field + '在材料中不一致，分别记载为“' + '”和“'.join(sorted(fields[field])) + '”。'
-        missing = [field for field in FIELDS if len(fields[field]) != 1]
-        gap = bool(missing)
-        if gap:
-            text += '、'.join(missing) + '待核实，需逐券核对专户流水、使用凭证和用途变更记录。'
+        group_text,gap = use_at_cutoff(records.get(name,()),refs,end)
+        if not members or records.get(name):
+            text += group_text
+        if members:
+            text += ('原稿发行明细与附注列示的同日债券发行规模合计与本期发行规模相符。'
+                     '本段按期记载的历史用途未给出逐券分配，期次对应关系及分配仍需发行文件和专户凭证核实。')
+            for label,size in members.items():
+                member_text,_ = use_at_cutoff(records.get(label,()),refs,end)
+                text += f'“{label}”发行规模{size:,.2f}元。' + member_text
+            gap = True
         location = f'docx/p/{block["index"]}'
         sisters = [op['new'] for op in builder.operations if op['location'] == location and op['kind'] == 'insert_after']
         existing = attached_disclosure(sources, sisters, block, text)

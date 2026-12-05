@@ -35,7 +35,7 @@ def zero_origin(raw, formula):
     return f'原列{marker}，{formula}，按该表勾稽为0.00元'
 
 
-def inventory(rel,table,scale,refs,*,zero_evidence=None):
+def inventory(rel,table,scale,refs,*,zero_evidence=None,amount_refs=None):
     rows=table['rows']
     if len(rows)<4 or not rows[0] or compact(rows[0][0]) not in ('项目','类别'):
         return None
@@ -87,6 +87,8 @@ def inventory(rel,table,scale,refs,*,zero_evidence=None):
         require(not re.search('小计|其中',name))
         subtotal=[s+(v or 0) for s,v in zip(subtotal,values)]
         entries[name]=carrying
+        if amount_refs is not None and periods<=CLOSE and carrying is not None:
+            amount_refs[name]=(reference(rel,table,r,columns[2]),)
     return None
 
 
@@ -158,7 +160,7 @@ def fixed_summary(rel,b,scale,refs):
     return role,vals['合计']*scale,residual,raw
 
 
-def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening,*,zero_evidence=None):
+def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening,*,zero_evidence=None,amount_refs=None):
     periods={}
     sections={}
     refs=set()
@@ -184,7 +186,7 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening,*,zero_e
         scale,positions=note_item_authority(blocks,b['index'],metric,issuer,end)
         local=set()
         if metric=='存货':
-            result=inventory(rel,b,scale,local,zero_evidence=zero_evidence)
+            result=inventory(rel,b,scale,local,zero_evidence=zero_evidence,amount_refs=amount_refs)
             if result is None:
                 continue
             role,total,details=result
@@ -227,6 +229,8 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening,*,zero_e
         require(set(periods)=={'opening','closing'} and periods['opening'][0]==opening and periods['closing'][0]==closing)
         return periods['closing'][1],refs
     values=validate_fixed(sections,closing,opening)
+    if amount_refs is not None:
+        amount_refs.update({name:(cell,) for name,(cell,raw) in net_classes.items() if amount(raw) is not None})
     if precise_net and sum(value for value in values.values() if value is not None)==closing:
         values={name:(v if v is not None else 0) for name,v in values.items()}
     if zero_evidence is not None:

@@ -14,7 +14,7 @@ class PayableComponents(unittest.TestCase):
 
     def job(self,*,old_amount='16',old_delta='4',basis='长期应付款',special='90000',
             note_scope='合并',old_scope='合并',close='240000',book_close='330000',wrong_name=False,extra=False,
-            intro_party='',history_row='9'):
+            intro_party='',history_row='9',calendar=''):
         baseline=Document()
         baseline.add_paragraph(ISSUER)
         order=['2036年6月末','2035年末','2034年末']
@@ -37,7 +37,7 @@ class PayableComponents(unittest.TestCase):
         note=Document()
         note.add_paragraph(ISSUER+'2036年1-9月财务报表附注')
         note.add_paragraph('五、'+note_scope+'财务报表主要项目注释')
-        note.add_paragraph('金额单位为人民币元。')
+        note.add_paragraph(calendar+'金额单位为人民币元。')
         note.add_paragraph('（一）长期应付款')
         self.summary=grid(note,[['项目','期末余额','年初余额'],['长期应付款',close,'200000'],['专项应付款',special,'70000'],['合计','330000','270000']])
         note.add_paragraph('1、长期应付款')
@@ -89,6 +89,13 @@ class PayableComponents(unittest.TestCase):
         self.assertNotIn('甲方有限公司融资租赁余额为7万元',i['suggested_insert'])
         self.assertTrue(i['documentary_gaps'])
         self.assertTrue(any(j.get('business_questions') for j in self.items if j['location']==self.loc))
+
+    def test_reconciled_long_term_payable_total_does_not_date_lease_components_or_changes(self):
+        item,=self.job(calendar='资产负债表项目“期末”指2036年6月31日。')
+        text=item['suggested_insert']
+        for term in ('330,000.00元','6月31日','7万元','17万元','待核'):
+            self.assertIn(term,text)
+        self.assertNotIn('2036年9月30日，发行人合并报表附注中长期应付款分项',text)
 
     def test_no_borrowing_primary_statement_or_other_scope_for_component(self):
         for change in (dict(note_scope='母公司'),dict(old_scope='母公司'),dict(old_delta='3'),dict(old_amount='25'),

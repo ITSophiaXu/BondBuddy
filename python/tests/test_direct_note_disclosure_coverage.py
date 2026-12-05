@@ -26,7 +26,8 @@ class Coverage(unittest.TestCase):
 
     def job(self, *, other_owner=False, period='2030年6月31日', wrong_payment=False, missing_payment=False,
             withdrawn='', other_relation=False, branch='合并', unclear_identity=False, disputed_payment_date=False,
-            old_company=OLD, add_cousin=False, simulated=False, other_interest_field=False, register=None, subsidiary=False):
+            old_company=OLD, add_cousin=False, simulated=False, other_interest_field=False, register=None, subsidiary=False,
+            extra_interest=False, match_extra=True):
         codes=('P00175','P00206','P00219')
         rules=RULES+'\n字段/材料：`outstanding_bonds`。\n'+ '\n'.join(
             f'- [sse-application-2023 / {v}](../../verification/sources/sse-application-2023.md#{v.lower()})' for v in codes)
@@ -52,6 +53,14 @@ class Coverage(unittest.TestCase):
                   [BOND,'其他公司' if other_owner else '合成产业' if subsidiary else ISSUER,'2029/5/1-2034/5/1','50','3','尚未到期']])
         boundary._p.addprevious(doc.tables[-1]._tbl)
         boundary.insert_paragraph_before(PERFORMANCE)
+        other_bond='合成清泉乙债'
+        if extra_interest and match_extra:
+            for line in ('表6-2 发行人已发行企业债券情况','单位：万元、%'):
+                boundary.insert_paragraph_before(line)
+            grid(doc,[['债券名称','发行人','债券期限','发行规模','票面利率','截至本募集说明书签署日偿还情况'],
+                      [other_bond,ISSUER,'2029/3/8-2033/3/8','12','2','尚未到期']])
+            boundary._p.addprevious(doc.tables[-1]._tbl)
+            boundary.insert_paragraph_before(f'该债券在存续期内按期付息。')
         doc.save(root/'base.docx')
         note=Document(root/'notes.docx')
         note.add_paragraph('六、'+branch+'财务报表主要项目注释')
@@ -73,12 +82,19 @@ class Coverage(unittest.TestCase):
             note.add_paragraph('上述应付账款明细已经作废。')
         note.add_paragraph('（三）应付债券')
         note.add_paragraph('应付债券的增减变动')
-        grid(note,[['债券名称','面值','发行日期','债券期限','发行金额','年初余额（含一年内到期）'],
-                   [BOND,'500000','2029-5-1','2029/5/1-2034/5/1','500000','499000'],['合计','500000','','','500000','499000']])
+        open_rows=[[BOND,'500000','2029-5-1','2029/5/1-2034/5/1','500000','499000']]
+        if extra_interest:
+            open_rows.append([other_bond,'120000','2029-3-8','2029/3/8-2033/3/8','120000','118500'])
+        grid(note,[['债券名称','面值','发行日期','债券期限','发行金额','年初余额（含一年内到期）'],*open_rows,
+                   ['合计','620000' if extra_interest else '500000','','','620000' if extra_interest else '500000',
+                    '617500' if extra_interest else '499000']])
         note.add_paragraph('接上表：（续）')
         end='7650' if wrong_payment else '7000' if missing_payment else '4500'
+        interest_rows=[[BOND,'2000','5000','' if missing_payment else '2500',end]]
+        if extra_interest:
+            interest_rows.append([other_bond,'200','810','670','340'])
         grid(note,[['债券名称','年初应付利息','本期应计利息','本期拟付利息' if other_interest_field else '本期已付利息','期末应付利息'],
-                   [BOND,'2000','5000','' if missing_payment else '2500',end],['合计','2000','5000','' if missing_payment else '2500',end]])
+                   *interest_rows,['合计','2200','5810','3170','4840'] if extra_interest else ['合计',*interest_rows[0][1:]]])
         if withdrawn=='interest':
             note.add_paragraph('上表债券实付利息明细已经撤回。')
         if disputed_payment_date:
@@ -127,6 +143,23 @@ class Coverage(unittest.TestCase):
         items=json.loads((root/bundle['ledger']).read_bytes())['obligations']
         ops=json.loads((root/bundle['plan']).read_bytes())['operations']
         return root, {i['reason']:i for i in items},ops
+
+    def test_printed_interest_total_is_visible_across_groups_and_distinguishes_unmatched_instruments(self):
+        for matched in (True,False):
+            root,_,ops=self.job(extra_interest=True,match_extra=matched)
+            apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',ops)
+            checked=verify(root,root/'clean.docx')
+            self.assertTrue(checked['ok'],checked['issues'])
+            paragraphs=[p.text for p in Document(root/'clean.docx').paragraphs]
+            row,=[p for p in paragraphs if '本期已付利息' in p and '3,170.00元' in p]
+            self.assertIn('附注',row)
+            self.assertIn('合计',row)
+            self.assertIn(row,[p.get('disclosure') for p in checked['pending']])
+            self.assertEqual('未匹配' in row,not matched)
+            if not matched:
+                self.assertIn('2,500.00元',row)
+                self.assertIn('670.00元',row)
+            self.assertNotIn('已按期兑付',row)
 
     def test_reverse_source_disclosures_are_readable_beside_history_and_in_summary(self):
         root,items,ops=self.job(disputed_payment_date=True)

@@ -14,11 +14,11 @@ ORIGINAL='报告期内，发行人营业外收入分别为5.00万元、4.00万�
 
 class NoteFlowNarrative(unittest.TestCase):
     def run_case(self,*,original=ORIGINAL,current=2,parent_current=6,comparative=5,note_name=MEMBER,unit='万元',
-                 fixed=None,issuer_scope=None,heading=None):
+                 fixed=None,issuer_scope=None,heading=None,note_period='2031年1-9月'):
         f=fixture.IncomeSchedules()
         f.setUp()
         self.addCleanup(f.doCleanups)
-        f.build()
+        f.build(note_period=note_period)
         root=f.root
         base=Document(root/'base.docx')
         for p in base.paragraphs:
@@ -68,6 +68,41 @@ class NoteFlowNarrative(unittest.TestCase):
             self.assertTrue(result['ok'],result['issues'])
         self.root,self.paths=root,paths
         return [p.text for p in Document(clean).paragraphs],[v for v in items if v['location']==loc]
+
+    def test_conflicting_member_calendar_limits_only_the_member_in_prose_and_table(self):
+        body,items=self.run_case(note_period='2031年1-6月')
+        main=next(s for s in body if s.startswith('报告期内，发行人营业外收入分别'))
+        self.assertIn('及6.00万元',main)
+        self.assertRegex(main,r'原报告期[^。]{0,40}与日常活动无关的政府补助分别为2.00万元、1.00万元及1.00万元')
+        self.assertIn('2031年6月30日',main)
+        self.assertFalse(any(o.get('note_flow_fields') for o in items))
+        table=Document(self.root/'clean.docx').tables[-1]
+        self.assertIn('未核实',table.cell(1,1).text)
+        self.assertEqual(table.cell(3,1).text,'6.00')
+        # A forged plan, ledger and Word cell must not be able to remove the source's calendar.
+        bad=Document(self.root/'clean.docx')
+        bad.tables[-1].cell(1,1).text='2.00'
+        bad.save(self.root/'changed.docx')
+        original=Document(self.root/'base.docx')
+        original_index=list(original.element.body).index(original.tables[-1]._tbl)
+        loc=f'docx/t/{original_index}/1/1'
+        for key,collection,field in [('plan','operations','new'),('ledger','obligations','expected')]:
+            path=self.root/self.paths[key]
+            document=json.loads(path.read_bytes())
+            entry=next(o for o in document[collection] if o['location']==loc and o.get(field,'').startswith('附注列示'))
+            entry[field]='2.00'
+            path.write_text(json.dumps(document),encoding='utf8')
+        self.assertFalse(verify(self.root,'changed.docx')['ok'])
+
+    def test_composition_of_a_rolled_primary_amount_keeps_the_historical_basis(self):
+        body=ORIGINAL.split('。')[0]+'，主要为与日常活动无关的政府补助。2030年度，该项政府补助已有明确说明。'
+        fixed,_=self.run_case(original=body,note_period='2031年1-6月')
+        selected=next(s for s in fixed if s.startswith('报告期内，发行人营业外收入分别'))
+        self.assertIn('及6.00万元',selected)
+        self.assertRegex(selected,r'原报告期披露，主要为与日常活动无关的政府补助')
+        self.assertTrue(selected.endswith('2030年度，该项政府补助已有明确说明。'))
+        aligned,_=self.run_case(original=body)
+        self.assertIn(body.replace('及3.00万元','及6.00万元'),aligned)
 
     def test_equal_or_changed_published_amount_has_current_comparator_and_all_original_years(self):
         for value in (1,2):

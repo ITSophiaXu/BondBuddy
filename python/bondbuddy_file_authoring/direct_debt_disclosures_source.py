@@ -231,6 +231,8 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
                 continue
             entry=all_loans.setdefault(key,dict(kind=kind,category=category,evidence=[cover_ref]))
             previous[kind,category]=entry
+            if values.get('category'):
+                _slot(entry,'printed_security_category',values['category'],locator(rel,block,r,fields['category']))
             for f,value in values.items():
                 if f in ('seq','category'):continue
                 ref=locator(rel,block,r,fields[f])

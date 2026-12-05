@@ -498,6 +498,7 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
     common={*owner_refs,TARGET,sources.base+f'#{base}/{head}/{col}'}
     decisions=[]
     ebitda_disclosure=None
+    from . import direct_financing_terms as financing
     for r,(label,unit) in enumerate(labels,head+1):
         old=rows[r][col]
         sample=amount(old)
@@ -507,6 +508,21 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
         evidence={*common,sources.base+'#'+loc,sources.base+f'#{base}/{r}/0'}
         matches=definitions.get('营业毛利率' if label=='营业毛利润' else label,[])
         evidence.update(ref for _,ref in matches)
+        if (summary and kind=='flow' and label in financing.SERVICING and unit=='%' and
+                (not matches or len(matches)==1 and matches[0][0].removesuffix('×100%').replace('本期','')
+                 =='/'.join(financing.SERVICING[label]))):
+            service=financing.service_rate(sources,label,scope,day,evidence)
+            value=service[0]
+            if isinstance(value,Decimal):
+                precision=Decimal(1).scaleb(sample.as_tuple().exponent if sample is not None else -2)
+                new=format(value.quantize(precision,rounding=ROUND_HALF_UP),'f')
+            elif value is None:
+                new=f'本期未核实（原{before}列示{old if old else "空白"}）'
+            else:
+                new=value
+            decisions.append(dict(loc=loc,old=old,new=new,label=label,gap=value is None,refs=sorted(evidence),
+                                  row=r,unit=unit,history=series_shape(table,r,head),service=service))
+            continue
         try:
             require(sample is not None)
             if label=='EBITDA':
@@ -518,7 +534,11 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
                 scale=UNIT_SCALE[scale_unit]
                 evidence.update(earnings.prior_disclosures(sources,scope,before,scale_unit,old))
                 current,cr,operands=earnings.supported(sources,scope,day)
+                evidence.update(cr)
                 ebitda_disclosure=earnings.period_disclosure(builder,table,sources,day,current,operands,evidence)
+                if ebitda_disclosure:
+                    # Preserve the last dated figure in the cell. The conditional calculation is printed beside the table.
+                    raise AmbiguousNote()
             elif label in AMOUNTS:
                 # The date in an operating schedule can cover both flows and closing amounts.
                 scale_unit=unit or table_unit
@@ -556,6 +576,7 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
                               row=r,unit=unit or '',history=series_shape(table,r,head)))
     if not any(not d['gap'] for d in decisions):
         return
+    financing.service_disclosure(builder,sources,table,[r for r in decisions if 'service' in r],scope,day)
     from .direct_obligations import relabel
     header=dict(loc=f'{base}/{head}/{col}',old=rows[head][col],new=relabel(rows[head][col],before,day,kind),
                 label='报告期',gap=False,refs=sorted(common),row=head,unit='',history=[])
@@ -567,24 +588,33 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
     witnessed={}
     for row in [header,*decisions]:
         marker=dict(label=row['label'],before=before,period=day,scope=scope,unverified=row['gap'])
-        builder.add('ready','table_cell',row['loc'],row['old'],'financial_ratio_schedule',refs=row['refs'],new=row['new'],
+        retained='service' in row and row['new']==row['old'] and not row['gap']
+        builder.add('unchanged' if retained else 'ready','table_cell',row['loc'],row['old'],'financial_ratio_schedule',refs=row['refs'],new=row['new'],
                     extra=dict(ratio_schedule=marker,disclosed_gap=row['gap']))
+        if 'service' in row and not retained and row['service'][0]=='不适用':
+            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='zero_service_denominator',
+                                         old=row['old'],new=row['new']))
         if row['gap']:
             builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='historical_gap',
                                          old=row['old'],new=row['new'],period=before))
             builder.limits.append(dict(location=row['loc'],obligation_id=builder.obligations[-1]['id'],
                                        reason='ratio_schedule_field_unverified',label=row['label'],period=day,evidence=row['refs']))
-        elif row['label']=='EBITDA':
+        if row['label']=='EBITDA' and (not row['gap'] or ebitda_disclosure):
             builder.limits.append(dict(location=row['loc'],obligation_id=builder.obligations[-1]['id'],
                                        reason='historical_ebitda_components_unverified',
                                        label='历史EBITDA两处列示一致，未取得完整历史折旧、摊销分项',
                                        period=before,evidence=row['refs']))
             if ebitda_disclosure:
                 earnings.publish_period_disclosure(builder,sources,day,ebitda_disclosure,row['refs'])
+        if row['gap'] and row['label'] in ('EBITDA利息倍数','EBITDA利息保障倍数'):
+            from . import direct_financial_metric_ebitda as earnings
+            earnings.remember_coverage_gap(sources,table,head,row,before,day,scope)
         elif row['label'] in TURNOVER or row['label'] in SOLVENCY:
-            witnessed[row['label']]=dict(**row,scope=scope,day=day,before=before,kind=kind)
+            if not row['gap']:
+                witnessed[row['label']]=dict(**row,scope=scope,day=day,before=before,kind=kind)
         elif row['label'] in profit.FORMULAS and row['unit']=='%':
-            remember_profit_series(sources,table,row['row'],head,scope,before,day,row['label'],row['refs'])
+            if not row['gap']:
+                remember_profit_series(sources,table,row['row'],head,scope,before,day,row['label'],row['refs'])
     sources.__dict__.setdefault('_rolling_ratio_tables',{}).setdefault(table['index'],{}).update(witnessed)
 
 
@@ -598,6 +628,10 @@ def bind_tables(builder,blocks):
 
 def bind_narrative(builder,block,remaining):
     sources=builder.facts.component_shares
+    if '利息' in remaining and 'EBITDA' in remaining:
+        from .direct_financial_metric_ebitda import qualify_coverage
+        if qualify_coverage(builder,block):
+            return ''
     if not SERIES.search(compact(remaining)):
         return remaining
     table=next((p for p in range(block['index']-1,-1,-1) if 'rows' in sources.blocks.get(p,{})),None)
@@ -644,6 +678,8 @@ def bind_narrative(builder,block,remaining):
 
 
 def verifies(physical,item,op,actual):
+    if physical and physical['reason']=='financial_ratio_schedule' and physical['status']=='unchanged':
+        return bool(not op and item==physical and actual==physical['old']==physical['expected'])
     if physical and physical['reason']=='debt_metric_reconciliation':
         if item.get('disclosed_gap')!=physical.get('disclosed_gap'):
             return False

@@ -132,6 +132,19 @@ class RiskDecision(unittest.TestCase):
         self.assertIn('母公司净利润',group['suggested_insert'])
         self.assertNotIn('合并净利润',group['suggested_insert'])
 
+    def test_calendar_conflict_reports_the_signed_note_amount_without_a_same_period_comparison(self):
+        row=self.sources.note_flow_series['营业外收入'][0]
+        row['current']['period_definitions']=['利润表项目“本期”指“2030年1-6月”']
+        group,=self.bind()
+        for text in (group['suggested_insert'],group['suggested_retain']):
+            self.assertIn('2030年1-6月',text)
+            self.assertIn('2030年1-9月',text)
+            self.assertIn('4,890.12万元',text)
+            self.assertIn('901.23万元',text)
+            self.assertIn('待核',text)
+            self.assertNotIn('同期合并净利润',text)
+            self.assertNotIn('均高于',text)
+
     def test_no_risk_instruction_or_unidentified_receipt_creates_no_judgment(self):
         self.assertEqual(self.bind([{'source':'other','text':'核对有关财务报表项目和政府补助。'}]),[])
         row=self.sources.note_flow_series['营业外收入'][0]

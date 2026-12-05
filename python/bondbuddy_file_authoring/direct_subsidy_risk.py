@@ -108,6 +108,8 @@ def observed_series(builder,scope):
                 for field,refs in [('grant_refs',value['refs']),('grant_cells',value.get('amount_refs',())),
                                    ('profit_refs',profit['cells']),('basis',profit['basis'])]:
                     record[field]=sorted(set(record[field]).union(refs))
+                if value.get('period_definitions'):
+                    record['period_definitions']=sorted(set(record.get('period_definitions',())).union(value['period_definitions']))
     exposures=[]
     for (parent,label),periods in sorted(by_label.items()):
         series=[]
@@ -144,21 +146,31 @@ def build(builder,blocks,scope,rules,trigger_refs):
     for parent,label,series in exposures:
         for period in series:
             refs.update([*period['grant_refs'],*period['profit_refs'],*period['basis']])
-        dates='、'.join(dated(p['day'],'flow') for p in series)
-        grants='、'.join(p['grant'] for p in series)
-        profits='、'.join(p['profit'] for p in series)
-        each='分别' if len(series)>1 else ''
-        paragraphs.append(f'{dates}，发行人{owner}口径{parent}中列示的{label}{each}为{grants}，同期{owner}净利润{each}为{profits}。')
-        if all(Decimal(p['grant_yuan'])>Decimal(p['net_yuan'])>0 for p in series):
-            paragraphs.append(f'上述期间该项政府补助的列示金额均高于同期{owner}净利润。')
+        confirmed=[p for p in series if not p.get('period_definitions')]
+        if confirmed:
+            dates='、'.join(dated(p['day'],'flow') for p in confirmed)
+            grants='、'.join(p['grant'] for p in confirmed)
+            profits='、'.join(p['profit'] for p in confirmed)
+            each='分别' if len(confirmed)>1 else ''
+            paragraphs.append(f'{dates}，发行人{owner}口径{parent}中列示的{label}{each}为{grants}，同期{owner}净利润{each}为{profits}。')
+            if all(Decimal(p['grant_yuan'])>Decimal(p['net_yuan'])>0 for p in confirmed):
+                paragraphs.append(f'上述期间该项政府补助的列示金额均高于同期{owner}净利润。')
         latest=series[-1]
-        retention.append(f'{dated(latest["day"],"flow")}发行人{owner}口径{parent}列示{label}{latest["grant"]}，同期{owner}净利润为{latest["profit"]}。')
+        if latest.get('period_definitions'):
+            definitions='；'.join(latest['period_definitions'])
+            statement=(f'{dated(latest["day"],"flow")}发行人{owner}净利润为{latest["profit"]}。'
+                       f'{parent}附注中{label}列示{latest["grant"]}。附注列明{definitions}，'
+                       f'该项补助归属{dated(latest["day"],"flow")}的金额及其与同期净利润的关系待核实。')
+            paragraphs.append(statement)
+            retention.append(statement)
+        else:
+            retention.append(f'{dated(latest["day"],"flow")}发行人{owner}口径{parent}列示{label}{latest["grant"]}，同期{owner}净利润为{latest["profit"]}。')
         measurements.append(dict(parent=parent,label=label,periods=series))
     paragraphs.append('该项政府补助构成发行人利润来源之一。若今后相关补助减少，发行人的盈利水平可能受到不利影响。')
     if subsidy_risk_already_disclosed(anchor['text']):
         retention.append('原风险段已说明补助持续性及其对盈利的影响，审阅后保留原披露。')
     else:
-        retention.append('审阅人已考虑补助减少时盈利可能受影响，并结合上述金额及原风险段判断无需单列该项风险。')
+        retention.append('审阅人已考虑补助减少时盈利可能受影响，并结合上述披露及原风险段判断无需单列该项风险。')
     builder.add('review','subsidy_risk_assessment',f"docx/p/{anchor['index']}",anchor['text'],
                 'applicable_rule_requires_risk_judgment',refs=sorted(refs),rules=admitted,
                 allowed=['insert_after','retain','unresolved'],

@@ -149,6 +149,14 @@ class ComponentShare(unittest.TestCase):
         self.assertTrue(any(i['id']!=self.proved[0]['id'] and i['kind']=='narrative'
                             and (i.get('documentary_gaps') or i['status']=='review') for i in self.items))
 
+    def test_bad_note_calendar_does_not_date_a_component_or_its_share_of_current_assets(self):
+        self.fixture()
+        text=self.proved[0]['suggested_insert']
+        self.assertIn('6月31日',text)
+        self.assertIn('25.00万元',text)
+        self.assertRegex(text,r'若[^。]*同(?:期|日)[^。]*22.73%')
+        self.assertIn('待核',text)
+
     def test_counterexamples_require_independent_complete_witnesses(self):
         for changes in [dict(subject='发行人子公司'),dict(subject='某控股公司'),dict(subject='假设发行人'),
                         dict(subject=''),dict(scope='母公司'),dict(note_issuer='另一家企业有限公司'),

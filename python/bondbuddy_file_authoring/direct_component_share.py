@@ -248,14 +248,20 @@ class ComponentShares:
         bookrefs=self.book_headers(current,end)
         if not bookrefs:
             return None
-        note=note_balance(self.notes,self.issuer,topic,claim['component'],end,closing,opening,numeric(prev))
+        cells=set()
+        note=note_balance(self.notes,self.issuer,topic,claim['component'],end,closing,opening,numeric(prev),cells)
         if not note:
             return None
         gross,note_refs=note
         value=shown(dict(value=gross,unit='元'),claim['unit'],claim['value'])
         rate=percentage(gross,total,claim['rate']+'%')
         label=topic+'中'+claim['component']+'账面余额'
-        text=f'{dated(end,"point")}，发行人合并口径{label}为{value}{claim["unit"]}，占合并总资产的比例为{rate}。'
+        from .direct_note_period_limits import component_ratio_text
+        note_refs=set(note_refs)
+        text=component_ratio_text(self,end,note_refs,cells,label,value+claim['unit'],rate,total)
+        limited=bool(text)
+        if not limited:
+            text=f'{dated(end,"point")}，发行人合并口径{label}为{value}{claim["unit"]}，占合并总资产的比例为{rate}。'
         gaps=[]
         if history[2]:
             text+=f'{dated(before,"point")}的历史{claim["component"]}明细合计与构成汇总表余额不一致，差额待核实。'
@@ -264,7 +270,7 @@ class ComponentShares:
         refs=sorted(set([self.base+'#'+loc,TARGET,*self.scope_refs,*history[1],*history[2],
                          *[s for group in old_refs for s in group],*bookrefs,*note_refs]))
         return dict(text=text,remaining=claim['rest'],topic=topic,component=claim['component'],period=end,
-                    amount=value,unit=claim['unit'],share=rate,evidence=refs,gaps=gaps)
+                    amount=value,unit=claim['unit'],share=rate,evidence=refs,gaps=gaps,note_calendar_limited=limited)
 
     def verifies(self,item,op,text):
         proof=self.prove(item['location'])

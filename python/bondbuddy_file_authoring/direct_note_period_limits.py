@@ -250,6 +250,36 @@ def independently_dated(facts,field,day):
     return independent_source(facts,field,day) is not None
 
 
+def cited_calendar(sources, day, cells, evidence):
+    """Return the conflicting calendars for the actual operands consumed by a narrative."""
+    columns=source_columns(sources,day)
+    limited={columns[cell] for cell in cells if cell in columns
+             and not independently_dated(sources.series.index,columns[cell],day)}
+    for field in limited:
+        evidence.update(field.refs)
+    return '；'.join(sorted({column_definition(f) for f in limited}))
+
+
+def component_ratio_text(sources, day, refs, cells, label, amount, ratio, total):
+    from .direct_obligations_narrative import dated
+    definition=cited_calendar(sources,day,cells,refs)
+    if not definition:
+        return ''
+    return (f'{dated(day,"point")}合并资产负债表列示资产总计{total:,.2f}元。'
+            f'附注列示{label}为{amount}，并列明{definition}。'
+            f'若该分项与主表同日同口径，占总资产的比例暂算为{ratio}。该期分项金额和占比待核实。')
+
+
+def dated_candidates(index, candidates, day):
+    sources=getattr(index,'component_shares',None)
+    if not sources or not any('#docx/t/' in f['source'] for f in candidates):
+        return candidates,set()
+    fields=source_columns(sources,day)
+    limited={fields[f['source']] for f in candidates if f['source'] in fields and
+             not independently_dated(index,fields[f['source']],day)}
+    return [f for f in candidates if fields.get(f['source']) not in limited],limited
+
+
 def segment_fields(sources,record):
     """The binder already identified the row and its measure from the full historical series."""
     if not hasattr(sources,'notes'):
@@ -258,9 +288,15 @@ def segment_fields(sources,record):
     metric=record['field']
     if record['path'][-1] in TOTAL:
         return set()
+    from .direct_segment_note import COMBINED,PRODUCT
+    def matching_schedule(field):
+        if not COMBINED.fullmatch(field.topic):
+            return False
+        product=PRODUCT.fullmatch(label_key(field.caption))
+        return (len(record['path'])>1 and product and product[1]==record['path'][-2]) if product else len(record['path'])==1
     wanted=(metric,) if metric in ('收入','成本') else ('收入','成本')
     return {f for ref in record['current']['refs'] if (f:=fields.get(ref))
-            and f.row==record['path'][-1] and any(word in f.column for word in wanted)}
+            and f.row==record['path'][-1] and matching_schedule(f) and any(word in f.column for word in wanted)}
 
 
 def printed_matches(item,block,fields,table_unit=None):

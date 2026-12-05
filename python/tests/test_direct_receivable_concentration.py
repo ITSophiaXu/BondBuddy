@@ -81,6 +81,9 @@ class ReceivableConcentration(unittest.TestCase):
 
     def test_five_individuals_gross_denominator_and_original_survive(self):
         item, = self.job()
+        self.assertIn('6月31日',item['suggested_insert'])
+        self.assertRegex(item['suggested_insert'],r'附注[^。]+60.00万元[^。]+75.00%')
+        self.assertIn('待核',item['suggested_insert'])
         self.assertIn('60.00万元',item['suggested_insert'])
         self.assertIn('75.00%',item['suggested_insert'])
         self.assertIn('2036年11月30日',item['suggested_insert'])

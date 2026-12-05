@@ -31,12 +31,13 @@ class RetainedReportingSeries(unittest.TestCase):
         operations = json.loads((root/paths['plan']).read_bytes())['operations']
         new = [op['new'] for op in operations if op['location']==job.loc and op['kind']=='insert_after']
         self.assertTrue(any('原报告期' in s and '2036年6月30日' in s and '长期应付款' in s for s in new),new)
+        self.assertTrue(any('长期应付款的各期数据及其主要构成' in s and '原报告期' in s for s in new),new)
         self.assertTrue(any('24万元' in s for s in new),new)
         apply_protected_edits(root/'base.docx',root/'tracked.docx',root/'clean.docx','Synthetic QA',operations)
         result = verify(root,'clean.docx')
         self.assertFalse(any(i.get('location')==job.loc for i in result['issues']),result['issues'])
 
-    def supplement(self, revenue=Decimal(0), other_path=False, term='最近两年及一期', text=None, extra_record=None, profit=True):
+    def supplement(self, revenue=Decimal(0), other_path=False, term='最近两年及一期', text=None, extra_record=None, profit=True, note_period=None):
         from bondbuddy_file_authoring.direct_retained_reporting_series import bind
         sentence = text or '最近两年及一期，发行人维修业务毛利润分别为3万元、0万元和0万元，毛利率分别为15%、0%和0%。'
         block = dict(text=sentence,index=2)
@@ -50,6 +51,14 @@ class RetainedReportingSeries(unittest.TestCase):
         records=[*([gross] if profit else []),sales,*([extra_record(sales)] if extra_record else [])]
         source=SimpleNamespace(blocks={2:block},issuer=ISSUER,scope_refs=['base#scope'],base='base',
                                para=lambda i:'base#docx/p/'+str(i),segment_disclosure_records=records)
+        if note_period:
+            from test_direct_asset_note_columns import block as note_table
+            source.notes=[('notes', [dict(index=0,text=ISSUER+'2042年1-9月财务报表附注'),
+                dict(index=1,text='三、合并财务报表项目附注'),dict(index=2,text=f'“本期”指{note_period}，单位：元。'),
+                dict(index=3,text='（一）营业收入及营业成本'),dict(index=4,text='设备业务收入及成本（分产品）'),
+                note_table(5,[['项目','本期营业收入','本期营业成本'],['维修业务','0.00','0.00']])])]
+            for record in records:
+                record['current']['refs']=('notes#docx/t/5/1/1','notes#docx/t/5/1/2')
         data=dict(status='ready',kind='period_header',location='docx/t/0/1/2',reason='verified_reporting_window_definition',
                   verified_definition=term,old='2040年度、2041年度和2042年1-6月',
                   expected='2040年度、2041年度和2042年1-9月',evidence=['base#definition'])
@@ -73,6 +82,11 @@ class RetainedReportingSeries(unittest.TestCase):
         result,=self.supplement(profit=False)
         self.assertIn('营业收入为零，毛利率不适用',result['new'])
         self.assertNotIn('毛利润为',result['new'])
+
+    def test_zero_revenue_with_a_different_note_calendar_cannot_date_the_margin(self):
+        self.assertEqual(self.supplement(note_period='2042年1-6月'),[])
+        result,=self.supplement(note_period='2042年1-9月')
+        self.assertIn('营业收入为零',result['new'])
 
     def test_uncertain_or_unrelated_sources_do_not_establish_a_zero_margin(self):
         for kwargs in [dict(revenue=None),dict(revenue=1),dict(other_path=True),dict(term='旧合同报告期'),

@@ -4,6 +4,7 @@ from .direct_financial_ratio_schedules import attached_basis,schedule_context
 from .direct_note_schedule_rollforward import actual_sources,header_basis_safe
 from .direct_segment_disclosure_records import matches,origins
 from .direct_source_facts import UNIT_SCALE,amount,compact,periods
+from .direct_note_period_limits import column_definition, independently_dated, source_columns
 
 
 def register(sources,table,parent,unit,plan,witness,members,previous_amounts,current_cells,detail_refs):
@@ -44,11 +45,15 @@ def register(sources,table,parent,unit,plan,witness,members,previous_amounts,cur
             history[day]=dict(value=value,unit=unit,printed=rows[r][c],refs=tuple(sorted(positions)))
         if len(history)!=len(columns):
             continue
+        fields=source_columns(sources,end)
+        limited={fields[ref] for ref in cells if ref in fields and not independently_dated(sources.series.index,fields[ref],end)}
+        current_refs=refs|{ref for f in limited for ref in f.refs}
         records=sources.__dict__.setdefault('note_flow_series',{})
         records.setdefault(parent,[]).append(dict(aliases=(label,),issuer=sources.issuer,scope=scope,kind='flow',
             field='amount',before=before,end=end,path=(parent,label),row_ref=row_ref,row_refs=(row_ref,),
             source_identity=source_ids,history=history,
-            current=dict(value=current,unit='元',refs=tuple(sorted(refs)),amount_refs=tuple(cells))))
+            current=dict(value=current,unit='元',refs=tuple(sorted(current_refs)),amount_refs=tuple(cells),
+                         period_definitions=sorted({column_definition(f) for f in limited}))))
 
 
 def prove(sources,parent,scope,head,values,window,explicit):
@@ -75,5 +80,7 @@ def prove(sources,parent,scope,head,values,window,explicit):
             refs.update(ref for cell in record['history'].values() for ref in cell['refs'])
             field=dict(label=label,denominator=None,topic=parent,note_parent=parent,scope=scope,before=before,
                        period=end,unit=unit,printed=sample,amount_refs=list(current['amount_refs']))
+            if current.get('period_definitions'):
+                field['limited_period_cells']=current['amount_refs']
             results.append((label,(start,stop,value),refs,field))
     return results[0] if len(results)==1 else None

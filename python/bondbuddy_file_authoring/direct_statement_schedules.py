@@ -256,9 +256,10 @@ def note_members(sources,metric,day,total,*,amount_refs=None,withheld_details=No
                     if metric in ('存货','固定资产'):
                         refs=set()
                         previous=statement_comparator(sources,metric,day,'point',refs)
+                        closing_cells={}
                         detail,evidence=carrying_members(rel,blocks,i,sources.issuer,metric,day,total,previous,
-                                                        zero_evidence=zeros)
-                        matches.append((detail,refs|evidence,{},{},zeros))
+                                                        zero_evidence=zeros,amount_refs=closing_cells)
+                        matches.append((detail,refs|evidence,{},closing_cells,zeros))
                     else:
                         matches.append((*proof_of_members(rel,blocks,i,sources,metric,day,total,zero_evidence=zeros),zeros))
                 except AmbiguousNote:
@@ -680,6 +681,8 @@ def bind(builder,block,context):
         correct_cash_comparative(builder,block,plan,end,unit,previous_amounts,refs|detail_refs,i)
     coords=block['coords']
     prefix=f'docx/t/{block["index"]}'
+    from .direct_note_period_limits import segment_fields, source_columns, independently_dated
+    fields_by_cell=source_columns(sources,end) if detail_refs else {}
     done=set()
     for measure,c in fields.items():
         header=f'{prefix}/{h}/{coords[h][c]}'
@@ -695,6 +698,7 @@ def bind(builder,block,context):
             old=rows[r][c]
             label=compact(rows[r][0])
             evidence={*header_refs,sources.cell(block,r,0),sources.cell(block,r,c)}
+            limited=set()
             if r==len(rows)-1:
                 value=total if measure=='amount' else rate
             else:
@@ -719,6 +723,17 @@ def bind(builder,block,context):
                     value=members.get(label)
                     if measure!='amount':
                         value=value*100/total if value is not None and total and measure=='share' else None
+                if value is not None and fields_by_cell:
+                    limited={fields_by_cell[ref] for ref in current_cells.get(label,()) if ref in fields_by_cell}
+                    if segments is not None:
+                        row_name=label.removeprefix('其中:')
+                        field=metric.removeprefix('营业')
+                        path=(compact(rows[first+owner][0]),row_name) if owner is not None else (row_name,)
+                        limited.update(segment_fields(sources,dict(end=end,path=path,field=field,current=dict(refs=detail_refs))))
+                    limited={f for f in limited if not independently_dated(builder.facts,f,end)}
+                    if limited:
+                        sources.__dict__.setdefault('withheld_table_periods',{}).setdefault(i,set()).update(limited)
+                        evidence.update(ref for f in limited for ref in f.refs)
             if value is None:
                 new=f'本期未核实（原{before}列示{old if old else "空白"}）'
                 builder.add('ready','table_cell',loc,old,'statement_schedule_detail_unverified',refs=sorted(evidence),
@@ -736,6 +751,13 @@ def bind(builder,block,context):
                     evidence.update(style_refs)
                 if measure!='amount' and compact(old).endswith('%'):
                     new+='%'
+                if limited:
+                    source='按列示金额暂算' if measure!='amount' or metric=='营业毛利润及毛利率' else '附注列示'
+                    new=f'{source}{new}；本期归属未核实（原{before}列示{old if old else "空白"}）'
+                    builder.add('ready','table_cell',loc,old,'schedule_component_calendar_unverified',refs=sorted(evidence),
+                                new=new,extra=dict(statement_schedule=metric,disclosed_gap=True,row_label=label,period=end))
+                    builder.operations[-1].update(host_authorized=True,field_binding=dict(kind='note_period_table_cell',old=old,new=new))
+                    continue
                 if amount(sample)==amount(compact(new).rstrip('%')):
                     new=old
                 builder.add('unchanged' if new==old else 'ready','table_cell',loc,old,'matched_statement_schedule_fact',

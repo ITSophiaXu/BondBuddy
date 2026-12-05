@@ -289,12 +289,23 @@ def field_lookup(index, slot):
         found=index.statement_series.formal_current(label,scope,end,kind,topic)
     else:
         found=current_candidates(index,label,scope,end,kind,topic)
+    from .direct_note_period_limits import column_definition,dated_candidates,field_text
+    found,limited=dated_candidates(index,found,end)
     refs = sorted({f['source'] for f in found})
+    if limited and not found:
+        affected=slot.get('denominator_label')
+        measure='及其占'+affected+'的比例' if affected else '及其较年初变动' if slot.get('measure') else ''
+        reported='、'.join(sorted({field_text(f) for f in limited}))
+        dates='；'.join(sorted({column_definition(f) for f in limited}))
+        text=f'附注列示{reported}，并列明{dates}。{dated(end,kind)}的{label}{measure}待核实。'
+        return None,dict(**slot,reason='note_calendar_unverified',disclosure=text,
+                         evidence=sorted({*slot['anchor_sources'],TARGET,*(r for f in limited for r in f.refs)}))
     if slot.get('measure')=='share':
         denominator=slot['denominator']
         denom_topic='balance' if denominator in BALANCE_TOTALS.values() else topic
         bottom=(index.statement_series.formal_current(denominator,scope,end,kind,denom_topic) if 'series_proof' in slot
                 else current_candidates(index,denominator,scope,end,kind,denom_topic))
+        bottom,limited_bottom=dated_candidates(index,bottom,end)
         numerator={numeric(f) for f in found}
         divisor={numeric(f) for f in bottom}
         den_refs={f['source'] for f in bottom}
@@ -310,7 +321,7 @@ def field_lookup(index, slot):
         missing=[s for s,v in ((label,numerator),(slot['denominator_label'],divisor)) if len(v)!=1]
         if len(divisor)==1 and next(iter(divisor))<=0:
             missing.append(slot['denominator_label'])
-        trace=[*refs,*sorted(den_refs),*evidence_positions(index,scope,end,kind,denom_topic),*slot['anchor_sources'],TARGET]
+        trace=[*refs,*sorted(den_refs),*(r for f in limited_bottom for r in f.refs),*evidence_positions(index,scope,end,kind,denom_topic),*slot['anchor_sources'],TARGET]
         return None,dict(**slot,reason='same_period_ratio_inputs_unverified',missing_fields=missing,
                          evidence=list(dict.fromkeys(trace)))
     if slot.get('measure')=='growth_from_year_open':
@@ -357,6 +368,9 @@ def disclosure_text(bindings,gaps):
         measure={'share':'占'+b.get('denominator_label','')+'比例','growth_from_year_open':'较年初增幅'}.get(b.get('measure'),'')
         sentences.append(f'{dated(b["period"],b["period_kind"])}，{SCOPE[b["scope"]]}{b["label"]}{measure}为{b["value"]}{b["unit"]}。')
     for g in gaps:
+        if g.get('reason')=='note_calendar_unverified':
+            sentences.append(g['disclosure'])
+            continue
         if 'comparison' in g:
             sentences.append(comparisons.sentence(g))
             continue
@@ -569,7 +583,7 @@ def build(builder, block, context):
     if component:
         builder.add('ready','narrative',loc,old,'current_note_component_share',refs=component['evidence'],
                     new=component['text'],op='insert_after',extra=dict(issuer=builder.facts.issuer,
-                    component_share=builder.facts.component_shares.summary(component),fact_bindings=[],
+                    component_share=builder.facts.component_shares.summary(component),fact_bindings=[],note_calendar_limited=component['note_calendar_limited'],
                     documentary_gaps=component['gaps'],suggested_insert=component['text']))
         for gap in component['gaps']:
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
@@ -590,7 +604,7 @@ def build(builder, block, context):
             builder.add('ready','narrative',loc,old,'current_payable_note_component',refs=payable['evidence'],
                         new=payable['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],
                         suggested_insert=payable['text'],documentary_gaps=payable['gaps'],
-                        payable_component={k:payable[k] for k in ('period','base_period','before')}))
+                        note_calendar_limited=payable['note_calendar_limited'],payable_component={k:payable[k] for k in ('period','base_period','before')}))
             for gap in payable['gaps']:
                 builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
             remaining=payable['remaining']
@@ -601,7 +615,8 @@ def build(builder, block, context):
         if concentration:
             builder.add('ready','narrative',loc,old,'current_receivable_concentration',refs=concentration['evidence'],
                         new=concentration['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],documentary_gaps=[],
-                        suggested_insert=concentration['text'],receivable_concentration={k:concentration[k] for k in ('period','before','amount','share')}))
+                        suggested_insert=concentration['text'],note_calendar_limited=concentration['note_calendar_limited'],
+                        receivable_concentration={k:concentration[k] for k in ('period','before','amount','share')}))
             remaining=concentration['remaining']
         elif ranked.RANK.search(remaining):
             remaining,concentration_pending=ranked.isolate_unproved(remaining)

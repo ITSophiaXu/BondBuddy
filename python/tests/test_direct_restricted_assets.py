@@ -17,7 +17,7 @@ class RestrictedAssets(unittest.TestCase):
     def job(self,*,month=9,detail='20000',summary='30000',cash='300000',opening='250000',
             inventory='150000',historical='32.00',basis='存货',scope='合并',issuer=ISSUER,
             detail_label='冻结的银行存款',summary_title='所有权和使用权受到限制的资产',unit='元',
-            stray=None,review=False,foreign_head=False,duplicate=False):
+            stray=None,review=False,foreign_head=False,duplicate=False,definition=None):
         baseline=Document()
         baseline.add_paragraph(ISSUER)
         if foreign_head:
@@ -41,12 +41,17 @@ class RestrictedAssets(unittest.TestCase):
         note.add_paragraph(f'{issuer}2036年1-{month}月财务报表附注')
         note.add_paragraph('五、'+scope+'财务报表主要项目注释')
         note.add_paragraph('金额单位为人民币'+unit+'。')
+        if definition:
+            note.add_paragraph(definition)
         note.add_paragraph('（一）货币资金')
         self.cash=grid(note,[['项目','期末余额','年初余额'],['银行存款',cash,opening],['合计',cash,opening]])
         note.add_paragraph('其中因抵押、质押或冻结等使用受到限制的货币资金明细如下：')
         if stray:
             note.add_paragraph(stray)
-        self.detail=grid(note,[['项目','期末余额','上年年末余额'],['保证金','10000','10000'],[detail_label,detail,'10000']])
+        rows=[['项目','期末余额','上年年末余额'],['保证金','10000','10000'],[detail_label,detail,'10000']]
+        if definition:
+            rows.append(['合计',str(10000+int(detail)),'20000'])
+        self.detail=grid(note,rows)
         if duplicate:
             grid(note,[['项目','期末余额','上年年末余额'],['另列保证金','7000','1000']])
         note.add_paragraph('（九）'+summary_title)
@@ -68,6 +73,10 @@ class RestrictedAssets(unittest.TestCase):
         data=dict(input_hash='3'*64,baseline_path='base.docx',baseline_sha256=files[0]['sha256'],materials=files,
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,details=dict(target_reporting_periods=[
                       dict(end=f'2036-{month:02d}-30',scope='consolidated')])))
+        if definition:
+            rule=self.root/'conflict.md'
+            rule.write_text('保留相互冲突的值、版本、时点和来源。',encoding='utf-8')
+            data['knowledge']=[dict(local_path=rule.name,sha256=hashlib.sha256(rule.read_bytes()).hexdigest())]
         (self.root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         paths=prepare(self.root)
         self.ledger_path=self.root/paths['ledger']
@@ -107,6 +116,22 @@ class RestrictedAssets(unittest.TestCase):
         paragraphs=[p.text for p in Document(self.root/'clean.docx').paragraphs]
         self.assertEqual(sum('扣除受限货币资金和存货后的流动资产余额为42.00万元' in p for p in paragraphs),1)
         self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
+    def test_conflicting_cutoff_keeps_one_dated_conditional_deduction_in_the_financial_paragraph(self):
+        self.job(detail='16000',summary='26000',definition='本节“期末”指2036年6月31日。')
+        at=[o for o in self.plan if o['location']==self.loc]
+        self.assertEqual([o['kind'] for o in at],['replace'])
+        op,=at
+        self.assertIn(op['old'],op['new'])
+        self.assertIn('42.40万元',op['new'])
+        self.assertEqual(op['new'].count('2.60万元'),1)
+        self.assertIn('同日同口径',op['new'])
+        self.assertIn('6月31日',op['new'])
+        self.assertIn('待核',op['new'])
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan)
+        checked=verify(self.root,'clean.docx')
+        self.assertTrue(checked['ok'],checked['issues'])
+        self.assertTrue(any('42.40万元' in p.get('disclosure','') for p in checked['pending']))
 
     def test_ambiguous_or_different_sources_cannot_prove_deduction(self):
         for changes in (dict(detail='10000'),dict(summary=''),dict(cash='280000'),dict(opening='250001'),

@@ -41,7 +41,7 @@ def restricted_proof(sources,before,end):
 
 def disclose_source_period(builder,block,day,source_cells,explanation,refs,label,*,lists_each_field=False,
                            reason='asset_component_period_unverified',statement_can_date_fields=True,markers_only=False,
-                           pending_subject='上述附注数据'):
+                           pending_subject='上述附注数据',in_original=False):
     from .direct_note_period_limits import column_definition,independently_dated,relevant_rules,source_columns
     from .direct_relationship_disclosures import attached_disclosure
     sources=builder.facts.component_shares
@@ -58,9 +58,19 @@ def disclose_source_period(builder,block,day,source_cells,explanation,refs,label
     at=existing or block
     evidence=set(refs)|{sources.para(at['index']),sources.para(block['index'])}
     evidence.update(ref for f in unresolved for ref in f.refs)
-    builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',at['text'],
-                reason,refs=sorted(evidence),rules=relevant_rules(builder),new=text,
-                op='insert_after',extra=dict(row_label=label,period=day,disclosed_gap=True,gap_summary=text))
+    extra=dict(row_label=label,period=day,disclosed_gap=True,gap_summary=text)
+    if in_original and not existing and not any(op['location']==loc and op['kind']=='replace' for op in builder.operations):
+        old=block['text']
+        already=old.endswith(text)
+        new=old if already else old+('' if old.endswith(('。','；','！','？')) else '。')+text
+        kind='financial_assessment_period'
+        builder.add('unchanged' if already else 'ready',kind,loc,old,reason,refs=sorted(evidence),
+                    rules=relevant_rules(builder),new=new,extra=extra)
+        if not already:
+            builder.operations[-1].update(host_authorized=True,field_binding=dict(kind=kind,old=old,new=new))
+    else:
+        builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',at['text'],
+                    reason,refs=sorted(evidence),rules=relevant_rules(builder),new=text,op='insert_after',extra=extra)
     if lists_each_field:
         covered=sources.__dict__.setdefault('disclosed_note_period_fields',{})
         for index in {block['index'],at['index']}:

@@ -957,12 +957,14 @@ def verify(root,document,decisions=None):
     if len(stored_ids)!=len(actual_items) or set(stored_ids)!=actual_items.keys() or ledger['applicable']!=applicable:
         issues.append({'code':'obligation_inventory_mismatch'})
     anchored=[item for item in ledger['obligations'] if item['id'] in by_id and
-              item['kind'] in ('narrative','knowledge_disclosure_gap','debt_narrative','table_introduction')]
+              item['kind'] in ('narrative','knowledge_disclosure_gap','debt_narrative','table_introduction','financial_assessment_period')]
     anchors=FinalLocations(root/data['baseline_path'],[])
     from . import direct_point_disclosures
     from .direct_debt_disclosures import approved_narrative
     from . import direct_table_introductions
     point_anchors={}
+    qualified_ops={o['obligation_id']:o for o in actual_builder.operations
+                   if o.get('field_binding',{}).get('kind') in ('financial_assessment_period','note_period_table_cell')}
     for stored in anchored:
         if stored.get('point_disclosure'):
             ident,loc=stored['id'],stored['location']
@@ -975,6 +977,11 @@ def verify(root,document,decisions=None):
         elif stored['kind']=='table_introduction':
             ident,loc=stored['id'],stored['location']
             if direct_table_introductions.verifies(actual_items.get(ident,{}),stored,by_id[ident],reader.read(loc),anchors.read(loc),reader):
+                point_anchors[loc]=reader.read(loc)
+        elif stored['kind']=='financial_assessment_period':
+            ident,loc=stored['id'],stored['location']
+            if (actual_items.get(ident)==stored and qualified_ops.get(ident)==by_id[ident]
+                    and anchors.read(loc)==stored['old'] and reader.read(loc)==stored['expected']):
                 point_anchors[loc]=reader.read(loc)
     for item in ledger['obligations']:
         ident,loc=item['id'],item['location']
@@ -1001,6 +1008,19 @@ def verify(root,document,decisions=None):
             if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
                                     disclosure=physical.get('gap_summary') or physical['expected']))
+        elif physical['reason']=='schedule_component_calendar_unverified':
+            ok=(physical==item and op and op==qualified_ops.get(ident) and anchors.read(loc)==physical['old']
+                and actual==physical['expected'])
+            if ok:
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
+                                    disclosure=readable_gap(physical,anchors,reader,op)))
+        elif physical['kind']=='financial_assessment_period':
+            ok=(physical==item and op==qualified_ops.get(ident)
+                and (op is not None or physical['status']=='unchanged') and anchors.read(loc)==physical['old']
+                and reader.read(loc)==actual==physical['expected'])
+            if ok:
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
+                                    disclosure=physical['gap_summary']))
         elif physical['kind'] in ('historical_identity_disclosure','accounting_change_declaration'):
             if physical['kind']=='historical_identity_disclosure':
                 from .direct_historical_identity_disclosures import verifies as verify_field
@@ -1109,10 +1129,14 @@ def verify(root,document,decisions=None):
                 from .direct_obligations_subsidy import verifies_gap
                 validator=verify_narrative if item['kind']=='narrative' else verifies_gap
                 ok=(ok and op.get('location')==loc and op.get('old')==item['old']==anchors.read(loc)
-                    and reader.read(loc)==expected_anchor and validator(item,op,actual,indexed))
+                    and reader.read(loc)==expected_anchor and validator(item,op,actual,indexed)
+                    and physical.get('note_calendar_limited')==item.get('note_calendar_limited'))
                 if ok:
                     pending.extend(dict(id=ident,location=loc,action='disclosed_source_gap',**g)
                                    for g in item.get('documentary_gaps',[]))
+                    if physical.get('note_calendar_limited'):
+                        pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason='note_calendar_unverified',
+                                            disclosure=actual))
             elif item.get('disclosed_gap') and ok:
                 pending.append({'id':ident,'location':loc,'action':'disclosed_source_gap','reason':item['reason']})
         elif op:

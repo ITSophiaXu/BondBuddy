@@ -23,7 +23,7 @@ def grid(doc,rows):
     return t
 
 
-def job(root,paragraphs=(),notes_count=1,tenor=False,perimeter=True):
+def job(root,paragraphs=(),notes_count=1,tenor=False,perimeter=True,lease_roster=False):
     base=Document()
     base.add_paragraph(ISSUER)
     base.add_paragraph('本募集说明书的财务数据均为合并口径。')
@@ -36,6 +36,13 @@ def job(root,paragraphs=(),notes_count=1,tenor=False,perimeter=True):
                  ['银行贷款','50.00','50.00'],['融资租赁','10.00','10.00'],['公司债券','40.00','40.00'],['合计','100.00','100.00']])
     t.cell(0,1).merge(t.cell(0,2)).text='2034年4月末'
     for p in paragraphs:base.add_paragraph(p)
+    if lease_roster:
+        base.add_paragraph('表1-5 截至2034年4月末发行人固定资产融资租赁款明细')
+        base.add_paragraph('单位：万元')
+        grid(base,[['序号','承租方','出租方','租赁期间','期末余额','期末余额'],
+                   ['','','','','1年内到期的非流动负债','期末净额'],
+                   ['1','甲产业有限公司','乙租赁有限公司','2033.3.15-2038.3.15','6.70','3.30'],
+                   ['合计','','','','6.70','3.30']])
     if tenor:
         base.add_paragraph('表1-3 截至2034年9月末发行人合并有息负债期限结构')
         base.add_paragraph('单位：万元')
@@ -100,6 +107,19 @@ def job(root,paragraphs=(),notes_count=1,tenor=False,perimeter=True):
 
 
 class PhysicalDebtAssertions(unittest.TestCase):
+    def test_lease_contract_schedule_keeps_its_cutoff_and_distinguishes_reported_totals(self):
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            paths,_,_=job(root,lease_roster=True)
+            checked=verify(root,paths[-1])
+            self.assertTrue(checked['ok'],checked['issues'])
+            texts=[p['disclosure'] for p in checked['pending'] if p.get('reason')=='lease_contract_roster_date']
+            self.assertEqual(len(texts),1)
+            self.assertIn(texts[0],[p.text for p in Document(paths[-1]).paragraphs])
+            for term in ('2034-04-30','2034-09-30','1笔','6.70万元','3.30万元','10.00万元',
+                         '23.00万元','合同','待核实'):
+                self.assertIn(term,texts[0])
+
     def test_scoped_amounts_and_dates_apply_only_to_their_own_assertions(self):
         stale='截至2033年4月末，发行人银行贷款余额为50.00万元。'
         other='截至2034年4月末，担保人银行贷款余额为50.00万元。'
