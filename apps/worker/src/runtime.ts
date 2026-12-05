@@ -12,7 +12,7 @@ import type { PrivateBlobs } from '@bondbuddy/api/data';
 import { privateBlobsFromEnv } from '@bondbuddy/api/storage-provider';
 import { forwardLogs, ndjsonFileSink, ndjsonSizeCapFromEnv, type LogSink } from '@bondbuddy/api/log-ops';
 import { releaseMaterialParse, requeueAwaitingOcrParseJobs, type MaterialParseLease } from '@bondbuddy/api/material-jobs';
-import { reconcilePausedCall, recoverUnifiedTimeout, recoverFileAuthoringPayload, fileAuthoringPayloadRecoveryCandidates, releaseLease, pausedRuns, resumePausedRun, checkedRunKinds, type RunKind, type Lease } from '@bondbuddy/api/queue';
+import { reconcilePausedCall, recoverUnifiedTimeout, recoverFileAuthoringPayload, fileAuthoringPayloadRecoveryCandidates, expireBoundedDirectRuns, releaseLease, pausedRuns, resumePausedRun, checkedRunKinds, type RunKind, type Lease } from '@bondbuddy/api/queue';
 import { assertModelCallAllowed, defaultWorkerId, recordWorkerHeartbeat, TrialLimitProblem, trialGuardConfig } from '@bondbuddy/api/trial-guard';
 import { reconcilePausedProviderCall, type ProviderCallObservation } from '@bondbuddy/api/provider-results';
 import { runMaterialParseOnce, type MaterialParseJobDependencies } from './material-parse-job.js';
@@ -101,6 +101,16 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve =>
   signal?.addEventListener('abort', abort, { once: true });
 });
 
+function isDirectRunKind(kind:RunKind):boolean {
+  return kind==='update_direct'||kind==='update_direct_bounded';
+}
+
+function workerRunKinds(configured?:readonly RunKind[]):RunKind[] {
+  const kinds=checkedRunKinds(configured);
+  if(kinds.includes('update_direct')&&!kinds.includes('update_direct_bounded'))kinds.push('update_direct_bounded');
+  return kinds;
+}
+
 export class WorkerRuntime {
   private stopping = false;
   private readonly stopSignal = new AbortController();
@@ -121,7 +131,7 @@ export class WorkerRuntime {
         ...(options.factEvidenceReviewGate ? { factEvidenceReviewGate: options.factEvidenceReviewGate } : {}) }),
         word_delivery: historicalWordDeliveryStage() }, options.factCandidateProducer),
       uploadConfirmationEnabled: false, uploadConfirmationConcurrency: 1, uploadConfirmationSmallSlot: false, ocrEnabled: false, ocrRetrySeconds: 300, reconciler: codexNoLookupReconciler, workerId: defaultWorkerId(), heartbeatMs: 10000, ...options };
-    this.o.runKinds = checkedRunKinds(this.o.runKinds);
+    this.o.runKinds = workerRunKinds(this.o.runKinds);
     // The environment factory supplies stages before the trusted producer can be installed.
     // Never replace a caller's explicit materials stage without its own integration decision.
     if (options.factCandidateProducer && options.runStages) {
@@ -134,7 +144,7 @@ export class WorkerRuntime {
     }
     if (!Number.isInteger(this.o.concurrency) || this.o.concurrency < 1 || this.o.concurrency > 16) throw new Error('Invalid worker concurrency');
     if (!Number.isInteger(this.o.directUpdateSlots) || this.o.directUpdateSlots < 0 || this.o.directUpdateSlots > this.o.concurrency ||
-      (this.o.runKinds.includes('update_direct') !== (this.o.directUpdateSlots > 0))) throw new Error('Invalid direct update slots');
+      (this.o.runKinds.some(isDirectRunKind) !== (this.o.directUpdateSlots > 0))) throw new Error('Invalid direct update slots');
     if (!Number.isInteger(this.o.interactiveSlots) || this.o.interactiveSlots < 0 || this.o.interactiveSlots > 4) throw new Error('Invalid worker interactive slots');
     if (!Number.isInteger(this.o.parseSlots) || this.o.parseSlots < 0 || this.o.parseSlots > 4) throw new Error('Invalid worker parse slots');
   }
@@ -150,9 +160,10 @@ export class WorkerRuntime {
 
   start() {
     if(this.o.kinds.includes('run') && this.o.runKinds.some(kind=>kind==='update'||kind==='generation')) this.loops.push(this.formatDiagnosticLoop());
-    const ordinaryRunKinds=this.o.runKinds.filter(kind=>kind!=='update_direct');
+    const directRunKinds=this.o.runKinds.filter(isDirectRunKind);
+    const ordinaryRunKinds=this.o.runKinds.filter(kind=>!isDirectRunKind(kind));
     for (let slot = 0; slot < this.o.concurrency; slot++) {
-      if(slot<this.o.directUpdateSlots)this.loops.push(this.slotLoop(slot,['run'],false,['update_direct']));
+      if(slot<this.o.directUpdateSlots)this.loops.push(this.slotLoop(slot,['run'],false,directRunKinds));
       else {
         const kinds=ordinaryRunKinds.length?this.o.kinds:this.o.kinds.filter(kind=>kind==='parse');
         if(kinds.length)this.loops.push(this.slotLoop(slot,kinds,false,ordinaryRunKinds));
@@ -287,6 +298,7 @@ export class WorkerRuntime {
     const { pool } = this.o;
     this.counters.sweeps++;
     if (this.o.kinds.includes('run')) {
+      await expireBoundedDirectRuns(pool);
       const payloads=await fileAuthoringPayloadRecoveryCandidates(pool,20,this.o.runKinds,this.fileAuthoringRecoveryCursor);
       this.fileAuthoringRecoveryCursor=payloads.length===20?payloads.at(-1)!.job_id:undefined;
       for(const r of payloads)await recoverFileAuthoringPayload(pool,r.owner_user_id,r.run_id,r.job_id);
@@ -389,7 +401,7 @@ export function workerRuntimeOptionsFromEnv(pool: Pool, blobs: PrivateBlobs, env
     throw new Error('BB_UPLOAD_SPOOL_MAX_BYTES is too small for upload confirmation slots');
   const kinds = (env.BB_WORKER_JOB_KINDS || 'run,parse').split(',').map(k => k.trim());
   if (!kinds.length || kinds.some(k => k !== 'run' && k !== 'parse')) throw new Error('Invalid BB_WORKER_JOB_KINDS');
-  const runKinds = checkedRunKinds(env.BB_WORKER_RUN_KINDS === undefined ? undefined : env.BB_WORKER_RUN_KINDS.split(',').map(k => k.trim()) as RunKind[]);
+  const runKinds = workerRunKinds(env.BB_WORKER_RUN_KINDS === undefined ? undefined : env.BB_WORKER_RUN_KINDS.split(',').map(k => k.trim()) as RunKind[]);
   const group = env.BB_WORKER_GROUP;
   if (group !== undefined && !/^[a-z][a-z0-9-]{0,31}$/.test(group)) throw new Error('Invalid BB_WORKER_GROUP');
   const workerHostId=workerHostIdFromEnv(env);
@@ -429,7 +441,7 @@ export function workerRuntimeOptionsFromEnv(pool: Pool, blobs: PrivateBlobs, env
     uploadConfirmationEnabled: env.BB_UPLOAD_CONFIRMATION_ENABLED==='1',
     uploadConfirmationConcurrency,
     uploadConfirmationSmallSlot,
-    concurrency: intEnv(env, 'BB_WORKER_CONCURRENCY', 2, 1, 16), directUpdateSlots:intEnv(env,'BB_WORKER_DIRECT_UPDATE_SLOTS',runKinds.includes('update_direct')?1:0,0,16), parseSlots: intEnv(env, 'BB_WORKER_PARSE_SLOTS', 1, 0, 4), pollMs: intEnv(env, 'BB_WORKER_POLL_MS', 1000, 100, 60000),
+    concurrency: intEnv(env, 'BB_WORKER_CONCURRENCY', 2, 1, 16), directUpdateSlots:intEnv(env,'BB_WORKER_DIRECT_UPDATE_SLOTS',runKinds.some(isDirectRunKind)?1:0,0,16), parseSlots: intEnv(env, 'BB_WORKER_PARSE_SLOTS', 1, 0, 4), pollMs: intEnv(env, 'BB_WORKER_POLL_MS', 1000, 100, 60000),
     leaseSeconds: intEnv(env, 'BB_WORKER_LEASE_SECONDS', 30, 5, 600), sweepMs: intEnv(env, 'BB_WORKER_SWEEP_MS', 15000, 1000, 600000),
     drainMs: intEnv(env, 'BB_WORKER_DRAIN_MS', 20000, 0, 600000), heartbeatMs: intEnv(env, 'BB_WORKER_HEARTBEAT_MS', 10000, 1000, 300000), ocrRetrySeconds: intEnv(env, 'BB_OCR_RETRY_SECONDS', 300, 0, 86400),
     parse: { issuerIdentityProducer: createIssuerIdentityProducer(pool), material: { pool, blobs: { getPrivate: key => blobs.getIfExists(key),

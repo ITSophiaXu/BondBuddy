@@ -1,6 +1,7 @@
 import {Type,type Static} from '@sinclair/typebox';
 
 export const DIRECT_DOCX_TIME_LIMIT_MS = 9_000_000;
+export const BOUNDED_DIRECT_WALL_MS = 60 * 60 * 1000;
 export const STANDARD_AUTHORING_LIMIT_MS = 7_200_000;
 
 /** Shared by the queue and the worker at startup, before a job can be claimed. */

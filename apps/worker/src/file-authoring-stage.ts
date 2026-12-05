@@ -22,6 +22,7 @@ import { deliverWithSizeRepair, readAuthoringFile, type SizeRepair } from './fil
 import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION} from './direct-docx-rules.js';
 import {acceptAndRenderDirectDocx} from './direct-docx-delivery.js';
 import {verifyDirectFinancial} from './direct-financial-check.js';
+import {boundedDirectAuthoring} from './direct-bounded-authoring.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -107,6 +108,10 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     const input=await withPerformanceSpan('authoring.input.load',{repair_round:0},()=>(options.load??loadUnifiedInput)(ctx,{originalFiles:true}));
     const source=editingSource(input);
     const direct=input.manifest.authoring.format_policy?.version==='direct-docx-v1';
+    if(input.manifest.authoring.direct_authoring_version==='bounded-v1'){
+      if(!direct || !source || source.mediaType!==DOCX || options.repair || options.directRepair)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      return boundedDirectAuthoring(ctx,input,source,options.config??loadCodexAdapterConfig(),options.model);
+    }
     if(direct && (source?.mediaType!==DOCX||![DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION].includes(input.manifest.authoring.direct_rule_list_version??'')))
       return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
     const controlled=input.manifest.authoring.format_policy?.version==='source-format-v1' && source?.mediaType===DOCX;
@@ -335,6 +340,17 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const b=await ctx.blobs.getIfExistsBounded(f.key,name.endsWith('.json')?FORMAT_JSON_MAX:MAX);
       if(!b||b.length!==f.byte_size||digest(b)!==f.sha256)throw Error('WORD_OUTPUT_BLOB_MISMATCH');return b;
     };
+    if(ctx.lease.checkpoint.direct_deadline_at!==undefined || value.summary.direct_authoring_version==='bounded-v1'){
+      const saved=ctx.checkpoint.model_generation?.bounded_result;
+      if(typeof ctx.lease.checkpoint.direct_deadline_at!=='string' || value.summary.direct_authoring_version!=='bounded-v1' ||
+          !isDeepStrictEqual(saved,value) || !validPair(value,ctx))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      if(Date.now()>=Date.parse(ctx.lease.checkpoint.direct_deadline_at))return {kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'};
+      const [bytes,cleanBytes]=await Promise.all([read('tracked.docx'),read('clean.docx')]);
+      return {kind:'deliver',bytes,cleanBytes,deliveryPolicy:'generated_pair_v1',wordSummary:{...value.summary,
+        writer_version:'bondbuddy-direct-docx-v1',delivery_policy:'generated_pair_v1',content_review:'not_performed',
+        format_diagnostic:{status:'passed',version:'direct-protection-v1'},plan_hash:value.files['operations.json']?.sha256,
+        replacements:null,columns:null,pending:null,pending_review:[]}};
+    }
     const check=async(input:Parameters<typeof verifyWordQuality>[0])=>{
       const report=await withPerformanceSpan('document.quality.check',{repair_round:0},async span=>{
         const report=await (options.quality??verifyWordQuality)({...input,signal:ctx.signal});

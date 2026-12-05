@@ -16,9 +16,12 @@ let row,attempts,events,artifacts;
 try{
   row=(await pool.query(`SELECT r.id,r.project_id,r.state,r.stage,r.artifact_id,r.created_at,r.updated_at,
       j.id AS job_id,j.job_type,j.state AS job_state,j.stage AS job_stage,j.error_code,
-      j.checkpoint->'stages'->'word_delivery_pair' AS pair
-      FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id WHERE r.id=$1`,[runId])).rows[0];
-  assert.ok(row&&row.job_type==='update_direct');
+      j.checkpoint->'stages'->'word_delivery_pair' AS pair,
+      i.manifest#>>'{authoring,direct_authoring_version}' AS direct_authoring_version
+      FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id JOIN bb_input_revisions i
+        ON i.owner_user_id=r.owner_user_id AND i.project_id=r.project_id AND i.revision=r.input_revision WHERE r.id=$1`,[runId])).rows[0];
+  assert.ok(row);
+  assert.equal(row.job_type,row.direct_authoring_version==='bounded-v1'?'update_direct_bounded':'update_direct');
   attempts=(await pool.query(`SELECT a.logical_call_id,a.status,a.model_id,x.model_provider,x.duration_ms,x.tool_attempts
     FROM bb_model_call_attempts a LEFT JOIN bb_model_call_attempt_runtime x ON x.attempt_id=a.id
     WHERE a.job_id=$1 ORDER BY a.created_at`,[row.job_id])).rows;

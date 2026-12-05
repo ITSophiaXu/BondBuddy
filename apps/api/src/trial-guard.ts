@@ -239,7 +239,7 @@ export async function checkTrialHealth(pool: Pool, config: TrialConfig, t: Trial
     await raiseAlert(pool, { kind: 'queue_backlog_stale', severity: 'warning', scope: 'jobs', detail: { oldest_age_seconds: Number(backlog.age), queued: backlog.n, threshold_seconds: t.queueBacklogMaxAgeSeconds } });
     fired.push('queue_backlog_stale');
   }
-  const directBacklog=(await pool.query("SELECT EXTRACT(EPOCH FROM now()-min(created_at))::int age,count(*)::int n FROM bb_jobs WHERE job_type='update_direct' AND state='queued'")).rows[0];
+  const directBacklog=(await pool.query("SELECT EXTRACT(EPOCH FROM now()-min(created_at))::int age,count(*)::int n FROM bb_jobs WHERE job_type IN ('update_direct','update_direct_bounded') AND state='queued'")).rows[0];
   if(directBacklog.age!==null && Number(directBacklog.age)>t.queueBacklogMaxAgeSeconds){
     await raiseAlert(pool,{kind:'queue_backlog_stale',severity:'warning',scope:'update_direct',detail:{oldest_age_seconds:Number(directBacklog.age),queued:directBacklog.n,threshold_seconds:t.queueBacklogMaxAgeSeconds}});
     fired.push('queue_backlog_stale');

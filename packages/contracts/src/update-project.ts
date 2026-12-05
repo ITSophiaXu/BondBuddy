@@ -7,6 +7,8 @@ export type UnifiedAuthoringInput = {
   format_policy?: SourceFormatPolicy;
   /** Present only for direct DOCX editing; selected and pinned by the API. */
   direct_rule_list_version?: 'direct-docx-rules-v1' | 'direct-docx-rules-v2';
+  /** Selected at input lock; changing rollout configuration cannot change an in-flight job. */
+  direct_authoring_version?: 'bounded-v1';
   /** Server-checked absence/exclusion decision, immutable with this input. */
   none_baseline?: import('./none-baseline.js').NoneBaselineSnapshot;
   edit_baseline?: {market:typeof MARKETS[number];offering:typeof OFFERINGS[number];reporting_periods:TargetReportingPeriod[]};
@@ -161,6 +163,34 @@ export function emptyUpdateDetails(): UpdateDetails {
   return { has_historical: null, reporting_cutoff: null, registration_amount: null, issuance_amount: null,
     bond_terms: null, underwriting: null, other_agencies: null, rating_enhancement: null,
     funding_uses: [], other_information: null, supplementary_notes: null };
+}
+export type BoundedDirectProject = {
+  market: typeof MARKETS[number]|null; offering: typeof OFFERINGS[number]|null; update_details: UpdateDetails;
+};
+
+/** The API checks materials at input lock; the worker checks the same immutable pins and stored MIME types on replay. */
+export function supportsBoundedDirectInput(authoring:UnifiedAuthoringInput, project:BoundedDirectProject,
+  materials?:readonly (SourceMaterialPin & {media_type?:string})[]):boolean {
+  const details=project.update_details, format=authoring.format_policy;
+  if(project.market!=='sse'||project.offering!=='private'||!details||
+      format?.version!=='direct-docx-v1'||format.template?.kind!=='material'||
+      authoring.previous_output||authoring.review_result||authoring.review_revision||
+      !Array.isArray(authoring.requirements)||authoring.requirements.length) return false;
+  const template=format.template;
+  const source=authoring.source_prospectuses?.find(item=>sameFormatTemplate(item,template));
+  if(source?.relation!=='same_issuer'||source.market!==project.market||source.offering!==project.offering) return false;
+  if(details.registration_amount||details.issuance_amount||
+      [details.bond_terms,details.underwriting,details.other_agencies,details.rating_enhancement,
+        details.other_information,details.supplementary_notes].some(value=>value?.trim())||
+      details.funding_uses?.some(use=>use.purpose||use.amount||use.details?.trim()||use.target?.trim())) return false;
+  if(!materials) return true;
+  const docx='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const xlsx='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const base=materials.find(item=>sameFormatTemplate(item,template));
+  const updates=materials.filter(item=>item!==base);
+  const financialRoles=['audit','financial','interimFinancial','notes','accountDetails','debt','outstandingBonds'];
+  return base?.media_type===docx && ['historical','reference'].includes(base.role) && updates.some(item=>item.media_type===xlsx) &&
+    updates.every(item=>(item.media_type===xlsx||item.media_type===docx) && financialRoles.includes(item.role));
 }
 export function moneyInMicroYuan(amount: Money): bigint {
   const [whole, fraction = ''] = amount.value.split('.');

@@ -1,0 +1,104 @@
+"""Reproduce the difference between updating a dated assertion and appending a new fact."""
+import json
+import unittest
+
+from docx import Document
+
+import test_direct_narrative_aggregate as fixtures
+from bondbuddy_file_authoring.direct_obligations import FinalLocations, verify
+from bondbuddy_file_authoring.direct_protection import apply_protected_edits
+from bondbuddy_file_authoring.direct_protection_plan import _field_binding
+
+
+class PointDisclosures(unittest.TestCase):
+    issuer = fixtures.AggregateNarrative.issuer
+    job = fixtures.AggregateNarrative.job
+    summed = fixtures.AggregateNarrative.summed
+
+    def test_in_place_balance_retires_only_the_same_supplement(self):
+        cash='截至2037年3月末，发行人货币资金余额为2.00万元。'
+        other='截至2037年3月末，发行人合并存货为1万元。'
+        self.job(cash+other,cash='40000.12')
+        ops=[o for o in self.plan['operations'] if o['location']==self.location]
+        self.assertIn('4.00万元',next(o['new'] for o in ops if o['kind']=='replace'))
+        additions=''.join(o['new'] for o in ops if o['kind']=='insert_after')
+        self.assertNotIn('货币资金',additions)
+        self.assertIn('存货',additions)
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan['operations'])
+        self.assertFalse(any(i.get('location')==self.location for i in verify(self.root,'clean.docx')['issues']))
+
+    def test_missing_plan_cannot_certify_an_unchanged_document(self):
+        self.job(self.summed)
+        path=self.root/self.paths['plan']
+        path.write_text(json.dumps({**self.plan,'operations':[]}),encoding='utf-8')
+        result=verify(self.root,'source.docx')
+        self.assertFalse(result['ok'])
+        self.assertTrue(any(i.get('location')==self.location for i in result['issues']))
+
+    def test_exact_unit_precision_ratio_and_protected_sibling_survive(self):
+        fixed = '发行人承诺本期债券存续期间不新增资金拆借。'
+        history = '2035年末应收款回收情况仍待核实。'
+        paragraph = self.summed.replace('4.00万元','4.00 万元')+history+fixed
+        self.job(paragraph)
+        loc = self.location
+        replacements = [o for o in self.plan['operations'] if o['kind']=='replace' and o['location']==loc]
+        self.assertEqual(len(replacements),1)
+        new = paragraph.replace('3月末','8月末').replace('3.00万','5.00万').replace('4.00 万','2.50 万').replace('35.00%','30.00%')
+        self.assertEqual(replacements[0]['new'],new)
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan['operations'])
+        self.assertEqual(FinalLocations(self.root/'clean.docx',self.plan['operations']).read(loc),new)
+        self.assertFalse(any(i.get('location')==loc for i in verify(self.root,'clean.docx')['issues']))
+        # A colluding plan/ledger/result must not authorize one unrelated character change.
+        bad=new.replace(fixed,'发行人不承担还款责任。')
+        doc=Document(self.root/'clean.docx')
+        next(p for p in doc.paragraphs if p.text==new).text=bad
+        doc.save(self.root/'bad.docx')
+        replacements[0]['new']=bad
+        for item in self.ledger['obligations']:
+            if item['id']==replacements[0]['obligation_id']:
+                item['expected']=bad
+        for key,data in [('ledger',self.ledger),('plan',self.plan)]:
+            (self.root/self.paths[key]).write_text(json.dumps(data),encoding='utf-8')
+        self.assertFalse(verify(self.root,'bad.docx')['ok'])
+
+    def test_unreconciled_ratio_and_narrow_or_conditional_amounts_keep_original(self):
+        for phrase in [self.summed.replace('35.00%','89.00%'),self.summed.replace('发行人应收','若发行人应收'),
+                       '截至2037年3月末，发行人受限货币资金余额为2万元。',
+                       '截至2037年3月末，发行人货币资金余额为2万元，其中24%已受限。']:
+            with self.subTest(phrase=phrase):
+                self.job(phrase)
+                self.assertFalse(any(o['kind']=='replace' and o['location']==self.location for o in self.plan['operations']))
+
+    def test_singular_requires_account_subject_period_and_prior_cell(self):
+        good='截至2037年3月末，发行人货币资金余额为2.00 万元。'
+        self.job(good+'若债务人延期付款，应按原约定处理。')
+        projected=[o['new'] for o in self.plan['operations'] if o['kind']=='replace' and o['location']==self.location]
+        self.assertEqual(projected,[good.replace('3月末','8月末').replace('2.00','4.00')+'若债务人延期付款，应按原约定处理。'])
+        for paragraph,title in [(good.replace('2.00','2.01'),None),(good,'合成泊川有限公司'),(good.replace('发行人','担保人'),None)]:
+            self.job(paragraph,title=title)
+            self.assertFalse(any(o['kind']=='replace' and o['location']==self.location for o in self.plan['operations']))
+
+    def test_old_period_qualification_cannot_redate_a_legal_obligation_or_change_prose(self):
+        prefix='截至2037年3月末，发行人货币资金余额为2万元。'
+        q='按截至2037年3月末的原披露，'
+        for tail,bad in [('其中1万元质押。',q+'其中1万元解除质押。'),
+                         ('其中1万元质押。',q.replace('3月','1月')+'其中1万元质押。'),
+                         ('其中1万元依法不得质押。',q+'其中1万元依法不得质押。'),
+                         ('发行人承诺保障偿债。',q+'发行人承诺保障偿债。')]:
+            old=prefix+tail
+            new=prefix.replace('3月','8月').replace('2万元','4万元')+bad
+            node=Document().add_paragraph(old)._p
+            op=dict(host_authorized=True,field_binding=dict(kind='historical_point_qualifiers',old=old,new=new))
+            with self.subTest(tail=tail,bad=bad), self.assertRaisesRegex(ValueError,'FIELD_AUTHORITY'):
+                _field_binding(op,old,new,node)
+
+    def test_following_review_stays_dated_and_contract_stays_exact(self):
+        original='截至2037年3月末，发行人货币资金余额为2万元。'
+        dependent='其中1万元质押。'
+        fixed='发行人承诺按时偿还本息。'
+        self.job(original+dependent+fixed)
+        operation,=[o for o in self.plan['operations'] if o['kind']=='replace' and o['location']==self.location]
+        self.assertEqual(operation['new'],original.replace('3月','8月').replace('2万元','4万元')+
+                         '按截至2037年3月末的原披露，'+dependent+fixed)
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan['operations'])
+        self.assertFalse(any(i.get('location')==self.location for i in verify(self.root,'clean.docx')['issues']))

@@ -3,6 +3,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 import { projectQaDeliveryStage } from './project-qa-stage.js';
 import { integrityDeliveryStage } from './integrity-stage.js';
 import { fileAuthoringDeliveryStage } from './file-authoring-stage.js';
+import { boundedWordRoute,isBoundedWordResult } from './direct-routing.js';
 import { m4DocumentDeliveryStage } from './m4-document-stage.js';
 import { m4QaDeliveryStage } from './m4-qa-stage.js';
 import { projectFileDeliveryStage } from './project-file-stage.js';
@@ -92,6 +93,13 @@ async function writeHistoricalWord(ctx: StageContext, plan: HistoricalGeneration
 /** Native revision generation is a replayable, deterministic stage; only checked bytes may become artifacts. */
 export function historicalWordDeliveryStage(options: { writer?: typeof writeHistoricalWord } = {}): RunStage {
   return { name: 'word_delivery', replay: true, run: async ctx => {
+    const route=boundedWordRoute(ctx);
+    if(route==='conflict')return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+    if(route==='expired')return {kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'};
+    if(route==='bounded'){
+      if(!isBoundedWordResult(ctx.values.get('model_generation')))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      return fileAuthoringDeliveryStage().run(ctx);
+    }
     if((ctx.values.get('input_lock') as {workpaper_change?:boolean})?.workpaper_change)return workpaperChangeDelivery().run(ctx);
     if((ctx.values.get('input_lock') as {workpaper_assessment?:boolean})?.workpaper_assessment)return workpaperAssessmentDelivery().run(ctx);
     if((ctx.values.get('input_lock') as {project_qa_mode?:string})?.project_qa_mode)return projectQaDeliveryStage().run(ctx);

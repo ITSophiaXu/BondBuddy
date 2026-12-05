@@ -7,7 +7,7 @@ import {withPerformanceSpan} from './performance-trace.js';
 import { Value } from '@sinclair/typebox/value';
 import { date, missing, Problem, run, runDto, transaction, uid, type PrivateBlobs, digest } from './data.js';
 import { emitInternal, internalEvent, recordOperation } from './observability.js';
-import { directDocxTimeLimitMs, STANDARD_AUTHORING_LIMIT_MS, AuthoringActivitySchema, type AuthoringActivity, ERROR_CODES, RUN_PAUSE_STAGES, TASK_KINDS, ReviewActionSchema, type ReviewAction, type M4AssistantReply, type ERROR_CATEGORIES, type ErrorCode } from '@bondbuddy/contracts';
+import { BOUNDED_DIRECT_WALL_MS, directDocxTimeLimitMs, STANDARD_AUTHORING_LIMIT_MS, AuthoringActivitySchema, type AuthoringActivity, ERROR_CODES, RUN_PAUSE_STAGES, TASK_KINDS, ReviewActionSchema, type ReviewAction, type M4AssistantReply, type ERROR_CATEGORIES, type ErrorCode } from '@bondbuddy/contracts';
 import { assertGateOpen, ensureExternalCallsAllowed, guardEvidenceWrite } from './evidence-gate.js';
 import { assertModelCallAllowed, reportTrialRejection, trialGuardConfig } from './trial-guard.js';
 import { DOCX_LIMITS, inspectDocx, inspectGeneratedWord, GENERATED_WORD_DELIVERY_VERSION, WORD_MEDIA_TYPE, type DocxInspection } from './docx-inspector.js';
@@ -52,25 +52,29 @@ async function billingContractRecoverable(client:PoolClient,r:any,j:any){
     return (await client.query('SELECT bb_review_assembly_recovery_credit_ready(r) ready FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2',[r.id,r.owner_user_id])).rows[0]?.ready===true;
   return false;
 }
-export type Lease = { jobId:string; runId:string; owner:string; token:string; checkpoint:Record<string,unknown>; attempts:number };
+export type Lease = { jobId:string; jobType?:string; runId:string; owner:string; token:string; checkpoint:Record<string,unknown>; attempts:number };
 export const RUN_ACTIVE_EXECUTION_LIMIT_MS = STANDARD_AUTHORING_LIMIT_MS;
 const directExecutionLimitMs = directDocxTimeLimitMs(process.env.BB_DIRECT_DOCX_TIME_LIMIT_MS);
 
-/** Remaining execution time for a leased job; queued and paused time never enters the sum. */
+/** Bounded updates use elapsed wall time. Other jobs charge only active lease time. */
 export async function remainingJobExecutionMs(pool:Pool|PoolClient, jobId:string, token:string):Promise<number> {
-  const row=(await pool.query(`SELECT job_type, active_execution_ms + CASE WHEN state='running' AND active_started_at IS NOT NULL
+  const row=(await pool.query(`SELECT job_type, CASE WHEN checkpoint ? 'direct_deadline_at' THEN
+      FLOOR(EXTRACT(EPOCH FROM ((checkpoint->>'direct_deadline_at')::timestamptz-clock_timestamp()))*1000) END AS wall_remaining,
+      active_execution_ms + CASE WHEN state='running' AND active_started_at IS NOT NULL
       THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (LEAST(clock_timestamp(),COALESCE(lease_until,clock_timestamp()))-active_started_at))*1000)::bigint)
       ELSE 0 END AS used_ms
     FROM bb_jobs WHERE id=$1 AND lease_token=$2`,[jobId,token])).rows[0];
   if(!row)throw new Problem(409,'ALREADY_TERMINAL','Worker lease is no longer active');
+  if(row.wall_remaining!=null)return Math.max(0,Number(row.wall_remaining));
+  if(row.job_type==='update_direct_bounded')return 0;
   const limit = row.job_type === 'update_direct' ? directExecutionLimitMs : RUN_ACTIVE_EXECUTION_LIMIT_MS;
   return Math.max(0,limit-Number(row.used_ms));
 }
 export const remainingRunExecutionMs=(pool:Pool,lease:Lease)=>remainingJobExecutionMs(pool,lease.jobId,lease.token);
 /** Internal job kind. It is intentionally absent from the public task-kind contract. */
-export type RunKind = typeof TASK_KINDS[number] | 'update_direct';
+export type RunKind = typeof TASK_KINDS[number] | 'update_direct' | 'update_direct_bounded';
 export function checkedRunKinds(kinds: readonly RunKind[] = TASK_KINDS): RunKind[] {
-  if (!kinds.length || kinds.some(kind => ![...TASK_KINDS,'update_direct'].includes(kind)) || new Set(kinds).size !== kinds.length)
+  if (!kinds.length || kinds.some(kind => ![...TASK_KINDS,'update_direct','update_direct_bounded'].includes(kind)) || new Set(kinds).size !== kinds.length)
     throw new Error('Invalid worker run kinds');
   return [...kinds];
 }
@@ -126,8 +130,10 @@ async function providerCallNeedsReconciliation(client:PoolClient, jobId:string) 
 }
 
 export async function enqueue(client:PoolClient, r:any, subtype='default', jobType?:RunKind) {
-  if(jobType==='update_direct' && r.task_kind!=='update')throw new Error('Direct DOCX job requires an update run');
-  await client.query("INSERT INTO bb_jobs(id,owner_user_id,run_id,job_type,subtype,state,stage,channel,test_grant_id) VALUES($1,$2,$3,$4,$5,'queued','queued',$6,$7)",[uid(),r.owner_user_id,r.id,jobType??r.task_kind,subtype,r.channel ?? 'production',r.test_grant_id ?? null]);
+  if((jobType==='update_direct'||jobType==='update_direct_bounded') && r.task_kind!=='update')throw new Error('Direct DOCX job requires an update run');
+  const checkpoint=jobType==='update_direct_bounded'
+    ? {direct_deadline_at:new Date(new Date(r.created_at).getTime()+BOUNDED_DIRECT_WALL_MS).toISOString()} : {};
+  await client.query("INSERT INTO bb_jobs(id,owner_user_id,run_id,job_type,subtype,state,stage,channel,test_grant_id,checkpoint) VALUES($1,$2,$3,$4,$5,'queued','queued',$6,$7,$8)",[uid(),r.owner_user_id,r.id,jobType??r.task_kind,subtype,r.channel ?? 'production',r.test_grant_id ?? null,checkpoint]);
   await event(client,{...r,event_cursor:0},'queued','queued','submitted');
 }
 
@@ -164,7 +170,7 @@ export async function claim(pool:Pool, leaseSeconds=30, options:{platformProbe?:
       ...(options.workerHostId?{worker_host_id:options.workerHostId}:{}),
       job_id:j.id,attempt_no:String(j.attempts+1),
     });
-    return {jobId:j.id,runId:r.id,owner:r.owner_user_id,token,checkpoint:j.checkpoint,attempts:j.attempts+1};
+    return {jobId:j.id,jobType:j.job_type,runId:r.id,owner:r.owner_user_id,token,checkpoint:j.checkpoint,attempts:j.attempts+1};
   });
 }
 
@@ -251,8 +257,11 @@ export async function recordAuthoringActivity(pool:Pool,lease:Lease,activity:Aut
 
 export async function checkpoint(pool:Pool, lease:Lease, stage:string, value:Record<string,unknown>) {
   await transaction(pool,async client=>{
-    const {r}=await lockedLease(client,lease);
-    await client.query('UPDATE bb_jobs SET checkpoint=$2,stage=$3,updated_at=now() WHERE id=$1',[lease.jobId,value,stage]);
+    const {r,j}=await lockedLease(client,lease);
+    const pinned=j.checkpoint?.direct_deadline_at;
+    if(Object.hasOwn(value,'direct_deadline_at') && value.direct_deadline_at!==pinned)
+      throw new Problem(409,'INPUT_REVISION_CONFLICT','Authoring deadline changed');
+    await client.query('UPDATE bb_jobs SET checkpoint=$2,stage=$3,updated_at=now() WHERE id=$1',[lease.jobId,pinned?{...value,direct_deadline_at:pinned}:value,stage]);
     await event(client,r,'running',stage,'checkpoint_saved',undefined,'run.progress');
   });
 }
@@ -696,6 +705,8 @@ export async function finish(pool:Pool,lease:Lease,outcome:'failed'|'succeeded'|
   }
   return withPerformanceSpan('run.terminal_persist',{outcome},()=>transaction(pool,async client=>{
     const {r,j}=await lockedLease(client,lease);
+    if(outcome!=='failed' && j.checkpoint?.direct_deadline_at && await remainingJobExecutionMs(client,j.id,lease.token)<=0)
+      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Direct authoring wall-clock deadline exceeded');
     // Charge the remaining locked price only when delivery is ready. Insufficient funds preserve the pair.
     if(outcome==='succeeded'&&!j.user_pause_requested){
       const coveredZero=(await client.query(`SELECT (EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage
@@ -774,7 +785,10 @@ export async function finish(pool:Pool,lease:Lease,outcome:'failed'|'succeeded'|
       if(!q.rowCount)throw new Problem(422,'DELIVERY_FAILED','Word artifact changed');
       await client.query('UPDATE bb_runs SET artifact_id=$2,artifact_version=$3 WHERE id=$1',[r.id,artifact.id,artifact.version]);
     }
-    await client.query('UPDATE bb_jobs SET state=$2,stage=$2,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1',[lease.jobId,outcome]);
+    const finished=await client.query(`UPDATE bb_jobs SET state=$2,stage=$2,lease_token=NULL,lease_until=NULL,updated_at=now()
+      WHERE id=$1 AND ($2='failed' OR NOT (checkpoint ? 'direct_deadline_at')
+        OR (checkpoint->>'direct_deadline_at')::timestamptz>clock_timestamp())`,[lease.jobId,outcome]);
+    if(!finished.rowCount)throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Direct authoring wall-clock deadline exceeded');
     if(outcome==='failed')await recordRunFailure(client,r,lease.jobId,options.errorCode,options.failedStage);
     await event(client,r,outcome,outcome,outcome==='failed'?'processor_failed':'word_delivered',options.errorCode);
     if(outcome==='succeeded'){
@@ -937,6 +951,35 @@ export async function resumePausedRun(pool:Pool,owner:string,runId:string,reason
 }
 
 /** Paused runs at a stage, oldest first; the runtime sweeps them after their blocker may have cleared. */
+/** A job can spend its whole budget in the queue or in provider reconciliation, without a lease. */
+export async function expireBoundedDirectRuns(pool:Pool):Promise<number> {
+  let expired=0;
+  while(expired<20){
+    const closed=await transaction(pool,async client=>{
+      // Take the run lock before its job lock, as in claim and finish. Comparing against
+      // the original acceptance also bounds jobs recovered from an incomplete checkpoint.
+      const {rows:[run]}=await client.query(`SELECT r.*,j.id AS job_id,j.stage AS expired_stage
+        FROM bb_jobs j JOIN bb_runs r ON r.id=j.run_id AND r.owner_user_id=j.owner_user_id
+        WHERE j.job_type='update_direct_bounded' AND j.state IN ('queued','running','paused')
+          AND r.state NOT IN ('failed','cancelled','succeeded','test_completed','rejected')
+          AND LEAST((j.checkpoint->>'direct_deadline_at')::timestamptz,
+            r.created_at+$1::bigint*interval '1 millisecond')<=clock_timestamp()
+        ORDER BY r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[BOUNDED_DIRECT_WALL_MS]);
+      if(!run)return false;
+      const job=await client.query(`UPDATE bb_jobs SET state='failed',stage='failed',lease_token=NULL,lease_until=NULL,
+        updated_at=now() WHERE id=$1 AND state IN ('queued','running','paused') RETURNING id`,[run.job_id]);
+      if(!job.rowCount)return false;
+      // Delivery has expired; any unknown upstream usage stays available for reconciliation.
+      await recordRunFailure(client,run,run.job_id,'TASK_EXECUTION_TIME_LIMIT',run.expired_stage);
+      await event(client,run,'failed','failed','direct_deadline_expired','TASK_EXECUTION_TIME_LIMIT');
+      return true;
+    });
+    if(!closed)break;
+    expired++;
+  }
+  return expired;
+}
+
 export async function pausedRuns(pool:Pool,stage:typeof RUN_PAUSE_STAGES[number],limit=20,runKinds?:readonly RunKind[]) {
   const q=await pool.query(`SELECT j.id AS job_id,j.run_id,j.owner_user_id FROM bb_jobs j JOIN bb_runs r ON r.id=j.run_id
     WHERE j.job_type<>'parse' AND j.state='paused'

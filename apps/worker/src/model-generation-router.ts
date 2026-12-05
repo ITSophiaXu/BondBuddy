@@ -19,6 +19,7 @@ import { reviewRevisionCliStage } from './review-revision-cli-stage.js';
 import { m4DocumentStage } from './m4-document-stage.js';
 import { m4QaStage } from './m4-qa-stage.js';
 import { projectFileModelStage } from './project-file-stage.js';
+import {boundedWordRoute,isBoundedWordResult} from './direct-routing.js';
 
 export interface ModelGenerationRouterOptions {
   /** Trusted adapters are supplied only after their server-side sources are implemented. */
@@ -67,6 +68,15 @@ export function modelGenerationRouter(options: ModelGenerationRouterOptions = {}
     name: 'model_generation',
     replay: true,
     run: async ctx => {
+      const route=boundedWordRoute(ctx);
+      if(route==='conflict')return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      if(route==='expired')return {kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'};
+      if(route==='bounded'){
+        const result=await (options.fileStage??fileAuthoringStage()).run(ctx);
+        if(result.kind==='done' && !isBoundedWordResult(result.value))
+          return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+        return result;
+      }
       if((ctx.values.get('input_lock') as {workpaper_change?:boolean})?.workpaper_change)return workpaperChangeStage().run(ctx);
     if((ctx.values.get('input_lock') as {workpaper_assessment?:boolean})?.workpaper_assessment)return workpaperAssessmentStage().run(ctx);
       if((ctx.values.get('input_lock') as {project_qa_mode?:string})?.project_qa_mode)return projectQaModelStage().run(ctx);
