@@ -23,11 +23,11 @@ USES = {
     'interest_payable': ('accrual',),
 }
 LABELS = {
-    'bank': '银行借款本金', 'bank_current': '一年以内到期银行借款本金', 'long': '长期借款本金（含一年内到期部分）',
-    'bonds': '债券融资余额', 'bonds_current': '一年以内到期应付债券',
+    'bank': '银行借款账面余额', 'bank_current': '一年以内到期银行借款账面余额', 'long': '长期借款账面余额（含一年内到期部分）',
+    'bonds': '债券融资账面余额', 'bonds_current': '一年以内到期应付债券账面余额',
     'lease': '融资租赁余额（含一年内到期部分）', 'lease_current': '一年以内到期融资租赁款',
-    'lease_net': '非流动融资租赁款', 'current_noncurrent': '一年内到期的非流动负债中融资本金',
-    'interest': '银行借款、债券和融资租赁本金合计', 'current': '其中一年以内到期本金',
+    'lease_net': '非流动融资租赁款', 'current_noncurrent': '一年内到期的非流动负债中融资项目账面余额',
+    'interest': '银行借款、债券和融资租赁账面余额合计', 'current': '其中一年以内到期的账面余额',
 }
 
 

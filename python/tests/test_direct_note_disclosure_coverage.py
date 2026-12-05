@@ -126,6 +126,18 @@ class Coverage(unittest.TestCase):
                     note.add_paragraph('上述债券付息台账已撤回，须重新核对。')
         note.save(root/'notes.docx')
         manifest=json.loads((root/'input.json').read_bytes())
+        if register and 'second' in register:
+            other=register['second']
+            book=load_workbook(root/'formal.xlsx')
+            sheet=book.create_sheet('独立付息记录')
+            sheet.append([ISSUER+other.get('window','2030年1-9月')+'债券付息台账（覆盖全部到期应付及实际划款）'])
+            sheet.append(['债券名称','合同付息日','实际划款日','应付利息（元）','实付利息（元）','发行主体'])
+            sheet.append([other.get('name',BOND),'2030年5月1日',other.get('date','2030年4月30日'),
+                          '2500',other.get('paid','1950'),other.get('owner',ISSUER)])
+            if other.get('withdraw'):
+                sheet.append(['上述债券付息台账已撤回。'])
+            book.save(root/'formal.xlsx')
+            book.close()
         if register and register.get('amendment'):
             extra=Document()
             if register.get('amendment_section'):
@@ -220,11 +232,49 @@ class Coverage(unittest.TestCase):
             with self.subTest(record=record):
                 self.assertTrue(self.job(register=record)[1]['bond_interest_settlement']['disclosed_gap'])
 
+    def test_conflicting_complete_registers_do_not_certify_an_instrument_as_paid_on_time(self):
+        for second in ({'paid':'1950'}, {'paid':'2500','date':'2030年5月4日'}):
+            root,items,ops=self.job(register={'second':second})
+            item=items['bond_interest_settlement']
+            self.assertTrue(item['disclosed_gap'])
+            text=item['gap_summary']
+            self.assertIn('不一致',text)
+            self.assertIn(BOND,text)
+            self.assertNotIn('，按期）',text)
+            for value in (('2,500.00','1,950.00') if second['paid']=='1950' else ('2030-04-30','2030-05-04')):
+                self.assertIn(value,text)
+            self.assertTrue(any(ref.startswith('formal.xlsx#xlsx/') for ref in item['evidence']))
+            self.assertTrue(any(ref.startswith('notes.docx#docx/t/') for ref in item['evidence']))
+            apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',ops)
+            check=verify(root,root/'clean.docx')
+            self.assertTrue(check['ok'],check['issues'])
+            self.assertIn(text,[p.get('disclosure') for p in check['pending']])
+        for second in ({'paid':'2500'}, {'withdraw':True}, {'owner':'合成另一家公司'},
+                       {'window':'2030年1-6月'}, {'name':'合成无关乙债'}):
+            with self.subTest(second=second):
+                _,items,_=self.job(register={'second':second})
+                self.assertFalse(items['bond_interest_settlement']['disclosed_gap'])
+
     def test_native_spreadsheet_dates_are_compared_per_coupon(self):
         item=self.job(register={'xlsx':True,'amendment':'2029年1-9月'})[1]['bond_interest_settlement']
         self.assertFalse(item['disclosed_gap'])
         self.assertIn('2030-05-02，迟于合同付息日',item['expected'])
         self.assertTrue(any('#xlsx/' in ref for ref in item['evidence']))
+
+    def test_partial_and_zero_paid_registers_keep_the_cash_observed_for_the_named_bond(self):
+        for paid,day in [('1950','2030年5月1日'),('0','')]:
+            with self.subTest(paid=paid):
+                item=self.job(register={'paid':paid,'date':day})[1]['bond_interest_settlement']
+                self.assertTrue(item['disclosed_gap'])
+                disclosure=item['gap_summary']
+                for token in (BOND,'应付2,500.00元',f'实付{int(paid):,.2f}元','足额付息待核实'):
+                    self.assertIn(token,disclosure)
+                self.assertNotIn('，按期）',disclosure)
+                if not day:
+                    self.assertIn('实际划款日未列示',disclosure)
+        item=self.job(register={'second':{'paid':'0','date':''}})[1]['bond_interest_settlement']
+        self.assertIn('实付0.00元，实际划款日未列示',item['gap_summary'])
+        self.assertTrue(all(isinstance(ref,str) for ref in item['evidence']))
 
     def test_group_register_needs_an_explicit_subsidiary_issuer(self):
         unknown=self.job(subsidiary=True, register={'owner_column':False})[1]['bond_interest_settlement']

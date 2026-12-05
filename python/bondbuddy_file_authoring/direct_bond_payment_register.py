@@ -1,7 +1,9 @@
 """Verify complete, dated coupon schedules against the actual interest reported for each security."""
 from collections import defaultdict
 from datetime import date, datetime
+from decimal import Decimal
 import re
+from typing import NamedTuple
 from urllib.parse import quote
 
 from .direct_retained_compliance_period import dates
@@ -22,6 +24,13 @@ HEADERS = (r'债券(?:名称|简称)',r'(?:合同|约定)(?:付息|应付)日(?:
            r'实际(?:划款|付息|支付)日(?:期)?',r'应付利息'+AMOUNT,r'(?:实付|实际支付|已付)利息'+AMOUNT)
 CHAPTER = re.compile(r'^(?:[一二三四五六七八九十]+[、.]|第.{1,5}[章节])')
 DISQUALIFIED = re.compile(r'(?:示例|样例|样本|模板|模拟|预测|备考|预算|计划|假设|未经核实|未确认|拟定)')
+
+
+class Coupon(NamedTuple):
+    scheduled: date
+    actual: date | None
+    due: Decimal
+    paid: Decimal
 
 
 def transaction_day(raw):
@@ -120,18 +129,19 @@ def read_register(rows, issuer, cutoff, issuers, retired):
             continue
         scheduled, actual = transaction_day(due_date), transaction_day(pay_date)
         due, paid = amount(due_amount), amount(paid_amount)
-        if (scheduled is None or actual is None or not first<=scheduled<=finish or not first<=actual<=finish
-                or due is None or paid is None or due*due_scale!=paid*paid_scale or paid<=0):
+        if (scheduled is None or not first<=scheduled<=finish or
+                (actual is None and compact(pay_date)) or (actual is not None and not first<=actual<=finish)
+                or due is None or paid is None or due<0 or paid<0):
             invalid.add(key)
             continue
-        cell_refs={row[c][1] for c in (*columns,*owner_columns)}
-        records[key].append((scheduled, actual, paid*paid_scale, cell_refs))
+        cell_refs={row[c][1] for c in (*columns,*owner_columns) if row[c][1]}
+        records[key].append((Coupon(scheduled,actual,due*due_scale,paid*paid_scale),cell_refs))
     result={}
     for key, entries in records.items():
-        if key in invalid or len({e[0] for e in entries})!=len(entries):
+        if key in invalid or len({coupon.scheduled for coupon,_ in entries})!=len(entries):
             continue
-        result[key]=(tuple(sorted((due,actual,paid) for due,actual,paid,_ in entries)),
-                     refs[key[0]] | set.union(*(e[3] for e in entries)))
+        result[key]=(tuple(sorted(coupon for coupon,_ in entries)),
+                     refs[key[0]] | set.union(*(proof for _,proof in entries)))
     return result
 
 
@@ -178,9 +188,15 @@ def verified_registers(sources, day, amounts, issuers):
     for key,entries in observed.items():
         if key not in retired:
             current[key[1]].extend(entries)
-    result={}
+    confirmed={}
+    unresolved={}
     for name, values in current.items():
-        dates_and_cash=values[0][0]
-        if len({v for v,_ in values})==1 and sum(row[2] for row in dates_and_cash)==amounts[name][0]:
-            result[name]=(dates_and_cash,set.union(*(refs for _,refs in values)))
-    return result
+        variants=list(dict.fromkeys(rows for rows,_ in values))
+        proof=set.union(*(refs for _,refs in values))
+        coupons=variants[0]
+        if (len(variants)==1 and all(c.actual and c.due==c.paid and c.paid>0 for c in coupons)
+                and sum(c.paid for c in coupons)==amounts[name][0]):
+            confirmed[name]=(coupons,proof)
+        else:
+            unresolved[name]=(variants,proof)
+    return confirmed,unresolved

@@ -443,7 +443,7 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
                             if key==axis and offset:
                                 continue
                             data[r,c]=(row[c],schedule.existing_period_gap(row[c],period),period)
-            if 'current' in totals.get('known_principal_subtotals',{}):
+            if 'current' in totals.get('known_principal_subtotals',{}) or 'current' in totals.get('reported_principal',{}):
                 from .direct_debt_perimeter import describe_residual
                 describe_residual(builder,schedule.schedule_context(sources,t),totals,'current',unit,rows[-1][pairs['short'][0]],end)
         for (r,c),(old,new,limit) in sorted(data.items()):

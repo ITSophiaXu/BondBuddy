@@ -669,8 +669,8 @@ def debt_narratives(builder,blocks,tables,totals,before,end,maturity_sources):
                         if 'interest' in open_axes:fields.append('有息债务总额')
                         if 'current' in open_axes:fields.append('一年以内到期有息债务总额')
                         known=totals.get('known_principal_subtotals',{})
-                        text=(f'{end}，已核实的银行借款、债券和融资租赁本金合计{_shown(known.get("interest",denominator),unit,nref[1])}{unit}，'
-                              f'其中一年以内到期{_shown(known.get("current",current),unit,nref[1])}{unit}。发行人合并口径'
+                        text=(f'{end}，已核实的{component_periods.LABELS["interest"]}{_shown(known.get("interest",denominator),unit,nref[1])}{unit}，'
+                              f'{component_periods.LABELS["current"]}为{_shown(known.get("current",current),unit,nref[1])}{unit}。发行人合并口径'
                               f'{"、".join(fields)}及相关占比待核实。')
                         text=history_text+text
                         if component_periods.disclose(builder,b,totals,('interest','current'),unit,nref[1],end,
@@ -726,7 +726,7 @@ def debt_narratives(builder,blocks,tables,totals,before,end,maturity_sources):
                             if all(k in totals for k in ('bank','bonds','lease')):
                                 subtotal=sum(totals[k][0] for k in ('bank','bonds','lease'))
                                 evidence.update(ref for k in ('bank','bonds','lease') for ref in totals[k][1])
-                                text+=f'{end}，已核实的银行借款、债券和融资租赁本金合计{_shown(subtotal,unit,num[1])}{unit}。'
+                                text+=f'{end}，已核实的{component_periods.LABELS["interest"]}{_shown(subtotal,unit,num[1])}{unit}。'
                             text+=suffix
                             builder.add('ready','debt_scope_gap',loc,s,'issuer_debt_perimeter_unverified',
                                         refs=sorted(evidence),new=text,op='insert_after',extra=dict(disclosed_gap=True,gap_summary=text))

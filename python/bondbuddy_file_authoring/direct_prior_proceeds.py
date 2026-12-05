@@ -32,6 +32,32 @@ NOTICE_PREFIX = r'(?:(?:更正说明|补充说明|更正公告|说明)[:])?'
 RELATIVE = re.compile(NOTICE_PREFIX+r'(?:上述|前述|以上|该|本)(?:'+REPORT+r'|说明|结论)(?:'+WITHDRAW+r')')
 FIELD_NAME = {'实际使用进度': '累计实际使用金额|实际使用进度', '实际用途': '实际用途',
               '专户未用余额': '(?:专户|专项账户)(?:未用)?余额', '用途变更程序': '用途变更程序'}
+CLAUSE_BREAK = re.compile(r'[,;](?!\d{3}(?:[.,]|\D|$))')
+QUALIFIED_USE = re.compile(r'(?:尚未|未实际|仍未|未曾|有待|尚待|仍待|待)(?:实际|银行|办理|完成|予以|正式)*'
+                        r'(?:划款|划转|划付|到账|转账|入账|付款|支付|执行|扣款)|'
+                        r'(?:指令|款项|资金)(?:未|未经)(?:划付|划转|到账|执行)|'
+                        r'未(?:执行|支付|划款|划转)(?:的)?(?:付款|划款|支付)?指令|'
+                        r'(?:仅|只)(?:已)?(?:提交|录入|发起|下达)(?:了)?(?:付款|支付|划款)?指令|'
+                        r'若(?:按|将|把|该|未|已|仍|后续)|如(?:果|按|将|以|经|获|待)|假使|倘使|倘若|除非|'
+                        r'以[^,;。]*为前提|未经核实|不代表|预计|可能|计划|拟(?:用于|支付|划转|入账)')
+BACK_REFERENCE = re.compile(r'^(?:上述|以上|前述|上列|前列|该表|本表)')
+
+
+def asserted_fields(body):
+    """Keep factual sentences and retain the scope of any unexecuted or conditional instruction."""
+    fields = defaultdict(set)
+    for sentence in body.rstrip('。.').split('。'):
+        clauses = CLAUSE_BREAK.split(sentence)
+        if (UNRELIABLE.search(sentence) or QUALIFIED_USE.search(sentence) or
+                any(CONDITION.match(clause.lstrip(':')) for clause in clauses)):
+            if BACK_REFERENCE.match(sentence):
+                fields.clear()
+            # Later clauses can describe the consequences of the same hypothetical.
+            # A separate dated report is inspected under its own issuer and instrument.
+            return fields, True
+        for field, predicate in FIELDS.items():
+            fields[field].update(s for s in clauses if predicate.fullmatch(s))
+    return fields, False
 
 
 def report_withdrawal(line, issuer, cutoff, issues):
@@ -92,18 +118,15 @@ def current_reports(sources, day, issues):
             elif kind == 'identified':
                 identified.append((name,title,fields,refs))
             continue
-        if UNRELIABLE.search(line) or re.search(r'拟|计划|预计|可能|假设|未经核实|不代表', line):
-            continue
         previous = last_by_document.pop(source, [])
         for name, pattern in cases.items():
             match = pattern.fullmatch(line)
             if match and (owner or line.startswith('截至' + dated(day, 'point') + ',' + sources.issuer)):
-                clauses = re.split(r'[,;。](?!\d{3}(?:[.,]|\D|$))', match['body'].rstrip('。.'))
-                fields = {field: {s for s in clauses if predicate.fullmatch(s)} for field, predicate in FIELDS.items()}
+                fields,conditional=asserted_fields(match['body'])
                 title, title_ref = titles.get(source,(None,None))
                 key = (name,source,refs[0],title)
                 last_by_document[source] = [k for k in previous if k[0] == name] + [key]
-                observations[name][key] = (fields, set(refs) | set(owner) | ({title_ref} if title_ref else set()))
+                observations[name][key] = (fields, set(refs) | set(owner) | ({title_ref} if title_ref else set()),conditional)
     for name,title,fields,refs in identified:
         for key in observations[name]:
             # An independently named bank or auditor confirmation is distinct from a use statement.
@@ -112,11 +135,11 @@ def current_reports(sources, day, issues):
                     withdrawn[key,field].update(refs)
     result = defaultdict(list)
     for name, records in observations.items():
-        for key,(fields,proof) in records.items():
+        for key,(fields,proof,conditional) in records.items():
             invalid = [field for field in fields if (key,field) in withdrawn]
             for field in invalid:
                 proof.update(withdrawn[key,field])
-            result[name].append(({k:v for k,v in fields.items() if k not in invalid},proof,bool(invalid)))
+            result[name].append(({k:v for k,v in fields.items() if k not in invalid},proof,bool(invalid),conditional))
     return result
 
 
@@ -164,12 +187,12 @@ def same_day_issues(sources, actors, cutoff, day, event):
 
 def use_at_cutoff(proofs, refs, cutoff):
     fields = defaultdict(set)
-    for declarations, locations, _ in proofs:
+    for declarations, locations, _, _ in proofs:
         refs.update(locations)
         for field, statements in declarations.items():
             fields[field].update(statements)
     text = f'截至{dated(cutoff,"point")}，'
-    if any(invalid for _,_,invalid in proofs):
+    if any(invalid for _,_,invalid,_ in proofs):
         text += '材料中的用款说明有撤回或更正，涉及部分按有效凭据重新核对。'
     known = [next(iter(fields[field])) for field in FIELDS if len(fields[field]) == 1]
     if known:
@@ -179,6 +202,8 @@ def use_at_cutoff(proofs, refs, cutoff):
             text += field + '在材料中不一致，分别记载为“' + '”和“'.join(sorted(fields[field])) + '”。'
     missing = [field for field in FIELDS if len(fields[field]) != 1]
     if missing:
+        if any(conditional for _,_,_,conditional in proofs):
+            text+='材料列有附条件或尚待核验的用款信息，实际划款情况需核对银行流水。'
         text += '、'.join(missing) + '待核实，需逐券核对专户流水、使用凭证和用途变更记录。'
     return text,bool(missing)
 

@@ -1,4 +1,4 @@
-"""Distinguish reconciled principal subtotals from independently reported issuer-wide debt."""
+"""Distinguish financing carrying amounts from independently reported issuer-wide debt."""
 import re
 from .direct_component_note import AmbiguousNote,cover_refs,require
 from .direct_source_facts import NOTE_CHAPTER,UNIT,UNIT_SCALE,amount,compact,periods,scopes
@@ -6,7 +6,7 @@ from .direct_source_facts import NOTE_CHAPTER,UNIT,UNIT_SCALE,amount,compact,per
 
 DISCLOSURE=re.compile(r'截至(?P<day>(?:19|20)\d{2}年\d{1,2}月(?:末|\d{1,2}日)),'
                       r'发行人合并口径(?P<due>一年以内到期的|一年内到期的)?'
-                      r'有息(?:债务|负债)(?:本金)?(?:余额|总额|合计)为'
+                      r'有息(?:债务|负债)(?P<principal>本金)?(?:余额|总额|合计)为'
                       r'(?P<amount>[\d,]+(?:\.\d+)?)(?P<unit>亿元|万元|千元|元)[。.]?')
 LIMITED=re.compile(r'仅|只(?:含|计|包括|统计)|(?:未|不)(?:含|包括|包含|涵盖|计入|纳入|覆盖|考虑)|'
                    r'剔除|除外|局限于|预测|预计|假设|非实际|预算|备考|模拟|(?:借款|银行贷款|债券|租赁)(?:口径|范围)')
@@ -108,6 +108,11 @@ def as_note_table(sources,rel,blocks,pos,covers,end,chapter):
     return qualified
 
 
+def record_total(result,axis,value,refs,principal):
+    key=axis+'_principal' if principal else axis
+    result.setdefault(key,[]).append((value,refs))
+
+
 def formal_totals(sources,end,result):
     from .direct_income_formulas import book_proof,workbook_rows
     from .direct_note_schedule_rollforward import actual_sources,header_basis_safe
@@ -132,7 +137,7 @@ def formal_totals(sources,end,result):
                     actual_sources(sources,evidence)
                     value=amount(f['value']);require(value is not None and value>=0)
                 except AmbiguousNote:continue
-                result[axis].append((value*UNIT_SCALE[f['unit']],evidence))
+                record_total(result,axis,value*UNIT_SCALE[f['unit']],evidence,'本金' in label)
 
 
 def published_totals(sources,end):
@@ -161,11 +166,14 @@ def published_totals(sources,end):
             refs={f'{rel}#docx/p/{n}' for n in [*covers,b['index'],*(n for n,_ in policies)]}
             try:actual_sources(sources,refs,check_paragraphs=True)
             except AmbiguousNote:continue
-            result['current' if m['due'] else 'interest'].append((val*UNIT_SCALE[m['unit']],refs))
+            record_total(result,'current' if m['due'] else 'interest',val*UNIT_SCALE[m['unit']],refs,bool(m['principal']))
     formal_totals(sources,end,result)
-    full={v for v,_ in result['interest']};due={v for v,_ in result['current']}
-    if full and due and max(due)>min(full):
-        return {'interest':[],'current':[]}
+    for total_axis,due_axis in (('interest','current'),('interest_principal','current_principal')):
+        full=result.get(total_axis,[])
+        due=result.get(due_axis,[])
+        if full and due and max(v for v,_ in due)>min(v for v,_ in full):
+            result[total_axis]=[]
+            result[due_axis]=[]
     return result
 
 
@@ -173,7 +181,13 @@ def qualify(totals,key,published):
     """An observed portfolio sum cannot certify its own perimeter."""
     if key not in totals:return
     v,refs=totals[key]
+    principal=published.get(key+'_principal',[])
     readings=published.get(key,[])
+    principal_values={n for n,_ in principal}
+    if len(principal_values)==1:
+        stated=next(iter(principal_values))
+        proof=set.union(*(refs for _,refs in principal))
+        totals.setdefault('reported_principal',{})[key]=(stated,proof)
     values={value for value,_ in readings}
     if len(values)==1:
         reported=values.pop()
@@ -192,18 +206,27 @@ def qualify(totals,key,published):
 def describe_residual(builder,context,totals,key,unit,sample,end):
     from .direct_debt_disclosures import _shown
     subtotal=totals.get('known_principal_subtotals',{}).get(key)
-    if subtotal is None:return
-    full,refs=totals[key]
+    principal=totals.get('reported_principal',{}).get(key)
+    if subtotal is None and not principal:return
+    full,evidence=totals[key]
+    refs=set(evidence)
     anchor=next(((n,s) for n,s in reversed(context) if UNIT.fullmatch(compact(s).rstrip('、%'))),None)
     if not anchor:return
     n,s=anchor
     tenor='一年内到期的' if key=='current' else ''
-    text=(f'{end}，本表已核实分项{tenor}本金合计为{_shown(subtotal,unit,sample)}{unit}，'
-          f'正式合并报表列示的{tenor}有息债务总额为{_shown(full,unit,sample)}{unit}，'
-          f'差额{_shown(full-subtotal,unit,sample)}{unit}的融资类别待核实。')
+    text=f'{end}，本表已核实分项{tenor}账面余额合计为{_shown(full if subtotal is None else subtotal,unit,sample)}{unit}。'
+    if subtotal is not None:
+        text+=(f'正式合并报表列示的{tenor}有息债务总额为{_shown(full,unit,sample)}{unit}，'
+               f'差额{_shown(full-subtotal,unit,sample)}{unit}的融资类别待核实。')
+    if principal:
+        value,proof=principal
+        refs.update(proof)
+        text+=f'材料另列{tenor}有息债务本金总额为{_shown(value,unit,sample)}{unit}，本金与账面余额口径不同。'
     loc=f'docx/p/{n}'
-    builder.add('ready','debt_scope_gap',loc,s,'reported_debt_exceeds_identified_components',
-                refs=sorted({*refs,builder.facts.component_shares.base+'#'+loc}),new=text,op='insert_after',extra=dict(disclosed_gap=True))
+    reason='reported_debt_exceeds_identified_components' if subtotal is not None else 'reported_principal_and_carrying_amounts'
+    builder.add('ready','debt_scope_gap',loc,s,reason,
+                refs=sorted({*refs,builder.facts.component_shares.base+'#'+loc}),new=text,op='insert_after',
+                extra=dict(disclosed_gap=True,gap_summary=text))
 
 
 def disclose_table_gap(builder,kind,loc,original,before,refs,reason='issuer_debt_perimeter_unverified'):

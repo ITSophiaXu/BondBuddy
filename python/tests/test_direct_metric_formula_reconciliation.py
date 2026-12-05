@@ -154,12 +154,12 @@ class FormulaReconciliation(unittest.TestCase):
                 else:
                     self.assertEqual(values.get(ratio),'31.82')
                 notes=[o['new'] for o in ops if o['kind']=='insert_after' and '2037年末' in o['new']]
-                self.assertTrue(any('全部债务' in text and '本金' in text and '35' in text for text in notes))
-                self.assertTrue(any('按融资本金口径复算为28.57%' in text and '31.82%' in text for text in notes))
+                self.assertTrue(any('全部债务' in text and '融资项目账面余额合计30万元' in text and '35' in text for text in notes))
+                self.assertTrue(any('按融资项目账面余额口径复算为28.57%' in text and '31.82%' in text for text in notes))
                 apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',ops)
                 checked=verify(root,'clean.docx')
                 self.assertTrue(checked['ok'],checked['issues'])
-                self.assertTrue(any('按融资本金口径复算为28.57%' in p.get('disclosure','') and
+                self.assertTrue(any('按融资项目账面余额口径复算为28.57%' in p.get('disclosure','') and
                                     '31.82%' in p['disclosure'] for p in checked['pending']))
 
     def test_financing_subtotal_cannot_authorize_an_annual_ratio_without_its_primary_operands(self):

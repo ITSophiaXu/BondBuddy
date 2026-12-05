@@ -136,7 +136,7 @@ class IssuerSpecificBankBalances(unittest.TestCase):
                 else:
                     self.assertIn('未核实',actual.read('docx/t/7/5/1'))
 
-    def test_only_issuer_current_principal_and_matching_comparatives_qualify(self):
+    def test_a_published_principal_is_separate_from_carrying_amounts_even_when_the_figures_match(self):
         def found(text,after=''):
             lines=[ISSUER+'2034年1-9月财务报表附注','五、合并财务报表项目附注',text,after]
             blocks=[dict(index=i,text=s) for i,s in enumerate(lines)]
@@ -144,12 +144,17 @@ class IssuerSpecificBankBalances(unittest.TestCase):
             return perimeter.published_totals(src,'2034-09-30')
         claim='截至2034年9月末，'+ISSUER+'合并口径有息债务本金总额为10万元。'
         good=found(claim)
-        self.assertEqual(good['interest'][0][0],D(100000))
+        self.assertEqual(good['interest_principal'][0][0],D(100000))
+        self.assertFalse(good['interest'])
         for text,tail in [(claim.replace('9月','8月'),''),(claim.replace('合并','母公司'),''),
                           (claim.replace(ISSUER,'其他股份有限公司'),''),(claim.replace('万元','美元'),''),
                           (claim,'上述数据为预测数。'),(claim,'上述余额仅含银行借款。')]:
-            self.assertFalse(found(text,tail)['interest'])
+            self.assertFalse(found(text,tail).get('interest_principal'))
         for value in (D(99999),D(100000)):
             totals={'interest':(value,['book'])}
             perimeter.qualify(totals,'interest',good)
+            self.assertIn('interest',totals.get('unverified_perimeter',()))
+            self.assertEqual(totals['reported_principal']['interest'][0],D(100000))
+            totals={'interest':(value,['book'])}
+            perimeter.qualify(totals,'interest',found(claim.replace('本金总额','总额')))
             self.assertEqual('interest' in totals.get('unverified_perimeter',()),value!=D(100000))

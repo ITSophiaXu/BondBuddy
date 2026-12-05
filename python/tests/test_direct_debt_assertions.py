@@ -73,7 +73,7 @@ def job(root,paragraphs=(),notes_count=1,tenor=False,perimeter=True,lease_roster
     grid(note,[['项目','期末余额'],['长期应付款','20'],['专项应付款','10']])
     grid(note,[['项目','期末余额'],['海路有限公司融资租赁','20']])
     if perimeter is True:
-        note.add_paragraph('截至2034年9月末，'+ISSUER+'合并口径有息债务本金总额为143.00万元。')
+        note.add_paragraph('截至2034年9月末，'+ISSUER+'合并口径有息债务总额为143.00万元。')
     if perimeter in ('table','limited_table','wrong_date_table'):
         date='2034年4月末' if perimeter=='wrong_date_table' else '2034年9月末'
         note.add_paragraph('截至'+date+'发行人合并口径有息债务期限结构表')

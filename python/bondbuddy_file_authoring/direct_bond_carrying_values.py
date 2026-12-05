@@ -446,7 +446,7 @@ def disclose_issue_dates(builder,sources,table,labels,members,names,refs,end):
                     extra=dict(row_label=key,period=end,disclosed_gap=True,gap_summary=text))
 
 
-def disclose_issuer_conflicts(builder,sources,table,idx,labels,members,names,meanings,refs,end):
+def disclose_issuer_conflicts(builder,sources,table,idx,labels,members,names,meanings,refs,end,uncertain):
     from .direct_obligations_narrative import dated
     title=sources.blocks[idx]
     primary=TABLE_ID.match(compact(title['text']))
@@ -478,7 +478,12 @@ def disclose_issuer_conflicts(builder,sources,table,idx,labels,members,names,mea
         secondary=TABLE_ID.match(caption)
         first_title=primary[0] if primary else '存续债券表'
         second_title=secondary[0] if secondary else caption
-        text=(f'截至{dated(end,"point")}，“{key}”仍有合并账面余额。原稿{first_title}列示发行人为'
+        if key in uncertain:
+            balance=f'附注列有“{key}”的合并账面余额，其归属{end}的时点待核实。'
+            evidence.update(uncertain[key])
+        else:
+            balance=f'截至{dated(end,"point")}，“{key}”仍有合并账面余额。'
+        text=(balance+f'原稿{first_title}列示发行人为'
               f'{primary_name}，{second_title}列示发行人为{secondary_name}。该券发行主体存在差异，需查验该券发行文件，实际发行主体待核实。')
         prior=sources.blocks.get(idx-1,{})
         existing=prior.get('text')==text
@@ -515,7 +520,12 @@ def bind(builder,sources,table,unit,refs,idx):
         for row,key in zip(rows[1:-1],labels):
             require(agrees(members[key]['face']/UNIT_SCALE[unit],row[3]) and
                     agrees(members[key]['issue_amount']/UNIT_SCALE[unit],row[3]))
-        disclose_issuer_conflicts(builder,sources,table,idx,labels,members,names,meanings,refs,end)
+        from .direct_note_period_limits import source_columns
+        uncertain={}
+        for ref,field in source_columns(sources,end).items():
+            if ref in refs and field.axis=='期末' and field.topic=='应付债券' and field.row in labels:
+                uncertain.setdefault(field.row,set()).update(field.refs)
+        disclose_issuer_conflicts(builder,sources,table,idx,labels,members,names,meanings,refs,end,uncertain)
         disclose_issue_dates(builder,sources,table,labels,members,names,refs,end)
         require(all(compact(row[1]) in names for row in rows[1:-1]))
     except AmbiguousNote:
@@ -540,17 +550,14 @@ def bind(builder,sources,table,unit,refs,idx):
     conflicts=[(labels[r-1],rows[r][2].removesuffix(TERM_GAP)) for r,_,different in term_changes if different]
     if conflicts:
         from .direct_financing_terms import publish
-        from .direct_note_period_limits import source_columns
         details='；'.join(f'“{key}”原稿为{old_term}，附注为{members[key]["term"][0].isoformat()}'
                          f'至{members[key]["term"][1].isoformat()}' for key,old_term in conflicts)
         amounts='、'.join(f'“{key}”{value/UNIT_SCALE[unit]:,.2f}{unit}' for key,value in zip(labels,balances))
         text=(f'本表所列存续债券按附注一年内到期额及非流动余额合计，{amounts}，'
               f'合计{balances[-1]/UNIT_SCALE[unit]:,.2f}{unit}。')
-        uncertain=[field for ref,field in source_columns(sources,end).items() if ref in refs and field.axis=='期末' and
-                   field.topic=='应付债券' and field.row in labels]
         if uncertain:
             text+=f'附注逐券余额归属{end}的时点待核实。'
-            refs.update(ref for field in uncertain for ref in field.refs)
+            refs.update(ref for proof in uncertain.values() for ref in proof)
         text+='合同期限的两处记载有差异。'+details+'。请按各券发行文件核实起息日和到期日。'
         local=schedule.schedule_context(sources,table)
         unit_line=next((i for i,line in reversed(local) if i>idx and HISTORY_UNIT.fullmatch(line)),None)

@@ -11,7 +11,7 @@ from test_direct_component_share import ISSUER,grid
 
 
 class OutstandingBonds(unittest.TestCase):
-    def run_case(self,mode='ok',history=None,issue=None):
+    def run_case(self,mode='ok',history=None,issue=None,closing_definition=None):
         work=tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         root=Path(work.name)
@@ -62,6 +62,8 @@ class OutstandingBonds(unittest.TestCase):
         note.add_paragraph(ISSUER+'2034年1-8月财务报表附注')
         note.add_paragraph('五、合并财务报表主要项目注释')
         note.add_paragraph('金额单位为人民币元。')
+        if closing_definition:
+            note.add_paragraph(f'“期末”指{closing_definition}。')
         note.add_paragraph('（一）一年内到期的非流动负债')
         grid(note,[['项目','期末余额','年初余额'],['一年内到期的应付债券','50100','50000'],
                    ['应付利息','29900','20000'],['合计','80000','999999' if mode=='bad_opening_due' else '70000']])
@@ -133,6 +135,16 @@ class OutstandingBonds(unittest.TestCase):
         document.paragraphs[i].text=text.replace('合成下属产业有限公司',ISSUER)
         document.save(root/'tampered.docx')
         self.assertFalse(verify(root,'tampered.docx')['ok'])
+
+    def test_instrument_issuer_disclosure_preserves_the_calendar_of_its_balance(self):
+        for definition,qualified in [('2034年6月31日',True),('2034年8月31日',False)]:
+            with self.subTest(definition=definition):
+                root,doc=self.run_case(history={},closing_definition=definition)
+                paragraph=next(p.text for p in doc.paragraphs if '发行主体待核实' in p.text)
+                self.assertEqual('仍有合并账面余额' in paragraph,not qualified)
+                self.assertEqual('时点待核实' in paragraph,qualified)
+                self.assertIn('合成甲债',paragraph)
+                self.assertIn(paragraph,[p.get('disclosure') for p in verify(root,root/'clean.docx')['pending']])
 
     def test_no_issuer_conflict_for_equivalent_names_or_different_security(self):
         for history in ({'issuer':ISSUER},{'ambiguous_alias':True},{'name':'另一只债'},

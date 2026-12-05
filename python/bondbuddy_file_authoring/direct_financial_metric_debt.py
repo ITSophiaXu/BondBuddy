@@ -212,16 +212,16 @@ def historical_metric_values(sources,table,tables,scope,col,period,unit,position
         if financing!=total and financing+confirmed_equity>0:
             principal_rate=100*financing/(financing+confirmed_equity)
             printed_rate=shown(dict(value=principal_rate,unit='元'),'元',printed_ratio)
-            ratio_text+=f'使用同一权益金额，按融资本金口径复算为{printed_rate}%。'
+            ratio_text+=f'使用同一权益金额，按融资项目账面余额口径复算为{printed_rate}%。'
     except AmbiguousNote:
         ratio_text='同期权益或比率的原列口径待核实，保留原列比例。'
     principal=shown(dict(value=history['合计'],unit='元'),unit,printed_debt)
-    text=(f'{stamp}融资本金口径合计{principal}{unit}。原表全部债务列示{printed_debt.strip()}{unit}，'
+    text=(f'{stamp}融资项目账面余额合计{principal}{unit}。原表全部债务列示{printed_debt.strip()}{unit}，'
           f'按表下公式计入一年内到期的非流动负债全额，全部债务为{debt_value}{unit}。'+ratio_text)
     residual=history['合计']-sum(history[k] for k in (*BALANCES,LEASE))
     if residual:
         printed_residual=shown(dict(value=abs(residual),unit='元'),unit,printed_debt)
-        text+=f'按已列各分项精度复算，融资本金分项之和与原表合计有{printed_residual}{unit}尾差。'
+        text+=f'按已列各分项精度复算，融资项目账面余额之和与原表合计有{printed_residual}{unit}尾差。'
     text+='原列指标采用的口径待编制方确认。'
     return changes,text
 
@@ -283,7 +283,7 @@ def reconcile_summary(builder,sources,table,heads,scope,owner_refs,unit,definiti
             return f'{(comparison[key]/UNIT_SCALE[unit]).quantize(Decimal(".01"),rounding=ROUND_HALF_UP):,.2f}{unit}'
         fields=comparison['lease_periods']|comparison['split_periods']
         text=(f'{dated(day,"point")}合并资产负债表列示一年内到期的非流动负债全额{money("maturities")}。'
-              f'按附注列示金额拆分，其中应付利息为{money("interest")}，银行借款、债券和融资租赁本金合计为{money("principal")}。'
+              f'按附注列示金额拆分，其中应付利息为{money("interest")}，{debt.component_periods.LABELS["interest"]}为{money("principal")}。'
               f'按表下公式计入该利息后的全部债务为{money("total")}')
         try:
             equity,evidence=evaluate(sources,'所有者权益','',scope,day,True)
@@ -295,7 +295,7 @@ def reconcile_summary(builder,sources,table,heads,scope,owner_refs,unit,definiti
         except AmbiguousNote:
             pass
         text+='。'+debt.component_periods.printed_periods(fields)
-        pending='融资租赁分项、全部债务及债务资本比率' if comparison['lease_periods'] else '到期债务本金与利息的拆分'
+        pending='融资租赁分项、全部债务及债务资本比率' if comparison['lease_periods'] else '到期债务账面余额与应付利息的拆分'
         explanations.append(text+f'上述附注分项在{day}的归属待核实，{pending}的目标期归属亦待核实。')
         all_refs.update(comparison['refs'])
         all_refs.update(ref for f in fields for ref in f.refs)
@@ -310,7 +310,7 @@ def reconcile_summary(builder,sources,table,heads,scope,owner_refs,unit,definiti
                 rounded=(comparison[key]/UNIT_SCALE[unit]).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
                 return f'{rounded:,.2f}{unit}'
             text=(f'{dated(day,"point")}全部债务按表下公式计入一年内到期的非流动负债全额{printed("maturities")}，'
-                  f'其中应付利息为{printed("interest")}。按已核本金分项汇总为{printed("principal")}，'
+                  f'其中应付利息为{printed("interest")}。已核融资项目账面余额合计为{printed("principal")}，'
                   f'计入该利息后的全部债务为{debt_values[0]["expected"]}{unit}')
             if len(ratio_values)==1:
                 text+=f'，相应债务资本比率为{ratio_values[0]["expected"]}%'

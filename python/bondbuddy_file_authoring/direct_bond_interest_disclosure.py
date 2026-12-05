@@ -92,7 +92,7 @@ def bind(builder, blocks):
         if len(matches)==1:
             anchor, money, changed, local, issuers[name] = matches[0]
             sites[anchor['index']].append((name, money, changed, local))
-    confirmed=verified_registers(sources,day,paid,issuers) if sites else {}
+    confirmed,unresolved=verified_registers(sources,day,paid,issuers) if sites else ({},{})
     matched={name for group in sites.values() for name,_,_,_ in group}
     unmatched=printed.keys()-matched
     first=min(sites,default=None)
@@ -101,6 +101,7 @@ def bind(builder, blocks):
         evidence=refs|issuer_refs|{sources.para(index)}
         lines=[]
         settlements=[]
+        differences=[]
         missing=[]
         for name,value,changed,local in records:
             lines.append(f'“{name}”{value:,.2f}元'+('（附注与原稿的合同期限列示不同）' if changed else ''))
@@ -108,9 +109,18 @@ def bind(builder, blocks):
             if name in confirmed:
                 payment_rows, refs_for_register=confirmed[name]
                 evidence.update(refs_for_register)
-                details='、'.join(f'{cash:,.2f}元（合同付息日{due.isoformat()}，实际划款日{actual.isoformat()}，'
-                                 +('按期' if actual<=due else '迟于合同付息日')+'）' for due,actual,cash in payment_rows)
+                details='、'.join(f'{c.paid:,.2f}元（合同付息日{c.scheduled}，实际划款日{c.actual}，'
+                                 +('按期' if c.actual<=c.scheduled else '迟于合同付息日')+'）' for c in payment_rows)
                 settlements.append(f'“{name}”{details}')
+            elif name in unresolved:
+                variants, register_refs=unresolved[name]
+                evidence.update(register_refs)
+                descriptions=['、'.join(f'合同付息日{c.scheduled}，应付{c.due:,.2f}元、实付{c.paid:,.2f}元，'
+                                        f'实际划款日{c.actual or "未列示"}' for c in rows) for rows in variants]
+                reason='不同台账列示不一致' if len(variants)>1 else '台账未能核实足额付款及付款日期'
+                if len(variants)==1 and sum(c.paid for c in variants[0])!=value:
+                    reason='台账实付合计与附注本期已付利息不一致'
+                differences.append(f'“{name}”{reason}（'+'；'.join(descriptions)+'），是否按期足额付息待核实')
             else:
                 missing.append(name)
         text='发行人合并财务报表附注的应付债券明细在“本期已付利息”栏列示'+ '、'.join(lines)+'。'
@@ -125,6 +135,8 @@ def bind(builder, blocks):
                        '对应关系需另核。')
         if settlements:
             text+=f'截至{day}，本期付息台账与对应已付利息金额勾稽。台账列示'+ '；'.join(settlements)+'。'
+        if differences:
+            text+='；'.join(differences)+'。'
         if missing:
             text+=('上述金额对应附注列报范围。'+ '、'.join('“'+n+'”' for n in missing)+
                    f'截至{day}的实际付款所属期间、合同付息日、实际划款日及是否按期付息待核实，需逐券对照发行条款及付息凭证。')
@@ -133,7 +145,7 @@ def bind(builder, blocks):
         existing=attached_disclosure(sources,siblings,anchor,text)
         target=existing or anchor
         evidence.add(sources.para(target['index']))
-        gap=bool(missing or shows_total and unmatched)
+        gap=bool(missing or differences or shows_total and unmatched)
         extra=dict(row_label='债券实付利息',period=day,disclosed_gap=gap)
         if gap:
             extra['gap_summary']=text
