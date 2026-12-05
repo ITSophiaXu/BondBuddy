@@ -507,22 +507,36 @@ def bind(builder,blocks):
         if anchor:
             for f in relevant:
                 groups[anchor['index'],parts[1],f.rel,f.axis,f.definition].add(f)
-    for key,items in sorted(groups.items()):
-        index,kind,rel,axis,phrase=key
-        anchor=sources.blocks[index]
-        # A local, verified disclosure already names these exact physical fields. Keep other uses and derived amounts.
-        covered=getattr(sources,'disclosed_note_period_fields',{}).get((day,index),set())
-        segment_calculations=getattr(sources,'withheld_segment_calculations',{}).get((day,*key),{})
-        used=operands[key].union(*segment_calculations.values())
-        items=items-(covered-used)
+    calculations=getattr(sources,'withheld_segment_calculations',{})
+    printed={}
+    witnesses={}
+    for key,items in groups.items():
+        covered=getattr(sources,'disclosed_note_period_fields',{}).get((day,key[0]),set())
+        witnesses[key]=operands[key].union(*calculations.get((day,*key),{}).values())
+        printed[key]=items-operands[key]-(covered-witnesses[key])
+    # A paragraph and a table can attach to the same caption. Keep the larger listing intact,
+    # comparing the complete Printed records including their source cells and column calendars.
+    for pkey,paragraph in printed.items():
+        index,kind,rel,axis,phrase=pkey
+        tkey=index,'t',rel,axis,phrase
+        if kind=='p' and tkey in printed:
+            table=printed[tkey]
+            shorter,longer=(paragraph,table) if len(paragraph)<=len(table) else (table,paragraph)
+            shorter.difference_update(longer)
+    for key,listing in sorted(printed.items()):
+        items=listing|witnesses[key]
         if not items:
             continue
-        names='、'.join(sorted({field_text(f) for f in items-operands[key]}|aggregations[key]))
+        index,kind,rel,axis,phrase=key
+        anchor=sources.blocks[index]
+        segment_calculations=calculations.get((day,*key),{})
+        names='、'.join(sorted({field_text(f) for f in listing}|aggregations[key]))
+        listed=f'附注表列{names}。' if names else ''
         definition='；'.join(sorted({column_definition(f) for f in items}))
         calculated='按附注自身口径暂算，'+'、'.join(sorted(segment_calculations))+'。' if segment_calculations else ''
         text=(('本表分项期间说明。' if kind=='t' else '本段附注数据的期间说明。')+
               f'合并财务报表项目附注列明{definition}，与封面列示的截至{day}报告期间存在差异。'
-              f'附注表列{names}。{calculated}上述附注数据在目标报告期的归属仍待核实。')
+              f'{listed}{calculated}上述附注数据在目标报告期的归属仍待核实。')
         refs={sources.para(index)}|set().union(*(set(f.refs) for f in items))
         loc=f'docx/p/{index}'
         siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']

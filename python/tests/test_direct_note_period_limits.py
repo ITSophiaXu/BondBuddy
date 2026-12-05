@@ -162,6 +162,60 @@ class TablePeriod(unittest.TestCase):
         matched=limits.printed_matches(entry,grid,set(fields.values()),'万元')
         self.assertEqual({(f.row,f.value) for f in matched},{('合成甲业务',120000)})
 
+    def test_caption_and_paragraph_share_only_identical_physical_note_facts(self):
+        source=self.notes()
+        source.notes.append(('supplement.docx',source.notes[0][1]))
+        fields=limits.source_columns(source,self.day)
+        first=fields['notes.docx#docx/t/8/1/1']
+        second=fields['notes.docx#docx/t/8/2/1']
+        cost=fields['notes.docx#docx/t/8/1/2']
+        other_file=fields['supplement.docx#docx/t/8/1/1']
+        source.withheld_segment_periods={20:{first,second},21:{first,second},22:{first,cost},23:{first}}
+        source.withheld_table_periods={20:{first,second,cost,other_file},21:{first},22:{first,second},24:{first}}
+        source.blocks={n:dict(index=n,text=f'原段{n}') for n in range(20,25)}
+        source.para=lambda n:f'base.docx#docx/p/{n}'
+        facts=Facts([],self.owner)
+        facts.component_shares=source
+        emitted=[]
+        builder=SimpleNamespace(facts=facts,targets={'consolidated':{self.day}},operations=[],obligations=[],
+                                knowledge=[dict(text='保留冲突的值、版本、时点和来源。',source='rule.md')],
+                                add=lambda status,kind,loc,old,reason,**kwargs:emitted.append((loc,kwargs)))
+        limits.bind(builder,source.blocks)
+        for index,wanted in ((20,{first,second,cost,other_file}),(21,{first,second}),(22,{first,cost,second}),
+                             (23,{first}),(24,{first})):
+            with self.subTest(index=index):
+                here=[data for loc,data in emitted if loc==f'docx/p/{index}']
+                for field in wanted:
+                    reports=[d for d in here if set(field.refs)<=set(d['refs']) and limits.field_text(field) in d['new']]
+                    self.assertEqual(len(reports),1,field)
+                self.assertTrue(all(d['new']==d['extra']['gap_summary'] and d['extra']['disclosed_gap'] for d in here))
+                if index==20:
+                    self.assertEqual(len(here),2)
+
+    def test_same_caption_keeps_a_derived_use_and_its_operand_witness_when_the_raw_field_is_repeated(self):
+        source=self.notes()
+        cells=limits.source_columns(source,self.day)
+        ref='notes.docx#docx/t/8/1/1'
+        raw=cells[ref]
+        source.withheld_segment_periods={20:{raw}}
+        source.withheld_table_periods={20:{raw,cells['notes.docx#docx/t/8/2/1']}}
+        source.withheld_segment_calculations={(self.day,20,'p',raw.rel,raw.axis,raw.definition):
+                                              {'合成业务毛利率为12.50%':{raw,cells['notes.docx#docx/t/8/1/2']}}}
+        source.withheld_segment_periods[20].add(cells['notes.docx#docx/t/8/1/2'])
+        source.blocks={20:dict(index=20,text='原段')}
+        source.para=lambda n:f'base.docx#docx/p/{n}'
+        facts=Facts([],self.owner)
+        facts.component_shares=source
+        emitted=[]
+        builder=SimpleNamespace(facts=facts,targets={'consolidated':{self.day}},operations=[],obligations=[],
+                                knowledge=[dict(text='保留冲突的值、版本、时点和来源。',source='rule.md')],
+                                add=lambda *args,**data:emitted.append(data))
+        limits.bind(builder,source.blocks)
+        self.assertEqual(sum(limits.field_text(raw) in d['new'] for d in emitted),1)
+        derived,=[d for d in emitted if '按附注自身口径暂算，合成业务毛利率为12.50%' in d['new']]
+        self.assertTrue(set(raw.refs)<=set(derived['refs']))
+        self.assertIn('仍待核实',derived['extra']['gap_summary'])
+
     def test_local_period_warning_only_covers_its_own_obligation(self):
         source=self.notes()
         source.blocks={20:dict(index=20,text='原段')}
