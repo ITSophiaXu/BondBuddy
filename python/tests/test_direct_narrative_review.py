@@ -1,10 +1,13 @@
 """A working disclosure must distinguish a qualified query from a confirmed amount."""
 import json
 import unittest
+from zipfile import ZipFile
 
 from docx import Document
 
 from bondbuddy_file_authoring.direct_obligations import verify
+from bondbuddy_file_authoring.direct_protection import apply_protected_edits,verify_protected_edits
+from bondbuddy_file_authoring.word_patch import q,xml
 import test_direct_narrative_closure as fixtures
 
 
@@ -46,7 +49,7 @@ class NarrativeReview(unittest.TestCase):
             paragraphs.append('截至2030年6月末，合并长期借款余额为17万元。')
         self.job(paragraphs, [self.statement([['短期借款',7,11], ['流动资产合计',70,50],['长期借款',17,23]])])
         group, = (g for g in self.groups if g.get('unbound_fields'))
-        self.assertIn('insert_after', group['allowed_actions'])
+        self.assertIn('retain', group['allowed_actions'])
         return group
 
     def test_judgment_receives_the_dated_value_behind_a_canonical_denominator_reference(self):
@@ -57,25 +60,50 @@ class NarrativeReview(unittest.TestCase):
         self.assertEqual([(f['period'],f['scope'],f['unit'],f['value']) for f in witnessed],
                          [('2030-09-30','consolidated','万元','50')])
 
+    def test_staff_question_stays_in_delivery_and_supported_facts_and_legal_clause_reach_both_words(self):
+        baseline=('截至2030年6月末，合并短期借款为7万元，已质押债券为2万元，'
+                  '占流动资产比例为4%。债权人有权提前要求偿付。')
+        self.job([baseline],[self.statement([['短期借款',7,11],['流动资产合计',70,50]])])
+        group,=(g for g in self.groups if g.get('business_questions'))
+        self.assertEqual(group['allowed_actions'],['retain','unresolved'])
+        choice=dict(obligation_id=group['id'],action='retain',reason=group['suggested_retain'],evidence=group['evidence'])
+        (self.root/'decisions.json').write_text(json.dumps({'decisions':[choice]}),encoding='utf-8')
+        base,tracked,clean=(self.root/n for n in ('baseline.docx','marked.docx','clean.docx'))
+        apply_protected_edits(base,tracked,clean,'QA',self.ops)
+        self.assertEqual(verify_protected_edits(base,tracked,clean,'QA',self.ops)['status'],'passed')
+        report=verify(self.root,clean,'decisions.json')
+        self.assertTrue(report['ok'],report['issues'])
+        question,=(r for r in report['pending'] if r['action']=='business_confirmation')
+        self.assertEqual(question['location'],group['location'])
+        for marker in ('2030-06-30','2030-09-30','已质押债券','流动资产'):
+            self.assertIn(marker,question['disclosure'])
+        for path in (tracked,clean):
+            with ZipFile(path) as archive:
+                body=xml(archive.read('word/document.xml')).find(q('body'))
+                visible=[''.join(t.text or '' for t in p.iter(q('t'))) for p in body.findall(q('p'))]
+            self.assertIn(baseline,visible)
+            self.assertTrue(any('短期借款为11万元' in p for p in visible))
+            self.assertFalse(any('待人工确认' in p for p in visible))
+
     def render(self, group, notice=None, evidence=None):
-        op = dict(kind='insert_after', obligation_id=group['id'], location=group['location'],
-                  old=group['old'], new=group['suggested_insert'] if notice is None else notice,
-                  evidence=group['evidence'] if evidence is None else evidence)
+        decision=dict(action='retain',obligation_id=group['id'],
+                      reason=group['suggested_retain'] if notice is None else notice,
+                      evidence=group['evidence'] if evidence is None else evidence)
         document = Document(self.root/'baseline.docx')
         original = list(document.paragraphs)
-        for edit in reversed([*self.ops, op]):
+        for edit in reversed(self.ops):
             anchor = original[int(edit['location'].split('/')[-1])]
             anchor._p.addnext(document.add_paragraph(edit['new'])._p)
         document.save(self.root/'result.docx')
-        (self.root/'decisions.json').write_text(json.dumps({'operations':[op]}),encoding='utf-8')
+        (self.root/'decisions.json').write_text(json.dumps({'decisions':[decision]}),encoding='utf-8')
         return verify(self.root, 'result.docx', 'decisions.json')
 
     def test_scoped_judgment_preserves_history_and_updates_the_separately_proven_amount(self):
         group = self.mixed()
-        self.assertIn('已质押债券',group['suggested_insert'])
-        self.assertIn('流动资产',group['suggested_insert'])
-        self.assertIn('2030',group['suggested_insert'])
-        self.assertNotIn('22%',group['suggested_insert'])
+        self.assertIn('已质押债券',group['suggested_retain'])
+        self.assertIn('流动资产',group['suggested_retain'])
+        self.assertIn('2030',group['suggested_retain'])
+        self.assertNotIn('22%',group['suggested_retain'])
         self.assertTrue(any('短期借款为11万元' in op['new'] for op in self.ops))
         checked = self.render(group)
         self.assertTrue(checked['ok'],checked)
@@ -94,7 +122,7 @@ class NarrativeReview(unittest.TestCase):
             for row in rows:
                 if row['id'] == group['id']:
                     row.update(unbound_fields={'短期借款':'accounting_topic_not_bound'},
-                               suggested_insert='2030年9月30日短期借款待核实。')
+                               suggested_retain='2030年9月30日短期借款待核实。')
         for key in ('ledger','groups'):
             path = self.root/self.paths[key]
             value = json.loads(path.read_text(encoding='utf-8'))

@@ -189,10 +189,8 @@ class HistoricalShareConflict(unittest.TestCase):
         self.assertEqual(review['unbound_fields'],{'流动资产':'historical_series_not_reconciled'})
         incomplete=verify(self.root,'clean.docx')
         self.assertEqual([(i['id'],i['code']) for i in incomplete['issues']],[(review['id'],'disclosure_unverified')])
-        confirm=dict(kind='insert_after',obligation_id=review['id'],location=review['location'],old=review['old'],
-                     new=review['suggested_insert'],evidence=review['evidence'])
-        (self.root/'decisions.json').write_text(json.dumps({'operations':[confirm]}),encoding='utf-8')
-        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',[*self.ops,confirm])
+        confirm=dict(action='retain',obligation_id=review['id'],reason=review['suggested_retain'],evidence=review['evidence'])
+        (self.root/'decisions.json').write_text(json.dumps({'decisions':[confirm]}),encoding='utf-8')
         verified=verify(self.root,'clean.docx','decisions.json')
         self.assertTrue(verified['ok'],verified['issues'])
         self.assertEqual({q['action'] for q in verified['pending']},{'disclosed_source_gap','business_confirmation'})

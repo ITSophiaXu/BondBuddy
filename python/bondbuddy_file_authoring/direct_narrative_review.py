@@ -71,6 +71,8 @@ def questions(builder,block,context,fields,scope,comparison_issues=()):
                 if before!=after and (not scope or s==scope) and (not original_dates or before in original_dates)})
     if not due and fields:
         return []
+    printed_dates=sorted({before for (s,before),after in builder.pairs.items()
+                          if (not scope or s==scope) and before in original_dates and after in due and before!=after})
     anchor=f'{builder.data["baseline_path"]}#docx/p/{block["index"]}'
     files=[f'input.json#materials/{i}' for i,m in enumerate(builder.data['materials'])
            if m['path']!=builder.data['baseline_path'] and m.get('role') in FINANCIAL_ROLES]
@@ -99,7 +101,8 @@ def questions(builder,block,context,fields,scope,comparison_issues=()):
         refs=sorted({anchor,TARGET,*files,*candidates,*basis,*subject_refs})
         period='、'.join(due)
         requirement=CONFIRM[reason]
-        text=f'{subject}的{measure}（目标期末 {period}）待人工确认：{requirement}。'
+        history='原段列示期末 '+'、'.join(printed_dates)+'，' if printed_dates else ''
+        text=f'{subject}的{measure}（{history}目标期末 {period}）待人工确认：{requirement}。'
         questions.append(dict(label=label,reason=reason,subject=subject,periods=due,measure=measure,
                               evidence=refs,disclosure=text))
     return questions

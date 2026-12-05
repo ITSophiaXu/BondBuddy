@@ -46,10 +46,9 @@ class NestedEntitySections(unittest.TestCase):
             self.assertIn(entity,question['subject'])
             self.assertIn('baseline.docx#'+locations[entity],question['evidence'])
         self.assertTrue(any(op['location']==locations[source+'本节情况。'] and '30万元' in op['new'] for op in plan))
-        operations=[*plan,*[dict(kind='insert_after',location=g['location'],old=g['old'],new=g['suggested_insert'],
-                                obligation_id=g['id'],evidence=g['evidence']) for g in groups]]
-        apply_protected_edits(self.root/'baseline.docx',self.root/'track.docx',self.root/'clean.docx','Synthetic QA',operations)
-        (self.root/'approved.json').write_text(json.dumps({'operations':operations}),encoding='utf-8')
+        decisions=[dict(action='retain',reason=g['suggested_retain'],obligation_id=g['id'],evidence=g['evidence']) for g in groups]
+        apply_protected_edits(self.root/'baseline.docx',self.root/'track.docx',self.root/'clean.docx','Synthetic QA',plan)
+        (self.root/'approved.json').write_text(json.dumps({'decisions':decisions}),encoding='utf-8')
         result=verify(self.root,'clean.docx','approved.json')
         self.assertTrue(result['ok'],result['issues'])
         self.assertEqual({q['location'] for q in result['pending'] if q['action']=='business_confirmation'},

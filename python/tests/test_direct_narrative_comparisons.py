@@ -188,4 +188,4 @@ class NarrativeComparisons(unittest.TestCase):
         group,=(g for g in self.groups if g.get('business_questions'))
         checked=NarrativeReview.render(self,group)
         self.assertTrue(checked['ok'],checked)
-        self.assertFalse(NarrativeReview.render(self,group,notice=group['suggested_insert'].replace('2029-12-31','2030-09-30'))['ok'])
+        self.assertFalse(NarrativeReview.render(self,group,notice=group['suggested_retain'].replace('2029-12-31','2030-09-30'))['ok'])

@@ -711,7 +711,7 @@ def build(builder, block, context):
         review=questions(builder,block,context,unbound,scope,comparison_issues)
         decision=dict(labels=labels,scope=scope,unbound_fields=fields,context=context[-2:])
         if review:
-            decision.update(business_questions=review,suggested_insert=''.join(q['disclosure'] for q in review))
+            decision.update(business_questions=review,suggested_retain=''.join(q['disclosure'] for q in review))
             decision['prepared_disclosures_at_anchor']=[
                 dict(obligation_id=op['obligation_id'],text=op['new'],evidence=op['evidence'])
                 for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
@@ -728,7 +728,7 @@ def build(builder, block, context):
                 facts_by_ref[ref]=fact
         builder.add('review','narrative',loc,old,'narrative_business_binding_unverified',refs=[anchor,TARGET,*scope_refs,*basis_refs,*review_refs],
                     facts=list(facts_by_ref.values()),
-                    rules=builder.rules(labels),allowed=['insert_after','unresolved'] if review else ['unresolved'],extra=decision)
+                    rules=builder.rules(labels),allowed=['retain','unresolved'] if review else ['unresolved'],extra=decision)
         for label,reason in unbound.items():
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=label,
                                        reason=reason,evidence=[anchor,TARGET,*basis_refs],required_periods=sorted(

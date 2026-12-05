@@ -1138,11 +1138,12 @@ def verify(root,document,decisions=None):
         elif ident in physical_groups or item.get('business_questions'):
             physical=physical_groups.get(ident)
             questions=physical['business_questions'] if physical else []
-            ok=bool(questions and op and op['kind']=='insert_after' and loc==physical['location'] and
+            decision=reported.get(ident,{})
+            ok=bool(questions and not op and decision.get('action')=='retain' and loc==physical['location'] and
                     item.get('business_questions')==questions and item.get('unbound_fields')==physical['unbound_fields'] and
-                    physical['old']==item['old']==op['old']==anchors.read(loc) and reader.read(loc)==expected_anchor and
-                    physical['suggested_insert']==op['new']==actual and
-                    all(set(q['evidence'])<=set(op['evidence']) for q in questions))
+                    physical['old']==item['old']==anchors.read(loc) and reader.read(loc)==expected_anchor and
+                    decision.get('reason')==item.get('suggested_retain')==physical['suggested_retain'] and
+                    set(decision.get('evidence',[]))==set(item['evidence'])==set(physical['evidence']))
             if ok:
                 pending.extend(dict(id=ident,location=loc,action='business_confirmation',**q) for q in questions)
             else:
