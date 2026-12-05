@@ -188,7 +188,7 @@ def difference(metric,rows,scale,current,uncertainty,prior,prior_display,stateme
         if mismatch and prior_display is not None:
             comparison=opposite_trends((current,uncertainty),prior_display,(reported,note_margin),
                 (amount(rows[-1][older[0]])*scale,printed_margin(rows[-1][older[0]],scale)))
-        return mismatch,f'{statement}列示{current:,.2f}元，{note}本期合计列示{reported:,.2f}元',comparison
+        return mismatch,f'{statement}列示{current:,.2f}元，{note}本期合计列示{reported:,.2f}元',comparison,'主表与附注列报'
     columns=[c for c,v in enumerate(head) if v==NONRECURRING]
     if metric!='营业外支出' or not columns:
         return
@@ -216,7 +216,7 @@ def difference(metric,rows,scale,current,uncertainty,prior,prior_display,stateme
     delta=(subtotal-reported)*scale
     mismatch=(abs(delta) if complete else delta)>width+printed_margin(rows[-1][c],scale)
     return (mismatch,f'{note}“{NONRECURRING}”列按已披露的独立分项金额合计为{subtotal*scale:,.2f}元，'
-                     f'该列合计行列示{reported*scale:,.2f}元','')
+                     f'该列合计行列示{reported*scale:,.2f}元','','附注分项与合计')
 
 
 def conflicts(sources,end):
@@ -264,10 +264,11 @@ def conflicts(sources,end):
             if finding is not None:
                 identified[metric].append((*finding,refs))
     for metric,readings in identified.items():
-        if any(mismatch for mismatch,_,_,_ in readings):
+        bases=list(dict.fromkeys(basis for mismatch,_,_,basis,_ in readings if mismatch))
+        if bases:
             text='；'.join(dict.fromkeys(description+('，'+trend if trend else '')
-                        for _,description,trend,_ in readings))+'，差异原因待发行人核实。'
-            yield metric,text,sorted(set().union(*(refs for _,_,_,refs in readings)))
+                        for _,description,trend,_,_ in readings))+'，差异原因待发行人核实。'
+            yield metric,text,'及'.join(bases),sorted(set().union(*(refs for _,_,_,_,refs in readings)))
 
 
 def bind(builder,blocks):
@@ -280,13 +281,13 @@ def bind(builder,blocks):
              if '其他收益' not in blocks[h].get('text','')]
     if not anchors:
         return
-    for metric,finding,evidence in conflicts(builder.facts.component_shares,end):
+    for metric,finding,basis,evidence in conflicts(builder.facts.component_shares,end):
         from .direct_note_period_limits import comparative_caveat
         qualifier,period_refs=comparative_caveat(builder.facts.component_shares,metric,evidence,end)
         evidence=[*evidence,*period_refs]
         disclosure=f'{dated(end,"flow")}，发行人{metric}存在资料差异。'+finding
         if qualifier:
-            disclosure='发行人'+metric+'的主表与附注列报存在差异。'+finding+qualifier
+            disclosure='发行人'+metric+'的'+basis+'存在差异。'+finding+qualifier
         anchor,heading=next(((b,h) for b,h in anchors if disclosure in b['text']),anchors[0])
         loc=f"docx/p/{anchor['index']}"
         base=builder.data['baseline_path']
@@ -294,7 +295,7 @@ def bind(builder,blocks):
         existing=disclosure in anchor['text']
         builder.add('unchanged' if existing else 'ready','referenced_note_conflict',loc,anchor['text'],
                     'referenced_period_sources_disagree',refs=refs,rules=rules,op='insert_after',
-                    new=anchor['text'] if existing else disclosure,extra=dict(row_label=metric,period=end,disclosed_gap=True,
+                    new=anchor['text'] if existing else disclosure,extra=dict(row_label=metric,period=end,conflict_basis=basis,disclosed_gap=True,
                                                                               gap_summary=disclosure))
 
 

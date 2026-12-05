@@ -109,7 +109,7 @@ class ReferencedIncomeNotes(unittest.TestCase):
         self.assertTrue(check['ok'],check['issues'])
         paths=prepare(root)
         ledger=json.loads((root/paths['ledger']).read_bytes())['obligations']
-        flow,=[o for o in ledger if o['kind']=='flow_change_analysis' and o['account']=='资产处置收益']
+        flow,=[o for o in ledger if o['kind']=='flow_change_analysis' and o['account']==options.get('metric','资产处置收益')]
         views=[]
         for document in (clean,marked):
             with ZipFile(document) as arc:
@@ -168,6 +168,33 @@ class ReferencedIncomeNotes(unittest.TestCase):
         self.assertIn('70,000.00元',cash['expected'])
         self.assertNotIn('附注',cash['expected'])
         self.assertFalse(any(ref.startswith('note.docx#') for ref in cash['evidence']))
+
+    def test_internal_note_subtotal_does_not_become_a_statement_against_note_difference(self):
+        items,flow,views,pending=self.flow_outputs(metric='营业外支出',nonrecurring=True,reported=4)
+        conflict,=items
+        for paragraphs in views:
+            self.assertIn(conflict['gap_summary'],paragraphs)
+            self.assertIn(flow['expected'],paragraphs)
+        for text in (flow['expected'],pending[flow['id']]):
+            self.assertNotIn('主表与附注',text)
+            self.assertIn('附注',text)
+            self.assertIn('分项',text)
+            self.assertIn('合计',text)
+            self.assertIn('影响待核实',text)
+
+    def test_abbreviated_existing_flow_away_from_conflict_requires_its_own_local_context(self):
+        items,first,_,_=self.flow_outputs()
+        full=items[0]['gap_summary']
+        earlier=first['expected']
+        separate=('发行人在此另述独立事项。',)*14
+        _,flow,views,pending=self.flow_outputs(discussion=(full,*separate,earlier))
+        self.assertEqual(flow['old'],earlier)
+        self.assertEqual(flow['status'],'ready')
+        self.assertIn(full,pending[flow['id']])
+        for paragraphs in views:
+            position=paragraphs.index(earlier)
+            self.assertEqual(paragraphs[position+1],full)
+            self.assertEqual(sum(p.count(earlier) for p in paragraphs),1)
 
     def test_exact_comparable_conflict_reaches_both_word_views(self):
         root,items,plan=self.job()

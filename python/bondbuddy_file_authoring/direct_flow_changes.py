@@ -128,23 +128,30 @@ def description(name,pair,end,topic):
             f'同比{change(a,b)}{turn}{rate}。')
 
 
-def flow_placement(places,analysis,cause_gap,conflict):
+def flow_placement(places,analysis,cause_gap,conflict,verified_texts):
     """Keep the discrepancy at its verified site and preserve it in a separate discussion."""
     full_gap=local_gap=cause_gap
-    existing_headings=set()
+    full_sites={}
+    verified_sites=set()
     if conflict:
         full_gap=conflict['gap_summary']+'该差异对变动分析的影响待核实。'+cause_gap
-        local_gap=f"主表与附注列报差异对{conflict['row_label']}变动分析的影响待核实。"+cause_gap
-        if conflict['status']=='unchanged':
-            existing_headings={h for b,h in places if f"docx/p/{b['index']}"==conflict['location']}
+        local_gap=f"{conflict['conflict_basis']}差异对{conflict['row_label']}变动分析的影响待核实。"+cause_gap
+        full_sites={b['index']:h for b,h in places if conflict['gap_summary'] in b['text']}
+        verified_sites={b['index'] for b,_ in places if b['text'] in verified_texts}
     for body,heading in places:
         if analysis+full_gap in body['text']:
-            return body,heading,full_gap,True
-        if heading in existing_headings and analysis+local_gap in body['text']:
-            return body,heading,local_gap,True
+            return body,heading,full_gap,None
+        if conflict and analysis+local_gap in body['text']:
+            pos=body['index']
+            if any(h==heading and all(i in verified_sites for i in range(min(start,pos)+1,max(start,pos)))
+                   for start,h in full_sites.items()):
+                return body,heading,local_gap,None
+            # The old comparison is already on the page. Supply only its missing source detail here.
+            return body,heading,full_gap,conflict['gap_summary']
     body,heading=next((p for p in places if '。' in p[0]['text']),places[0])
     colocated=conflict and conflict['location']==f"docx/p/{body['index']}"
-    return body,heading,local_gap if colocated else full_gap,False
+    gap=local_gap if colocated else full_gap
+    return body,heading,gap,analysis+gap
 
 
 def bind(builder,blocks):
@@ -163,6 +170,8 @@ def bind(builder,blocks):
     conflicts={o['row_label']:o for o in builder.obligations if o['kind']=='referenced_note_conflict'
                and o['reason']=='referenced_period_sources_disagree' and o['period']==end
                and o['status'] in ('ready','unchanged')}
+    verified_texts={o['gap_summary'] for o in builder.obligations if o['status']=='unchanged'
+                    and o.get('gap_summary')==o['old'] and o['old']}
     for topic in ('income','cashflow'):
         pairs={}
         for key in sorted(keys):
@@ -188,10 +197,10 @@ def bind(builder,blocks):
             if conflict:
                 more_refs.update(conflict['evidence'])
             analysis=description(key,pair,end,topic)+detail+reason
-            body,heading,gap,existing=flow_placement(places,analysis,gap,conflict)
-            builder.add('unchanged' if existing else 'ready','flow_change_analysis',f'docx/p/{body["index"]}',
+            body,heading,gap,addition=flow_placement(places,analysis,gap,conflict,verified_texts)
+            builder.add('ready' if addition else 'unchanged','flow_change_analysis',f'docx/p/{body["index"]}',
                         body['text'],'consolidated_flow_comparison',op='insert_after',
                         refs=sorted(pair.refs|more_refs|{sources.para(heading),sources.para(body['index'])}),rules=rules,
-                        new=body['text'] if existing else analysis+gap,extra=dict(account=key,period=end,row_label=key+'@'+end,
+                        new=addition or body['text'],extra=dict(account=key,period=end,row_label=key+'@'+end,
                             disclosed_gap=bool(gap),gap_summary=dated(end,'flow')+'合并口径'+gap if gap else '',
                             composition_supported=bool(detail),business_reason_supported=bool(reason)))
