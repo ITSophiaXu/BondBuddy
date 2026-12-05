@@ -65,6 +65,9 @@ def table_reading(table,metric,scale,current,opening,rel):
                 value,name,r,j=max(components)
                 operations.append(f'其中{name}{"减少" if total<0 else "增加"}{value:,.2f}元')
                 operands.add(reference(rel,table,r,j,True))
+                # The member movement spans this row's endpoints. A dated account
+                # total does not independently date the named component.
+                operands.add(reference(rel,table,r,c,True))
         return 2,'附注列示'+ '、'.join(operations)+'。',operands
     # A one-account "其中" can explain its named parent only when it is also
     # the complete amount at both ends. Never sum the child and its parent.

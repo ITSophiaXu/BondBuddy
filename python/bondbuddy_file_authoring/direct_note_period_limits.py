@@ -47,15 +47,40 @@ def definitions(line):
     return {term:phrase for term,phrase in PERIOD_WORDS.findall(line) if DATE.search(phrase)}
 
 
-def declaration_scopes(line,terms=PERIOD_WORDS):
-    """Keep the most recent expressly named statement group within the same sentence as each term."""
-    scopes={}
+def scoped_definitions(line,terms=PERIOD_WORDS):
+    """Keep each occurrence, including repeated terms defined for different statements."""
     for sentence in re.split(r'[。；;]',line):
         names=list(DEFINITION_SCOPE.finditer(sentence))
         for term in terms.finditer(sentence):
             scope=next((m[0] for m in reversed(names) if m.end()<=term.start()),'')
-            scopes[term[1]]=scope
-    return scopes
+            yield term[1],term[2],scope
+
+
+def declaration_scopes(line,terms=PERIOD_WORDS):
+    return {term:scope for term,_,scope in scoped_definitions(line,terms)}
+
+
+def note_statement(sources,topic,day):
+    """Use the issuer's dated primary line to identify this note's statement."""
+    from .direct_source_equity import COMPONENTS
+    names={'balance':'资产负债表','income':'利润表','cashflow':'现金流量表'}
+    index=getattr(getattr(sources,'series',None),'index',None)
+    if index is None or COMPONENTS.fullmatch(topic):
+        # Equity notes reconcile both balance and equity movement statements separately.
+        return ''
+    statements=set()
+    for fact in index.by_key.get(topic,()):
+        kind=fact.get('topic')
+        if kind not in names or '#xlsx/' not in fact['source'] or not fact.get('issuer_statement_evidence'):
+            continue
+        if index.bound(fact,'consolidated',day,'point' if kind=='balance' else 'flow'):
+            statements.add(names[kind])
+    return statements.pop() if len(statements)==1 else ''
+
+
+def applies_to_statement(scope,statement):
+    return not scope or not statement or any(
+        name.removeprefix('合并')==statement for name in re.findall(STATEMENT_NAME,scope))
 
 
 def relevant_rules(builder):
@@ -155,21 +180,23 @@ def source_columns(sources,day,*,markers_only=False):
         refs={f'{rel}#docx/p/{i}' for i in cover}
         chapter=topic=caption=section_unit=item_unit=None
         excluded=False
-        section={}
-        account={}
+        section=[]
+        account=[]
+        statement=''
         for block in blocks:
             line=compact(block.get('text'))
             if NOTE_CHAPTER.match(line):
                 chapter=block['index'] if CHAPTER.fullmatch(label_key(line)) else None
                 topic=caption=section_unit=item_unit=None
                 excluded=False
-                section={}
-                account={}
+                section=[]
+                account=[]
             elif chapter is None:
                 continue
             elif m:=NOTE_ITEM.match(line):
                 topic=label_key(m[2])
-                account={}
+                account=[]
+                statement=note_statement(sources,topic,day)
                 caption=line
                 item_unit=None
                 excluded=False
@@ -182,12 +209,11 @@ def source_columns(sources,day,*,markers_only=False):
                         item_unit=m[1]
                     else:
                         section_unit=m[1]
-                found=definitions(line)
+                found=[(term,phrase,scope) for term,phrase,scope in scoped_definitions(line) if DATE.search(phrase)]
                 if found and not local_marker:
                     section_refs=refs|{f'{rel}#docx/p/{chapter}',f'{rel}#docx/p/{block["index"]}'}
-                    scopes=declaration_scopes(line)
-                    for term,phrase in found.items():
-                        (account if topic else section)[term]=(section_refs,phrase,scopes.get(term,''))
+                    for term,phrase,scope in found:
+                        (account if topic else section).append((term,(section_refs,phrase,scope)))
                 elif not UNIT.search(line):
                     caption=line
             elif 'rows' in block and topic and (section or account) and not excluded:
@@ -198,14 +224,16 @@ def source_columns(sources,day,*,markers_only=False):
                 unit=next(iter(units),item_unit or section_unit)
                 local=defaultdict(list)
                 for content in physical.values():
-                    for axis,phrase in definitions(content).items():
-                        local[axis].append(phrase)
+                    for axis,phrase,scope in scoped_definitions(content):
+                        if DATE.search(phrase) and applies_to_statement(scope,statement):
+                            local[axis].append(phrase)
                     if DATE.search(content) and not definitions(content):
                         if CLOSING.search(content):
                             local['期末'].append(content)
                         if FLOW.search(content):
                             local['本期'].append(content)
-                fields.update(table_prints(rel,block,topic,caption or topic,{**section,**account},local,unit,day,
+                policies={term:value for term,value in (*section,*account) if applies_to_statement(value[2],statement)}
+                fields.update(table_prints(rel,block,topic,caption or topic,policies,local,unit,day,
                                            markers_only=markers_only))
     cache[day]=fields
     return fields
