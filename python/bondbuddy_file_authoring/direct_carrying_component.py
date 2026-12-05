@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 import re
 
-from .direct_component_note import AmbiguousNote, EMPTY, NUMBERED, reference, require
+from .direct_component_note import AmbiguousNote, CHAPTER, EMPTY, NUMBERED, reference, require
 from .direct_component_share import NAME, REPORT_WINDOW, SCHEDULE_PREFIX, surrounding
 from .direct_narrative_series import agrees, contradicted
 from .direct_note_backed_series import note_item_authority
@@ -101,17 +101,21 @@ def historical(sources,topic,part,before):
 
 
 def note_values(sources,topic,part,day,component_cells=None):
+    from .direct_classification_scope import scoped_authority_blocks
     found=[]
-    for rel,blocks in sources.notes:
-        active=False; tables=[];refs=set()
+    for rel,original_blocks in sources.notes:
+        blocks=scoped_authority_blocks(original_blocks,topic)
+        consolidated=active=False; tables=[];refs=set()
         for b in blocks:
             line=compact(b.get('text',''))
             if NOTE_CHAPTER.match(line) or NOTE_ITEM.match(line):
                 if tables:
                     found.append((*section_values(tables,rel,part,refs,component_cells=component_cells),refs))
                     tables=[];refs=set()
+                if NOTE_CHAPTER.match(line):
+                    consolidated=bool(CHAPTER.fullmatch(label_key(line)))
                 item=NOTE_ITEM.match(line)
-                active=bool(item and label_key(item[2])==topic)
+                active=bool(consolidated and item and label_key(item[2])==topic)
             elif active and NUMBERED.match(line):
                 require(bool(re.fullmatch(re.escape(topic)+r'(?:构成|分类|明细|情况)(?:情况|明细|列示)?表?',label_key(line))))
             elif active and 'rows' in b:

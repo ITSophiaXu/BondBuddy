@@ -2,8 +2,9 @@
 import re
 from .direct_asset_note_disclosures import current_balances,disclose_source_period,opening
 from .direct_carrying_component import HEADINGS
+from .direct_classification_scope import DENIED_MEASURE,MEASURE,PROHIBITION,classification_scope_refs,scoped_authority_blocks
 from .direct_closed_statement_details import DASH,exact_money
-from .direct_component_note import AmbiguousNote,reference,require
+from .direct_component_note import AmbiguousNote,CHAPTER,reference,require
 from .direct_component_share import REPORT_WINDOW,SCHEDULE_PREFIX
 from .direct_financial_ratio_schedules import attached_basis,schedule_context
 from .direct_narrative_series import agrees
@@ -12,9 +13,9 @@ from .direct_note_schedule_rollforward import actual_sources,existing_period_gap
 from .direct_source_facts import CONTINUATION,NOTE_ITEM,NOTE_CHAPTER,UNIT,UNIT_SCALE,amount,compact,label_key,periods
 
 TOPIC='无形资产'
-OTHER_MEASURE=re.compile(r'公允价值|评估(?:值|价|口径)|逐宗|单宗|土地面积')
-SCOPE_DECLARATION=re.compile(r'^(?:(?:附注|说明)[:.]?)?(?:本附注|本章|本节|(?:以下|下列)(?:各项?|各表|报表|所有|分类)|'
-                             r'本(?:报告|次|份)(?:的)?(?:各项|所有|附注|分类)|无形资产(?:项目|附注|分类|明细))')
+
+def different_basis(line):
+    return re.search(MEASURE,DENIED_MEASURE.sub('',line)) or PROHIBITION.search(line)
 
 def positions(tables):
     result={}; axis=None; labels={}
@@ -52,28 +53,104 @@ def close_rows(values,control,operands=None):
     require(sum(values['impairment',k] for k in names)==values['impairment','total'])
     return values
 
+
+def declared_zeros(declarations, issuer, day, scale):
+    from .direct_note_table_declarations import BLANK, CLAUSES, LEGEND, legend_meaning, verified_marker_meanings
+    for axis in ('opening', 'closing'):
+        meanings = verified_marker_meanings(declarations, issuer, day, 'point', scale, balance_column=axis)
+        require(all(v == 'zero' for v in meanings.values()))
+    zeros = {'opening': set(), 'closing': set(), 'movement': set()}
+    for line in declarations.values():
+        for clause in CLAUSES.split(line):
+            legend = LEGEND.fullmatch(clause)
+            if not legend:
+                continue
+            markers = {'blank' if re.fullmatch(BLANK, marker) else 'dash'
+                       for marker in (legend['markers'], legend['second']) if marker}
+            zeros['closing'].update(markers)
+            if not legend['field']:
+                zeros['opening'].update(markers)
+                if legend_meaning(legend['meaning'], 'flow') == 'zero':
+                    zeros['movement'].update(markers)
+    return zeros
+
+
+def printed_amount(raw, scale, zero_markers, *, endpoint):
+    value = amount(raw)
+    if value is None:
+        mark = compact(raw)
+        require(mark in DASH)
+        return 0 if ('dash' if mark else 'blank') in zero_markers else None
+    if endpoint:
+        require(exact_money(value, scale))
+    else:
+        require(value >= 0 and value * scale * 100 % 1 == 0)
+    return value * scale
+
+
+def check_disclosed_movements(tables, data, scales, solved, rel, refs, zeros):
+    """Test whether printed movements and both signed endpoints can describe one rollforward."""
+    closing, opening_values = solved
+    columns = {}
+    for table in tables:
+        header = [compact(v) for v in table['rows'][0]]
+        if set(header) == {header[0], '期末余额', '年初余额'} and len(header) == 3:
+            columns[table['index']] = ()
+            continue
+        axes = []
+        for direction in ('增加', '减少'):
+            indices = [i for i, name in enumerate(header)
+                       if re.fullmatch(r'本(?:年|期)(?:度)?' + direction + r'(?:金额|额)?', name)]
+            require(len(indices) == 1)
+            axes.extend(indices)
+        # Additional movement columns could change the equation.
+        require(len(header) == 5)
+        columns[table['index']] = axes
+        refs.update(reference(rel, table, 0, col, True) for col in axes)
+
+    by_section = {}
+    for key, (table, row) in data.items():
+        section, name = key
+        scale = scales[table['index']]
+        changes = []
+        for col in columns[table['index']]:
+            raw = table['rows'][row][col]
+            changes.append(printed_amount(raw, scale, zeros[table['index']]['movement'], endpoint=False))
+            refs.add(reference(rel, table, row, col))
+        delta = closing[key] - opening_values[key]
+        increase, decrease = changes if changes else (None, None)
+        if decrease is not None:
+            implied = decrease + delta
+            require(increase is None or increase == implied)
+            increase = implied
+        lower = max(0, delta)
+        require(increase is None or increase >= lower)
+        # A blank is an unknown. It places only a lower bound on possible activity.
+        by_section.setdefault(section, {})[name] = (increase, lower)
+
+    for rows in by_section.values():
+        total, _ = rows['total']
+        if total is None:
+            continue
+        members = [v for k, v in rows.items() if k != 'total']
+        minimum = sum(fixed if fixed is not None else lower for fixed, lower in members)
+        require(minimum <= total if any(fixed is None for fixed, _ in members) else minimum == total)
+
+
 def signed_schedule(sources,day,balances,refs,*,date_classes=False):
-    from .direct_note_table_declarations import attached_declaration_lines,qualified,verified_marker_meanings
+    from .direct_note_table_declarations import attached_declaration_lines,qualified
     candidates=[]
-    for rel,blocks in sources.notes:
+    for rel,original_blocks in sources.notes:
+        blocks=scoped_authority_blocks(original_blocks,TOPIC)
+        consolidated=False
         for start,b in enumerate(blocks):
-            marker=NOTE_ITEM.match(compact(b.get('text')))
-            if not marker or label_key(marker[2])!=TOPIC:continue
-            if date_classes:
-                # Declarations before the first item govern every classification in that chapter.
-                cover=[];chapter=[];active=cover
-                for prior in blocks[:start]:
-                    line=compact(prior.get('text'))
-                    if NOTE_CHAPTER.match(line):
-                        chapter=[];active=chapter
-                    elif NOTE_ITEM.match(line):
-                        active=None
-                    elif active is not None and SCOPE_DECLARATION.match(line):
-                        active.append((prior['index'],line))
-                for idx,line in (*cover,*chapter):
-                    require(not qualified(line) and not OTHER_MEASURE.search(line))
-                    refs.add(f'{rel}#docx/p/{idx}')
-            tables=[];axes={};scale_by={};local_lines={}
+            line=compact(b.get('text'))
+            if NOTE_CHAPTER.match(line):
+                consolidated=bool(CHAPTER.fullmatch(label_key(line)))
+                continue
+            marker=NOTE_ITEM.match(line)
+            if not consolidated or not marker or label_key(marker[2])!=TOPIC:continue
+            tables=[];axes={};scale_by={};local_lines={};zeros={}
             for item in blocks[start+1:]:
                 line=compact(item.get('text'))
                 if NOTE_ITEM.match(line) or NOTE_CHAPTER.match(line):break
@@ -85,33 +162,35 @@ def signed_schedule(sources,day,balances,refs,*,date_classes=False):
                 require(hdr[0] in ('项目','类别') and hdr.count('期末余额')==1 and hdr.count('年初余额')==1)
                 scale,policy=note_item_authority(blocks,item['index'],TOPIC,sources.issuer,day)
                 if date_classes:
+                    governing=classification_scope_refs(original_blocks,item['index'],sources.issuer,day)
+                    refs.update(f'{rel}#docx/p/{idx}' for idx in governing)
                     require(header_basis_safe([hdr],sources.issuer,'consolidated')
-                            and not any(qualified(h) or OTHER_MEASURE.search(h) for h in hdr))
+                            and not any(qualified(h) or different_basis(h) for h in hdr))
                     attached=attached_declaration_lines(blocks,[item],sources.issuer,balance_columns=True)
-                    require(not any(OTHER_MEASURE.search(line) for line in attached.values()))
-                    for column in ('opening','closing'):
-                        meanings=verified_marker_meanings(attached,sources.issuer,day,'point',scale,balance_column=column)
-                        require(all(v=='zero' for v in meanings.values()))
+                    require(not any(different_basis(line) for line in attached.values()))
+                    zeros[item['index']]=declared_zeros(attached,sources.issuer,day,scale)
                     refs.update(f'{rel}#docx/p/{idx}' for idx in attached)
                 refs.update(f'{rel}#docx/p/{idx}' for idx in policy)
                 tables.append(item);axes[item['index']]=(hdr.index('期末余额'),hdr.index('年初余额'));scale_by[item['index']]=scale
             if date_classes:
                 # Every caption in this note item must belong to the full issuer classification.
                 for idx,line in local_lines.items():
-                    require(not qualified(line) and not OTHER_MEASURE.search(line) and (f'{rel}#docx/p/{idx}' in refs or
+                    require(not qualified(line) and not different_basis(line) and (f'{rel}#docx/p/{idx}' in refs or
                             re.fullmatch(r'无形资产(?:情况|构成|分类|明细)(?:表)?[:。]?',label_key(line))))
             data=positions(tables)
             solved=[]; dependencies={}; closing={}
             for axis,control in enumerate(balances):
                 values={}
                 for key,(tab,i) in data.items():
-                    g=tab['index'];col=axes[g][axis];scale=scale_by[g];v=tab['rows'][i][col];n=amount(v)
-                    require(exact_money(n,scale) if n is not None else compact(v) in DASH)
-                    values[key]=None if n is None else n*scale
+                    g=tab['index'];col=axes[g][axis];scale=scale_by[g];v=tab['rows'][i][col]
+                    markers=zeros[g][('closing','opening')[axis]] if date_classes else ()
+                    values[key]=printed_amount(v,scale,markers,endpoint=True)
                     cell=reference(rel,tab,i,col)
                     if axis==0:closing[key]=cell
                     refs.update((reference(rel,tab,0,col,True),reference(rel,tab,i,0),cell))
                 solved.append(close_rows(values,control,dependencies if axis==0 else None))
+            if date_classes:
+                check_disclosed_movements(tables, data, scale_by, solved, rel, refs, zeros)
             candidates.append((solved,closing,dependencies))
     require(len(candidates)==1)
     return candidates[0]
@@ -144,7 +223,7 @@ def dated_net_classes(sources,day):
             units=[u for idx,line in context if idx>=titles[0] for u in UNIT.findall(line)]
             context+=list(attached_basis(sources,table,through_section=True))
             require(len(units)==1 and header_basis_safe([rows[0],*[[s] for _,s in context]],sources.issuer,'consolidated',units[0])
-                    and not any(qualified(s) or OTHER_MEASURE.search(s) for _,s in context))
+                    and not any(qualified(s) or different_basis(s) for _,s in context))
             dest=positions([table]);require(dest.keys()==opening_values.keys())
             col=dates[0]
             history={sources.cell(table,0,col),*(sources.para(i) for i,_ in context)}

@@ -93,6 +93,92 @@ class IntangiblePeriod(unittest.TestCase):
         self.ops=ops
         return Document(root/'clean.docx'),checked['pending']
 
+    def assert_category_date(self, mutate, expected):
+        doc, _ = self.job(category=True, mutate=mutate)
+        paragraphs = [p.text for p in doc.paragraphs]
+        self.assertEqual(any('2037年9月30日，发行人合并口径无形资产中土地使用权账面价值为50.00元' in s
+                             for s in paragraphs), expected)
+        self.assertEqual(any('2037年9月末' in s and '52.63%' in s for s in paragraphs), expected)
+
+    def test_chapter_basis_applies_to_the_named_classification(self):
+        for declaration, expected in (
+            ('本章无形资产分类数据不得用于认定各分类金额的期末归属。', False),
+            ('计量政策：下列无形资产分类按评估公允价值列示。', False),
+            ('披露范围：以下分类表仅列示部分项目。', False),
+            ('本节各分类表均按母公司本部单体数据列示。', False),
+            ('本章各分类表的期末余额均为2037年8月31日；不使用九月末数据。', False),
+            ('本章存货分类表仅列示部分项目。无形资产分类完整。', True),
+            ('本章存货分类表采用母公司口径。无形资产分类完整。', True),
+            ('本章存货分类完整。本章无形资产分类表采用母公司口径。', False),
+            ('本章存货分类表仅列示部分项目；本章各分类表不得用于认定期末归属。', False),
+            ('本章各项分类表不使用公允价值，一律按账面价值列示。', True),
+        ):
+            with self.subTest(declaration=declaration):
+                def qualify(base, note, sheet):
+                    next(p for p in note.paragraphs if '金额单位' in p.text).insert_paragraph_before(declaration)
+                self.assert_category_date(qualify, expected)
+
+    def test_table_measurement_policy_respects_explicit_negation(self):
+        for line, expected in (
+            ('上表不使用公允价值，按账面价值列示。', True),
+            ('上表不使用公允价值，改按评估值列示。', False),
+            ('上表分类不得用于认定期末归属。', False),
+        ):
+            with self.subTest(line=line):
+                self.assert_category_date(lambda base, note, sheet: note.add_paragraph(line), expected)
+
+    def test_disclosed_movements_must_reconcile_to_both_ends_of_each_class(self):
+        for label, flows, expected in (
+            ('each printed row closes', [('20','0'),('10','0'),('10','0')], True),
+            ('total and land disagree', [('30','0'),('10','0'),('20','0')], False),
+            ('matched total masks opposite member differences', [('20','0'),('15','0'),('5','0')], False),
+            ('one unprinted reduction can explain differences', [('25','5'),('15',''),('10','0')], True),
+            ('unprinted reduction would have to be negative', [('20','0'),('5',''),('15','')], False),
+            ('member movements exceed a closed subtotal', [('20','0'),('15','5'),('15','5')], False),
+            ('fractions below a cent cannot be monetary flows', [('20.001','0.001'),('10','0'),('10','0')], False),
+        ):
+            with self.subTest(label=label):
+                def disclose(base, note, sheet):
+                    table = note.tables[0]
+                    for row, (increase, decrease) in enumerate(flows, 1):
+                        table.cell(row, 2).text = increase
+                        table.cell(row, 3).text = decrease
+                self.assert_category_date(disclose, expected)
+
+    def test_explicit_blank_legend_only_defines_the_stated_columns(self):
+        for legend, report_all, expected in (
+            ('上表空白表示零。', False, False),
+            ('上表空白表示零。', True, True),
+            ('上表空白的期末余额表示零。', False, True),
+        ):
+            with self.subTest(legend=legend, report_all=report_all):
+                def declare(base, note, sheet):
+                    table = note.tables[0]
+                    if report_all:
+                        from decimal import Decimal
+                        for row in table.rows[1:]:
+                            delta = Decimal(row.cells[4].text or 0) - Decimal(row.cells[1].text or 0)
+                            if delta:
+                                row.cells[2 if delta > 0 else 3].text = str(abs(delta))
+                    note.add_paragraph(legend)
+                self.assert_category_date(declare, expected)
+
+    def test_only_consolidated_chapters_supply_the_unique_classification(self):
+        for chapter, expected in (
+            ('六、母公司财务报表项目附注', True),
+            ('六、合并财务报表项目附注', False),
+            (None, False),
+        ):
+            with self.subTest(chapter=chapter):
+                def repeat_item(base, note, sheet):
+                    rows = [[c.text for c in row.cells] for row in note.tables[0].rows]
+                    if chapter:
+                        note.add_paragraph(chapter)
+                        note.add_paragraph('除特别说明外，金额单位为人民币元。')
+                    note.add_paragraph('（二）无形资产')
+                    grid(note, rows)
+                self.assert_category_date(repeat_item, expected)
+
     def test_blank_amounts_take_the_periods_of_their_signed_operands(self):
         doc,pending=self.job()
         table=doc.tables[1]
