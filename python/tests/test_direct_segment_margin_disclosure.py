@@ -139,6 +139,16 @@ class SegmentMarginDisclosure(unittest.TestCase):
         disclosure, = next(iter(source.withheld_segment_calculations.values()))
         self.assertEqual(disclosure, '甲产品毛利润为12,345.50元')
 
+        for peers, expected in ((['1,200.00','2,300.00'],'12,345.50'),
+                                (['1200.00','2,300.00'],'12345.50'),
+                                (['1.00','2.00'],'12345.50')):
+            with self.subTest(peers=peers):
+                source = SimpleNamespace()
+                series = [(n,'元') for n in peers]
+                retain_segment_calculation(source, 5, record, {revenue,cost}, '99.00', '元', series)
+                disclosure, = next(iter(source.withheld_segment_calculations.values()))
+                self.assertEqual(disclosure, '甲产品毛利润为'+expected+'元')
+
 
 if __name__ == '__main__':
     unittest.main()

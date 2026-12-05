@@ -663,7 +663,7 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
                     if 'segment_record' in field:
                         from .direct_note_period_limits import retain_segment_calculation
                         retain_segment_calculation(sources,block['index'],field['segment_record'],uncertain,
-                                                   field['printed'],field['unit'])
+                                                   field['printed'],field['unit'],values)
                     if not explicit:
                         # The signed history identifies every printed position. Keep the sequence and date it
                         # locally, even when another series in this sentence advances with the primary statement.

@@ -303,7 +303,7 @@ def segment_fields(sources,record):
             and f.row==record['path'][-1] and matching_schedule(f) and any(word in f.column for word in wanted)}
 
 
-def retain_segment_calculation(sources,index,record,fields,printed,display_unit):
+def retain_segment_calculation(sources,index,record,fields,printed,display_unit,series=()):
     """Keep the matched operating measure with the two operands on its own printed note calendar."""
     metric=record['field']
     if metric not in ('毛利润','毛利率') or len(fields)!=2:
@@ -332,6 +332,13 @@ def retain_segment_calculation(sources,index,record,fields,printed,display_unit)
     rendered=shown(dict(value=value,unit='元'),rendering_unit,printed)
     if rendered is None:
         return
+    # A prior value below 1,000 cannot show whether the paragraph groups larger amounts.
+    prior=amount(printed)
+    if metric=='毛利润' and prior is not None and abs(prior)<1000 and abs(amount(rendered))>=1000:
+        peers=[compact(s) for s,unit,*_ in series if unit==display_unit
+               and (n:=amount(s)) is not None and abs(n)>=1000]
+        if peers and all(',' in s for s in peers):
+            rendered=re.sub(r'\d+',lambda m:format(int(m[0]),','),rendered,count=1)
     name='／'.join(record['path'])
     text=f'{name}{metric}为{rendered}{display_unit}'
     key=(record['end'],index,'p',revenue.rel,revenue.axis,revenue.definition)
