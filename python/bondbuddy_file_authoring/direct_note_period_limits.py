@@ -303,6 +303,31 @@ def segment_fields(sources,record):
             and f.row==record['path'][-1] and matching_schedule(f) and any(word in f.column for word in wanted)}
 
 
+def retain_segment_calculation(sources,index,record,fields):
+    """Keep the matched operating measure with the two operands on its own printed note calendar."""
+    metric=record['field']
+    if metric not in ('毛利润','毛利率') or len(fields)!=2:
+        return
+    revenue=next((f for f in fields if '收入' in f.column),None)
+    cost=next((f for f in fields if '成本' in f.column),None)
+    if not revenue or not cost or revenue is cost or not all(f.unit in UNIT_SCALE for f in fields):
+        return
+    if len({(f.rel,f.axis,f.definition,f.scope,f.caption,f.topic,f.row) for f in fields})!=1:
+        return
+    from .direct_segment_note import value_for
+    amounts=(revenue.value*UNIT_SCALE[revenue.unit],cost.value*UNIT_SCALE[cost.unit])
+    value=value_for(amounts,'营业毛利润及毛利率','amount' if metric=='毛利润' else 'margin',None)
+    quantity=record['current']
+    scale=1 if metric=='毛利率' and quantity['unit']=='%' else UNIT_SCALE.get(quantity['unit'])
+    if not scale or value is None or value/scale!=quantity['value']:
+        return
+    name='／'.join(record['path'])
+    text=f'{name}{metric}为{quantity["value"]:,.2f}{quantity["unit"]}'
+    key=(record['end'],index,'p',revenue.rel,revenue.axis,revenue.definition)
+    calculations=sources.__dict__.setdefault('withheld_segment_calculations',{})
+    calculations.setdefault(key,{})[text]=fields
+
+
 def printed_matches(item,block,fields,table_unit=None):
     """Match the value published here, never every note cell used to check a table's totals."""
     text=compact(item.get('expected') or item.get('suggested_insert',''))
@@ -469,14 +494,17 @@ def bind(builder,blocks):
         anchor=sources.blocks[index]
         # A local, verified disclosure already names these exact physical fields. Keep other uses and derived amounts.
         covered=getattr(sources,'disclosed_note_period_fields',{}).get((day,index),set())
-        items=items-(covered-operands[key])
+        segment_calculations=getattr(sources,'withheld_segment_calculations',{}).get((day,*key),{})
+        used=operands[key].union(*segment_calculations.values())
+        items=items-(covered-used)
         if not items:
             continue
         names='、'.join(sorted({field_text(f) for f in items-operands[key]}|aggregations[key]))
         definition='；'.join(sorted({column_definition(f) for f in items}))
+        calculated='按附注自身口径暂算，'+'、'.join(sorted(segment_calculations))+'。' if segment_calculations else ''
         text=(('本表分项期间说明。' if kind=='t' else '本段附注数据的期间说明。')+
               f'合并财务报表项目附注列明{definition}，与封面列示的截至{day}报告期间存在差异。'
-              f'附注表列{names}。上述附注数据在目标报告期的归属仍待核实。')
+              f'附注表列{names}。{calculated}上述附注数据在目标报告期的归属仍待核实。')
         refs={sources.para(index)}|set().union(*(set(f.refs) for f in items))
         loc=f'docx/p/{index}'
         siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']

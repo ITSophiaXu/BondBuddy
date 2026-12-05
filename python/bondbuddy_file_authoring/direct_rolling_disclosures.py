@@ -660,6 +660,9 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
                     uncertain={fields[ref] for ref in field['limited_period_cells'] if ref in fields}
                 if uncertain:
                     sources.__dict__.setdefault('withheld_segment_periods',{}).setdefault(block['index'],set()).update(uncertain)
+                    if 'segment_record' in field:
+                        from .direct_note_period_limits import retain_segment_calculation
+                        retain_segment_calculation(sources,block['index'],field['segment_record'],uncertain)
                     if not explicit:
                         # The signed history identifies every printed position. Keep the sequence and date it
                         # locally, even when another series in this sentence advances with the primary statement.
