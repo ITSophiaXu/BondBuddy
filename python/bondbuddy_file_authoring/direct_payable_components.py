@@ -150,7 +150,7 @@ def history(sources,days,compare_opening=None):
     return classification,detail if result['detail_checked'] else {},refs
 
 
-def note_tables(sources,end,opening):
+def note_tables(sources,end,opening,*,member_cells=None):
     from .direct_classification_scope import scoped_authority_blocks
     found=[]
     for rel,blocks in sources.notes:
@@ -165,6 +165,7 @@ def note_tables(sources,end,opening):
         classification=None
         detail={}
         closing_cells={}
+        ordinary_members={}
         for block in blocks:
             p=block['index']
             if 'rows' in block:
@@ -189,6 +190,8 @@ def note_tables(sources,end,opening):
                     key=compact(row[0])
                     if key in proven_rows:
                         closing_cells[reference(rel,block,r,closing[0])]=(key,table[key][end])
+                    elif mode=='detail':
+                        ordinary_members[reference(rel,block,r,closing[0])]=(key,table[key][end])
                 continue
             line=compact(block.get('text',''))
             if not line or CONTINUATION.fullmatch(line.strip('():')):
@@ -227,9 +230,12 @@ def note_tables(sources,end,opening):
                         and cent(sum(v for v in values if v is not None))==cent(claimed))
                 if d==end:
                     require(None not in values)
-            found.append((classification,detail,refs,closing_cells))
+            found.append((classification,detail,refs,closing_cells,ordinary_members))
     require(len(found)==1)
-    return found[0]
+    classification,detail,refs,closing_cells,members=found[0]
+    if member_cells is not None:
+        member_cells.update(members)
+    return classification,detail,refs,closing_cells
 
 
 def reconciled_closing_cells(sources,end):
@@ -238,7 +244,8 @@ def reconciled_closing_cells(sources,end):
     if end not in cache:
         try:
             opening=year_end(end)
-            classification,_,refs,cells=note_tables(sources,end,opening)
+            members={}
+            classification,_,refs,cells=note_tables(sources,end,opening,member_cells=members)
             controls=[sources.principal(ACCOUNT,d) for d in (end,opening)]
             require(all(controls))
             book=sources.book_headers(controls,end)
@@ -249,6 +256,7 @@ def reconciled_closing_cells(sources,end):
                         for d,control in zip((end,opening),controls)))
             _,_,prior_refs=history(sources,[opening],compare_opening=(opening,classification))
             cache[end]=(cells,controls[0]['source'],refs|prior_refs|set(book))
+            sources.__dict__.setdefault('ordinary_payable_members',{})[end]=members
         except AmbiguousNote:
             cache[end]=({},None,set())
     return cache[end]
@@ -261,6 +269,41 @@ def reconciled_source(sources,field,end):
     if any(cells.get(r)==(field.row,field.value*UNIT_SCALE[field.unit]) for r in field.refs):
         return source
     return None
+
+
+def noncurrent_lease_receipt(sources,field,end,reported):
+    """Reusing a dated payable as lease debt requires the entire independently reconciled lease roster."""
+    from .direct_classification_scope import classification_scope_refs
+    from .direct_liability_notes import COMPANY_LEASE
+    from .direct_note_backed_series import note_item_authority
+    from .direct_note_schedule_rollforward import actual_sources
+    from .direct_note_table_declarations import attached_declaration_lines,verified_marker_meanings
+    if field.topic!=ACCOUNT or field.row!=ACCOUNT or not reconciled_source(sources,field,end):
+        return set()
+    _,_,proof=reconciled_closing_cells(sources,end)
+    members=sources.ordinary_payable_members[end]
+    if (not members or len(reported)!=len(members) or
+            any(not COMPANY_LEASE.fullmatch(name) or not name.endswith('融资租赁') for name,_ in members.values()) or
+            {ref:value for value,ref in reported}!={ref:v for ref,(_,v) in members.items()}):
+        return set()
+    refs=set(proof)
+    rel=field.rel
+    checked={int(r.split('#docx/t/')[1].split('/')[0]) for r in [*members,*field.refs] if r.startswith(rel+'#docx/t/')}
+    try:
+        blocks=next(bs for path,bs in sources.notes if path==rel)
+        for table in blocks:
+            if table['index'] not in checked:continue
+            scope=classification_scope_refs(blocks,table['index'],sources.issuer,end)
+            scale,_=note_item_authority(blocks,table['index'],ACCOUNT,sources.issuer,end)
+            local=attached_declaration_lines(blocks,[table],sources.issuer,balance_columns=True)
+            for axis in ('closing','opening'):
+                meanings=verified_marker_meanings(local,sources.issuer,end,'point',scale,balance_column=axis)
+                require(all(meaning=='zero' for meaning in meanings.values()))
+            refs.update(f'{rel}#docx/p/{i}' for i in [*scope,*local])
+        actual_sources(sources,refs)
+    except AmbiguousNote:
+        return set()
+    return refs
 
 
 def classification_total(sources,field):

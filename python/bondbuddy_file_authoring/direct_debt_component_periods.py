@@ -48,10 +48,18 @@ def bind_operands(builder, index, totals, day):
                 continue
             independent = [f for label in labels for f in series.formal_current(compact(label), 'consolidated', day, 'point', 'balance')
                            if '#xlsx/' in f['source'] and f['unit'] in UNIT_SCALE]
+            verified=set()
             if independent and {amount(f['value'])*UNIT_SCALE[f['unit']] for f in independent}=={value}:
+                verified.update(f['source'] for f in independent)
+            elif role=='net_rent' and not independent and 'lease_net' in totals:
+                from .direct_payable_components import noncurrent_lease_receipt
+                verified=noncurrent_lease_receipt(sources,field,day,index.get('lease_members',()))
+            if verified:
                 for key, dependencies in USES.items():
                     if role in dependencies and key in totals:
-                        totals[key] = (totals[key][0], sorted({*totals[key][1], *(f['source'] for f in independent)}))
+                        totals[key] = (totals[key][0], sorted(set(totals[key][1])|verified))
+                if role=='net_rent':
+                    totals['dated_noncurrent_lease']=True
                 continue
             uncertain.setdefault(role, set()).add(field)
     for name, net, due, refs in index['bonds']:
@@ -94,6 +102,11 @@ def disclose(builder, anchor, totals, keys, unit, sample, end, *, prefix='', suf
         values.append(LABELS.get(key, key)+'为'+_shown(value, unit, sample)+unit)
         refs.update(proof)
     refs.update(ref for f in facts for ref in f.refs)
+    if (totals.get('dated_noncurrent_lease') and not fields(totals,'lease_net')
+            and any('net_rent' in USES.get(key,()) for key in keys)):
+        value,receipt=totals['lease_net']
+        prefix+=f'截至{end}，非流动融资租赁款账面余额为'+_shown(value,unit,sample)+unit+'。'
+        refs.update(receipt)
     text = (prefix+'按列示金额计算，'+'，'.join(values)+'。'+printed_periods(facts)
             +f'这些分项及相应计算结果在{end}的归属待核实。'+suffix)
     location=f'docx/p/{anchor["index"]}'

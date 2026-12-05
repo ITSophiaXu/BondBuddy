@@ -127,9 +127,13 @@ def lease_rosters(builder,sources,blocks,totals,before,day):
               f'{current:,.2f}{unit}、非流动净额{net:,.2f}{unit}，两项合计{current+net:,.2f}{unit}。')
         uncertain=set().union(*(fields(totals,key) for key in keys))
         amounts=[value/UNIT_SCALE[unit] for value,_ in (totals[key] for key in keys)]
-        text+=('按合并财务附注列示金额，融资租赁一年以内到期额为' if uncertain else
-               f'截至{day}，合并融资租赁一年以内到期额为')
-        text+=f'{amounts[0]:,.2f}{unit}、非流动净额为{amounts[1]:,.2f}{unit}，合计{amounts[2]:,.2f}{unit}。'
+        if uncertain and totals.get('dated_noncurrent_lease') and not fields(totals,'lease_net'):
+            text+=(f'截至{day}，非流动融资租赁款账面余额为{amounts[1]:,.2f}{unit}。'
+                   f'按附注列示的一年以内到期额{amounts[0]:,.2f}{unit}计算，含一年内到期部分的合计为{amounts[2]:,.2f}{unit}。')
+        else:
+            text+=('按合并财务附注列示金额，融资租赁一年以内到期额为' if uncertain else
+                   f'截至{day}，合并融资租赁一年以内到期额为')
+            text+=f'{amounts[0]:,.2f}{unit}、非流动净额为{amounts[1]:,.2f}{unit}，合计{amounts[2]:,.2f}{unit}。'
         if uncertain:
             text+=printed_periods(uncertain)+f'附注分项归属{day}的时点待核实。'
             refs.update(ref for field in uncertain for ref in field.refs)

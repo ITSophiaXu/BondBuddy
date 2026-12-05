@@ -139,6 +139,7 @@ def debt_basis(builder,sources,before,day,scope,comparison=None):
     if comparison is not None:
         comparison['prior_principal']=original['合计']
         debt.component_periods.bind_operands(builder,indexes[0],totals,day)
+        current_refs.update(totals['lease_net'][1])
         # The formula uses the *entire* formal maturity line. Its own date
         # depends on the noncurrent lease component, not the accrued-interest split.
         lease_periods=debt.component_periods.fields(totals,'lease_net')
@@ -147,6 +148,8 @@ def debt_basis(builder,sources,before,day,scope,comparison=None):
             split_periods.update(debt.component_periods.fields(totals,'interest_payable'))
         if lease_periods or split_periods:
             comparison.update(lease_periods=lease_periods,split_periods=split_periods)
+            if totals.get('dated_noncurrent_lease') and not lease_periods:
+                comparison['noncurrent_lease']=totals['lease_net'][0]
         if difference or lease_periods or split_periods:
             comparison.update(maturities=full_due,interest=difference,principal=principal,total=total,refs=current_refs)
     return (prior_formula,refs),(total,current_refs)
@@ -293,6 +296,7 @@ def reconcile_summary(builder,sources,table,heads,scope,owner_refs,unit,definiti
             return f'{(comparison[key]/UNIT_SCALE[unit]).quantize(Decimal(".01"),rounding=ROUND_HALF_UP):,.2f}{unit}'
         fields=comparison['lease_periods']|comparison['split_periods']
         text=(f'{dated(day,"point")}合并资产负债表列示一年内到期的非流动负债全额{money("maturities")}。'
+              +(f'截至{day}，非流动融资租赁款账面余额为{money("noncurrent_lease")}。' if 'noncurrent_lease' in comparison else '')+
               f'按附注列示金额拆分，其中应付利息为{money("interest")}，{debt.component_periods.LABELS["interest"]}为{money("principal")}。'
               f'按表下公式计入该利息后的全部债务为{money("total")}')
         try:
