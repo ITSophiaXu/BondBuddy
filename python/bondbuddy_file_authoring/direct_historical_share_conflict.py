@@ -60,6 +60,10 @@ def compare(sources,spec,scope,explicit):
     rate=render_rate(top*100/bottom,spec['shares'][latest])
     text=(f'截至{dated(day,"point")}，按{SCOPE[subject]}资产负债表列示金额计算，{spec["label"]}为{current}，'
           f'占{spec["denominator_label"]}的比例为{rate}。')
+    if not explicit:
+        original_dates='、'.join(dated(period,'point') for period in ordered)
+        text=(f'原段所列{spec["label"]}及其占{spec["denominator_label"]}的比例，'
+              f'依次对应{original_dates}。')+text
     for gap in conflicts:
         text+=(f'{dated(gap["period"],"point")}原列比例为{gap["printed"]}，按该期报表同口径重算为'
                f'{gap["recalculated"]}，历史披露差异待核实。')

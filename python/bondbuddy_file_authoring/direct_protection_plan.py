@@ -170,6 +170,14 @@ def printed_comparative(text,day):
     return text
 
 
+REBUILT_FIELD_TAGS = {
+    'ranked_other_receivable_text':'tc', 'other_receivable_cell':'tc',
+    'published_contract_estimate':'tc', 'verified_disclosure_state':'tc',
+    'historical_guarantor_name_cell':'tc', 'historical_director_count_paragraph':'p',
+    'paired_reporting_period':'tc', 'accounting_change_declaration':'p',
+}
+
+
 def _field_binding(op,old,new,node,companion=None,ranked_fields=None):
     binding=op.get('field_binding')
     if binding is None:return False
@@ -177,8 +185,8 @@ def _field_binding(op,old,new,node,companion=None,ranked_fields=None):
             binding.get('old')!=old or binding.get('new')!=new):
         fail('FIELD_AUTHORITY')
     projected=old
-    if binding.get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate','verified_disclosure_state'):
-        if node.tag!=q('tc') or node_text(node)!=old or (ranked_fields or {}).get(op['location'])!=op:
+    if binding.get('kind') in REBUILT_FIELD_TAGS:
+        if node.tag!=q(REBUILT_FIELD_TAGS[binding['kind']]) or node_text(node)!=old or (ranked_fields or {}).get(op['location'])!=op:
             fail('FIELD_AUTHORITY')
         return True
     if 'ratio_cells' in binding:

@@ -13,7 +13,7 @@ from .direct_note_backed_series import note_item_authority
 from .direct_note_carrying_schedules import carrying_members
 from .direct_protection_plan import comparative_gap_text, printed_comparative
 from . import direct_segment_note
-from .direct_source_facts import (CONTINUATION, FOREIGN, HEADERS, NOTE_ITEM, UNIT, UNIT_SCALE,
+from .direct_source_facts import (CONTINUATION, FOREIGN, HEADERS, NOTE_CHAPTER, NOTE_ITEM, UNIT, UNIT_SCALE,
                                   amount, compact, headers, label_key, metadata, periods, scopes)
 
 
@@ -121,9 +121,10 @@ def statement_comparator(sources,metric,end,kind,refs,scope='consolidated',*,fac
     return amount(fact['value'])*UNIT_SCALE[fact['unit']]
 
 
-def statement_comparator_fact(sources,metric,end,kind,refs,scope='consolidated',*,fact=None):
+def statement_comparator_fact(sources,metric,end,kind,refs,scope='consolidated',*,fact=None,conflict=None):
     """Keep the original cell, period and currency when the display precision is material."""
-    from .direct_source_facts import MEASURE_HEADERS, admitted_column_basis, basis_heading
+    from .direct_income_formulas import OPEN
+    from .direct_statement_comparative_axis import actual_flow_header, comparable_columns, select_point_comparative
     topic='balance' if kind=='point' else 'income'
     facts=sources.series.formal_current(metric,scope,end,kind,topic)
     if fact is None:
@@ -142,41 +143,40 @@ def statement_comparator_fact(sources,metric,end,kind,refs,scope='consolidated',
     headers=[i for i,record in enumerate(rows[:row]) if len(record)>col and compact(record[label]) in HEADERS]
     require(headers)
     h=headers[-1]
-    allowed={'期初余额','年初余额','上年末余额','年初数','期初数'} if kind=='point' else {'上期金额','上期发生额','上年同期','上年同期金额'}
+    allowed=OPEN if kind=='point' else {'上期金额','上期发生额','上年同期','上年同期金额'}
     end_of_axis=next((c for c in range(label+1,len(rows[h])) if compact(rows[h][c]) in HEADERS),len(rows[h]))
     require(col<end_of_axis)
     previous_year=int(end[:4])-1
     prior_day=f'{previous_year}-12-31' if kind=='point' else str(previous_year)+end[4:]
     comparisons=[c for c in range(label+1,end_of_axis) if compact(rows[h][c]) in allowed or
                  [(d,k) for d,k,_ in periods(rows[h][c])]==[(prior_day,kind)]]
-    require(len(comparisons)==1)
-    c,=comparisons
-    require(c!=col and c<len(rows[row]))
+    require(comparisons and col not in comparisons and max(comparisons)<len(rows[row]))
     prefix=fact['source'].rsplit('/',1)[0]
     meta=dict(issuer=sources.issuer,scope=scope,unit=fact['unit'])
-    for i,record in enumerate(rows[h+1:row],h+1):
-        axis=record[label:end_of_axis]
-        if basis_heading(axis):
-            for column in (col,c):
-                require(admitted_column_basis(axis,column-label,meta))
-                refs.add(cell(prefix,i,column))
-            refs.add(cell(prefix,i,label))
-        elif axis and compact(axis[0]) in HEADERS|{''} and any(compact(v) in MEASURE_HEADERS for v in axis[1:]):
-            require(c<len(record) and compact(record[c]) in {'金额','余额','账面余额','账面价值'})
-            refs.add(cell(prefix,i,c))
+    comparable_columns(rows,h,row,label,end_of_axis,(col,*comparisons),comparisons,meta,prefix,refs)
+    if len(comparisons)==1:
+        c,=comparisons
+    else:
+        require(kind=='point')
+        c=select_point_comparative(sources,rows,h,label,col,comparisons,fact,end,refs,conflict)
     value=amount(rows[row][c])
     require(value is not None)
     refs.update([cell(prefix,row,c),cell(prefix,h,c)])
-    return {**fact,'source':cell(prefix,row,c),'period':prior_day,'value':str(value)}
+    comparison={**fact,'source':cell(prefix,row,c),'period':prior_day,'value':str(value)}
+    if kind=='flow':
+        comparison['actual_flow_pair']=(actual_flow_header(rows[h][c],prior_day,fact['unit'],allowed) and
+            actual_flow_header(rows[h][col],end,fact['unit'],{'本期','本期金额','本期发生额'}))
+    return comparison
 
 
-def proof_of_members(rel,blocks,start,sources,metric,end,total):
+def proof_of_members(rel,blocks,start,sources,metric,end,total,*,zero_evidence=None):
     header=None
     signed=Decimal(0)
     prior_sum=Decimal(0)
     details={}
     previous_amounts={}
     current_cells={}
+    unprinted={}
     refs=set()
     exact=True
     for table in first_tables(blocks,start):
@@ -215,7 +215,17 @@ def proof_of_members(rel,blocks,start,sources,metric,end,total):
                 if metric=='营业外收入' and exact and len(missing)==1 and all(not k.startswith('减:') for k in details):
                     from .direct_note_schedule_rollforward import actual_sources
                     actual_sources(sources,refs)
-                    details[missing[0]]=Decimal(0)
+                    key=missing[0]
+                    if zero_evidence is not None:
+                        raw,gap_cell=unprinted[key]
+                        operands={reference(rel,table,r,col),gap_cell}
+                        operands.update(cell for refs_for_row in current_cells.values() for cell in refs_for_row)
+                        known='、'.join(f'{name}{v:,.2f}元' for name,v in details.items() if v is not None)
+                        marker='空白' if not compact(raw) else '短横线'
+                        description=(f'{key}本期栏原列{marker}。按附注本期合计{signed:,.2f}元扣除'
+                                     f'{known}，该项差额为0.00元')
+                        zero_evidence[key]=(operands,description)
+                    details[key]=Decimal(0)
                 return details,refs,previous_amounts,current_cells
             if metric=='货币资金' and label=='现金':
                 label='库存现金'
@@ -225,6 +235,8 @@ def proof_of_members(rel,blocks,start,sources,metric,end,total):
             if value is not None:
                 signed+=(-value if label.startswith('减:') else value)*scale
                 current_cells[label]=(reference(rel,table,r,col),)
+            elif metric=='营业外收入':
+                unprinted[label]=(row[col],reference(rel,table,r,col))
             if prior is not None:
                 prior_sum+=(-prior if label.startswith('减:') else prior)*scale
             details[label]=None if value is None else value*scale
@@ -233,25 +245,35 @@ def proof_of_members(rel,blocks,start,sources,metric,end,total):
     raise AmbiguousNote()
 
 
-def note_members(sources,metric,day,total,*,amount_refs=None):
+def note_members(sources,metric,day,total,*,amount_refs=None,withheld_details=None):
     matches=[]
     for rel,blocks in sources.notes:
         for i,b in enumerate(blocks):
             match=NOTE_ITEM.match(compact(b.get('text','')))
             if match and label_key(match[2])==metric:
                 try:
+                    zeros={}
                     if metric in ('存货','固定资产'):
                         refs=set()
                         previous=statement_comparator(sources,metric,day,'point',refs)
-                        detail,evidence=carrying_members(rel,blocks,i,sources.issuer,metric,day,total,previous)
-                        matches.append((detail,refs|evidence,{},{}))
+                        detail,evidence=carrying_members(rel,blocks,i,sources.issuer,metric,day,total,previous,
+                                                        zero_evidence=zeros)
+                        matches.append((detail,refs|evidence,{},{},zeros))
                     else:
-                        matches.append(proof_of_members(rel,blocks,i,sources,metric,day,total))
+                        matches.append((*proof_of_members(rel,blocks,i,sources,metric,day,total,zero_evidence=zeros),zeros))
                 except AmbiguousNote:
                     continue
     if len(matches)!=1:
         return {},set(),{}
-    details,refs,previous,cells=matches[0]
+    details,refs,previous,cells,zeros=matches[0]
+    if zeros:
+        from .direct_note_period_limits import source_columns
+        columns=source_columns(sources,day)
+        for label,(operands,description) in zeros.items():
+            if columns.keys() & operands:
+                details[label]=None
+                if withheld_details is not None:
+                    withheld_details[label]=(operands,description)
     if amount_refs is not None:
         amount_refs.update(cells)
     return details,refs,previous
@@ -412,6 +434,126 @@ def flag_comparative_differences(builder,block,first,dates,scope,end,unit,refs):
                                            reason='comparative_statement_difference',original=raw,reported=str(expected),evidence=evidence))
 
 
+def correct_cash_comparative(builder,block,plan,end,unit,previous,refs,caption):
+    """Repair a single transcribed closing component only when the old total and the new opening agree."""
+    from .direct_amount_display import original_grouping
+    from .direct_asset_note_disclosures import opening
+    from .direct_financial_ratio_schedules import attached_basis
+    from .direct_note_schedule_rollforward import actual_sources, header_basis_safe
+    from .direct_obligations import shown
+    from .direct_statement_comparative_axis import report_cash_comparative
+
+    h,first,dates=plan
+    day=opening(end)
+    if set(dates.get(day,{}))!={'amount'}:
+        return
+    sources=builder.facts.component_shares
+    rows=block['rows']
+    column=dates[day]['amount']
+    labels=[compact(row[0]) for row in rows[first:-1]]
+    proof=set(refs)
+    conflict={}
+    verified=False
+    try:
+        comparison=statement_comparator_fact(sources,'货币资金',end,'point',proof,conflict=conflict)
+        closing=amount(comparison['value'])*UNIT_SCALE[comparison['unit']]
+        require(len(labels)>=2 and len(set(labels))==len(labels) and set(labels)==set(previous))
+        total=amount(rows[-1][column])
+        require(total is not None and sum(previous.values())==closing and agrees(closing/UNIT_SCALE[unit],rows[-1][column]))
+        local=[*schedule_context(sources,block),*attached_basis(sources,block)]
+        proof.update(sources.para(i) for i,_ in local)
+        require(header_basis_safe([*rows[:first],*[[s] for _,s in local]],sources.issuer,'consolidated',unit))
+        following=(sources.blocks[i] for i in sorted(sources.blocks) if i>block['index'])
+        declarations=[*[s for _,s in local],*[v for row in rows[:first] for v in row],*following_schedule_notes(following)]
+        require(same_comparative_basis(sources,proof,declarations,end))
+        actual_sources(sources,proof)
+        for r in [h,*range(first,len(rows))]:
+            for c in (0,column):
+                ref=sources.cell(block,r,c)
+                require(ref)
+                proof.add(ref)
+        printed=[amount(row[column]) for row in rows[first:-1]]
+        require(all(v is not None for v in printed))
+        verified=True
+        tolerance=sum(Decimal(1).scaleb(v.as_tuple().exponent)/2 for v in [total,*printed])
+        require(abs(sum(printed)-total)>tolerance)
+        mismatch=[(r,previous[label]) for r,label in enumerate(labels,first)
+                  if not agrees(previous[label]/UNIT_SCALE[unit],rows[r][column])]
+        require(len(mismatch)==1)
+    except AmbiguousNote:
+        return
+    finally:
+        if conflict:
+            report_cash_comparative(builder,caption,day,proof,conflict,verified)
+    (r,value),=mismatch
+    old=rows[r][column]
+    new=shown(dict(value=value,unit='元'),unit,old)
+    new,style=original_grouping(block,r,column,first,{f['amount'] for f in dates.values()},new,sources.base)
+    loc=sources.cell(block,r,column).split('#',1)[1]
+    builder.add('ready','table_cell',loc,old,'reconciled_cash_comparative_component',
+                refs=sorted(proof|set(style)),new=new,extra=dict(statement_schedule='货币资金',period=day))
+
+
+def following_schedule_notes(blocks):
+    """A table's closing notes extend to the next table or numbered section, across blank paragraphs."""
+    for b in blocks:
+        line=compact(b.get('text',''))
+        if ('rows' in b or b.get('heading_level') is not None or NOTE_CHAPTER.match(line) or NOTE_ITEM.match(line)
+                or re.match(r'^(?:表\d+(?:[-.]\d+)*|第[一二三四五六七八九十\d]+[章节]|\d+[、.]|\(\d+\))',line)):
+            break
+        if line:
+            yield line
+
+
+def same_comparative_basis(sources,refs,original,end):
+    """Disallow moving a restated or reclassified opening balance back into a published year-end."""
+    from .direct_asset_note_disclosures import opening
+    from .direct_component_note import DEFINITION
+    basis=re.compile(r'重述|追溯|重分类|调整(?:前|后)|(?:年初|期初|比较数|上年末)(?:余额|数)?调整')
+    if any(basis.search(compact(s)) for s in original):
+        return False
+    sheet_bounds={}
+    for ref in refs:
+        if '#xlsx/' in ref:
+            path,coord=ref.split('#xlsx/',1)
+            sheet,address=coord.rsplit('/',1)
+            sheet=unquote(sheet)
+            row,_=coordinate_to_tuple(address)
+            sheet_bounds[path,sheet]=max(row,sheet_bounds.get((path,sheet),0))
+    for (path,sheet),row in sheet_bounds.items():
+        if any(basis.search(compact(v)) for record in workbook_rows(sources,path,sheet)[sheet][:row] for v in record):
+            return False
+    for rel,blocks in sources.notes:
+        tables={int(ref.split('#docx/t/',1)[1].split('/')[0]) for ref in refs if ref.startswith(rel+'#docx/t/')}
+        if not tables:
+            continue
+        # A note can declare a different basis above the item, in its header or in its trailing footnote.
+        chapter,item,global_basis=False,False,False
+        in_chapter=in_item=False
+        for i,b in enumerate(blocks):
+            line=compact(b.get('text',''))
+            if NOTE_CHAPTER.match(line):
+                in_chapter,chapter,in_item,item=True,False,False,False
+            elif NOTE_ITEM.match(line):
+                in_item,item=True,False
+            elif basis.search(line) or any(
+                not any(k=='point' and d in {opening(end),end[:4]+'-01-01'} for d,k,_ in periods(phrase))
+                for term,phrase in DEFINITION.findall(line) if term in ('年初','期初')
+            ):
+                if in_item:
+                    item=True
+                elif in_chapter:
+                    chapter=True
+                else:
+                    global_basis=True
+            if b['index'] in tables:
+                if global_basis or chapter or item or any(basis.search(compact(v)) for v in b['rows'][0]):
+                    return False
+                if any(basis.search(text) for text in following_schedule_notes(blocks[i+1:])):
+                    return False
+    return True
+
+
 def preserve_schedule(builder,block,metric,plan,refs,reason='original_schedule_controls_unverified'):
     """Keep the original dated column together when its issuer, scope or controls cannot be proved."""
     header,first,dates=plan
@@ -506,6 +648,8 @@ def bind(builder,block,context):
                compact(rows[r][c]) not in DASH for r in range(first,len(rows))):
             return False
     segments=None
+    withheld_products={}
+    withheld_details={}
     members,detail_refs,previous_amounts={},set(),{}
     current_cells={}
     if metric==LIABILITIES:
@@ -527,10 +671,13 @@ def bind(builder,block,context):
     elif scope=='consolidated':
         if metric in direct_segment_note.METRICS:
             labels=[row[0] for row in rows[first:-1]]
-            segments,detail_refs=direct_segment_note.verified_rows(sources,end,labels)
+            segments,detail_refs=direct_segment_note.verified_rows(sources,end,labels,withheld=withheld_products)
         else:
-            members,detail_refs,previous_amounts=note_members(sources,metric,end,total,amount_refs=current_cells)
+            members,detail_refs,previous_amounts=note_members(sources,metric,end,total,amount_refs=current_cells,
+                                                             withheld_details=withheld_details)
     refs.update(local_refs)
+    if metric=='货币资金' and scope=='consolidated':
+        correct_cash_comparative(builder,block,plan,end,unit,previous_amounts,refs|detail_refs,i)
     coords=block['coords']
     prefix=f'docx/t/{block["index"]}'
     done=set()
@@ -593,10 +740,33 @@ def bind(builder,block,context):
                     new=old
                 builder.add('unchanged' if new==old else 'ready','table_cell',loc,old,'matched_statement_schedule_fact',
                             refs=sorted(evidence),new=new,extra=dict(statement_schedule=metric))
+    if metric=='存货' and scope=='consolidated' and detail_refs:
+        from .direct_referenced_note_conflicts import bind_inventory_components
+        bind_inventory_components(builder,block,i,first,end,dates)
+    if withheld_details:
+        from .direct_asset_note_disclosures import disclose_source_period
+        from .direct_schedule_period_evidence import SchedulePeriod
+        period=SchedulePeriod(sources,end)
+        for row in rows[first:-1]:
+            label=compact(row[0])
+            if label in withheld_details:
+                period.derived(*withheld_details[label])
+        if period.details:
+            asset=metric in ASSETS
+            statement='合并资产负债表' if asset else '合并利润表'
+            field='账面价值' if asset else '本期金额'
+            text=(f'截至{end}，{statement}列示{metric}总额{total:,.2f}元。'
+                  +'；'.join(period.details)+f'。上述分项在目标期的{field}仍待核实。')
+            disclose_source_period(builder,sources.blocks[i],end,period.cited,text,refs|detail_refs,
+                                   metric+field+'分项',statement_can_date_fields=False,
+                                   reason='carrying_component_period_unverified' if asset else 'income_component_period_unverified')
     if metric=='投资收益' and scope=='consolidated' and detail_refs:
         from .direct_closed_statement_details import add_investment_rows
         add_investment_rows(builder,sources,block,first,dates,before,end,unit,members,refs|detail_refs)
     if metric in direct_segment_note.METRICS:
+        if withheld_products:
+            direct_segment_note.disclose_product_period(builder,sources.blocks[i],metric,end,withheld_products,
+                                                       refs|detail_refs)
         from .direct_segment_disclosure_records import register
         register(sources,block,metric,unit,plan,witness,segments,detail_refs)
     elif scope=='consolidated' and metric not in POINT_METRICS and previous_amounts:

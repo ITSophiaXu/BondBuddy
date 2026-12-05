@@ -60,7 +60,7 @@ def cite_row(rel, tab, r, refs):
     refs.update(reference(rel,tab,r,c,True) for c in range(len(tab['rows'][r])))
 
 
-def class_controls(rel, tables, ledger, refs):
+def class_controls(rel, tables, ledger, refs,closing_cells):
     categories = [{}, {}]
     continuation = None
     for tab, scale, _ in tables:
@@ -95,6 +95,8 @@ def class_controls(rel, tables, ledger, refs):
             gross,loss=amount(row[1]),amount(row[3])
             require(gross is not None and loss is not None and gross>=loss>=0)
             categories[period][name]=gross*scale,loss*scale
+            if closing and name=='其他组合':
+                closing_cells.update(reference(rel,tab,r,c) for c in (1,3))
     require(continuation is None)
     for period,values in enumerate(categories):
         require({'账龄组合','其他组合','合计'}<=values.keys())
@@ -136,8 +138,8 @@ def check_age_method(rel,tables,classes,refs):
         require(total is not None and sum(printed)==total==classes[i//2]['账龄组合'][i%2])
 
 
-def combinations(sources,end,rel,ledger,refs,opening_prints,unit):
-    classes=class_controls(rel,source_tables(sources,rel,end,lambda s:s==CLASSIFICATION,refs),ledger,refs)
+def combinations(sources,end,rel,ledger,refs,opening_prints,unit,closing_cells):
+    classes=class_controls(rel,source_tables(sources,rel,end,lambda s:s==CLASSIFICATION,refs),ledger,refs,closing_cells)
     check_age_method(rel,source_tables(sources,rel,end,lambda s:s==AGE_METHOD,refs),classes,refs)
     tables=source_tables(sources,rel,end,lambda s:s==COMBINATION,refs)
     head,scale,rows=ranked.schedule_rows(rel,tables,refs)
@@ -172,6 +174,19 @@ def combinations(sources,end,rel,ledger,refs,opening_prints,unit):
             candidates.append({n:g-l for n,(g,l) in current.items()})
     require(candidates and all(candidate==candidates[0] for candidate in candidates))
     for tab,_,_ in tables: cite_row(rel,tab,0,refs)
+    # A directly attached date on the detail itself can establish its period independently of the class totals.
+    from .direct_note_period_limits import definitions
+    from .direct_note_table_declarations import attached_declaration_lines,dated_basis
+    blocks=dict(sources.notes)[rel]
+    dated_tables=0
+    for tab,_,_ in tables:
+        attached=attached_declaration_lines(blocks,[tab],sources.issuer,balance_columns=True)
+        dates=[(n,d) for n,line in attached.items() if (d:=definitions(line).get('期末'))]
+        if dates and all(dated_basis(d,end,'point') for _,d in dates):
+            dated_tables+=1
+            refs.update(f'{rel}#docx/p/{n}' for n,_ in dates)
+    if dated_tables==len(tables):
+        closing_cells.clear()
     return candidates[0]
 
 
@@ -204,7 +219,7 @@ def rank_columns(head,source=False):
     return columns
 
 
-def rank_rows(tables,rel,gross,loss_limit,refs,sources=None):
+def rank_rows(tables,rel,gross,loss_limit,refs,sources=None,closing_cells=None):
     head,scale,rows=ranked.schedule_rows(rel,tables,refs)
     columns=rank_columns(head,source=sources is not None)
     name,nature,money,share,allowance=columns
@@ -226,6 +241,8 @@ def rank_rows(tables,rel,gross,loss_limit,refs,sources=None):
             require(v>0 and 0<=a<=v and 0<=p<=100 and agrees(v*scale*100/gross,compact(row[share]).rstrip('%')))
             require(text=='合计' or compact(row[nature]) not in EMPTY)
             records.append([text,compact(row[nature]),v*scale,p,a*scale])
+            if closing_cells is not None:
+                closing_cells.update(reference(rel,tab,r,c) for c in (money,share,allowance))
             previous=tab,r
         cite_row(rel,tab,r,refs)
     for tab,_,_ in tables: cite_row(rel,tab,0,refs)
@@ -253,21 +270,55 @@ def combo_values(sources,table,unit,idx,dates,end,refs):
     for r in range(1,len(rows)):
         refs.update(reference(sources.base,table,r,k) for k in (0,prev))
     rel,ledger=controls(sources,end,refs)
-    amounts=combinations(sources,end,rel,ledger,refs,dict(zip(names,[row[prev] for row in rows[1:]])),unit)
+    closing_cells=set()
+    amounts=combinations(sources,end,rel,ledger,refs,dict(zip(names,[row[prev] for row in rows[1:]])),unit,closing_cells)
     schedule.actual_sources(sources,refs)
-    return [amounts[name]/UNIT_SCALE[unit] for name in names]
+    return [amounts[name]/UNIT_SCALE[unit] for name in names],closing_cells
+
+
+def preserve_undated_table(builder,sources,table,idx,end,closing_cells,refs,text,label,checks=None,*,lists_each_field=False):
+    from .direct_asset_note_disclosures import disclose_source_period
+    from .direct_note_period_limits import independently_dated,source_columns
+    fields=source_columns(sources,end)
+    if not any(c in fields and not independently_dated(builder.facts,fields[c],end) for c in closing_cells):
+        return False
+    if checks is None:
+        schedule.retain_table(builder,table,idx,'receivable_note_period_unverified',refs,period=end)
+    else:
+        existing_table(builder,sources,table,idx,refs,end,checks)
+    return disclose_source_period(builder,sources.blocks[idx],end,closing_cells,text,refs,label,
+                                  lists_each_field=lists_each_field)
+
+
+def qualified_combinations(builder,sources,table,idx,unit,end,values,closing_cells,refs,current_col=None):
+    # The two unlabelled detail groups acquired their period solely from the classification above.
+    listing='、'.join(f'{compact(row[0])}{v*UNIT_SCALE[unit]:,.2f}元' for row,v in zip(table['rows'][1:],values))
+    text=(f'其他应收款附注的组合明细表未单列两组列的日期。根据年初比较栏及坏账准备分类表核对，'
+          f'与分类表期末栏对应的一组账面余额逐项扣除坏账准备后为{listing}。')
+    checks=None if current_col is None else {(r,current_col):False for r in range(1,len(table['rows']))}
+    return preserve_undated_table(builder,sources,table,idx,end,closing_cells,refs,text,'其他应收款组合净额',checks)
 
 
 def rank_values(sources,end,refs):
     rel,ledger=controls(sources,end,refs)
     rank=source_tables(sources,rel,end,RANK.fullmatch,refs)
-    identity=set()
-    _,records=rank_rows(rank,rel,*ledger[0],identity,sources)
+    identity,closing_cells=set(),set()
+    _,records=rank_rows(rank,rel,*ledger[0],identity,sources,closing_cells)
     # Historical directories attest only the spelling of a name split across pages.
     refs.update(r for r in identity if '#xlsx/' not in r)
     schedule.actual_sources(sources,refs)
     refs.update(identity)
-    return records
+    return records,closing_cells
+
+
+def qualified_ranking(builder,sources,table,idx,end,records,closing_cells,refs,checks=None):
+    fields=[]
+    for name,nature,balance,rate,loss in records:
+        label=f'{name}（{nature}）' if name!='合计' else name
+        fields.append(f'{label}余额{balance:,.2f}元、占比{rate:.2f}%、坏账准备{loss:,.2f}元')
+    text='其他应收款附注列示的前五名欠款方及合计如下。'+'；'.join(fields)+'。'
+    return preserve_undated_table(builder,sources,table,idx,end,closing_cells,refs,text,'其他应收款前五名',checks,
+                                  lists_each_field=True)
 
 
 def existing_table(builder,sources,table,idx,refs,end,checks):
@@ -318,7 +369,9 @@ def bind(builder,sources,table,unit,refs,idx,kind):
             checks={(r,c):False for r in range(1,len(rows))}
             try:
                 require(not stamp or stamp==[(end,'point')])
-                values=combo_values(sources,table,unit,idx,dates,end,refs)
+                values,closing_cells=combo_values(sources,table,unit,idx,dates,end,refs)
+                if qualified_combinations(builder,sources,table,idx,unit,end,values,closing_cells,refs,c):
+                    return
                 checks.update({(r,c):agrees(value,rows[r][c]) for r,value in enumerate(values,1)})
             except AmbiguousNote:
                 pass
@@ -332,7 +385,9 @@ def bind(builder,sources,table,unit,refs,idx,kind):
         printed=[amount(r[c]) for r in rows[1:]]
         require(all(v is not None and v>=0 for v in printed) and ranked.compatible_rounded_sum(printed[:-1],printed[-1])
                 and printed[-1]*UNIT_SCALE[unit]<=old_gross-old_loss)
-        values=combo_values(sources,table,unit,idx,dates,end,refs)
+        values,closing_cells=combo_values(sources,table,unit,idx,dates,end,refs)
+        if qualified_combinations(builder,sources,table,idx,unit,end,values,closing_cells,refs):
+            return
         cell(0,c,relabel(rows[0][c],before,end,'point'),'period_header')
         if stamp:
             entries.append(('period_header',f'docx/p/{idx}',title,relabel(title,before,end,'point'),None))
@@ -346,8 +401,10 @@ def bind(builder,sources,table,unit,refs,idx,kind):
         if before==end:
             checks={(r,c):False for r in range(1,len(rows)) for c in (cols if r<len(rows)-1 else cols[2:])}
             try:
-                records=rank_values(sources,end,refs)
+                records,closing_cells=rank_values(sources,end,refs)
                 require(len(records)==len(rows)-1)
+                if qualified_ranking(builder,sources,table,idx,end,records,closing_cells,refs,checks):
+                    return
                 for r,(name,nature,value,rate,charge) in enumerate(records,1):
                     same_name=compact(rows[r][cols[0]])==name
                     if r<len(records):
@@ -362,7 +419,9 @@ def bind(builder,sources,table,unit,refs,idx,kind):
         require(sources.series.pairs.get(('consolidated',before))==end)
         old_gross,old_loss=schedule.historical_receivable_balances(sources,before,refs,TOPIC)
         rank_rows([(table,UNIT_SCALE[unit],[])],sources.base,old_gross,old_loss,refs)
-        records=rank_values(sources,end,refs)
+        records,closing_cells=rank_values(sources,end,refs)
+        if qualified_ranking(builder,sources,table,idx,end,records,closing_cells,refs):
+            return
         entries.append(('period_header',f'docx/p/{idx}',title,relabel(title,before,end,'point'),None))
         for r,(name,nature,value,rate,charge) in enumerate(records,1):
             if name!='合计':
@@ -380,10 +439,11 @@ def bind(builder,sources,table,unit,refs,idx,kind):
 
 
 def writer_authority(baseline,operations):
-    """Rebuild the issuer's authorized text edits before the writer changes a debtor or nature."""
+    """Rebuild operations whose text or ownership cannot be checked from the target cell alone."""
     from .direct_obligations import classify_locked_inputs, load
+    from .direct_protection_plan import REBUILT_FIELD_TAGS
     requested=isinstance(operations,list) and any(isinstance(o,dict) and isinstance(o.get('field_binding'),dict)
-                  and o['field_binding'].get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate','verified_disclosure_state') for o in operations)
+                  and o['field_binding'].get('kind') in REBUILT_FIELD_TAGS for o in operations)
     if not requested:
         return {}
     source=Path(baseline).resolve()
@@ -396,5 +456,5 @@ def writer_authority(baseline,operations):
             continue
         builder,*_=classify_locked_inputs(root,data)
         return {op['location']:op for op in builder.operations
-                if op.get('field_binding',{}).get('kind') in ('ranked_other_receivable_text','other_receivable_cell','published_contract_estimate','verified_disclosure_state')}
+                if op.get('field_binding',{}).get('kind') in REBUILT_FIELD_TAGS}
     return {}

@@ -263,6 +263,9 @@ def preserve_lease_subset(builder,b,totals,baselines,before,end):
     except AmbiguousNote:
         return True
     displayed=debt._shown(broad,match['unit'],match['value'])
+    if debt.component_periods.disclose(builder,b,totals,('lease',),match['unit'],match['value'],end,
+                                      suffix=f'{match["label"]}余额亦待核实。',evidence=refs):
+        return True
     text=(f'{end}，发行人合并口径融资租赁余额（含一年内到期部分）为{displayed}{match["unit"]}。'
           f'其中，{match["label"]}余额待核实。')
     debt._emit(builder,'debt_scope_gap',loc,old,text,sorted(refs),'restricted_lease_scope_unverified',op='insert_after',disclosed_gap=True)
@@ -409,6 +412,26 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
                     date=end if end in pairs else before
                     data[r,col]=(raw,schedule.existing_period_gap(raw,date),date)
             preserve_unnamed_template(sources,t,data,refs)
+            if totals.get('component_periods'):
+                from .direct_bank_type_balances import GROUPS
+                roles={BANK:'bank',GUARANTEED:'bank',BOND:'bonds',LEASE:'lease','非标融资':'lease',
+                       CORP:CORP,TOOL:TOOL,ENTERPRISE:ENTERPRISE,TOTAL:'interest',**dict.fromkeys(GROUPS,'bank')}
+                for axis, columns in (('interest',pairs[end if end in pairs else before]),('current',pairs['short'])):
+                    if axis=='current' and end in pairs and caption_day==before:
+                        continue
+                    period=end if end in pairs else before
+                    for r,row in enumerate(rows[2:],2):
+                        key=roles.get(compact(row[0]).removeprefix('其中:'))
+                        if axis=='current' and key in ('bank','lease','bonds'):
+                            key+='_current'
+                        if key=='interest':
+                            key=axis
+                        for offset,c in enumerate(columns):
+                            if not debt.component_periods.fields(totals,key):
+                                continue
+                            if key==axis and offset:
+                                continue
+                            data[r,c]=(row[c],schedule.existing_period_gap(row[c],period),period)
             if 'current' in totals.get('known_principal_subtotals',{}):
                 from .direct_debt_perimeter import describe_residual
                 describe_residual(builder,schedule.schedule_context(sources,t),totals,'current',unit,rows[-1][pairs['short'][0]],end)
@@ -419,6 +442,10 @@ def bind_tenor(builder,table,tables,totals,index,names,before,end):
             schedule.retain_table(builder,t,caption_idx,'note_existing_target_verified',refs,
                                   replace_locations={entry[1] for entry in entries})
         schedule.stage(builder,'有息负债期限结构',entries,refs,gap_reason='debt_tenor_subclass_not_verified')
+        if new_all and new_due and totals.get('component_periods'):
+            keys=('bank','bank_current','bonds','bonds_current','lease','lease_current','interest','current')
+            debt.component_periods.table_disclosure(builder,schedule.schedule_context(sources,t),totals,keys,unit,
+                                                    rows[-1][pairs['short'][0]],end)
         from .direct_bank_type_balances import APPROXIMATE
         approximations={loc for _,loc,old,new,_ in entries if new.startswith(APPROXIMATE) or old.startswith(APPROXIMATE)}
         for op in builder.operations:

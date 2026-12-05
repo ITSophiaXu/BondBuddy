@@ -28,7 +28,14 @@ def cells(rel,table,row,columns,refs,scale):
     return result
 
 
-def inventory(rel,table,scale,refs):
+def zero_origin(raw, formula):
+    if amount(raw) is not None:
+        return '原列0元'
+    marker='空白' if not compact(raw) else '短横线'
+    return f'原列{marker}，{formula}，按该表勾稽为0.00元'
+
+
+def inventory(rel,table,scale,refs,*,zero_evidence=None):
     rows=table['rows']
     if len(rows)<4 or not rows[0] or compact(rows[0][0]) not in ('项目','类别'):
         return None
@@ -64,6 +71,18 @@ def inventory(rel,table,scale,refs):
                 # Inventory carrying amounts are nonnegative. Every outstanding
                 # component must be zero once the other items exhaust the total.
                 entries={k:(v if v is not None else 0) for k,v in entries.items()}
+            if zero_evidence is not None and periods<=CLOSE:
+                # This table has one dated group spanning gross, allowance and net carrying amounts.
+                operands={reference(rel,table,i,c) for i in range(2,len(rows)) for c in columns
+                          if amount(rows[i][c]) is not None}
+                for i,row in enumerate(rows[2:-1],2):
+                    key=compact(row[0])
+                    if entries[key]==0:
+                        raw=row[columns[2]]
+                        origin=zero_origin(raw,'其余非负账面价值项目已用尽合计')
+                        printed={reference(rel,table,i,c) for c in columns if amount(row[c]) is not None}
+                        used=printed if amount(raw) is not None else operands|{reference(rel,table,i,columns[2])}
+                        zero_evidence[key]=(used,f'{key}账面价值{origin}')
             return ('opening' if periods<=OPEN else 'closing'),carrying,entries
         require(not re.search('小计|其中',name))
         subtotal=[s+(v or 0) for s,v in zip(subtotal,values)]
@@ -135,16 +154,20 @@ def fixed_summary(rel,b,scale,refs):
     require(residual>=0 and (vals['固定资产清理'] is None or vals['固定资产清理']*scale==residual))
     refs.add(reference(rel,b,0,col,True))
     refs.update(reference(rel,b,r,c) for r in range(1,len(rows)) for c in (0,col))
-    return role,vals['合计']*scale,residual
+    raw=rows[names.index('固定资产清理')+1][col]
+    return role,vals['合计']*scale,residual,raw
 
 
-def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
+def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening,*,zero_evidence=None):
     periods={}
     sections={}
     refs=set()
     axis=None
     in_schedule=True
     summary={};precise_net=True
+    net_cells=set()
+    net_classes={}
+    cleanup_evidence=None
     for b in blocks[start+1:]:
         if 'rows' not in b:
             line=compact(b.get('text',''))
@@ -161,7 +184,7 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
         scale,positions=note_item_authority(blocks,b['index'],metric,issuer,end)
         local=set()
         if metric=='存货':
-            result=inventory(rel,b,scale,local)
+            result=inventory(rel,b,scale,local,zero_evidence=zero_evidence)
             if result is None:
                 continue
             role,total,details=result
@@ -170,20 +193,30 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
         else:
             facts=fixed_summary(rel,b,scale,local)
             if facts:
-                date_axis,total,cleanup=facts
-                require(date_axis not in summary);summary[date_axis]=(total,cleanup)
+                date_axis,total,cleanup_amount,raw=facts
+                require(date_axis not in summary);summary[date_axis]=(total,cleanup_amount)
+                if zero_evidence is not None and date_axis=='closing' and cleanup_amount==0:
+                    origin=zero_origin(raw,'合计扣除同列固定资产后余额为零')
+                    cleanup_evidence=(local.copy(),'固定资产清理账面价值'+origin)
                 refs.update(local);refs.update(f'{rel}#docx/p/{i}' for i in positions)
                 continue
             from .direct_closed_statement_details import exact_money
             current_axis=axis
             hdr=list(map(compact,b['rows'][0]));ending=[i for i,v in enumerate(hdr) if v in CLOSE]
             if len(ending)==1:
-                for row in b['rows'][1:]:
+                for r,row in enumerate(b['rows'][1:],1):
                     short=label_key(row[0])
                     current_axis=next((k for k,terms in SECTIONS.items() if short in terms),current_axis)
                     if current_axis=='carrying':
                         n=amount(row[ending[0]])
                         precise_net=precise_net and (compact(row[ending[0]]) in EMPTY or exact_money(n,scale))
+                        if zero_evidence is not None:
+                            ref=reference(rel,b,r,ending[0])
+                            if n is not None:
+                                net_cells.add(ref)
+                            if short not in SECTIONS['carrying']:
+                                name='房屋、建筑物' if short=='房屋及建筑物' else short
+                                net_classes[name]=(ref,row[ending[0]])
             section=fixed_asset_table(rel,b,scale,sections,axis,local)
             if section is None:
                 continue
@@ -196,7 +229,15 @@ def carrying_members(rel,blocks,start,issuer,metric,end,closing,opening):
     values=validate_fixed(sections,closing,opening)
     if precise_net and sum(value for value in values.values() if value is not None)==closing:
         values={name:(v if v is not None else 0) for name,v in values.items()}
+    if zero_evidence is not None:
+        for name,(ref,raw) in net_classes.items():
+            if values.get(name)==0:
+                origin=zero_origin(raw,'其余非负类别账面价值已用尽合计')
+                operands={ref} if amount(raw) is not None else net_cells|{ref}
+                zero_evidence[name]=(operands,f'{name}的固定资产账面价值{origin}')
     if (set(summary)=={'closing','opening'} and summary['closing'][0]==closing and summary['opening'][0]==opening
             and '固定资产清理' not in values):
         values['固定资产清理']=summary['closing'][1]
+        if cleanup_evidence is not None:
+            zero_evidence['固定资产清理']=cleanup_evidence
     return values,refs

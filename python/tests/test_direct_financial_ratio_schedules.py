@@ -96,6 +96,9 @@ class RollingRatioSchedules(unittest.TestCase):
             for label,_,prior,end in rows:
                 comparison=None if earnings is not None and label=='利润总额' else int(prior)*10000
                 sheet.append([label,int(end)*10000,comparison])
+            if earnings and title=='现金流量表':
+                for label,value in earnings.get('independent_operands',()):
+                    sheet.append([label,value,None])
         files=[]
         entries=[('base.docx','historical',d),('book.xlsx','interimFinancial',book)]
         if earnings is not None:
@@ -103,6 +106,8 @@ class RollingRatioSchedules(unittest.TestCase):
             notes.add_paragraph(ISSUER+'2038年1-9月财务报表附注')
             notes.add_paragraph('一、合并财务报表项目附注')
             notes.add_paragraph('除另有说明者外，金额单位为人民币万元。')
+            if earnings.get('definition'):
+                notes.add_paragraph(earnings['definition'])
             notes.add_paragraph('（一）财务费用')
             grid(notes,[['项目','本期金额','上期金额'],['利息支出','7','3'],['合计','12','4']])
             notes.add_paragraph('（二）现金流量表补充资料')
@@ -217,3 +222,27 @@ class RollingRatioSchedules(unittest.TestCase):
                 edits=self.job(summary=True,earnings=conflict)
                 for loc in locations:
                     self.assertIn('本期未核实',edits[loc]['new'])
+
+    def test_ebitda_dates_each_note_operand_in_both_published_tables(self):
+        labels=('固定资产折旧、油气资产折耗、生产性生物资产折旧','无形资产摊销','长期待摊费用摊销')
+        definition='本节“本期”指2038年1-6月，“上期”指2037年1-6月。'
+        independent=list(zip(labels,(30000,20000,10000)))
+        contradictory=[*independent,(labels[1],23000)]
+        for rows,missing in (([],set(labels)),(independent[:1],set(labels[1:])),(independent,set()),
+                             (contradictory,{labels[1]})):
+            with self.subTest(rows=rows):
+                ops=self.job(summary=True,earnings=dict(definition=definition,independent_operands=rows))
+                for table,r in ((self.m,9),(self.s,4)):
+                    self.assertEqual(ops[f'docx/t/{table}/{r}/1']['new'],'18.00')
+                notes=[i for i in self.items if i['reason']=='ebitda_operand_period']
+                self.assertEqual(len(notes),2 if missing else 0)
+                apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.ops)
+                result=verify(self.root,'clean.docx')
+                self.assertTrue(result['ok'],result['issues'])
+                gaps={p['id']:p.get('disclosure') for p in result['pending']}
+                lines=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+                for i in notes:
+                    self.assertEqual(lines[lines.index(i['old'])+1],gaps[i['id']])
+                    self.assertEqual({k for k in labels if k in gaps[i['id']]},missing)
+                    for term in ('EBITDA','暂算','2038年1-6月','待核','利润总额','利息费用','180,000.00元'):
+                        self.assertIn(term,gaps[i['id']])

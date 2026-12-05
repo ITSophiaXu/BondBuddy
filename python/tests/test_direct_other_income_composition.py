@@ -15,11 +15,12 @@ RULE='地方国有企业应披露地方政府补贴金额及占同期净利润�
 
 class OtherIncomeComposition(unittest.TestCase):
     def job(self,*,rule=RULE,detail='个税手续费',owner='发行人',clash=False,compare=5,grant='稳岗补贴',
-            qualifier='',body='发行人本期盈利情况受经营成本影响。',already=None,comparison_basis=None):
+            qualifier='',body='发行人本期盈利情况受经营成本影响。',already=None,comparison_basis=None,
+            note_period='2031年1-9月'):
         source=fixture.IncomeSchedules()
         source.setUp()
         self.addCleanup(source.doCleanups)
-        source.build(clash=clash,note_prior=compare)
+        source.build(clash=clash,note_prior=compare,note_period=note_period)
         root=source.root
         base=Document(root/'base.docx')
         base.tables[0].cell(3,0).text='其他收益'
@@ -101,6 +102,29 @@ class OtherIncomeComposition(unittest.TestCase):
         item,=items
         self.assertEqual((item['status'],item['old']),('unchanged',text))
         self.assertFalse(any(o['obligation_id']==item['id'] for o in plan))
+
+    def test_conflicting_note_does_not_assign_the_breakdown_to_the_primary_period(self):
+        wrong='2031年1-9月，发行人合并其他收益为6.00万元，其中稳岗补贴为4.00万元、个税手续费为2.00万元。'
+        for existing in (None,wrong):
+            with self.subTest(existing=existing):
+                root,out,items,plan=self.job(note_period='2031年1-6月',already=existing)
+                item,=items
+                op,=[o for o in plan if o['obligation_id']==item['id']]
+                first,*rest=op['new'].split('。')
+                self.assertIn('2031年1-9月',first)
+                self.assertIn('60,000.00元',first)
+                self.assertNotIn('个税手续费',first)
+                for term in ('个税手续费20,000.00元','稳岗补贴40,000.00元','2031年1-6月','待核实'):
+                    self.assertIn(term,'。'.join(rest))
+                if existing:
+                    self.assertEqual(op['old'],existing)
+                self.assertEqual(item['gap_summary'],op['new'])
+                apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',plan)
+                self.assertIn(op['new'],[p.get('disclosure') for p in verify(root,'clean.docx')['pending']])
+                saved=json.loads((root/out['ledger']).read_bytes())
+                next(o for o in saved['obligations'] if o['id']==item['id'])['gap_summary']='虚假的期间说明'
+                (root/out['ledger']).write_text(json.dumps(saved),encoding='utf-8')
+                self.assertIn(item['id'],[q.get('id') for q in verify(root,'clean.docx')['issues']])
 
     def test_existing_disclosure_embedded_in_a_profit_paragraph_is_not_added_again(self):
         body='发行人本期盈利情况如下。2031年1-9月，发行人合并其他收益为6.00万元，其中包括稳岗补贴为4.00万元、个税手续费为2.00万元。盈利能力有所改善。'

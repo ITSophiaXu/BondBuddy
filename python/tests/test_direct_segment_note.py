@@ -91,6 +91,36 @@ class SegmentSchedules(unittest.TestCase):
         rows[1][1]='1.00'
         self.assertIsNone(share_denominator(rows,1,[0,2],dates))
 
+    def test_conflicting_product_column_cannot_date_a_zero_or_its_margin(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        day='2030-09-30'
+        issuer='合成西海实业有限公司'
+        def verify(current,definition,local=None):
+            source=[dict(index=0,text=issuer+'2030年1-9月财务报表附注'),
+                    dict(index=1,text='三、合并财务报表项目附注'),
+                    dict(index=2,text='除另有指明者外，“本期”指'+definition+'，“上期”指2029年1-6月，单位：元。'),
+                    dict(index=3,text='（一）营业收入及营业成本'),
+                    block(4,[self.headers,['主营业务','80.00','48.00','70.00','42.00'],
+                             ['其他业务','20.00','15.00','10.00','9.00'],['合计','100.00','63.00','80.00','51.00']]),
+                    dict(index=5,text='主营业务收入及成本（分产品）'),
+                    block(6,[['产品名称',*self.headers[1:]],['零售','80.00','48.00','65.00','38.00'],
+                             ['出口',current,'','5.00','4.00'],['合计','80.00','48.00','70.00','42.00']])]
+            if local:
+                source.append(dict(index=7,text=local))
+            sources=SimpleNamespace(notes=[('notes.docx',source)],issuer=issuer)
+            with patch.object(self.module,'section_controls',return_value=(100,63,80,51)):
+                rows,refs=self.module.verified_rows(sources,day,['主营业务','其中：零售','出口'])
+            self.assertTrue(refs)
+            self.assertEqual(rows[1][0][:2],(80,48))
+            return rows[2][0]
+        for raw in ('','0.00'):
+            with self.subTest(raw=raw):
+                self.assertEqual(verify(raw,'2030年1-6月')[:2],(None,None))
+        self.assertEqual(verify('','2030年1-6月','本表空白代表本期金额为零。')[:2],(None,None))
+        self.assertEqual(verify('','2030年1-9月')[:2],(0,0))
+        self.assertEqual(verify('','2030年1-6月','上表“本期”指2030年1-9月。')[:2],(0,0))
+
     def test_unqualified_member_and_foreign_child_cannot_inherit_a_matching_name(self):
         groups,_=self.table(self.parent)
         children,_=self.table(self.child)

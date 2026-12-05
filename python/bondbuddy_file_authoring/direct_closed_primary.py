@@ -100,30 +100,41 @@ def proof(sources,table,r,c,cols,meta):
             day=meta['period'];opening=str(int(day[:4])-1)+'-12-31'
             require(compact(table['rows'][r][0])=='减:库存股')
             totals=[]
+            balance_tabs=set()
             for date in (opening,day):
                 assets,fact=read_fact(sources,'资产总计',scope,date,day,True,refs,topic='balance')
                 debts,debt_row=read_fact(sources,'负债合计',scope,date,day,True,refs,topic='balance')
+                balance_tabs.update(x['source'].rsplit('/',1)[0] for x in (fact,debt_row))
                 totals.append(cent(assets-debts))
+            require(len(balance_tabs)==1)
             rel=fact['source'].split('#xlsx/')[0];refset=set()
             confirmed,addr=debt_row['source'].split('#xlsx/')[1].rsplit('/',1)
             lines=workbook_rows(sources,rel,unquote(confirmed))[unquote(confirmed)]
             balance_row,target_col=(n-1 for n in coordinate_to_tuple(addr))
             found=[i for i in range(balance_row+1,len(lines)) if compact(lines[i][0])=='减:库存股']
-            require(len(found)==1 and compact(lines[found[0]][target_col])=='#REF!')
-            error_address=cell(debt_row['source'].rsplit('/',1)[0],found[0],target_col)
+            require(len(found)==1)
+            source_value=compact(lines[found[0]][target_col])
+            require(source_value in ('','#REF!'))
+            balance_address=cell(debt_row['source'].rsplit('/',1)[0],found[0],target_col)
             reported=equity_rollforward(sources,rel,scope,day,refset)
             require(reported and [cent(x) for x in reported]==totals)
             components=equity_rollforward(sources,rel,scope,day,refset,component='减:库存股')
             require(components);prior,v=components
+            require(source_value=='#REF!' or v==0)
             tabs={unquote(a.split('#xlsx/')[1].rsplit('/',1)[0]) for a in refset}
             rel_meta=next(m for m in sources.data['materials'] if m['path']==rel)
-            wb=load_workbook(checked_path(sources.root,rel,rel_meta['sha256']),read_only=True,data_only=True)
-            try:require(len(tabs)==1 and wb[tabs.pop()].sheet_state=='visible')
+            wb=load_workbook(checked_path(sources.root,rel,rel_meta['sha256']),read_only=True,data_only=False)
+            try:
+                require(len(tabs)==1 and wb[tabs.pop()].sheet_state=='visible' and wb[unquote(confirmed)].sheet_state=='visible')
+                if not source_value:
+                    # data_only also returns None for a formula with no cached value.
+                    raw_cell=wb[unquote(confirmed)].cell(found[0]+1,target_col+1)
+                    require(raw_cell.value is None and raw_cell.data_type!='f')
             finally:wb.close()
             stamped=[col for col,(d,_) in cols.items() if d==opening];require(len(stamped)==1)
             previous=table['rows'][r][stamped[0]]
             require((agrees(prior/UNIT_SCALE[unit],previous) or prior==0 and compact(previous) in DASH) and v>=0)
-            refs.update(refset);refs.add(error_address);refs.update(sources.cell(table,r,col) for col in (0,c,stamped[0]))
+            refs.update(refset);refs.add(balance_address);refs.update(sources.cell(table,r,col) for col in (0,c,stamped[0]))
         else:return None
         require(None not in refs)
         return shown(dict(value=v,unit='元'),unit,table['rows'][r][c]),sorted(refs)

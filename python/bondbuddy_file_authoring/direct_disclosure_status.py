@@ -90,7 +90,7 @@ def residual_amount(labels,core,residual,cols,published,total,scale):
     return (total-sum(core[k]*v for k,v in operands.items()))*scale
 
 
-def note_rows(sources,topic,day,refs):
+def note_rows(sources,topic,day,refs,*,source_cells=None):
     matches=[]
     for rel,blocks in sources.notes:
         for pos,b in enumerate(blocks):
@@ -102,6 +102,7 @@ def note_rows(sources,topic,day,refs):
                 continue
             candidates={}
             meanings={}
+            cells={}
             evidence=set()
             scale=None
             for table in tables:
@@ -124,18 +125,22 @@ def note_rows(sources,topic,day,refs):
                     src={reference(rel,table,r,j) for j in (0,c)}
                     require(len(row)==3 and name and name not in candidates and src<=refs)
                     candidates[name]=row[c]
+                    cells[name]=reference(rel,table,r,c)
                     printed=compact(row[c])
                     marker='blank' if not printed else 'dash' if printed in DASH else None
                     if marker in legend:
                         meanings[name]=legend[marker]
                     evidence.update(src)
             require(list(candidates)[-1]=='合计')
-            matches.append((candidates,scale,evidence,meanings))
+            matches.append((candidates,scale,evidence,meanings,cells))
     require(len(matches)==1)
-    return matches[0]
+    candidates,scale,evidence,meanings,cells=matches[0]
+    if source_cells is not None:
+        source_cells.update(cells)
+    return candidates,scale,evidence,meanings
 
 
-def replacement(sources,table,r,c,topic,day,old_day,refs):
+def replacement(sources,table,r,c,topic,day,old_day,refs,*,allow_undated_due=False,period_claim=None):
     rows=table['rows']
     label=compact(rows[r][0])
     require((topic!=COST or label=='其他') and (topic!=DUE or label==OTHER_DUE)
@@ -149,9 +154,14 @@ def replacement(sources,table,r,c,topic,day,old_day,refs):
         member=linked[r-2][0]
         require(member and member[0]==0 and proof and proof<=refs)
         return NO_MARGIN
-    published,scale,evidence,meanings=note_rows(sources,topic,day,refs)
+    cells={}
+    published,scale,evidence,meanings=note_rows(sources,topic,day,refs,source_cells=cells)
     actual_sources(sources,evidence|{ref for ref in refs if '#xlsx/' in ref})
     refs.update(evidence)
+    if topic==INVEST and compact(published.get(label)) in DASH and period_claim is not None:
+        legend={'zero':'图例说明该符号表示零','not_applicable':'图例说明该符号表示不适用',
+                'not_disclosed':'图例说明该符号表示未单独列示'}.get(meanings.get(label),'缺少可确定其金额含义的图例')
+        period_claim.update(cells=[cells[label]],text=f'{topic}附注中，“{label}”本期金额原列“{published[label].strip()}”，{legend}。')
     if label in meanings and topic in (AP,INVEST):
         require(meanings[label]!='unknown')
         require(topic!=AP or compact(published[label])=='')
@@ -175,6 +185,13 @@ def replacement(sources,table,r,c,topic,day,old_day,refs):
         require(label=='其他' and set(FINANCE)<=published.keys())
         cols=[j for j,h in enumerate(rows[0]) if periods(h)]
         net=residual_amount(originals,FINANCE,label,cols,published,amount(published['合计']),scale)
+        if period_claim is not None:
+            operands=['合计',*FINANCE]
+            values=[amount(published[k])*scale for k in operands]
+            formula=f'{values[0]:,.2f} − {values[1]:,.2f} ＋ {values[2]:,.2f} − {values[3]:,.2f}'
+            text=(f'{topic}附注本期金额列中，按合计减利息支出、加利息收入、减手续费支出，'
+                  f'“{label}”的净额暂算为{net:,.2f}元（{formula}，单位为元）。')
+            period_claim.update(cells=[cells[k] for k in operands],text=text)
     else:
         from .direct_liability_notes import hierarchy
         require(topic==DUE and label==OTHER_DUE)
@@ -184,6 +201,11 @@ def replacement(sources,table,r,c,topic,day,old_day,refs):
         require([(v,k) for v,k,_ in periods(rows[0][c])]==[(old_day,'point')])
         net=residual_amount({k:originals[k] for k in [*parents,'合计']},BASE_DUE,label,[c],published,amount(published['合计']),scale)
         require(net==0)
+        if not allow_undated_due:
+            from .direct_note_period_limits import source_columns
+            columns=source_columns(sources,day)
+            require(not any((f:=columns.get(src)) and f.topic==DUE and (f.row in BASE_DUE or f.row=='合计')
+                            for src in evidence))
     for rr in range(1,len(rows)):
         refs.update(sources.cell(table,rr,j) for j in range(len(rows[rr])))
     from .direct_obligations import shown
@@ -211,9 +233,36 @@ def bind(builder):
         logical=[c for c,physical in enumerate(table['coords'][r]) if physical==int(col)]
         if len(logical)!=1:continue
         refs=set(item['evidence'])
+        period_claim={}
         try:
-            new=replacement(sources,table,r,logical[0],topic,day,old_day,refs)
+            new=replacement(sources,table,r,logical[0],topic,day,old_day,refs,period_claim=period_claim)
         except AmbiguousNote:
+            new=None
+        if period_claim:
+            from .direct_asset_note_disclosures import disclose_source_period
+            from .direct_note_period_limits import caption_anchor,independent_source,source_columns
+            markers=topic==INVEST
+            columns=source_columns(sources,day,markers_only=markers)
+            affected=[ref for ref in period_claim['cells'] if ref in columns]
+            subject='上述附注数据'
+            if not markers:
+                unresolved=[]
+                for ref in affected:
+                    witness=independent_source(builder.facts,columns[ref],day)
+                    if witness:
+                        refs.add(witness)
+                    else:
+                        unresolved.append(ref)
+                affected=unresolved
+                subject='、'.join(columns[ref].row for ref in affected)+'及据此暂算的其他净额'
+            if affected:
+                anchor,_=caption_anchor(sources,table)
+                if anchor and None not in refs:
+                    disclose_source_period(builder,anchor,day,affected,period_claim['text'],refs,
+                                           compact(table['rows'][r][0]),statement_can_date_fields=False,
+                                           markers_only=markers,reason='income_disclosure_period_unverified',pending_subject=subject)
+                continue
+        if new is None:
             continue
         if None in refs:continue
         evidence=sorted(refs)

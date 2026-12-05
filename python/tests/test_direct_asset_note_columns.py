@@ -10,6 +10,45 @@ def block(index,rows):
 
 
 class AssetNoteColumns(unittest.TestCase):
+    def test_inventory_and_fixed_asset_zeros_require_the_same_physical_closing_period(self):
+        from types import SimpleNamespace
+        from bondbuddy_file_authoring import direct_statement_schedules as statement
+        issuer='合成西海实业有限公司'
+        day='2037-09-30'
+        header=['项目','年初余额','期末余额']
+        inventory=lambda i,stamp,data:block(i,[['项目',stamp,'',''],['','账面余额','跌价准备','账面价值'],*data])
+        stock=[inventory(4,'期末余额',[['材料','120.00','','120.00'],['半成品','','','-'],
+                    ['周转材料','','',''],['合计','120.00','','120.00']]),
+               inventory(5,'年初余额',[['材料','100.00','','100.00'],['半成品','','','-'],
+                    ['周转材料','','',''],['合计','100.00','','100.00']])]
+        asset=[block(4,[['项目','期末账面价值'],['固定资产','90.00'],['固定资产清理',''],['合计','90.00']]),
+               block(5,[['项目','期初账面价值'],['固定资产','65.00'],['固定资产清理',''],['合计','65.00']]),
+               block(6,[header,['一、固定资产原值合计','80.00','120.00'],['机器设备','80.00','120.00'],['其他','',''],
+                         ['二、固定资产折旧合计','10.00','20.00'],['机器设备','10.00','20.00'],['其他','',''],
+                         ['三、固定资产账面净值','70.00','100.00'],['机器设备','70.00','100.00'],['其他','',''],
+                         ['四、固定资产减值准备合计','5.00','10.00'],['机器设备','5.00','10.00'],['其他','',''],
+                         ['五、固定资产账面价值','65.00','90.00'],['机器设备','65.00','90.00'],['其他','','']])]
+        def proof(metric,tables,closing,opening,definition):
+            blocks=[dict(index=0,text=issuer+'2037年9月30日财务报表附注'),
+                    dict(index=1,text='三、合并财务报表项目附注'),
+                    dict(index=2,text='除另有指明者外，“期末”指'+definition+'，单位：元。'),
+                    dict(index=3,text='（一）'+metric),*tables]
+            src=SimpleNamespace(notes=[('notes.docx',blocks)],issuer=issuer)
+            with patch.object(statement,'statement_comparator',return_value=Decimal(opening)):
+                members,refs,_=statement.note_members(src,metric,day,Decimal(closing))
+            self.assertTrue(refs)
+            return members
+        for metric,tables,closing,opening,targets,other in [('存货',stock,120,100,('周转材料','半成品'),'材料'),
+                    ('固定资产',asset,90,65,('其他','固定资产清理'),'机器设备')]:
+            with self.subTest(metric=metric):
+                current=proof(metric,tables,closing,opening,'2037年9月30日')
+                conflicting=proof(metric,tables,closing,opening,'2037年6月31日')
+                self.assertEqual(current[other],closing)
+                self.assertEqual(conflicting[other],closing)
+                for target in targets:
+                    self.assertEqual(current[target],0)
+                    self.assertIsNone(conflicting[target])
+
     def test_inventory_uses_carrying_values_at_both_comparators(self):
         table=lambda i,stamp,data: block(i,[['项目',stamp,'',''],['','账面余额','跌价准备','账面价值'],*data])
         blocks=[dict(index=0,text='（二）存货'),dict(index=1,text='1、存货分类'),

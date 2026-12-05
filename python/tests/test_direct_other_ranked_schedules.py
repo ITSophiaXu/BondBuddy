@@ -16,7 +16,7 @@ from test_direct_component_share import ISSUER, grid
 
 
 class OtherReceivableSchedules(unittest.TestCase):
-    def job(self, bad='', existing=False):
+    def job(self, bad='', existing=False, conflict=False, combo_exception=False, period_rule=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=self.root=Path(area.name)
@@ -65,7 +65,7 @@ class OtherReceivableSchedules(unittest.TestCase):
         note=Document()
         note.add_paragraph(ISSUER+'2039年1-9月财务报表附注')
         note.add_paragraph('一、'+('母公司' if bad=='scope' else '合并')+'财务报表主要项目注释')
-        note.add_paragraph('金额单位为人民币万元。')
+        note.add_paragraph('金额单位为人民币万元。'+('除另有指明者外，“期末”指2039年6月31日。' if conflict else ''))
         note.add_paragraph('（一）其他应收款')
         grid(note,[['项目','期末余额','年初余额'],['应收利息','',''],['应收股利','',''],[topic,'108','78'],['合计','108','78']])
         note.add_paragraph('1、其他应收款')
@@ -105,6 +105,8 @@ class OtherReceivableSchedules(unittest.TestCase):
             if bad=='equal-class':
                 combos[1][1:4],combos[2][1:4]=combos[2][1:4],combos[1][1:4]
         grid(note,combos)
+        if combo_exception:
+            note.add_paragraph('上表“期末”指2039年9月30日。')
         note.add_paragraph('（4）按欠款方归集的期末余额前五名的其他应收款情况：')
         head=['单位名称','款项性质','期末余额','账龄','占其他应收款期末余额比例（%）','坏账准备']
         current=[[n,'往来款',str(v),'1年以内',rate,'1'] for n,v,rate in
@@ -135,6 +137,10 @@ class OtherReceivableSchedules(unittest.TestCase):
         mats[0]['source_information']=dict(issuer_name=ISSUER,relation='same_issuer',reporting_periods=before)
         data=dict(materials=mats,input_hash='c'*64,baseline_path='origin.docx',baseline_sha256=mats[0]['sha256'],
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,details=dict(target_reporting_periods=targets)))
+        if period_rule:
+            rules=root/'period.md'
+            rules.write_text('保留相互冲突的值、版本、时点和来源。',encoding='utf-8')
+            data['knowledge']=[dict(path=rules.name,local_path=rules.name,sha256=hashlib.sha256(rules.read_bytes()).hexdigest())]
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         paths=prepare(root);self.ops=json.loads((root/paths['plan']).read_bytes())['operations']
         apply_protected_edits(root/'origin.docx',root/'marked.docx',root/'clean.docx','Synthetic QA',self.ops)
@@ -206,6 +212,46 @@ class OtherReceivableSchedules(unittest.TestCase):
                 combo=self.job(case).tables[-2]
                 self.assertEqual([r.cells[1].text for r in combo.rows],['2039年9月末','36.00','45.00','81.00'])
                 self.assertEqual([r.cells[2].text for r in combo.rows[1:]],['18.00','27.00','45.00'])
+
+    def test_undated_gross_and_loss_follow_the_calendar_of_the_selected_classification(self):
+        for existing in (False,True):
+            with self.subTest(existing=existing):
+                doc=self.job('reverse-axis',existing=existing,conflict=True)
+                combo=doc.tables[-2]
+                self.assertEqual([r.cells[1].text for r in combo.rows],['2039年6月末','20.00','30.00','50.00'])
+                if existing:
+                    self.assertIn('未核实',combo.cell(1,3).text)
+                claim=next(p.text for p in doc.paragraphs if '逐项扣除' in p.text)
+                self.assertIn('保证金360,000.00元',claim)
+                self.assertIn('企业往来450,000.00元',claim)
+                self.assertIn('合计810,000.00元',claim)
+                self.assertIn('2039年6月31日',claim)
+                self.assertIn('待核实',claim)
+        doc=self.job('reverse-axis',conflict=True,combo_exception=True)
+        self.assertEqual([r.cells[1].text for r in doc.tables[-2].rows],['2039年9月末','36.00','45.00','81.00'])
+
+    def test_calendar_of_the_ranked_balance_also_governs_full_identity_share_and_allowance(self):
+        for existing in (False,True):
+            with self.subTest(existing=existing):
+                doc=self.job(existing=existing,conflict=True)
+                rank=doc.tables[-1]
+                if existing:
+                    self.assertIn('未核实',rank.cell(5,2).text)
+                else:
+                    self.assertEqual(rank.cell(5,0).text,'原第五单位')
+                    self.assertEqual(rank.cell(5,4).text,'1.00')
+                disclosure=next(p.text for p in doc.paragraphs if '前五名欠款方' in p.text)
+                for term in ('新第五实业有限公司','60,000.00元','5.00%','坏账准备10,000.00元','6月31日','待核实'):
+                    self.assertIn(term,disclosure)
+                self.assertIn(disclosure,[i.get('disclosure') for i in verify(self.root,'clean.docx')['pending']])
+
+    def test_generic_period_notice_does_not_repeat_the_unjoined_physical_name(self):
+        doc=self.job(conflict=True,period_rule=True)
+        texts=[p.text for p in doc.paragraphs]
+        self.assertTrue(any('新第五实业有限公司（往来款）余额60,000.00元' in t for t in texts))
+        generic=[t for t in texts if t.startswith(('本段附注数据的期间说明','本表分项期间说明'))]
+        self.assertTrue(any('1年以内' in t for t in generic))
+        self.assertFalse(any('／新第五 ' in t or '／新第五／' in t for t in generic))
 
     def test_ranked_debtor_change_and_independent_identity_survive_physical_readback(self):
         doc=self.job();rank=doc.tables[-1]

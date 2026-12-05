@@ -59,7 +59,7 @@ def column(table,labels):
     return hits[0]
 
 
-def restricted_row(rel,table,scale,refs):
+def restricted_row(rel,table,scale,refs,cash_cells=None):
     c=column(table,('期末账面价值','期末受限金额','期末受限余额'))
     why=column(table,('受限原因','限制原因'))
     hits=[r for r,row in enumerate(table['rows'][1:],1) if row and label_key(row[0])=='货币资金']
@@ -67,6 +67,8 @@ def restricted_row(rel,table,scale,refs):
     r=hits[0]
     require(len(table['rows'][r])>why and bool(compact(table['rows'][r][why])))
     refs.update((reference(rel,table,r,why),reference(rel,table,0,why,True)))
+    if cash_cells is not None:
+        cash_cells.add(reference(rel,table,r,c))
     return money_cell(rel,table,r,c,scale,refs)
 
 
@@ -89,11 +91,11 @@ def published_schedule(rel,table,scale,refs,rounded):
             tolerance+=Decimal(1).scaleb(amount(row[c]).as_tuple().exponent)*scale/2
         if name in ('合计','总计'):
             require(reason in ('','-','—','–'))
-            total=dict(row=r,value=value)
+            total=dict(row=r,value=value,source=reference(rel,table,r,c))
         else:
             require(bool(name) and name not in rows and not re.search('其中|小计|合计|总计',name)
                     and reason not in ('','-','—','–'))
-            rows[name]=dict(row=r,value=value,reason=reason)
+            rows[name]=dict(row=r,value=value,reason=reason,source=reference(rel,table,r,c))
     require(rows and '货币资金' in rows and total and
             abs(total['value']-sum(row['value'] for row in rows.values()))<=tolerance)
     return dict(rows=rows,total=total,column=c,basis=compact(table['rows'][0][c]))
@@ -159,7 +161,7 @@ def restricted_details(rel,tables,refs):
     return sum(found.values())
 
 
-def note_amount(sources,end,closing,opening,whole_table=False):
+def note_amount(sources,end,closing,opening,whole_table=False,cash_cells=None):
     results=[]
     for rel,blocks in sources.notes:
         cover=cover_refs(blocks,sources.issuer,end)
@@ -186,8 +188,10 @@ def note_amount(sources,end,closing,opening,whole_table=False):
                         schedules.setdefault(name,[]).append((b,scale))
                     elif name=='restricted' and whole_table:
                         schedules[name]=published_schedule(rel,b,scale,refset,rounded=False)
+                    elif name=='restricted':
+                        schedules[name]=restricted_row(rel,b,scale,refset,cash_cells)
                     else:
-                        schedules[name]={'cash':cash_summary,'restricted':restricted_row}[name](rel,b,scale,refset)
+                        schedules[name]=cash_summary(rel,b,scale,refset)
                     kind=None
                     read_table=name
                 else:
@@ -263,7 +267,8 @@ def prove(sources,text,loc,section):
         require(0<=restricted<=old_cash and adjusted>=0 and all(agrees(n/UNIT_SCALE[unit],sample)
                 for n,(sample,unit) in zip((previous,restricted,old_stock,adjusted),samples)))
         total,stock,cash,book_opening=map(numeric,current)
-        restricted,note_refs=note_amount(sources,end,cash,book_opening)
+        cash_cells=set()
+        restricted,note_refs=note_amount(sources,end,cash,book_opening,cash_cells=cash_cells)
         require(0<=stock and 0<=cash and stock+cash<=total)
     except AmbiguousNote:
         return None
@@ -272,8 +277,18 @@ def prove(sources,text,loc,section):
             for n,(sample,unit) in zip((total,restricted,stock,total-restricted-stock),samples)]
     disclosure=(f'{dated(end,"point")}，发行人合并口径流动资产余额为{values[0]}，其中受限货币资金为{values[1]}，'
                 f'存货为{values[2]}，扣除受限货币资金和存货后的流动资产余额为{values[3]}。')
-    return dict(period=end,before=before,values=values,text=disclosure,remaining=remaining,evidence=sorted(
+    return dict(period=end,before=before,values=values,text=disclosure,cash_cells=sorted(cash_cells),remaining=remaining,evidence=sorted(
                 {sources.base+'#'+loc,TARGET,*book_refs,*note_refs,*restriction_refs,*(r for group in old_refs for r in group)}))
+
+
+def disclose_uncertain_deduction(builder,loc,proof):
+    from .direct_asset_note_disclosures import disclose_source_period
+    block=builder.facts.component_shares.blocks[int(loc.split('/')[-1])]
+    day=proof['period']
+    total,restricted,stock,difference=proof['values']
+    text=(f'{dated(day,"point")}合并资产负债表列示流动资产余额{total}、存货{stock}。受限资产附注的期末账面价值栏列示'
+          f'受限货币资金{restricted}。若该受限金额与主表同日同口径，扣除受限货币资金和存货后的流动资产余额为{difference}。')
+    return disclose_source_period(builder,block,day,proof['cash_cells'],text,proof['evidence'],'扣除受限资金后的流动资产')
 
 
 def verifies(index,item,op,text):

@@ -22,7 +22,7 @@ HEADINGS={'cost':re.compile('(?:账面)?(?:原价|原值|原始价值)合计'),
           'net':re.compile('账面(?:价值|净值)合计')}
 
 
-def section_values(tables,rel,part,refs,rounded_history=False):
+def section_values(tables,rel,part,refs,rounded_history=False,component_cells=None):
     """Keep row section separate from class identity even when headings repeat over a page break."""
     data={}; details={}; uncertainty={}
     current=None
@@ -42,6 +42,8 @@ def section_values(tables,rel,part,refs,rounded_history=False):
             require(current and name and max(cols)<len(row))
             key='total' if section else name
             require(key not in data[current])
+            if component_cells is not None and current=='net' and key==part:
+                component_cells.add(reference(rel,tab,r,cols[0]))
             values=[];bounds=[]
             refs.add(reference(rel,tab,r,0))
             for c in cols:
@@ -98,7 +100,7 @@ def historical(sources,topic,part,before):
     return found[0]
 
 
-def note_values(sources,topic,part,day):
+def note_values(sources,topic,part,day,component_cells=None):
     found=[]
     for rel,blocks in sources.notes:
         active=False; tables=[];refs=set()
@@ -106,7 +108,7 @@ def note_values(sources,topic,part,day):
             line=compact(b.get('text',''))
             if NOTE_CHAPTER.match(line) or NOTE_ITEM.match(line):
                 if tables:
-                    found.append((*section_values(tables,rel,part,refs),refs))
+                    found.append((*section_values(tables,rel,part,refs,component_cells=component_cells),refs))
                     tables=[];refs=set()
                 item=NOTE_ITEM.match(line)
                 active=bool(item and label_key(item[2])==topic)
@@ -123,7 +125,7 @@ def note_values(sources,topic,part,day):
                 require(len(starts)==len(ends)==1 and header[0] in ('项目','类别'))
                 tables.append((b,[ends[0],starts[0]],scale))
         if tables:
-            found.append((*section_values(tables,rel,part,refs),refs))
+            found.append((*section_values(tables,rel,part,refs,component_cells=component_cells),refs))
     require(len(found)==1)
     return found[0]
 

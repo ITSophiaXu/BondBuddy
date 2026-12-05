@@ -21,3 +21,9 @@ export function disclosureNote(checked:DirectCheck,decisions:Record<string,unkno
   const gaps=checked.documentary_gap_count??checked.pending.filter(p=>p.action==='disclosed_source_gap').length;
   return `## 自查\n已检查清洁稿中的 ${checked.checked} 个业务位置，登记 ${gaps} 个材料缺口，另有 ${business} 项业务判断待确认。逐项状态见覆盖检查。主表勾稽完成 ${compared} 次。接受修订与清洁稿一致，拒绝本轮修订可还原原稿。\n\n## 待人工确认\n${[...new Set(rows)].map(p=>'- '+p).join('\n')||'核对范围内未登记待确认事项。'}\n`;
 }
+
+/** Publish and archive the same set of host-verified disclosures. */
+export function directDeliveryNotes(checked:DirectCheck,decisions:Record<string,unknown>[],compared:number){
+  const markdown=disclosureNote(checked,decisions,compared);
+  return {markdown,authoring_summary:[markdown]};
+}

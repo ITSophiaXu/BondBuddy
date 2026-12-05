@@ -21,7 +21,7 @@ GAMMA='测试丙有限公司'
 
 
 class PhysicalLiabilitySchedules(unittest.TestCase):
-    def run_case(self,mode='ok',*,note_tail=None,conflict_rule=False):
+    def run_case(self,mode='ok',*,note_tail=None,conflict_rule=False,cutoff=None):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -50,11 +50,13 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
             ['合计','10.00',{'unrelated-opening':'7.00','rounded-opening':'9.00'}.get(mode,'8.00')]])
         dated('表2-3 发行人最近两年及一期末长期应付款分类情况',[[LONG,'7.00','6.00'],['专项应付款','5.00','5.00'],['合计','12.00','11.00']])
         t2=dated('表2-4 发行人最近两年及一期末长期应付款情况',[
-            [ALPHA+'固定资产融资租赁','5.00','4.00'],[BETA+'融资租赁','2.00','2.00'],['合计','7.00','6.00']])
+            [ALPHA+('融资租赁' if cutoff else '固定资产融资租赁'),'5.00','4.00'],[BETA+'融资租赁','2.00','2.00'],['合计','7.00','6.00']])
         note=Document()
         note.add_paragraph(ISSUER+'2034年1-8月财务报表附注')
         note.add_paragraph('五、合并财务报表主要项目注释')
         note.add_paragraph('金额单位为人民币元。')
+        if cutoff:
+            note.add_paragraph('以下项目附注中，“期末”指2034年6月31日数据。')
         note.add_paragraph('（一）'+DUE)
         head=['项目','期末余额','上年年末余额']
         grid(note,[head,[LOAN,'50000','30000'],['其中：质押借款','50000' if mode!='children' else '49000','10000']])
@@ -80,6 +82,14 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
             s['C4'].number_format='#,##0'
         mats=[]
         for f,role,obj in [('origin.docx','historical',origin),('quarter.docx','notes',note),('actual.xlsx','financial',wb)]:
+            if cutoff and role=='notes':
+                for tab in obj.tables:
+                    for row in tab.rows[1:]:
+                        for cell in row.cells[1:]:
+                            if cell.text.isdigit():
+                                cell.text+='.00'
+                if cutoff=='local':
+                    obj.add_paragraph('上表期末余额指2034年8月31日。')
             p=root/f;obj.save(p)
             mats.append(dict(path=f,role=role,sha256=hashlib.sha256(p.read_bytes()).hexdigest()))
         before=[dict(end='2034-04-30',scope='consolidated')]
@@ -98,6 +108,30 @@ class PhysicalLiabilitySchedules(unittest.TestCase):
         self.assertTrue(result['ok'],result['issues'])
         doc=Document(root/'clean.docx')
         return root,doc,ledger,files,t1,t2
+
+    def test_conflicting_closing_date_keeps_maturity_splits_and_lease_parties_at_their_printed_cutoff(self):
+        _,doc,ledger,*_=self.run_case(cutoff='chapter',conflict_rule=True)
+        due,lease=doc.tables[1],doc.tables[3]
+        self.assertIn('原2034-04-30列示1.00',due.cell(4,1).text)
+        self.assertIn('原2034-04-30列示3.00',due.cell(3,1).text)
+        self.assertIn('原2034-04-30列示-',due.cell(7,1).text)
+        self.assertEqual(due.cell(9,1).text,'12.00')
+        self.assertIn('原2034-04-30列示5.00',lease.cell(1,1).text)
+        self.assertIn('原2034-04-30列示7.00',lease.cell(3,1).text)
+        self.assertNotIn(GAMMA+'融资租赁',[r.cells[0].text for r in lease.rows])
+        pending=[o['gap_summary'] for o in ledger['obligations'] if o.get('gap_summary')]
+        for tokens in [('其中','质押借款','50,000.00元','6月31日','120,000.00元'),
+                       ('保证借款','空白','0.00元'),('信用借款','未单列'),(OTHER,'未单列'),
+                       (ALPHA+'融资租赁','40,000.00元','6月31日','140,000.00元'),
+                       (GAMMA+'融资租赁','20,000.00元')]:
+            self.assertTrue(any(all(t in s for t in tokens) and s in [p.text for p in doc.paragraphs]
+                                for s in pending),tokens)
+        # A local declaration covers only the final physical lease continuation.
+        _,doc,*_=self.run_case(cutoff='local',conflict_rule=True)
+        lease=doc.tables[3]
+        self.assertIn('本期未核实',lease.cell(1,1).text)
+        self.assertEqual(next(r.cells[1].text for r in lease.rows if r.cells[0].text==GAMMA+'融资租赁'),'2.00')
+        self.assertEqual(lease.rows[-1].cells[1].text,'8.00')
 
     def test_prior_printed_subtotal_conflict_is_local_to_prior_period(self):
         root,doc,ledger,*_=self.run_case()

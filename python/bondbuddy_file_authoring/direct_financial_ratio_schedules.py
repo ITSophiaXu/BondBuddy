@@ -1,5 +1,7 @@
 """Reconcile printed operating and solvency metrics to the issuer's dated statements."""
+import calendar
 import re
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from .direct_component_note import AmbiguousNote, SUBJECT as NAMED_SUBJECT, require
@@ -191,6 +193,59 @@ def owner(sources,table,summary,family=FAMILY):
 
 
 PROFITABILITY = re.compile(r'盈利能力(?:分析)?指标(?:情况)?表?$')
+PAIRED_HEADER = re.compile(
+    r'\s*(?P<year>\d{4})\s*年\s*[0０]?[1１]\s*月?\s*[-至—–~～－]\s*(?P<month>\d{1,2})\s*月'
+    r'\s*(?:[/／、及和与]|以及)\s*(?P<closing>\d{1,2})\s*月\s*(?:末|(?P<day>\d{1,2})\s*日)'
+    r'(?P<annotations>[\s\S]*)')
+# Count additional dates independently of the grammar we can safely rewrite. Even an unknown
+# connective or a third local date must prevent generic replacement of only the first date.
+HEADER_MONTH = r'(?:\d{1,2}|[一二三四五六七八九十]{1,3})'
+HEADER_PERIOD = re.compile(
+    rf'(?:\d{{4}}年)?(?:{HEADER_MONTH}月?[-至—–~])?{HEADER_MONTH}月(?:\d{{1,2}}日|[末底初])?'
+    r'|\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{4}年[度末初底]?|\d{1,2}日'
+    r'|(?:上|下|本|当|同|期|月|季|年)(?:期末|期初|半年|季度|年末|月末|末|底|初|同期)'
+    r'|(?<=[/、及和与])末')
+HEADER_SCOPE = re.compile(r'(?:合并(?:报表)?|母公司|单体|公司本部)(?:口径)?')
+HEADER_UNIT = re.compile(r'(?:(?:金额)?单位(?:为|是|:)?)?(?:人民币)?(亿元|万元|千元|元)')
+
+
+def paired_period_header(text,before,day,*,scope=None,unit=None):
+    """Return a certified replacement, the whole original compound header, or None for a single period."""
+    m=PAIRED_HEADER.fullmatch(text)
+    if not m:
+        normalized=compact(text)
+        first=HEADER_PERIOD.search(normalized)
+        if first:
+            tail=normalized[first.end():]
+            if HEADER_PERIOD.search(tail) or re.match(r'(?:[/、及和与或]|以及|对[比照])\S',tail):
+                return text
+        return None
+    old,end=date.fromisoformat(before),date.fromisoformat(day)
+    if (int(m['year'])!=old.year or int(m['month'])!=old.month or int(m['closing'])!=old.month
+            or m['day'] and int(m['day'])!=old.day
+            or any(d.day!=calendar.monthrange(d.year,d.month)[1] for d in (old,end))):
+        return text
+    annotations=compact(m['annotations'])
+    if annotations:
+        groups=(re.findall(r'\(([^()]+)\)',annotations) if re.fullmatch(r'(?:\([^()]+\))+',annotations)
+                else [annotations])
+        for group in groups:
+            for label in re.split(r'[,;、]',group):
+                if HEADER_SCOPE.fullmatch(label) and scopes(label)=={scope}:
+                    continue
+                declared=HEADER_UNIT.fullmatch(label)
+                if not declared or declared[1]!=unit:
+                    return text
+    fields={'year':end.year,'month':end.month,'closing':end.month,'day':end.day}
+    for name,value in reversed(fields.items()):
+        raw=m[name]
+        if raw is None:
+            continue
+        digits=str(value).zfill(len(raw) if raw[0] in '0０' else 1)
+        if '０'<=raw[0]<='９':
+            digits=digits.translate(str.maketrans('0123456789','０１２３４５６７８９'))
+        text=text[:m.start(name)]+digits+text[m.end(name):]
+    return text
 
 
 def attached_basis(sources,table,through_section=False):
@@ -407,13 +462,19 @@ def bind_table(builder,table,sources,busy):
         owner_refs.update(sources.para(p) for p,_ in units)
     labels={row_label(row[0])[0] for row in rows}
     definitions=printed_formulas(sources,table,labels)
+    sources._metric_total_debt={}
+    sources._metric_principal_comparators={}
+    debt_reconciliation=None
     if summary and '全部债务' in labels:
-        from .direct_financial_metric_debt import bind_basis
+        from .direct_financial_metric_debt import bind_basis,reconcile_summary
         pairs=[(o,n) for (s,o),n in builder.pairs.items() if s==scope and o!=n]
         if len(pairs)==1:
-            bind_basis(builder,sources,definitions,*pairs[0],scope)
+            comparison=bind_basis(builder,sources,definitions,*pairs[0],scope)
+            debt_reconciliation=(*pairs[0],comparison)
     for head,stop in zip(heads,[*heads[1:],len(rows)]):
         bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,unit,definitions,summary)
+    if debt_reconciliation:
+        reconcile_summary(builder,sources,table,heads,scope,owner_refs,unit,definitions,*debt_reconciliation)
 
 
 def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit,definitions,summary):
@@ -436,6 +497,7 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
         return
     common={*owner_refs,TARGET,sources.base+f'#{base}/{head}/{col}'}
     decisions=[]
+    ebitda_disclosure=None
     for r,(label,unit) in enumerate(labels,head+1):
         old=rows[r][col]
         sample=amount(old)
@@ -455,7 +517,8 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
                 require(scale_unit in UNIT_SCALE)
                 scale=UNIT_SCALE[scale_unit]
                 evidence.update(earnings.prior_disclosures(sources,scope,before,scale_unit,old))
-                current,cr=earnings.supported(sources,scope,day)
+                current,cr,operands=earnings.supported(sources,scope,day)
+                ebitda_disclosure=earnings.period_disclosure(builder,table,sources,day,current,operands,evidence)
             elif label in AMOUNTS:
                 # The date in an operating schedule can cover both flows and closing amounts.
                 scale_unit=unit or table_unit
@@ -470,7 +533,16 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
                     rhs+='×100%'
                 prior,pr=evaluate(sources,label,rhs,scope,before,False)
                 evidence.update(pr)
-                require(agrees(prior/scale,old))
+                if not agrees(prior/scale,old):
+                    # The prior metric may have used its separately verified financing subtotal.
+                    # The current replacement always uses the independently calculated full formula.
+                    subtotal=getattr(sources,'_metric_principal_comparators',{}).get((scope,before))
+                    require(subtotal is not None and label in ('全部债务','债务资本比率'))
+                    if label=='债务资本比率':
+                        equity=account(sources,'所有者权益合计',scope,before,before,False,evidence)
+                        require(subtotal+equity>0)
+                        subtotal=100*subtotal/(subtotal+equity)
+                    require(agrees(subtotal/scale,old))
                 current,cr=evaluate(sources,label,rhs,scope,day,True)
             evidence.update(cr)
             precision=Decimal(1).scaleb(sample.as_tuple().exponent)
@@ -507,6 +579,8 @@ def bind_column(builder,table,sources,busy,scope,owner_refs,head,stop,table_unit
                                        reason='historical_ebitda_components_unverified',
                                        label='历史EBITDA两处列示一致，未取得完整历史折旧、摊销分项',
                                        period=before,evidence=row['refs']))
+            if ebitda_disclosure:
+                earnings.publish_period_disclosure(builder,sources,day,ebitda_disclosure,row['refs'])
         elif row['label'] in TURNOVER or row['label'] in SOLVENCY:
             witnessed[row['label']]=dict(**row,scope=scope,day=day,before=before,kind=kind)
         elif row['label'] in profit.FORMULAS and row['unit']=='%':
@@ -570,6 +644,12 @@ def bind_narrative(builder,block,remaining):
 
 
 def verifies(physical,item,op,actual):
+    if physical and physical['reason']=='debt_metric_reconciliation':
+        if item.get('disclosed_gap')!=physical.get('disclosed_gap'):
+            return False
+        if physical['status']=='unchanged':
+            return bool(not op and item.get('ratio_schedule')==physical['ratio_schedule'] and
+                        actual==physical['expected'] and set(item['evidence'])==set(physical['evidence']))
     return bool(physical and op and item.get('ratio_schedule')==physical.get('ratio_schedule') and
                 item['location']==op.get('location')==physical['location'] and
                 item['old']==op.get('old')==physical['old'] and

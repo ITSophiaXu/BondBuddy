@@ -14,9 +14,15 @@ FIELDS = {
     '一年内到期的非流动负债':'current','一年内到期金额':'current',
     '借款期限':'term','贷款期限':'term','借款起始日':'start','起息日':'start',
     '到期日':'end','借款到期日':'end','借款性质':'category','借款类型':'category',
+    '借款合同编号':'contract_id','贷款合同编号':'contract_id','合同编号':'contract_id',
 }
 SECTION = re.compile(r'^[(]?[一二三四五六七八九十百\d]+[)）、.．]\s*')
 DATES = re.compile(r'(?:19|20)\d{2}[-./年]\d{1,2}[-./月]\d{1,2}日?')
+SECURITY = re.compile(r'保证人|担保人|担保方式')
+LOCAL_BASIS = re.compile(r'编制单位|编报单位|核算主体|编制主体|报表主体|报告主体|币种|金额单位|'
+                         r'截至|截止|报告日|报表日|报告期|数据期间|口径|预测数|备考数据')
+SECURITY_EVENT = re.compile(r'撤回|撤销|作废|有误|不实|未经核实|待核实|尚待确定')
+NOT_EVENT = re.compile(r'(?:未(?:曾)?|没有|并非|并无|无须|无需|不应)(?:被|予以|正式|作出)?$')
 
 
 def field_map(row):
@@ -57,6 +63,55 @@ def _slot(result, slot, value, ref):
     result['evidence'].append(ref)
 
 
+def loan_declarations(blocks,table,rel,issuer,cutoff,unit):
+    from .direct_component_note import other_subject
+    from .direct_note_schedule_rollforward import header_basis_safe
+    from .direct_note_table_declarations import attached_declaration_lines, dated_basis
+    declarations=attached_declaration_lines(blocks,[table],issuer)
+    refs=[]
+    notices=[]
+    for i,line in declarations.items():
+        ref=f'{rel}#docx/p/{i}'
+        if SECURITY.search(line) and SECURITY_EVENT.search(line):
+            notices.append((line,ref))
+        if not LOCAL_BASIS.search(line):
+            continue
+        # A note about an individual security field is not a declaration of the whole table's basis.
+        if (SECURITY.search(line) and SECURITY_EVENT.search(line)
+                and not re.search('编制单位|编制主体|报告主体|本表口径|本表数据',line)):
+            continue
+        if (other_subject(line,issuer) or not header_basis_safe([[line]],issuer,'consolidated',unit)
+                or re.search('截至|截止|报告日|报表日|数据期间',line) and not dated_basis(line,cutoff,'point')):
+            return None,()
+        refs.append(ref)
+    return refs,notices
+
+
+def security_notes(notices,rows,fields,values):
+    if not notices:
+        return []
+    def named(line,key):
+        names={compact(r[fields[key]]) for r in rows[1:] if key in fields and len(r)>fields[key]}
+        return {n for n in names if n and n in line and not any(n!=other and n in other and other in line for other in names)}
+    refs=[]
+    for line,ref in notices:
+        for sentence in re.split(r'[。；;]',line):
+            focus=SECURITY.search(sentence)
+            if not focus:
+                continue
+            borrowers,lenders=named(sentence,'borrower'),named(sentence,'lender')
+            if ((borrowers and values.get('borrower') not in borrowers) or
+                    (lenders and values.get('lender') not in lenders)):
+                continue
+            if not borrowers and not lenders and not re.search(r'(?:全表|全部|各笔|所有|均|上表|本表)',sentence):
+                continue
+            # A negated withdrawal leaves the field in force. Subsequent affirmative corrections
+            # concern only this named loan and printed field.
+            if any(not NOT_EVENT.search(sentence[:m.start()]) for m in SECURITY_EVENT.finditer(sentence,focus.start())):
+                refs.append(ref)
+    return sorted(set(refs))
+
+
 def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
     result={'short':[], 'long':[], 'verified':{'short':False,'long':False}, 'controls':{},
             'line_items':defaultdict(list), 'bonds':[], 'lease_members':[], 'issues':[],
@@ -71,7 +126,7 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
         return result
     cover_ref=f'{rel}#docx/p/{covers[0]["index"]}'
     scope=section=category=unit=None
-    scope_ref=section_ref=None
+    scope_ref=section_ref=category_ref=None
     inventories=defaultdict(list)
     all_loans={}
     previous={}
@@ -102,10 +157,12 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
             if text.startswith('(') and SECTION.match(text) or bare in ('短期借款','长期借款','应付债券','长期应付款','一年内到期的非流动负债'):
                 section=bare
                 category=''
+                category_ref=None
                 section_ref=f'{rel}#docx/p/{block["index"]}'
             if section in ('短期借款','长期借款') and bare not in ('短期借款','长期借款') and re.fullmatch(
                     r'(?:保证|担保|抵押|质押|信用|抵质押)(?:[、和及+](?:保证|担保|抵押|质押|信用))*借款(?:明细)?',bare):
                 category=bare.removesuffix('明细')
+                category_ref=f'{rel}#docx/p/{block["index"]}'
             continue
         rows=block['rows']
         if scope!='consolidated' or not rows:
@@ -140,9 +197,14 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
                 if len(vals)==2:result['bonds'].append((name,*vals,refs))
         if section not in ('短期借款','长期借款'):continue
         kind='short' if section=='短期借款' else 'long'
-        inventories[kind].append((block,category,unit,scope_ref,section_ref))
         fields=field_map(rows[0])
-        if 'borrower' not in fields or not {'gross','net','term','start','end'}.intersection(fields):
+        contract_table='borrower' in fields and bool({'gross','net','term','start','end'}.intersection(fields))
+        basis,notices=loan_declarations(blocks,block,rel,issuer,cutoff,unit) if contract_table else ([],[])
+        if basis is None:
+            previous.pop((kind,category),None)
+            continue
+        inventories[kind].append((block,category,unit,scope_ref,section_ref))
+        if not contract_table:
             continue
         for r,row in enumerate(rows[1:],1):
             values={k:compact(row[c]) for k,c in fields.items() if c<len(row)}
@@ -179,6 +241,22 @@ def loan_index(blocks, rel, issuer, cutoff, control, *, comparatives=None):
                         entry[f+'_quantum']=Decimal(1).scaleb(number.as_tuple().exponent)*UNIT_SCALE[field_unit]
                     value=_value(value,field_unit)
                 _slot(entry,f,value,ref)
+            # Attribute a printed security description to the same named borrower and lender.
+            # Split pages or number-only lines cannot independently identify the guarantor.
+            security=[c for c,label in enumerate(head) if label in ('保证人','担保人','担保方式')]
+            if values.get('borrower') and values.get('lender') and len(security)==1:
+                c,=security
+                printed=compact(row[c]) if c<len(row) else ''
+                if printed and printed not in ('-','—','待核实'):
+                    value_ref,heading=locator(rel,block,r,c),locator(rel,block,0,c)
+                    if value_ref and heading:
+                        entry.setdefault('security_records',[]).append((head[c],printed,value_ref,heading))
+                        disputed=security_notes(notices,rows,fields,values)
+                        if disputed:
+                            entry.setdefault('security_disputes',[]).extend((head[c],ref) for ref in disputed)
+            entry['evidence'].extend(basis)
+            if category and category_ref:
+                entry['evidence'].append(category_ref)
     for row in all_loans.values():
         if not row.get('term') and row.get('start') and row.get('end'):
             row['term']=row['start']+'-'+row['end']

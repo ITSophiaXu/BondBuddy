@@ -30,7 +30,7 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.doc=Document(root/'clean.docx')
         return ops
 
-    def job(self,bad=None,ranked=False,*,independent_actual=False,expect_no_current=False):
+    def job(self,bad=None,ranked=False,*,independent_actual=False,expect_no_current=False,conflicting_aging=False):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -77,6 +77,8 @@ class PhysicalNoteSchedules(unittest.TestCase):
         note.add_paragraph(ISSUER+'2036年1-9月财务报表附注')
         note.add_paragraph('五、合并财务报表项目附注')
         note.add_paragraph('金额单位为人民币元。')
+        if conflicting_aging:
+            note.add_paragraph('以下项目附注中，“期末”指2036年6月31日数据。')
         note.add_paragraph('（一）应收账款')
         if bad=='forecast-note':
             note.add_paragraph('本节以下财务数据为管理层预测数。')
@@ -126,6 +128,10 @@ class PhysicalNoteSchedules(unittest.TestCase):
         data=dict(materials=mats,input_hash='d'*64,baseline_path='origin.docx',baseline_sha256=mats[0]['sha256'],
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,
                       details=dict(target_reporting_periods=[dict(end='2036-09-30',scope='consolidated')])))
+        if conflicting_aging:
+            rule=root/'method.md'
+            rule.write_text('保留相互冲突的值、版本、时点和来源。',encoding='utf-8')
+            data['knowledge']=[dict(local_path=rule.name,sha256=hashlib.sha256(rule.read_bytes()).hexdigest())]
         ops=self.render(root,data,expect_no_current=expect_no_current)
         if ranked:
             return self.doc.tables[-1],[p.text for p in self.doc.paragraphs]
@@ -139,6 +145,29 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.assertEqual([r.cells[1].text for r in self.doc.tables[4].rows],['2036年9月末','2.00','1.00','85.00','88.00'])
         self.assertEqual([r.cells[2].text for r in ar.rows],['2035年末','40.00','38.00','3.00','75.00'])
         self.assertTrue(all(any('#xlsx/' in ref for ref in op['evidence']) and any('quarter.docx#docx/t/' in ref for ref in op['evidence']) for op in ops))
+
+    def test_age_bands_and_allowances_keep_their_own_cutoff_across_pages(self):
+        ar,_,_=self.job(conflicting_aging=True)
+        other=self.doc.tables[3]
+        self.assertEqual([ar.cell(4,1).text,other.cell(4,1).text],['79.00','29.00'])
+        self.assertEqual([ar.cell(1,1).text,ar.cell(3,1).text,other.cell(1,1).text,other.cell(3,1).text],
+                         [f'本期未核实（原2036-06-30列示{x}）' for x in ('23.00','2.00','12.00','2.00')])
+        notes=[p.text for p in self.doc.paragraphs if '本表分项期间说明' in p.text]
+        for account,first,allowance in [('应收账款','300,000.00','10,000.00'),('其他应收款','150,000.00','20,000.00')]:
+            matched,=[n for n in notes if f'附注表列{account}／' in n]
+            self.assertIn('2036年6月31日',matched)
+            self.assertIn(first+'元',matched)
+            self.assertIn(allowance+'元',matched)
+            self.assertIn('坏账准备',matched)
+            self.assertNotIn('年初数',matched)
+            self.assertNotIn('／合计',matched)
+            self.assertTrue(any(g.get('disclosure')==matched for g in verify(self.verify_root,'clean.docx')['pending']))
+
+        ar,_,_=self.job('target-present',conflicting_aging=True)
+        self.assertEqual(ar.cell(0,1).text,'2036年6月末')
+        self.assertEqual(ar.cell(1,1).text,'23.00')
+        self.assertEqual(ar.cell(1,3).text,'本期未核实（原2036-09-30列示30.00）')
+        self.assertEqual(ar.cell(4,3).text,'79.00')
 
     def test_allowance_for_top_five_cannot_exceed_company_total(self):
         for conflict,when,old in [('subset','2036-09-30','0.15'),('loss','2036-09-30','0.15'),
@@ -221,7 +250,7 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.assertTrue(any('2036年6月末发行人前五名' in p for p in paras))
         self.assertEqual(table.cell(1,1).text,'8.00')
 
-    def projects(self,conflict=None,construction=False):
+    def projects(self,conflict=None,construction=False,*,cutoff=None):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         root=Path(area.name)
@@ -254,6 +283,8 @@ class PhysicalNoteSchedules(unittest.TestCase):
         note.add_paragraph('五、合并财务报表主要项目注释')
         note.add_paragraph('金额单位为人民币元。')
         note.add_paragraph('（一）存货')
+        if cutoff:
+            note.add_paragraph('以下项目附注中，“期末”指2034年6月31日数据。')
         note.add_paragraph('1、存货分类')
         for day,component,total in [('期末余额','80000','105000'),('年初余额','60000','90000')]:
             grid(note,[['项目',day,'',''],['','账面余额','跌价准备','账面价值'],
@@ -264,6 +295,13 @@ class PhysicalNoteSchedules(unittest.TestCase):
         grid(note,[head,['同名工程','5.00','50000','30000']])
         grid(note,[head,['同名工程','5.00' if conflict=='duplicate' else '3.00','30000','10000'],
                    ['收尾工程','2.00','','20000'],['合计','10.00','80001' if conflict=='control' else '80000','60000']])
+        if cutoff:
+            for tab in note.tables[-2:]:
+                for row in tab.rows[1:]:
+                    if row.cells[2].text:
+                        row.cells[2].text+='.00'
+            if cutoff=='local':
+                note.add_paragraph('上表期末余额指2034年8月31日。')
         if construction:
             note.add_paragraph('（二）在建工程')
             note.add_paragraph('1、在建工程明细')
@@ -283,10 +321,28 @@ class PhysicalNoteSchedules(unittest.TestCase):
         data=dict(materials=mats,input_hash='d'*64,baseline_path='origin.docx',baseline_sha256=mats[0]['sha256'],
                   source_reporting_periods=before,target=dict(issuer_name=ISSUER,
                       details=dict(target_reporting_periods=[dict(end='2034-08-31',scope='consolidated')])))
+        if cutoff:
+            rule=root/'method.md'
+            rule.write_text('保留相互冲突的值、版本、时点和来源。',encoding='utf-8')
+            data['knowledge']=[dict(local_path=rule.name,sha256=hashlib.sha256(rule.read_bytes()).hexdigest())]
         ops=self.render(root,data)
         if construction:
             return self.doc.tables[-1],self.ledger,[o for o in ops if o["location"].startswith(f"docx/t/{idx}/")]
         return self.doc.tables[1],[p.text for p in self.doc.paragraphs]
+
+    def test_development_cost_blank_and_subtotal_inherit_the_project_column_date(self):
+        table,paragraphs=self.projects(cutoff='chapter')
+        self.assertEqual([table.cell(r,3).text for r in (1,2,3,4)],
+                         ['本期未核实（原2034-04-30列示'+v+'）' for v in ('2.00','4.00','0.00','6.00')])
+        pending=[o['gap_summary'] for o in self.ledger['obligations'] if o.get('gap_summary')]
+        for words in [('收尾工程','空白','0.00元'),('开发成本','合计','80,000.00元','105,000.00元','6月31日')]:
+            self.assertTrue(any(all(t in p for t in words) and p in paragraphs for p in pending),words)
+        table,_=self.projects(cutoff='local')
+        self.assertEqual(table.cell(1,3).text,'3.00')
+        self.assertIn('本期未核实',table.cell(2,3).text)
+        self.assertEqual(table.cell(4,3).text,'8.00')
+        # Its blank still depends on the undated amount of the other same-name project.
+        self.assertIn('本期未核实',table.cell(3,3).text)
 
     def test_project_identity_includes_budget_and_blank_is_not_a_published_zero(self):
         table,paragraphs=self.projects()
@@ -342,6 +398,11 @@ class PhysicalNoteSchedules(unittest.TestCase):
         self.assertEqual([table.cell(2,c).text for c in (2,3,4)],['1.00','1.00','1.00'])
         self.assertEqual(table.cell(1,5).text,'本期未核实（原2034-08-31列示0.50）')
         self.assertEqual(table.cell(2,5).text,'本期未核实（原2034-08-31列示31.00）')
+        gaps=verify(self.verify_root,'clean.docx')['pending']
+        row_text=table.cell(2,1).text
+        matching=[g.get('disclosure','') for g in gaps if g['location'].endswith('/2/5')]
+        self.assertTrue(any(row_text in s and '在建工程' in s and '2034年8月末' in s
+                            and table.cell(2,5).text in s for s in matching),matching)
         self.assertEqual(table.cell(3,5).text,'1.50')
         self.assertEqual([c.text for c in table.rows[4].cells],['4','园区和校舍建设','原表未单列','原表未单列','原表未单列','3.00'])
         self.assertEqual(table.cell(5,5).text,'6.50')

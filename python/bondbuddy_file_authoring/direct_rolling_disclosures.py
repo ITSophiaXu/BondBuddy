@@ -25,6 +25,11 @@ COMPONENT = re.compile(r'^(?:发行人|公司|本集团|本公司)(?:的)?(?:资
 DATED_TOKEN = re.compile(r'(?:'+DATE.pattern+r')|(?:19|20)\d{2}年')
 LIST_JOIN = re.compile(r'(?:\s*(?:、|以及|及|和|与)\s*)')
 INCEPTION = re.compile(r'(?:^|[。；;])(?:发行人|本公司|本集团)([^，,。；;]{2,28}?业务)(?:为|系)(\d{4})年新增业务板块(?=[，,。；;]|$)')
+DISPUTED_START = re.compile(r'已?(?:撤回|撤销|作废)|有误|不属实|不准确|更正为|尚待核实')
+START_SUBJECT = re.compile(r'新增|开办|开展|开始|起始|投产|设立')
+PRIOR_CLAIM = re.compile(r'^(?:(?:更正(?:说明)?|补充说明|说明|注)[:：])?(?:上述|前述|以上|刚才|该)'
+                         r'(?:关于)?(?:新增业务板块|业务(?:板块|起始|开办)|表述|判断|说明|认定|说法|年份|年度|声明)')
+QUOTED = re.compile(r'“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)')
 SCENARIO = re.compile(r'预算|预估|假设|预测|模拟|备考|情景|预计|若|如(?:果|发行人|公司)')
 SUBJECT_INTRO=re.compile(r'^(?:以下|下列|下文|本节|本章|该节|本部分).{0,80}(?:财务|报表|口径|资料|数据)')
 STATEMENT=r'(?:合并|母公司)?(?:财务报表|资产负债表|利润表|现金流量表)'
@@ -151,10 +156,10 @@ def prior_reporting_basis(sources,index):
     return cache.get(index,(None,False))
 
 
-def dates_for(sources,scope,count,size):
+def dates_for(sources,scope,count=None,size=None):
     days=sorted(p for s,p in sources.series.pairs if s==scope)
     changes=[p for p in days if sources.series.pairs[scope,p]!=p]
-    if len(days)!=size or count is not None and count!=size or len(changes)!=1:
+    if size is not None and len(days)!=size or count is not None and count!=size or len(changes)!=1:
         return None
     old,=changes
     if old!=days[-1]:
@@ -230,6 +235,16 @@ def under_inception(record,samples,business,year):
     return dict(record,history=kept),later
 
 
+def segment_value(record,pos,values):
+    current=record['current']
+    unit=values[pos][1]
+    scale=Decimal(1) if unit=='%' else Decimal(UNIT_SCALE[current['unit']])/UNIT_SCALE[unit]
+    refs=set(current['refs'])
+    for cell in record['history'].values():
+        refs.update(cell['refs'])
+    return pos,current['value']*scale,refs
+
+
 def match_segment(sources,scope,name,values,old,end,orders,starts):
     rows=getattr(sources,'segment_disclosure_records',())
     if not rows:
@@ -250,17 +265,93 @@ def match_segment(sources,scope,name,values,old,end,orders,starts):
                     reduced,dated_values=remainder
                     if matches([reduced],alias=name,scope=scope,kind='flow',before=old,end=end,dated_printed=dated_values):
                         record=possible
-        if not record:
-            continue
-        pos=order.index(old)
-        current=record['current']
-        unit=values[pos][1]
-        scale=Decimal(1) if unit=='%' else Decimal(UNIT_SCALE[current['unit']])/UNIT_SCALE[unit]
-        refs=set(current['refs'])
-        for v in record['history'].values():
-            refs.update(v['refs'])
-        candidates.append((pos,current['value']*scale,refs))
+        if record:
+            candidates.append((*segment_value(record,order.index(old),values),'segment',record))
     return candidates[0] if len(candidates)==1 else None
+
+
+def effective_inception(sources,block,business,scope,cutoff,withdrawn=None):
+    """Return issuer inception witnesses still effective at this disclosure."""
+    index=block['index']
+    first=next((i+1 for i in range(index-1,-1,-1) if sources.blocks.get(i,{}).get('heading_level')==0),0)
+    last=next((i for i in range(index+1,max(sources.blocks)+1) if sources.blocks.get(i,{}).get('heading_level')==0),
+              max(sources.blocks)+1)
+    starts={}
+    previous_claim=False
+    for i in range(first,last):
+        source=sources.blocks.get(i,{})
+        if source.get('toc_entry') or (source.get('entity_section') or {}).get('name',sources.issuer)!=sources.issuer:
+            previous_claim=False
+            continue
+        raw=source.get('text','')
+        # A subsequent correction can withdraw the evidence. A subsequent new claim cannot
+        # by itself establish the context of an earlier sentence.
+        pieces=[(raw,i<index)] if i!=index else [(raw[:cutoff],True),(raw[cutoff:],False)]
+        for piece,admit_claim in pieces:
+            clean=QUOTED.sub('引文',compact(piece).replace(sources.issuer,'发行人'))
+            for sentence in re.split('[。;]',clean):
+                if not sentence:
+                    continue
+                relative_ref=previous_claim and PRIOR_CLAIM.match(sentence)
+                relevant=business in sentence or relative_ref
+                previous_claim=False
+                if not relevant or HISTORICAL.search(sentence) or SCENARIO.search(sentence):
+                    continue
+                basis,scenario=prior_reporting_basis(sources,i)
+                if scenario or basis and (basis[0] or basis[1] not in (None,scope)):
+                    continue
+                claim=INCEPTION.search(sentence)
+                if DISPUTED_START.search(sentence) and (START_SUBJECT.search(sentence) or PRIOR_CLAIM.search(sentence)):
+                    if withdrawn is not None and (starts or claim):
+                        withdrawn.update(ref for evidence in starts.values() for ref in evidence)
+                        withdrawn.add(sources.para(i))
+                    starts.clear()
+                elif admit_claim and claim and claim[1]==business:
+                    starts.setdefault(claim[2],set()).add(sources.para(i))
+                    previous_claim=True
+    return starts
+
+
+def short_segment_clause(sources,block,scope,head,values,explicit,inception_gaps=None):
+    from .direct_obligations import shown
+    from .direct_segment_disclosure_records import match_short_history
+
+    issuer_head=re.fullmatch(r'(?:发行人|本公司|本集团)(?:的)?(?:合并(?:口径)?)?(.+)',head)
+    if scope!='consolidated' or not issuer_head or not explicit or explicit[1]!='flow' or len(explicit[0])!=len(values):
+        return None,None
+    calendar=dates_for(sources,scope)
+    if not calendar or len(calendar[0])<=len(values):
+        return None,None
+    records=getattr(sources,'segment_disclosure_records',())
+    index=block['index']
+    heading=next((sources.blocks[n] for n in range(index-1,-1,-1)
+                  if sources.blocks.get(n,{}).get('heading_level') is not None),None)
+    if not heading or heading.get('toc_entry'):
+        return None,None
+    business=label_key(heading['text'])
+    if not business.endswith('业务') or not any(r['path'][-1]==business for r in records):
+        return None,None
+
+    # The issuer may date inception in the earlier operating overview in the same chapter.
+    # A later assertion, a TOC entry or a quoted/forecast history is not an inception witness.
+    withdrawn=set()
+    starts=effective_inception(sources,block,business,scope,explicit[3],withdrawn)
+    if len(starts)!=1:
+        if withdrawn and inception_gaps is not None:
+            inception_gaps.setdefault((business,calendar[2]),set()).update(
+                withdrawn|{sources.para(heading['index']),sources.para(index)})
+        return None,None
+    year,inception_refs=next(iter(starts.items()))
+    samples=[(day,value,unit) for day,(value,unit,*_) in zip(explicit[0],values)]
+    alias=issuer_head[1]
+    record=match_short_history(records,sources.issuer,business,alias,year,calendar,samples)
+    if not record:
+        return None,None
+    pos,value,refs=segment_value(record,explicit[0].index(calendar[1]),values)
+    printed,_,start,stop=values[pos]
+    replacement=shown(dict(value=value,unit='元'),'元',printed)
+    return calendar,(alias,(start,stop,replacement),refs|inception_refs|{sources.para(heading['index'])},
+                     dict(segment_record=record))
 
 
 def schedule_ratio(sources, table, scope, label, values, old, end, orders, kind):
@@ -327,6 +418,8 @@ def prove_clause(sources,scope,head,values,window,previous,explicit,starts,table
             if topic and topic[0] in ('income','cashflow'):
                 field=dict(label=numerator,denominator=denominator,topic=topic[0],scope=scope,before=old,
                            period=end,unit=unit,printed=sample)
+            elif topic and topic[0]=='segment':
+                field=dict(segment_record=topic[1])
             candidates.append((previous if share else label,(start,stop,replacement),refs,field))
     return candidates[0] if len(candidates)==1 else None
 
@@ -350,7 +443,7 @@ def profit_ratio(sources,scope,label,values,old,end,orders):
     return position,current[0],refs,'income'
 
 
-def edits(builder,block,ratio_cells=None,flow_fields=None):
+def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None):
     from .direct_obligations import relabel
     from .direct_obligations_narrative import dated
     from .direct_protection_plan import LEGAL_CLAUSE
@@ -364,12 +457,10 @@ def edits(builder,block,ratio_cells=None,flow_fields=None):
     nearby,scenario_intro=prior_reporting_basis(sources,block['index'])
     if nearby and nearby[1]:
         declared=nearby[1]
-    quoted=[m.span() for m in re.finditer(r'“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)',old)]
-    starts={}
-    # A quoted or expressly historical citation cannot establish when an issuer started a business.
-    for m in INCEPTION.finditer(old):
-        if not any(a<m.end() and m.start()<b for a,b in quoted) and not HISTORICAL.search(old):
-            starts.setdefault(m[1],set()).add(m[2])
+    quoted=[m.span() for m in QUOTED.finditer(old)]
+    # Full-length series may also rely on the same inception to explain a pre-operating dash.
+    businesses={m[1] for m in INCEPTION.finditer(QUOTED.sub('引文',old))}
+    starts={name:set(effective_inception(sources,block,name,declared,len(old))) for name in businesses}
     active=False
     needs_issuer=bool(nearby and nearby[0])
     count=None
@@ -509,11 +600,21 @@ def edits(builder,block,ratio_cells=None,flow_fields=None):
             calendar=dates_for(sources,scope,count,len(values))
             # A second dated assertion following the ratio may qualify the same schedule.
             witnessed_table=None if explicit and YEAR.search(sentence[0][part.end():]) else table
-            if note_parent and calendar:
+            if not calendar:
+                calendar,found=short_segment_clause(sources,block,scope,head,values,explicit,inception_gaps)
+            elif note_parent:
                 from .direct_note_flow_narrative import prove
                 found=prove(sources,note_parent,scope,head,values,calendar,explicit)
             else:
-                found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts,witnessed_table) if calendar else None
+                found=prove_clause(sources,scope,head,values,calendar,previous,explicit,starts,witnessed_table)
+            if found and found[3] and 'segment_record' in found[3]:
+                from .direct_note_period_limits import segment_fields
+                uncertain=segment_fields(sources,found[3]['segment_record'])
+                if uncertain:
+                    sources.__dict__.setdefault('withheld_segment_periods',{}).setdefault(block['index'],set()).update(uncertain)
+                    found=None
+                else:
+                    found=(*found[:3],None)
             if not found:
                 if explicit:
                     # Multiple facts governed by one explicit date must roll together.

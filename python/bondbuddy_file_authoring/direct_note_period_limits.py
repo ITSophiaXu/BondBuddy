@@ -1,0 +1,437 @@
+"""Keep a note's printed period definitions attached to figures reused in a new draft."""
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal
+
+from .direct_component_note import CHAPTER, SUBJECT, cover_refs, other_subject
+from .direct_narrative_series import agrees
+from .direct_note_table_declarations import attached_declaration_lines, dated_basis
+from .direct_relationship_disclosures import attached_disclosure
+from .direct_referenced_note_conflicts import RULE
+from .direct_source_facts import DATE, NOTE_CHAPTER, NOTE_ITEM, NOTE_PERIOD, UNIT, UNIT_SCALE, amount, compact, label_key, periods
+
+
+TERMS={'本期':'flow','期末':'point'}
+FLOW=re.compile(r'本期|当期|本年(?:累计|发生|增加|减少)|报告期内')
+CLOSING=re.compile(r'期末|年末|截止|截至')
+HISTORICAL=re.compile(r'上期|上年|上个|去年|期初|年初|比较(?:期|栏|列)|对比(?:期|栏|列)|发行日|到期日|票面|合同期限')
+SHARED_AXIS=re.compile(r'(?:本期|本年|期末)(?:金额|余额)?(?:及|与|和|、|/)(?:上期|上年(?:年)?末|比较期|期初)|'
+                       r'(?:上期|上年(?:年)?末|比较期|期初)(?:金额|余额)?(?:及|与|和|、|/)(?:本期|本年|期末)')
+QUANTITY=re.compile(r'(?<![\d.])([−-]?\d[\d,]*(?:\.\d+)?)\s*(亿元|万元|千元|元|%)')
+REASON='note_period_definition_conflict'
+PERIOD_WORDS=re.compile(NOTE_PERIOD.pattern.replace('期末|本期','期末|本期|上期'))
+STATEMENT_NAME=r'(?:(?:合并|母公司)?(?:资产负债表|利润表|现金流量表|(?:所有者权益|股东权益)变动表))'
+DEFINITION_SCOPE=re.compile(STATEMENT_NAME+r'(?:(?:以及|及|与|和|、)'+STATEMENT_NAME+r')*项目')
+TOTAL={'合计','总计','小计'}
+
+
+@dataclass(frozen=True)
+class Printed:
+    rel: str
+    axis: str
+    definition: str
+    topic: str
+    caption: str
+    row: str
+    column: str
+    value: Decimal | None
+    unit: str
+    refs: tuple
+    comparative: str = ''
+    scope: str = ''
+    comparative_scope: str = ''
+
+
+def definitions(line):
+    return {term:phrase for term,phrase in PERIOD_WORDS.findall(line) if DATE.search(phrase)}
+
+
+def declaration_scopes(line,terms=PERIOD_WORDS):
+    """Keep the most recent expressly named statement group within the same sentence as each term."""
+    scopes={}
+    for sentence in re.split(r'[。；;]',line):
+        names=list(DEFINITION_SCOPE.finditer(sentence))
+        for term in terms.finditer(sentence):
+            scope=next((m[0] for m in reversed(names) if m.end()<=term.start()),'')
+            scopes[term[1]]=scope
+    return scopes
+
+
+def relevant_rules(builder):
+    return [r for r in builder.knowledge if RULE.search(compact(r['text']))]
+
+
+def current_heading(block,heads,col):
+    """A comparative ancestor governs all its children. Only a genuinely shared label can span both axes."""
+    pieces=[]
+    for pos,(r,line) in enumerate(heads):
+        if HISTORICAL.search(line):
+            coordinates=block['source_coords'][r]
+            merged=coordinates[col] is not None and coordinates.count(coordinates[col])>1
+            child_has_axis=any(FLOW.search(s) or CLOSING.search(s) or HISTORICAL.search(s) for _,s in heads[pos+1:])
+            if merged and child_has_axis and SHARED_AXIS.search(line):
+                continue
+            return ''
+        pieces.append(line)
+    return ''.join(dict.fromkeys(pieces))
+
+
+def table_prints(rel,block,topic,caption,policies,local,unit,day,*,markers_only=False):
+    """Return each affected *physical* value with its own heading, legal scope and calendar."""
+    data=block['rows']
+    if not data or not unit:
+        return
+    header=list(map(compact,data[0]))
+    simple_flow=(len(header)==3 and header[0] in ('项目','产生'+topic+'的来源') and
+                 set(header[1:])=={'本期金额','上期金额'})
+    if simple_flow:
+        # A complete one-line header still ends here when both values in the first item are dashes.
+        first=1
+    elif markers_only:
+        return
+    else:
+        first=next((r for r,row in enumerate(data) if any(amount(v) is not None for v in row[1:])),len(data))
+    for r,row in enumerate(data[first:],first):
+        labels=[compact(v) for v in row[:2] if v is not None and amount(v) is None]
+        if not labels:
+            continue
+        name=next((v for v in labels if v),None)
+        if not name or len(name)>140:
+            continue
+        for c,raw in enumerate(row):
+            number=amount(raw)
+            physical=block['source_coords'][r][c]
+            if c==0 or physical is None:
+                continue
+            if markers_only:
+                if len(row)!=3 or compact(data[0][c])!='本期金额' or compact(raw) not in ('-','—','–','－'):
+                    continue
+            elif number is None:
+                continue
+            heads=[(n,compact(line[c])) for n,line in enumerate(data[:first]) if c<len(line) and compact(line[c])]
+            heading=current_heading(block,heads,c)
+            if not heading:
+                continue
+            axis='期末' if CLOSING.search(heading) else '本期' if FLOW.search(heading) else None
+            if not axis and re.search(r'金额|比例|余额|账面价值',heading):
+                axis='期末' if CLOSING.search(caption) else '本期' if FLOW.search(caption) else None
+            if not axis or axis not in policies:
+                continue
+            meta,phrase,*scope=policies[axis]
+            if dated_basis(phrase,day,TERMS[axis]):
+                continue
+            # The column itself or an explicitly attached declaration can specify an exception.
+            attached=[v for v in local.get(axis,()) if DATE.search(v)]
+            if (DATE.search(heading) and dated_basis(heading,day,TERMS[axis]) or
+                    attached and all(dated_basis(v,day,TERMS[axis]) for v in attached)):
+                continue
+            src=f'{rel}#docx/t/{block["index"]}/{r}/{physical}'
+            refs={src,*meta}
+            refs.update(f'{rel}#docx/t/{block["index"]}/{n}/{block["source_coords"][n][c]}'
+                        for n,_ in heads if block['source_coords'][n][c] is not None)
+            refs.add(f'{rel}#docx/t/{block["index"]}/{r}/{block["source_coords"][r][0]}')
+            printed_unit=re.search(r'\((?:人民币)?(亿元|万元|千元|元)\)',heading)
+            value_unit='%' if '%' in heading or '比例' in heading or '占比' in heading else (
+                printed_unit[1] if printed_unit else unit)
+            comparative=''
+            comparative_scope=[]
+            if axis=='本期' and '上期' in policies:
+                extra,comparative,*comparative_scope=policies['上期']
+                refs.update(extra)
+            yield src,Printed(rel,axis,phrase,topic,caption,name,heading,number,value_unit,tuple(sorted(refs)),comparative,
+                              next(iter(scope),''),next(iter(comparative_scope),''))
+
+
+def source_columns(sources,day,*,markers_only=False):
+    cache=sources.__dict__.setdefault('_physical_note_markers' if markers_only else '_physical_note_periods',{})
+    if day in cache:
+        return cache[day]
+    fields={}
+    for rel,blocks in sources.notes:
+        cover=cover_refs(blocks,sources.issuer,day)
+        if not cover:
+            continue
+        refs={f'{rel}#docx/p/{i}' for i in cover}
+        chapter=topic=caption=section_unit=item_unit=None
+        excluded=False
+        section={}
+        account={}
+        for block in blocks:
+            line=compact(block.get('text'))
+            if NOTE_CHAPTER.match(line):
+                chapter=block['index'] if CHAPTER.fullmatch(label_key(line)) else None
+                topic=caption=section_unit=item_unit=None
+                excluded=False
+                section={}
+                account={}
+            elif chapter is None:
+                continue
+            elif m:=NOTE_ITEM.match(line):
+                topic=label_key(m[2])
+                account={}
+                caption=line
+                item_unit=None
+                excluded=False
+            elif line:
+                if SUBJECT.search(line):
+                    excluded=bool(other_subject(line,sources.issuer))
+                local_marker=re.search(r'(?:本表|上表|下表|该表|此表|上述表格|下列表格)',line)
+                if (m:=UNIT.search(line)) and not local_marker:
+                    if topic:
+                        item_unit=m[1]
+                    else:
+                        section_unit=m[1]
+                found=definitions(line)
+                if found and not local_marker:
+                    section_refs=refs|{f'{rel}#docx/p/{chapter}',f'{rel}#docx/p/{block["index"]}'}
+                    scopes=declaration_scopes(line)
+                    for term,phrase in found.items():
+                        (account if topic else section)[term]=(section_refs,phrase,scopes.get(term,''))
+                elif not UNIT.search(line):
+                    caption=line
+            elif 'rows' in block and topic and (section or account) and not excluded:
+                physical=attached_declaration_lines(blocks,[block],sources.issuer,balance_columns=True)
+                units={v for content in physical.values() for v in UNIT.findall(content)}
+                if len(units)>1:
+                    continue
+                unit=next(iter(units),item_unit or section_unit)
+                local=defaultdict(list)
+                for content in physical.values():
+                    for axis,phrase in definitions(content).items():
+                        local[axis].append(phrase)
+                    if DATE.search(content) and not definitions(content):
+                        if CLOSING.search(content):
+                            local['期末'].append(content)
+                        if FLOW.search(content):
+                            local['本期'].append(content)
+                fields.update(table_prints(rel,block,topic,caption or topic,{**section,**account},local,unit,day,
+                                           markers_only=markers_only))
+    cache[day]=fields
+    return fields
+
+
+def same_amount(field,printed,unit):
+    if unit=='%' or field.unit=='%':
+        return unit==field.unit and agrees(field.value,printed)
+    return unit in UNIT_SCALE and agrees(field.value*UNIT_SCALE[field.unit]/UNIT_SCALE[unit],printed)
+
+
+def independent_source(facts,field,day):
+    if field.topic=='财务费用' and field.row in ('利息支出','减:利息收入','手续费支出'):
+        from .direct_referenced_note_conflicts import dated_finance_member
+        return dated_finance_member(getattr(facts,'component_shares',None),field,day)
+    # A primary total, the same number in another account and a different issuer cannot date a breakdown.
+    if field.row in TOTAL and re.search(r'前[五十百\d]+名|分产品|其中|部分|超过|受限|按项目',field.caption):
+        return None
+    name=field.topic if field.row in TOTAL else label_key(field.row)
+    if (field.row in TOTAL and field.topic in ('营业收入及营业成本','营业收入和营业成本')
+            and '分产品' not in field.caption):
+        name='营业收入' if '收入' in field.column else '营业成本' if '成本' in field.column else name
+    witness=None
+    for fact in facts.by_key.get(name,()):
+        if ('#xlsx/' not in fact['source'] or fact.get('topic') not in ('balance','income','cashflow','equity')
+                or not fact.get('issuer_statement_evidence') or not facts.bound(fact,'consolidated',day,TERMS[field.axis])
+                or fact.get('axis') or field.unit not in UNIT_SCALE or fact.get('unit') not in UNIT_SCALE):
+            continue
+        if field.row not in TOTAL and field.topic!=name:
+            # Only a primary row for this very field can establish a disaggregation.
+            if field.topic not in ('现金流量表补充资料','营业收入及营业成本','营业收入和营业成本'):
+                continue
+        value=amount(fact['value'])
+        from .direct_formula_currency import matches_currency_display
+        if not matches_currency_display(facts,fact,value,field):
+            return None
+        witness=fact['source']
+    return witness
+
+
+def independently_dated(facts,field,day):
+    return independent_source(facts,field,day) is not None
+
+
+def segment_fields(sources,record):
+    """The binder already identified the row and its measure from the full historical series."""
+    if not hasattr(sources,'notes'):
+        return set()
+    fields=source_columns(sources,record['end'])
+    metric=record['field']
+    if record['path'][-1] in TOTAL:
+        return set()
+    wanted=(metric,) if metric in ('收入','成本') else ('收入','成本')
+    return {f for ref in record['current']['refs'] if (f:=fields.get(ref))
+            and f.row==record['path'][-1] and any(word in f.column for word in wanted)}
+
+
+def printed_matches(item,block,fields,table_unit=None):
+    """Match the value published here, never every note cell used to check a table's totals."""
+    text=compact(item.get('expected') or item.get('suggested_insert',''))
+    old=compact(item.get('old',''))
+    if not text:
+        return set()
+    parts=item['location'].split('/')
+    words=''
+    derived=False
+    if parts[1]=='t':
+        r=int(parts[3])
+        row=block['rows'][r]
+        labels=[compact(v) for v in row if re.search(r'[\u3400-\u9fff]{2}',compact(v)) and not DATE.search(compact(v))]
+        words='、'.join([compact(item.get('row_label')),*labels]) or compact(row[0])
+        samples=[(n,u) for n,u in QUANTITY.findall(text)]
+        coord=int(parts[4])
+        cols=[i for i,c in enumerate(block['source_coords'][r]) if c==coord]
+        heads=''.join(compact(line[cols[0]]) for line in block['rows'][:min(2,r)] if cols and cols[0]<len(line))
+        derived=any(t in heads for t in ('占比','比例','毛利率','份额')) or '毛利润' in item.get('statement_schedule','')
+        units=[item.get('unit') or table_unit] if item.get('unit') or table_unit else []
+        if (n:=amount(text.rstrip('%'))) is not None:
+            if '%' in text or any(t in heads for t in ('占比','比例','毛利率')):
+                units=['%']
+            samples.extend((str(n),u) for u in units)
+        if item.get('cells'):
+            samples.extend((str(v),u) for raw in item['cells'] if (v:=amount(raw)) is not None for u in units)
+    else:
+        samples=QUANTITY.findall(text)
+        if old!=text:
+            prior=set(QUANTITY.findall(old))
+            samples=[(v,u) for v,u in samples if (v,u) not in prior]
+    hit=set()
+    for field in fields:
+        claim=words or text.replace('产品业务','业务')
+        specific=field.row not in TOTAL and len(field.row)>1 and field.row in claim
+        account=field.topic in (claim+(item.get('statement_schedule') or '')+(item.get('topic') or '')) or (field.topic in ('营业收入及营业成本','营业收入和营业成本') and
+                any(v in claim for v in ('营业收入','营业成本','毛利率','毛利润')))
+        matches=any(same_amount(field,n,u) for n,u in samples)
+        if matches and (abs(field.value)>1 or specific) and (specific or field.row in TOTAL and account):
+            hit.add(field)
+        elif specific and (words and samples and derived or
+                not words and account and any(v in text for v in ('增加','减少','同比','毛利率','毛利润','占比'))):
+            hit.add(field)
+    return hit
+
+
+def caption_anchor(sources,block):
+    unit=None
+    for pos in range(block['index']-1,-1,-1):
+        at=sources.blocks.get(pos,{})
+        line=compact(at.get('text'))
+        if ('rows' in at or at.get('toc_entry') or at.get('heading_level')==0 or
+                re.match(r'^第[一二三四五六七八九十\d]+[章节]',line)):
+            break
+        if m:=UNIT.fullmatch(line.rstrip('、%')):
+            unit=m[1]
+        elif line and not (line.startswith('单位') or line.startswith('本表分项期间说明')):
+            return at,unit
+    return None,unit
+
+
+def field_text(field):
+    title=field.topic+'／'+field.row
+    header=field.column
+    if '收入' in header or '成本' in header:
+        title+='／'+('收入' if '收入' in header else '成本')
+    elif header not in ('金额','期末余额','本期金额','余额'):
+        title+='／'+header
+    return title+' '+f'{field.value:,.2f}'+field.unit
+
+
+def column_definition(field):
+    invalid='（该日期不存在）' if re.search(r'\d+月\d+日',field.definition) and not periods(field.definition) else ''
+    comparative_scope=field.comparative_scope if field.comparative_scope!=field.scope else ''
+    return (f'{field.scope}“{field.axis}”指“{field.definition}”{invalid}'+
+            (f'，{comparative_scope}“上期”指“{field.comparative}”' if field.comparative else ''))
+
+
+def calculation_fields(calculation,fields,facts,day):
+    """Use only the original cells that contributed to this independently recomputed sum."""
+    operands=calculation['operands']
+    if (len({o['source'] for o in operands})!=len(operands) or
+            sum(Decimal(o['yuan']) for o in operands)!=Decimal(calculation['yuan'])):
+        return set()
+    return {f for o in operands if (f:=fields.get(o['source'])) and f.unit in UNIT_SCALE and
+            f.value*UNIT_SCALE[f.unit]==Decimal(o['yuan']) and not independently_dated(facts,f,day)}
+
+
+def comparative_caveat(sources,topic,refs,day):
+    fields=source_columns(sources,day)
+    selected=[fields[ref] for ref in refs if ref in fields and fields[ref].axis=='本期' and fields[ref].topic==topic]
+    definitions=sorted({column_definition(f) for f in selected})
+    if not definitions:
+        return '',set()
+    text='该科目附注的列定义为'+'；'.join(definitions)+f'。附注两列与截至{day}的主表本期及其同期比较栏是否同期间，仍待核实。'
+    return text,{ref for f in selected for ref in f.refs}
+
+
+def bind(builder,blocks):
+    days=builder.targets.get('consolidated')
+    rules=relevant_rules(builder)
+    if not days or not rules:
+        return
+    day=max(days)
+    sources=builder.facts.component_shares
+    fields=source_columns(sources,day)
+    if not fields:
+        return
+    groups=defaultdict(set)
+    aggregations=defaultdict(set)
+    operands=defaultdict(set)
+    for index,entries in getattr(sources,'withheld_segment_periods',{}).items():
+        for f in entries:
+            groups[index,'p',f.rel,f.axis,f.definition].add(f)
+    for index,entries in getattr(sources,'withheld_table_periods',{}).items():
+        for f in entries:
+            groups[index,'t',f.rel,f.axis,f.definition].add(f)
+    for item in builder.obligations:
+        if item.get('status') not in ('ready','unchanged','review') or item.get('reason')==REASON:
+            continue
+        parts=item['location'].split('/')
+        if len(parts)<3 or parts[1] not in ('p','t') or not parts[2].isdigit():
+            continue
+        block=sources.blocks[int(parts[2])]
+        candidates={fields[ref] for ref in item['evidence'] if ref in fields}
+        if not candidates:
+            continue
+        anchor,unit=(block,None) if parts[1]=='p' else caption_anchor(sources,block)
+        if 'note_period_usage' in item:
+            unreported=set(item['note_period_usage'])-set(item.get('note_period_disclosed',()))
+            relevant={fields[ref] for ref in unreported if ref in item['evidence'] and ref in fields}
+        else:
+            relevant=printed_matches(item,block,candidates,unit)
+        if anchor:
+            for calculation in item.get('note_period_calculations',()):
+                contributing=calculation_fields(calculation,fields,builder.facts,day)
+                for f in contributing:
+                    key=anchor['index'],parts[1],f.rel,f.axis,f.definition
+                    groups[key].add(f)
+                    operands[key].add(f)
+                    aggregations[key].add(calculation['label']+' '+f"{Decimal(calculation['yuan']):,.2f}元")
+        for exposure in item.get('exposures',()):
+            for entry in exposure.get('periods',()):
+                if entry['day']==day:
+                    relevant.update(fields[ref] for ref in entry.get('grant_cells',()) if ref in fields)
+        relevant={f for f in relevant if not independently_dated(builder.facts,f,day)}
+        if not relevant:
+            continue
+        if anchor:
+            for f in relevant:
+                groups[anchor['index'],parts[1],f.rel,f.axis,f.definition].add(f)
+    for key,items in sorted(groups.items()):
+        index,kind,rel,axis,phrase=key
+        anchor=sources.blocks[index]
+        # A local, verified disclosure already names these exact physical fields. Keep other uses and derived amounts.
+        covered=getattr(sources,'disclosed_note_period_fields',{}).get((day,index),set())
+        items=items-(covered-operands[key])
+        if not items:
+            continue
+        names='、'.join(sorted({field_text(f) for f in items-operands[key]}|aggregations[key]))
+        definition='；'.join(sorted({column_definition(f) for f in items}))
+        text=(('本表分项期间说明。' if kind=='t' else '本段附注数据的期间说明。')+
+              f'合并财务报表项目附注列明{definition}，与封面列示的截至{day}报告期间存在差异。'
+              f'附注表列{names}。上述附注数据在目标报告期的归属仍待核实。')
+        refs={sources.para(index)}|set().union(*(set(f.refs) for f in items))
+        loc=f'docx/p/{index}'
+        siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
+        existing=attached_disclosure(sources,siblings,anchor,text)
+        at=existing or anchor
+        builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',
+                    at['text'],REASON,refs=sorted(refs|{sources.para(at['index'])}),rules=rules,new=text,op='insert_after',
+                    extra=dict(row_label=f'{kind}/{rel}/{axis}/{phrase}',period=day,disclosed_gap=True,gap_summary=text))

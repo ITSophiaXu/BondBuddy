@@ -21,9 +21,25 @@ def grid(d,rows):
 def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 
 class BalanceChangeDisclosures(unittest.TestCase):
+    def test_share_does_not_become_subject_of_balance_change(self):
+        from bondbuddy_file_authoring.direct_balance_change_disclosures import text_for
+        for covered,previous in [({'balance'},1000),({'balance','delta'},1000),
+                                 (set(),1600),({'balance','rate'},1600)]:
+            with self.subTest(covered=covered,previous=previous):
+                result=text_for('其他应收款','2035-09-30',D(1250),'2034-12-31',
+                                D(previous),'资产',D(5000),'',covered,True,'')
+                self.assertIn('占总资产的比例为25.00%',result)
+                self.assertIn('余额较2034年末',result)
+                self.assertNotRegex(result,r'比例为[\d.]+%[，、]较')
+        for previous,description in [(0,'零'),(-100,'负')]:
+            with self.subTest(previous=previous):
+                result=text_for('其他应收款','2035-09-30',D(1250),'2034-12-31',
+                                D(previous),'资产',D(5000),'',{'balance','delta'},True,'')
+                self.assertIn('余额的年初基数为'+description,result)
+
     def job(self,*,opening=10000,current=8000,rule=RULE,quarter='2034年9月末',note_owner=ISSUER,
             note_scope='合并',note_tail='',historical=None,existing='',formal_scope='合并',formal_owner=ISSUER,annual=False,
-            expected_issues=(),independent_annual=False):
+            expected_issues=(),independent_annual=False,definition='',composition=None):
         area=tempfile.TemporaryDirectory();self.addCleanup(area.cleanup);root=Path(area.name)
         old=Document();old.add_paragraph(ISSUER);old.add_paragraph('本募集说明书的财务数据均为合并口径。')
         old.add_heading('第五节 发行人财务情况',1);old.add_heading('非流动资产结构分析',2)
@@ -52,9 +68,11 @@ class BalanceChangeDisclosures(unittest.TestCase):
                         ['其他非流动资产','',90000,90000],['资产总计','',990000+opening,1010000]]:s.append(row)
             book.save(root/'year.xlsx');book.close()
         note=Document();note.add_paragraph(note_owner+('2034年度' if annual else '2034年1-9月')+'财务报表附注')
-        note.add_paragraph('五、'+note_scope+'财务报表项目附注');note.add_paragraph('金额单位为人民币元。');note.add_paragraph('（一）'+ACCOUNT)
+        note.add_paragraph('五、'+note_scope+'财务报表项目附注');note.add_paragraph('金额单位为人民币元。')
+        if definition:note.add_paragraph('除另有说明，资产负债表项目“期末”指'+definition+'数据。')
+        note.add_paragraph('（一）'+ACCOUNT)
         delta=round(opening-current,2)
-        grid(note,[['项目','年初余额','本期增加','本期摊销额','期末余额'],
+        grid(note,composition or [['项目','年初余额','本期增加','本期摊销额','期末余额'],
                    ['房屋修理费',f'{opening:.2f}',f'{max(-delta,0):.2f}',f'{max(delta,0):.2f}',f'{current:.2f}'],
                    ['合计',f'{opening:.2f}',f'{max(-delta,0):.2f}',f'{max(delta,0):.2f}',f'{current:.2f}']])
         if note_tail:note.add_paragraph(note_tail)
@@ -90,6 +108,33 @@ class BalanceChangeDisclosures(unittest.TestCase):
         self.assertTrue(any('note.docx#docx/t/' in e for e in op['evidence']))
         self.assertEqual(op['old'],'发行人非流动资产构成如下。')
         self.assertEqual(self.job(existing=op['new'],current=4000)[2],[])
+
+    def test_components_and_differences_keep_their_own_note_period(self):
+        schedules=[
+            ([['项目','期末余额','年初余额'],['预付项目','4000','10000'],['其中：终端维护','4000','10000'],
+               ['合计','4000','10000']],('终端维护',)),
+            ([['项目','期末余额','年初余额'],['一、原价合计','7000','12000'],['软件','7000','12000'],
+               ['二、累计摊销额合计','3000','2000'],['软件','3000','2000'],
+               ['三、账面价值合计','4000','10000'],['软件','4000','10000']],('原价','5,000.00元','累计摊销','1,000.00元'))]
+        for schedule,words in schedules:
+            for definition,conflict in (('2034年6月31日',True),('2034年9月30日',False)):
+                with self.subTest(schedule=words,definition=definition):
+                    root,items,ops=self.job(current=4000,composition=schedule,definition=definition)
+                    text=ops[0]['new']
+                    self.assertIn('60.00%',text)
+                    self.assertTrue(all(word in text for word in words),text)
+                    self.assertEqual(items[0]['composition_supported'],not conflict)
+                    if conflict:
+                        self.assertIn('2034年6月31日',text)
+                        self.assertIn('构成',text)
+                        self.assertIn('待核',text)
+                        result=verify(root,root/'clean.docx')
+                        self.assertEqual(next(p['disclosure'] for p in result['pending'] if p['id']==items[0]['id']),text)
+                        self.assertIn(text,[p.text for p in Document(root/'clean.docx').paragraphs])
+        _,items,ops=self.job(current=4000,definition='2034年6月31日')
+        self.assertIn('本期摊销额6,000.00元',ops[0]['new'])
+        self.assertTrue(items[0]['composition_supported'])
+        self.assertNotIn('6月31日',ops[0]['new'])
 
     def test_amount_and_percentage_are_independent_of_unverified_reason_or_bases(self):
         for params in (dict(note_owner='合成担保集团有限公司'),dict(note_scope='母公司'),dict(note_tail='本表期末余额为2034年6月末。')):
@@ -209,3 +254,18 @@ class BalanceChangeDisclosures(unittest.TestCase):
                 _,items,ops=self.job(current=4000,note_tail=stale)
                 self.assertTrue(items[0]['disclosed_gap'])
                 self.assertIn('业务原因尚待核实',ops[0]['new'])
+
+    def test_explicit_cause_amount_and_qualification_match_the_proved_change(self):
+        lead='截至2034年9月末，发行人长期待摊费用减少'
+        event='本期租赁合同到期并终止履约'
+        cases=[('1元','',False),('1万元','',False),('6000元','（待核实）',False),
+               ('6000元','（有待进一步核实）',False),('6,000.00元','',True),('0.60万元','',True)]
+        for value,qualifier,allowed in cases:
+            with self.subTest(value=value,qualifier=qualifier):
+                source=lead+value+'，主要原因系'+event+qualifier+'。'
+                root,items,ops=self.job(current=4000,note_tail=source)
+                self.assertEqual(items[0]['business_reason_supported'],allowed)
+                self.assertEqual(items[0]['disclosed_gap'],not allowed)
+                body=next(p.text for p in Document(root/'clean.docx').paragraphs if '本期摊销额' in p.text)
+                self.assertEqual(event in body,allowed)
+                self.assertEqual('业务原因尚待核实' in body,not allowed)

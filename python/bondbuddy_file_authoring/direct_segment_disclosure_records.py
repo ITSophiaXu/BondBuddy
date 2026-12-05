@@ -179,11 +179,42 @@ def matches(records,*,alias,scope,kind,before,end,dated_printed,parent=None):
     record=merged(candidates)
     if record is None or set(record['history'])!=set(days) or before not in days:
         return None
+    return record if printed_values_match(record,dated_printed) else None
+
+
+def printed_values_match(record,dated_printed):
     for day,text,unit in dated_printed:
         old=record['history'][day]
         observed=amount(compact(text).removesuffix('%'))
         if old['value'] is None or observed is None or unit not in {*UNIT_SCALE,'%'}:
-            return None
+            return False
         if normalized(dict(value=observed,unit=unit))!=normalized(old):
+            return False
+    return True
+
+
+def match_short_history(records,issuer,business,alias,inception,calendar,dated_printed):
+    """Prove the entire disclosed suffix, including why the original earlier columns were omitted."""
+    days,before,end=calendar
+    covered=sorted(day for day,_,_ in dated_printed)
+    if len(covered)<2 or len(covered)>=len(days) or days[-len(covered):]!=covered or covered[0][:4]!=inception:
+        return None
+    eligible=[r for r in records if r['issuer']==issuer and r['scope']=='consolidated' and r['kind']=='flow'
+              and (r['before'],r['end'])==(before,end)]
+    # A product can refer to part of a business. Only the explicit "产品业务" label can
+    # name the business, and a distinct product row or a child makes that reading ambiguous.
+    product=business.removesuffix('业务')+'产品'
+    product_business=product+'业务'
+    if alias.startswith(product_business) and any(
+            r['path'][-1] in (product,product_business) or business in r['path'][:-1] for r in eligible):
+        return None
+    candidates=[r for r in eligible if alias in r['aliases'] or r['path'][-1]==business
+                and alias.startswith(product_business) and alias[len(product_business):] in FIELD_ALIASES[r['field']]]
+    record=merged(candidates)
+    if record is None or record['path'][-1]!=business or set(record['history'])!=set(days) or record['current']['value'] is None:
+        return None
+    for day in days[:-len(covered)]:
+        prior=record['history'][day]
+        if day[:4]>=inception or prior['value'] is not None or compact(prior.get('printed')) not in DASH-{''}:
             return None
-    return record
+    return record if printed_values_match(record,dated_printed) else None

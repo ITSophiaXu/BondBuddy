@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {disclosureNote} from './direct-disclosure-note.js';
+import {directDeliveryNotes,disclosureNote} from './direct-disclosure-note.js';
 
 test('delivery note carries each qualified determination and each documentary gap separately',()=>{
   const pending=[
@@ -17,4 +17,14 @@ test('delivery note carries each qualified determination and each documentary ga
   assert.match(note,/2030-09-30/);
   assert.match(note,/1 个材料缺口/);
   assert.match(note,/2 项业务判断待确认/);
+});
+
+test('downloadable artifacts publish the full verified note even when the last gap is far down the page',()=>{
+  const pending=Array.from({length:500},(_,i)=>({id:'ob-'+i,location:'docx/p/'+i,
+    action:'disclosed_source_gap',disclosure:'第'+i+'项期末明细与比较期资料的口径待核对。'}));
+  const result=directDeliveryNotes({ok:true,checked:500,issues:[],pending,source_issues:[]},[],14);
+  assert.ok(result.markdown.length>12000);
+  const published=result.authoring_summary.join('\n\n');
+  assert.ok(published.includes(pending.at(-1)!.disclosure));
+  assert.equal(published,result.markdown);
 });

@@ -575,12 +575,13 @@ def build(builder, block, context):
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
         remaining=component['remaining']
     if '流动资产' in remaining and ('扣除' in remaining or '剔除' in remaining):
-        from .direct_restricted_assets import prove
+        from .direct_restricted_assets import disclose_uncertain_deduction,prove
         restriction=prove(builder.facts.component_shares,remaining,loc,entity_section)
         if restriction:
-            builder.add('ready','narrative',loc,old,'current_restricted_asset_deduction',refs=restriction['evidence'],
-                        new=restriction['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],documentary_gaps=[],
-                        suggested_insert=restriction['text'],restricted_assets={k:restriction[k] for k in ('period','before','values')}))
+            if not disclose_uncertain_deduction(builder,loc,restriction):
+                builder.add('ready','narrative',loc,old,'current_restricted_asset_deduction',refs=restriction['evidence'],
+                            new=restriction['text'],op='insert_after',extra=dict(issuer=issuer,fact_bindings=[],documentary_gaps=[],
+                            suggested_insert=restriction['text'],restricted_assets={k:restriction[k] for k in ('period','before','values')}))
             remaining=restriction['remaining']
     if '长期应付款' in remaining and '融资租赁' in remaining:
         from .direct_payable_components import prove as prove_payable

@@ -122,10 +122,45 @@ def section_controls(sources, day, refs):
     return tuple(current + prior)
 
 
-def read_section(rel, blocks, start, item, sources, day, refs):
+def product_amounts(rel, table, rows, subtotal, exact_axes, period_fields):
+    """Keep note-period zeros separate from amounts verified for the target reporting period."""
+    withheld = {}
+    headers = [AXIS.fullmatch(compact(v)).groups() for v in table['rows'][0][1:]]
+    for axis in (0, 1):
+        column = headers.index(AXES[axis]) + 1
+        gaps = [name for name, amounts in rows.items() if amounts[axis] is None]
+        residual = None
+        if (axis in exact_axes and len(gaps) == 1 and rows[gaps[0]][axis + 2] is not None
+                and rows[gaps[0]][axis + 2] >= 0):
+            residual = gaps[0]
+            values = list(rows[residual])
+            values[axis] = subtotal[axis] - sum(v[axis] for name, v in rows.items() if name != residual)
+            rows[residual] = tuple(values)
+        total_ref = reference(rel, table, len(table['rows']) - 1, column)
+        # A printed subtotal dates the entire physical column, including cells with no number to index.
+        if total_ref not in period_fields:
+            continue
+        for r, (name, values) in enumerate(rows.items(), 1):
+            if values[axis] != 0:
+                continue
+            mark = compact(table['rows'][r][column])
+            if name == residual:
+                origin = ('空白' if not mark else '横线') + '，按分产品合计扣除其余实列项目后为0.00元'
+            elif amount(mark) is None:
+                origin = ('空白' if not mark else '横线') + '，按该表图例为零'
+            else:
+                origin = '0.00元'
+            field = AXES[axis][1]
+            withheld.setdefault(name, {})[field] = (origin, total_ref)
+            rows[name] = (*values[:axis], None, *values[axis + 1:])
+    return withheld
+
+
+def read_section(rel, blocks, start, item, sources, day, refs, *, period_fields=None, withheld=None):
     current = 'summary'
     parent = None
     sections = {}
+    product_tables = {}
     body = takewhile(lambda b: not (NOTE_ITEM.match(compact(b.get('text'))) or
                                     NOTE_CHAPTER.match(compact(b.get('text')))), blocks[start + 1:])
     for block in body:
@@ -155,6 +190,8 @@ def read_section(rel, blocks, start, item, sources, day, refs):
         refs.update(f'{rel}#docx/p/{i}' for i in [*positions,*attached])
         details, total = read_table(rel, block, scale, refs, legend)
         sections[key] = details, total, scale, exact_currency_columns(block, scale, legend)
+        if current == 'product':
+            product_tables[parent] = block
     require(('summary', None) in sections)
     groups, totals, summary_scale, exact_summary = sections.pop(('summary', None))
     require(totals == section_controls(sources, day, refs))
@@ -165,32 +202,55 @@ def read_section(rel, blocks, start, item, sources, day, refs):
             continue
         rows, subtotal, scale, exact_child=result
         require(name in groups and groups[name] == subtotal)
-        # A printed product with a known comparative can be the sole missing
-        # current component of a closed breakdown. Each measure closes independently.
-        for axis in (0,1):
-            gaps=[key for key,amounts in rows.items() if amounts[axis] is None]
-            if (scale == summary_scale and axis in exact_summary & exact_child and len(gaps)==1
-                    and rows[gaps[0]][axis+2] is not None and rows[gaps[0]][axis+2] >= 0):
-                key=gaps[0]
-                amounts=list(rows[key])
-                amounts[axis]=subtotal[axis]-sum(row[axis] for other,row in rows.items() if other!=key)
-                rows[key]=tuple(amounts)
+        exact_axes = exact_summary & exact_child if scale == summary_scale else set()
+        limits = product_amounts(rel, product_tables[name], rows, subtotal, exact_axes, period_fields or {})
+        if withheld is not None:
+            withheld.update({(name, child): details for child, details in limits.items()})
         children[name] = rows
     return groups, children
 
 
-def verified_rows(sources, day, labels):
+def verified_rows(sources, day, labels, *, withheld=None):
+    from .direct_note_period_limits import source_columns
     candidates = [(rel, blocks, i, label_key(m[2])) for rel, blocks in sources.notes
                   for i, b in enumerate(blocks) if (m := NOTE_ITEM.match(compact(b.get('text'))))
                   and COMBINED.fullmatch(label_key(m[2]))]
     accepted = []
     for rel, blocks, i, item in candidates:
         refs = set()
+        limits = {}
         try:
-            groups, children = read_section(rel, blocks, i, item, sources, day, refs)
+            groups, children = read_section(rel, blocks, i, item, sources, day, refs,
+                                            period_fields=source_columns(sources, day), withheld=limits)
             from .direct_note_schedule_rollforward import actual_sources
             actual_sources(sources, refs)
         except AmbiguousNote:
             continue
-        accepted.append((row_bindings(labels, groups, children), refs))
-    return accepted[0] if len(accepted) == 1 else ([(None, None)] * len(labels), set())
+        accepted.append((row_bindings(labels, groups, children), refs, limits))
+    if len(accepted) != 1:
+        return [(None, None)] * len(labels), set()
+    bound, refs, limits = accepted[0]
+    if withheld is not None:
+        for r, (_, parent) in enumerate(bound):
+            if parent is not None:
+                path = (compact(labels[parent]), compact(labels[r]).removeprefix('其中:'))
+                if path in limits:
+                    withheld[path] = limits[path]
+    return bound, refs
+
+
+def disclose_product_period(builder, caption, metric, day, withheld, refs):
+    from .direct_asset_note_disclosures import disclose_source_period
+    fields = ('收入', '成本') if metric == '营业毛利润及毛利率' else (metric.removeprefix('营业'),)
+    findings = []
+    cells = set()
+    for (parent, name), limits in withheld.items():
+        for field in fields:
+            if field in limits:
+                origin, total_ref = limits[field]
+                findings.append(f'{parent}分产品表中，{name}的{field}本期栏列示{origin}')
+                cells.add(total_ref)
+    if findings:
+        scope = '。该分项的目标期间毛利润和毛利率待核实' if metric == '营业毛利润及毛利率' else ''
+        disclose_source_period(builder, caption, day, cells, '。'.join(findings) + scope + '。', refs,
+                               '分产品明细／' + metric, reason='product_component_period_unverified')

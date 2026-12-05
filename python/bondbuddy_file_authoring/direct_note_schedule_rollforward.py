@@ -120,7 +120,7 @@ def note_groups(sources,topic,day,kind):
     return found[0]
 
 
-def two_period_rows(rel,tables,heads,refs):
+def two_period_rows(rel,tables,heads,refs,closing_cells=None):
     head,scale,rows=ranked.schedule_rows(rel,tables,refs)
     k=ranked.select_column(head,heads.__contains__)
     cols=[ranked.select_column(head,labels.__contains__) for labels in (CLOSE,OPEN)]
@@ -135,6 +135,8 @@ def two_period_rows(rel,tables,heads,refs):
             require(value is not None and value>=0 or compact(row[c]) in EMPTY)
             pair.append(value*scale if value is not None else None)
         values[name]=pair
+        if closing_cells is not None:
+            closing_cells[name]=reference(rel,table,r,cols[0])
     require(rows and row_key(rows[-1][2][k])==TOTAL)
     return values
 
@@ -192,16 +194,18 @@ def actual_sources(sources,refs,header_reader=None,check_paragraphs=False):
 
 def verified_rows(sources,topic,kind,day):
     from .direct_note_table_declarations import attached_note_declarations
+    from .direct_note_period_limits import source_columns
     controls,statement_refs=current_balances(sources,topic,day)
     require(controls[0]!=controls[1])
     rel,g,heading_refs=note_groups(sources,topic,day,kind)
     refs=statement_refs | heading_refs
+    closing_cells={}
     if kind=='aging':
         require(len(g['summary'])==1)
         if topic==OTHER_AR:
             require(len(g['detail'])==1 and list(map(cent,other_ar.component_net(rel,g['detail'][0],*controls,refs)))==list(map(cent,controls)))
         ranked.aging(rel,g['summary'][0],*controls,refs)
-        values=two_period_rows(rel,g['summary'][0],{'账龄'},refs)
+        values=two_period_rows(rel,g['summary'][0],{'账龄'},refs,closing_cells)
         del values['小计']
     else:
         require(len(g['detail'])==1)
@@ -227,9 +231,21 @@ def verified_rows(sources,topic,kind,day):
             except AmbiguousNote:
                 # The statement establishes the account balance independently of its note.
                 # A by-nature schedule has the narrower payable component as its total.
-                return ({} if kind=='nature' else {TOTAL:controls}),statement_refs
+                return ({} if kind=='nature' else {TOTAL:controls}),statement_refs,set()
             refs.update(f'{rel}#docx/p/{i}' for i in positions)
-    return values,refs
+    limited=set()
+    if kind=='aging':
+        fields=source_columns(sources,day)
+        # The dated statement controls the net account. Each age band and its allowance
+        # still depend on the date of their own physical closing cell, including on continuations.
+        values[TOTAL]=controls
+        for key in values.keys()-{TOTAL}:
+            field=fields.get(closing_cells[key])
+            if field:
+                limited.add(field)
+                values[key][0]=None
+                refs.update(field.refs)
+    return values,refs,limited
 
 
 def retain_table(builder,table,title,reason,refs,replace_locations=(),**details):
@@ -418,7 +434,7 @@ def ranked_table(builder,sources,table,unit,refs,idx):
                                    periods=[day for day,ok in ((before,old_ok),(end,new_ok)) if not ok],evidence=sorted(refs)))
 
 
-def project_note(sources,end):
+def project_note(sources,end,closing_cells=None,derived_cells=None):
     controls,refs=current_balances(sources,'存货',end)
     require(len(set(map(cent,controls)))==2)
     results=[]
@@ -447,7 +463,8 @@ def project_note(sources,end):
             ranked.cite(rel,g['detail'][0],rows,[*columns,budget],physical)
             name,closing,opening_col=columns
             result={}
-            for _,_,row in rows:
+            positions={}
+            for table,ri,row in rows:
                 project=compact(row[name])
                 fields=[row[i] for i in (budget,closing,opening_col)]
                 numbers=[amount(cell) for cell in fields]
@@ -456,6 +473,7 @@ def project_note(sources,end):
                 key=(project,estimate*budget_scale if estimate is not None else None)
                 require(project and key not in result and not re.search('小计|其中',project))
                 result[key]=(now*scale if now is not None else None,was*scale if was is not None else None)
+                positions[key]=reference(rel,table,ri,closing)
             totals=[k for k in result if row_key(k[0])==TOTAL]
             require(len(totals)==1 and row_key(rows[-1][2][name])==TOTAL)
             total_key=totals[0]
@@ -465,14 +483,21 @@ def project_note(sources,end):
             require(all(sum(p[i] for p in result.values() if p[i] is not None)==totals[i] for i in (0,1)))
             from .direct_closed_statement_details import exact_money
             missing=[key for key,v in result.items() if v[0] is None]
+            derived=set()
             if (len(missing)==1 and result[missing[0]][1] is not None and
                     all(value is None or exact_money(value,scale) for _,_,row in rows for value in [amount(row[closing])])):
                 result[missing[0]]=(0,result[missing[0]][1])
+                derived.add(missing[0])
             result[TOTAL,total_key[1]]=totals
-            results.append((result,physical))
+            positions[TOTAL,total_key[1]]=positions.pop(total_key)
+            results.append((result,physical,positions,derived))
     require(len(results)==1)
-    result,new_refs=results[0]
+    result,new_refs,positions,derived=results[0]
     actual_sources(sources,refs|new_refs)
+    if closing_cells is not None:
+        closing_cells.update(positions)
+    if derived_cells is not None:
+        derived_cells.update(derived)
     return result,refs|new_refs
 
 
@@ -507,7 +532,10 @@ def project_table(builder,sources,table,unit,refs,caption_idx):
         require(all(v is not None and v>=0 or compact(row[c]) in EMPTY for v,row in zip(amounts,rows[1:])) and
                 amounts[-1] is not None and ranked.compatible_rounded_sum([v for v in amounts[:-1] if v is not None],amounts[-1]))
     require(0<=amount(rows[-1][close])*scale<=numeric(old))
-    values,source_refs=project_note(sources,end)
+    from .direct_schedule_period_evidence import SchedulePeriod
+    closing_cells={};derived=set()
+    values,source_refs=project_note(sources,end,closing_cells,derived)
+    period=SchedulePeriod(sources,end)
     refs.update([*historic_refs,*source_refs,*(reference(sources.base,table,0,c,True) for c in cols)])
     entries=[('period_header',f'docx/p/{caption_idx}',title,relabel(title,before,end,'point'),None)]
     seen=set()
@@ -519,6 +547,14 @@ def project_table(builder,sources,table,unit,refs,caption_idx):
         require(key in values and key not in seen)
         seen.add(key)
         current,opening_balance=values[key]
+        label='开发成本项目合计' if project==TOTAL else project
+        if project!=TOTAL and sum(k[0]==project for k in values)>1 and estimate is not None:
+            label+=f'（预计投资总额{estimate:,.2f}{unit}）'
+        if key in derived:
+            if period.derived(closing_cells.values(),label+'期末余额为空白，按其他项目与项目合计的差额推得0.00元'):
+                current=None
+        elif period.printed(closing_cells[key],label):
+            current=None
         if opening_balance is not None:
             require(agrees(opening_balance/scale,row[start]))
         elif amount(row[start]) is not None:
@@ -533,6 +569,7 @@ def project_table(builder,sources,table,unit,refs,caption_idx):
         entries.append(('table_cell',loc,printed,value,before if current is None else None))
     require(seen==set(values))
     stage(builder,'开发成本',entries,refs)
+    period.disclose(builder,caption_idx,'开发成本项目','存货',refs)
     for loc in unchecked:
         builder.limits.append(dict(location=loc,reason='project_opening_not_printed_in_current_note',
                                    old_period=before,period=end,evidence=sorted(refs)))
@@ -773,8 +810,9 @@ def bind_one(builder,table,sources):
         col=by_day[end]
         mismatch=[]
         missing=[]
+        limited=set()
         try:
-            values,extra=verified_rows(sources,topic,kind,end)
+            values,extra,limited=verified_rows(sources,topic,kind,end)
             refs.update(extra)
             keys=[row_key(row[0]) for row in rows[1:]]
             require(len(set(keys))==len(keys) and (set(values)=={TOTAL} or set(keys)==set(values)))
@@ -787,8 +825,11 @@ def bind_one(builder,table,sources):
                 elif not agrees(val/UNIT_SCALE[unit],rows[r][col]):
                     mismatch.append(loc)
         except AmbiguousNote:
+            limited=set()
             missing=[reference(sources.base,table,r,col) for r in range(1,len(rows))]
         verify_existing_column(builder,sources,table,caption_idx,topic,refs,end,col,mismatch,missing)
+        if limited:
+            sources.__dict__.setdefault('withheld_table_periods',{}).setdefault(caption_idx,set()).update(limited)
         return
     prior=opening(end)
     require(prior in by_day and prior!=before)
@@ -797,7 +838,7 @@ def bind_one(builder,table,sources):
     require(old)
     primary=sources.historical_statement_refs(old)
     require(primary and agrees(numeric(old)/UNIT_SCALE[unit],rows[-1][c]))
-    values,note_refs=verified_rows(sources,topic,kind,end)
+    values,note_refs,limited=verified_rows(sources,topic,kind,end)
     if not values:
         return retain_table(builder,table,caption_idx,'current_note_table_basis_unverified',refs|note_refs)
     labels=[row_key(row[0]) for row in rows[1:]]
@@ -826,7 +867,11 @@ def bind_one(builder,table,sources):
         loc=reference(sources.base,table,r,c).split('#',1)[1]
         entries.append(('table_cell',loc,old_print,printed,before if now is None else None))
     require(historical and amount(rows[-1][c]) is not None and ranked.compatible_rounded_sum(historical[:-1],historical[-1]))
-    stage(builder,topic,entries,refs,'current_note_table_basis_unverified' if statement_only else 'current_note_member_not_printed')
+    gap_reason=('current_note_member_period_unverified' if limited else
+                'current_note_table_basis_unverified' if statement_only else 'current_note_member_not_printed')
+    stage(builder,topic,entries,refs,gap_reason)
+    if limited:
+        sources.__dict__.setdefault('withheld_table_periods',{}).setdefault(caption_idx,set()).update(limited)
 
 
 def balance_display(sources,table,row,column,value,unit,refs):

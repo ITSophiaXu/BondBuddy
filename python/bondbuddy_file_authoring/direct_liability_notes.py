@@ -78,14 +78,14 @@ def note_groups(sources,topic,end,*,required_columns=('closing','opening')):
     return found[0]
 
 
-def printed_rows(rel,parts,refs):
+def printed_rows(rel,parts,refs,closing_cells=None):
     head,scale,lines=ranked.schedule_rows(rel,parts,refs)
     require(len(head)==3 and head[0]=='项目')
     close=ranked.select_column(head,schedule.CLOSE.__contains__)
     prior=ranked.select_column(head,(schedule.OPEN|{'上年年末余额','上年末余额'}).__contains__)
     ranked.cite(rel,parts,lines,[0,close,prior],refs)
     rows={}
-    for _,_,raw in lines:
+    for table,r,raw in lines:
         label=key(raw[0])
         require(label and label not in rows)
         pair=[]
@@ -94,6 +94,8 @@ def printed_rows(rel,parts,refs):
             require(v is not None and v>=0 or compact(raw[c]) in EMPTY)
             pair.append(v*scale if v is not None else None)
         rows[label]=pair
+        if closing_cells is not None:
+            closing_cells[label]=reference(rel,table,r,close)
     require(list(rows)[-1]==TOTAL and all(v is not None for v in rows[TOTAL]))
     return rows
 
@@ -137,7 +139,7 @@ def principal_history(sources,topic,day,refs,current_control=None):
     return numeric(cell)
 
 
-def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes=False):
+def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes=False,period=None):
     old=[key(r[0]) for r in table['rows'][1:]]
     require(len(old)==len(set(old)))
     old_parents,old_children=hierarchy(old)
@@ -145,7 +147,8 @@ def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes
     refs.update(provenance)
     closing_ok='closing' in g['verified_columns']
     opening_ok='opening' in g['verified_columns']
-    published=printed_rows(rel,g['summary'][0],refs)
+    positions={}
+    published=printed_rows(rel,g['summary'][0],refs,positions)
     parents,children=hierarchy(published)
     require(set(parents)<=set(old_parents) and set(children)<=set(old_children))
     normalized=lambda name:name.removeprefix('其中:')
@@ -214,6 +217,41 @@ def due_values(sources,table,unit,refs,dates,before,end,*,prove_contract_classes
                         parent_opening_total=str(cent(sum_published(values[k][1] for k in parents))))
     current={name:values.get(normalized(name),[None,None])[0] if closing_ok else None for name in old}
     current[TOTAL]=balances[0]
+    if period is not None and closing_ok:
+        cells={normalized(k):v for k,v in positions.items()}
+        labels={normalized(k):k for k in published}
+        loan_cells=[cells[k] for k in [LOAN,*children]]
+        parent_cells=[cells[k] for k in [TOTAL,*parents]]
+        for old_name in old:
+            name=normalized(old_name)
+            if name==TOTAL:
+                continue
+            if name in cells and period.printed(cells[name],labels[name]):
+                current[old_name]=None
+            elif name in children and name in absent:
+                detail=name+'的期末余额为空白'
+                if current[old_name]==0:
+                    detail+='，按到期长期借款小计与其余借款类别的差额推得0.00元'
+                if period.derived(loan_cells,detail):
+                    current[old_name]=None
+            elif name not in cells:
+                if name in old_children:
+                    detail=name+'在到期长期借款分类中未单列'
+                    if current[old_name]==0:
+                        detail+='，按逐笔长期借款合同与列示分类核对推得0.00元'
+                    if period.derived(loan_cells,detail):
+                        current[old_name]=None
+                elif name in old_parents and period.columns.keys() & set(parent_cells):
+                    from .direct_disclosure_status import OTHER_DUE,replacement
+                    detail=name+'在到期负债明细中未单列'
+                    if name==OTHER_DUE:
+                        try:
+                            replacement(sources,table,old.index(old_name)+1,c,DUE,end,before,refs,allow_undated_due=True)
+                        except AmbiguousNote:
+                            pass
+                        else:
+                            detail+='，按到期负债合计与各已列类别的差额推得0.00元'
+                    period.derived(parent_cells,detail)
     return current,[],difference
 
 
@@ -249,11 +287,12 @@ def original_long_components(sources,before,end,refs):
     return hits[0]
 
 
-def lease_values(sources,table,unit,refs,dates,before,end):
+def lease_values(sources,table,unit,refs,dates,before,end,*,period=None):
     rel,g,proof=note_groups(sources,LONG,end)
     refs.update(proof)
     split=printed_rows(rel,g['summary'][0],refs)
-    details=printed_rows(rel,g['detail'][0],refs)
+    positions={}
+    details=printed_rows(rel,g['detail'][0],refs,positions)
     balances,book=current_balances(sources,LONG,end)
     refs.update(book)
     require(set(split)=={LONG,'专项应付款',TOTAL} and all(v is not None for pair in split.values() for v in pair))
@@ -277,6 +316,7 @@ def lease_values(sources,table,unit,refs,dates,before,end):
     require(any(k in details for k in names if k!=TOTAL))
     schedule.actual_sources(sources,refs)
     values={k:details[k][0] if k in details else None for k in names}
+    aliases={}
     covered=set(names)
     nearby=schedule.schedule_context(sources,table)
     if nearby:
@@ -299,9 +339,16 @@ def lease_values(sources,table,unit,refs,dates,before,end):
                   for clause in re.split(r'[。；;]',s))]
         if hits:
             values[name]=details[complete][0]
+            aliases[name]=complete
             covered.add(complete)
             refs.update(sources.para(i) for i in hits)
     added=[(k,v[0]) for k,v in details.items() if k not in covered and v[0] is not None]
+    if period is not None:
+        for name in names:
+            source=aliases.get(name,name)
+            if source in positions and period.printed(positions[source],'融资租赁款项合计' if name==TOTAL else source):
+                values[name]=None
+        added=[(k,v) for k,v in added if not period.printed(positions[k],k)]
     return values,added,None
 
 
@@ -366,10 +413,12 @@ def disclose_opening_difference(builder,sources,table,caption,end,difference,evi
 
 def bind(builder,sources,table,unit,refs,idx,topic):
     from .direct_obligations import relabel, shown
+    from .direct_schedule_period_evidence import SchedulePeriod
     dates=dates_of(table)
     moving=[d for d in dates if sources.series.pairs.get(('consolidated',d)) not in (None,d)]
     require(len(moving)==1)
     before=moving[0];end=sources.series.pairs['consolidated',before]
+    period=SchedulePeriod(sources,end)
     require(opening(end) in dates and end!=before)
     rows=table['rows'];title=sources.blocks[idx]['text'];stamp=[(d,k) for d,k,_ in periods(title)]
     conflict=bool(stamp and stamp!=[(before,'point')] and not (end in dates and stamp==[(end,'point')]))
@@ -387,7 +436,8 @@ def bind(builder,sources,table,unit,refs,idx,topic):
         try:
             require(not conflict)
             arguments=(sources,table,unit,refs,dates,before,end)
-            values,added,difference=(due_values(*arguments,prove_contract_classes=True) if topic==DUE else lease_values(*arguments))
+            values,added,difference=(due_values(*arguments,prove_contract_classes=True,period=period) if topic==DUE
+                                     else lease_values(*arguments,period=period))
         except AmbiguousNote:
             values={};added=[];difference=None
         mismatches=[];missing=[]
@@ -398,7 +448,8 @@ def bind(builder,sources,table,unit,refs,idx,topic):
         schedule.verify_existing_column(builder,sources,table,idx,topic,refs,end,col,mismatches,missing)
     else:
         arguments=(sources,table,unit,refs,dates,before,end)
-        values,added,difference=(due_values(*arguments,prove_contract_classes=True) if topic==DUE else lease_values(*arguments))
+        values,added,difference=(due_values(*arguments,prove_contract_classes=True,period=period) if topic==DUE
+                                 else lease_values(*arguments,period=period))
         col=dates[before]
         where=lambda r:reference(sources.base,table,r,col).split('#',1)[1]
         entries=[('period_header',where(0),rows[0][col],relabel(rows[0][col],before,end,'point'),None)]
@@ -410,6 +461,10 @@ def bind(builder,sources,table,unit,refs,idx,topic):
                      schedule.existing_period_gap(old,before))
             entries.append(('table_cell',where(r),old,display,before if v is None else None))
         schedule.stage(builder,topic,entries,refs)
+    if topic==DUE:
+        period.disclose(builder,idx,DUE,topic,refs)
+    else:
+        period.disclose(builder,idx,'长期应付款融资租赁明细',topic,refs,account_label='长期应付款（含专项应付款）')
     if difference:
         prior_loc=reference(sources.base,table,len(rows)-1,dates[opening(end)]).split('#',1)[1]
         disclose_opening_difference(builder,sources,table,idx,end,difference,refs,prior_loc)

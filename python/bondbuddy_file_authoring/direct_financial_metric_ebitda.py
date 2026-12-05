@@ -27,7 +27,7 @@ def schedules(blocks,issuer,topic,day,subheading):
     return group['detail'][0],group['refs']
 
 
-def note_cells(tables,rel,label,columns,refs):
+def note_cells(tables,rel,label,columns,refs,*,current_operands=None):
     hits=[]
     for table,scale,unit_refs in tables:
         rows=table['rows']
@@ -46,6 +46,8 @@ def note_cells(tables,rel,label,columns,refs):
                 refs.update([reference(rel,table,0,c,True),reference(rel,table,r,c,True)])
             refs.update(f'{rel}#docx/p/{p}' for p in unit_refs)
             hits.append([v*scale for v in vals])
+            if current_operands is not None:
+                current_operands[reference(rel,table,r,indices[0],True)]=hits[-1][0]
     require(len(hits)==1)
     return hits[0]
 
@@ -74,14 +76,15 @@ def from_notes(sources,scope,day):
                                ('财务费用',notes['财务费用'],'合计'),('利息费用',notes['财务费用'],'利息支出')]:
             observed=note_cells(tables,rel,row,cols,refs)
             require(all(cent(n)==cent(v) for n,v in zip(observed,controls[key])))
-        depreciation=note_cells(cash,rel,DEPRECIATION,cols,refs)[0]
-        amort=note_cells(cash,rel,'无形资产摊销',cols,refs)[0]
-        deferred=note_cells(cash,rel,'长期待摊费用摊销',cols,refs)[0]
+        operands={}
+        depreciation,amort,deferred=[note_cells(cash,rel,label,cols,refs,current_operands=operands)[0]
+                                      for label in (DEPRECIATION,'无形资产摊销','长期待摊费用摊销')]
         opening,added,removed,closing=note_cells(notes['固定资产'],rel,'固定资产折旧合计',
                                                   ('年初余额','本年增加','本年减少','期末余额'),refs)
         require(opening+added-removed==closing and depreciation==added)
         value=profit+controls['利息费用'][0]+depreciation+amort+deferred
-        candidates.append((value,refs))
+        require(len(operands)==3)
+        candidates.append((value,refs,operands))
     require(len(candidates)==1)
     return candidates[0]
 
@@ -95,6 +98,43 @@ def supported(sources,scope,day):
             cache[scope,day]=None
     require(cache[scope,day])
     return cache[scope,day]
+
+
+def period_disclosure(builder,table,sources,day,value,operands,refs):
+    from .direct_note_period_limits import caption_anchor, column_definition, independent_source, relevant_rules, source_columns
+    fields=source_columns(sources,day)
+    unresolved=[]
+    for cell,yuan in operands.items():
+        field=fields.get(cell)
+        if field is None:
+            continue
+        require(field.unit in UNIT_SCALE and field.value*UNIT_SCALE[field.unit]==yuan)
+        refs.update(field.refs)
+        if witness:=independent_source(builder.facts,field,day):
+            refs.add(witness)
+        else:
+            unresolved.append(field)
+    if not unresolved:
+        return None
+    anchor,_=caption_anchor(sources,table)
+    rules=relevant_rules(builder)
+    require(anchor)
+    entries='、'.join(f'{f.row}（{f.value:,.2f}{f.unit}，{column_definition(f)}）' for f in unresolved)
+    text=(f'本表EBITDA按表列公式暂算为{value:,.2f}元。利润总额及利息费用取自截至{day}的合并利润表。'
+          f'附注所列{entries}的期间与目标报告期有差异，截至{day}的EBITDA待核实。')
+    return anchor,rules,text
+
+
+def publish_period_disclosure(builder,sources,day,disclosure,refs):
+    from .direct_relationship_disclosures import attached_disclosure
+    anchor,rules,text=disclosure
+    loc=f'docx/p/{anchor["index"]}'
+    siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
+    existing=attached_disclosure(sources,siblings,anchor,text)
+    at=existing or anchor
+    builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',
+                at['text'],'ebitda_operand_period',refs=sorted({*refs,sources.para(at['index'])}),rules=rules,
+                new=text,op='insert_after',extra=dict(row_label='EBITDA',period=day,disclosed_gap=True,gap_summary=text))
 
 
 def prior_disclosures(sources,scope,before,unit,old):

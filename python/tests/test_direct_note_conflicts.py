@@ -16,11 +16,11 @@ RULE='保留相互冲突的值、版本、时点和来源。'
 class ReferencedIncomeNotes(unittest.TestCase):
     def job(self,metric='资产处置收益',*,ref='五、（三）',previous=5,reported=4,formal=6,
             nonrecurring=False,rule=RULE,source_qualifier='',already=None,tail='',rows=None,
-            formal_format=None,second_total=None):
+            formal_format=None,second_total=None,previous_header='上期金额'):
         source=fixture.IncomeSchedules()
         source.setUp()
         self.addCleanup(source.doCleanups)
-        source.build()
+        source.build(previous_header=previous_header)
         root=source.root
         base=Document(root/'base.docx')
         base.tables[0].cell(3,0).text=metric
@@ -102,6 +102,35 @@ class ReferencedIncomeNotes(unittest.TestCase):
         self.assertIn('50,000.00元',op['new'])
         self.assertIn('40,000.00元',op['new'])
         self.assertNotIn('60,000.00元',op['new'])
+
+    def test_comparable_totals_explain_opposite_trends_in_the_document_and_gap_summary(self):
+        root,items,plan=self.job(formal=9,reported=2)
+        item,=items
+        op=next(o for o in plan if o['obligation_id']==item['id'])
+        clean,marked=root/'clean.docx',root/'marked.docx'
+        apply_protected_edits(root/'base.docx',marked,clean,'QA',plan)
+        check=verify(root,clean)
+        summary=next(entry['disclosure'] for entry in check['pending'] if entry['id']==item['id'])
+        for text in (op['new'],summary):
+            self.assertIn('主表较其比较栏增加40,000.00元',text)
+            self.assertIn('附注较其比较栏减少30,000.00元',text)
+            self.assertIn('方向相反',text)
+
+    def test_matching_direction_and_unresolved_rounding_do_not_imply_a_reversal(self):
+        for options in (dict(formal=9,reported=7),dict(formal=5.1,formal_format='0',reported=2)):
+            with self.subTest(options=options):
+                _,items,_=self.job(**options)
+                item,=items
+                self.assertNotIn('方向相反',item['expected'])
+
+    def test_invalid_prior_column_still_allows_the_current_amount_discrepancy(self):
+        for label in ('已作废','预计','非实际','仅三季度单季'):
+            with self.subTest(label=label):
+                _,items,_=self.job(formal=9,reported=2,previous_header=f'2030年1-9月（{label}）')
+                item,=items
+                self.assertIn('90,000.00元',item['expected'])
+                self.assertIn('20,000.00元',item['expected'])
+                self.assertNotIn('方向相反',item['expected'])
 
     def test_footnote_comparability_and_rule_are_required(self):
         for kwargs in (dict(ref='五、（八）'),dict(previous=8),dict(rule='最近期间使用财报。'),

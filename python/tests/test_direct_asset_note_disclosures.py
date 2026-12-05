@@ -24,7 +24,7 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
         apply_protected_edits(root/base,root/'asset-tracked.docx',root/'asset-clean.docx','Synthetic QA',operations)
         self.checked=verify(root,'asset-clean.docx')
 
-    def restricted(self,mutation=None,historical_header='期末账面价值'):
+    def restricted(self,mutation=None,historical_header='期末账面价值',period_conflict=False):
         from test_direct_restricted_assets import RestrictedAssets
         fixture=RestrictedAssets()
         fixture.setUp()
@@ -39,6 +39,10 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
         if mutation:
             notes=Document(fixture.root/'notes.docx')
             mutation(notes.tables[-1])
+            notes.save(fixture.root/'notes.docx')
+        if period_conflict:
+            notes=Document(fixture.root/'notes.docx')
+            next(p for p in notes.paragraphs if '金额单位' in p.text).text+='除另有指明者外，“期末”指2036年6月31日。'
             notes.save(fixture.root/'notes.docx')
         idx=lambda p:'docx/p/'+str(list(d.element.body).index(p._p))
         title=next(p for p in d.paragraphs if '表1-2' in p.text)
@@ -79,7 +83,7 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
         self.assertNotIn(self.table+'/2/1',self.ops)
         self.assertIn('5.00万元，按截至2036年6月末的原披露，具体情况如下',self.ops[self.detail]['new'])
 
-    def land(self,broken=False,mix='土地使用权和软件',subject='发行人'):
+    def land(self,broken=False,mix='土地使用权和软件',subject='发行人',period_conflict=False):
         from test_direct_carrying_component import CarryingComponents
         fixture=CarryingComponents()
         fixture.job(subtype=True,note_net='26000' if broken else '24000')
@@ -90,6 +94,8 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
             doc=Document(fixture.root/file)
             for p in doc.paragraphs:
                 p.text=rename(p.text)
+            if period_conflict and file=='notes.docx':
+                next(p for p in doc.paragraphs if '金额单位' in p.text).text+='除另有指明者外，“期末”指2033年6月31日。'
             for table in doc.tables:
                 for row in table.rows:
                     for c in row.cells:
@@ -133,3 +139,30 @@ class PhysicalAssetNoteDisclosures(unittest.TestCase):
         self.land(subject='发行人母公司')
         self.assertNotIn(self.landloc,self.ops)
         self.assertNotIn(self.mixloc,self.ops)
+
+    def test_conflicting_land_numerator_keeps_the_old_statement_and_dates_the_printed_share(self):
+        self.land(period_conflict=True)
+        for loc in (self.landloc,self.mixloc):
+            self.assertNotIn(loc,self.ops)
+            disclosures=[op['new'] for op in self.inserts if op['location']==loc]
+            text=next(v for v in disclosures if '24,000.00元' in v)
+            self.assertIn('2033年6月31日',text)
+            self.assertIn('待核实',text)
+            self.assertIn(text,[p.get('disclosure') for p in self.checked['pending']])
+        self.assertIn('26.67%',text)
+
+    def test_reconciled_cash_total_cannot_date_restricted_assets(self):
+        self.restricted(period_conflict=True)
+        for loc in (self.risk,self.detail,self.title):
+            self.assertNotIn(loc,self.ops)
+            text=next(o['new'] for o in self.inserts if o['location']==loc and '50,000.00元' in o['new'])
+            self.assertIn('2036年6月31日',text)
+            self.assertIn('待核实',text)
+            self.assertIn(text,[p.get('disclosure') for p in self.checked['pending']])
+        self.assertIn('存货',text)
+        adjusted=next(op for op in self.inserts if '若该受限金额' in op['new'])
+        self.assertIn('42.00万元',adjusted['new'])
+        self.assertIn('60.00万元',adjusted['new'].split('。')[0])
+        self.assertNotIn('受限货币资金',adjusted['new'].split('。')[0])
+        self.assertNotIn(adjusted['location'],self.ops)
+        self.assertIn(adjusted['new'],[p.get('disclosure') for p in self.checked['pending']])

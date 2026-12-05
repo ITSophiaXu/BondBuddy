@@ -206,14 +206,14 @@ def describe_residual(builder,context,totals,key,unit,sample,end):
                 refs=sorted({*refs,builder.facts.component_shares.base+'#'+loc}),new=text,op='insert_after',extra=dict(disclosed_gap=True))
 
 
-def disclose_table_gap(builder,kind,loc,original,before,refs):
+def disclose_table_gap(builder,kind,loc,original,before,refs,reason='issuer_debt_perimeter_unverified'):
     from .direct_debt_disclosures import _emit
     from .direct_note_schedule_rollforward import existing_period_gap
     new=existing_period_gap(original,before)
-    _emit(builder,kind,loc,original,new,refs,'issuer_debt_perimeter_unverified',
+    _emit(builder,kind,loc,original,new,refs,reason,
           disclosed_gap=True,statement_schedule='有息负债分类')
     if original!=new:
         op=next((x for x in builder.operations if x['location']==loc and x['new']==new),None)
         if op:
             op.update(host_authorized=True,field_binding=dict(kind='historical_gap',old=original,new=new,period=before))
-    builder.limits.append(dict(location=loc,reason='issuer_debt_perimeter_unverified',evidence=refs))
+    builder.limits.append(dict(location=loc,reason=reason,evidence=refs))

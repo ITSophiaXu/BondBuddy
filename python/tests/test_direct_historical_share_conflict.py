@@ -13,14 +13,14 @@ from test_direct_component_share import ISSUER,grid
 
 
 class HistoricalShareConflict(unittest.TestCase):
-    def job(self,issuer=ISSUER,latest='30%',middle='29%',history=True):
+    def job(self,issuer=ISSUER,latest='30%',middle='29%',history=True,opening='报告期内'):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root=Path(area.name)
         base=Document()
         base.add_paragraph(ISSUER)
         base.add_paragraph('本募集说明书中财务数据均为合并口径。')
-        self.paragraph=f'报告期内，发行人短期借款账面价值分别为10万元、24万元和45万元，占当期末流动资产比例为10%、{middle}和{latest}。'
+        self.paragraph=f'{opening}，发行人短期借款账面价值分别为10万元、24万元和45万元，占当期末流动资产比例为10%、{middle}和{latest}。'
         p=base.add_paragraph(self.paragraph)
         self.loc='docx/p/'+str(list(base.element.body).index(p._p))
         if history:
@@ -62,3 +62,19 @@ class HistoricalShareConflict(unittest.TestCase):
         for options in [dict(issuer='另一家科技有限公司'),dict(latest='80%'),dict(history=False)]:
             with self.subTest(options=options):
                 self.assertEqual(self.job(**options),[])
+
+    def test_retained_relative_sequence_discloses_the_actual_historical_dates(self):
+        obligation,=self.job()
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+        paragraphs=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+        update=paragraphs[paragraphs.index(self.paragraph)+1]
+        self.assertIn('短期借款',update)
+        self.assertIn('2028年12月31日、2029年12月31日、2030年6月30日',update)
+        self.assertIn('2030年9月30日',update)
+        self.assertEqual(obligation['expected'],update)
+        self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
+    def test_explicit_historical_periods_are_preserved_without_repeating_the_calendar(self):
+        obligation,=self.job(opening='2028年末、2029年末及2030年6月末')
+        self.assertIn('2030年9月30日',obligation['expected'])
+        self.assertNotIn('依次对应',obligation['expected'])

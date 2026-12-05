@@ -39,6 +39,35 @@ def restricted_proof(sources,before,end):
     return old,new,{*refs,*old_refs,*new_refs,TARGET}
 
 
+def disclose_source_period(builder,block,day,source_cells,explanation,refs,label,*,lists_each_field=False,
+                           reason='asset_component_period_unverified',statement_can_date_fields=True,markers_only=False,
+                           pending_subject='上述附注数据'):
+    from .direct_note_period_limits import column_definition,independently_dated,relevant_rules,source_columns
+    from .direct_relationship_disclosures import attached_disclosure
+    sources=builder.facts.component_shares
+    columns=source_columns(sources,day,markers_only=markers_only)
+    unresolved={f for src in source_cells if (f:=columns.get(src)) and
+                (not statement_can_date_fields or not independently_dated(builder.facts,f,day))}
+    if not unresolved:
+        return False
+    definitions='；'.join(sorted({column_definition(f) for f in unresolved}))
+    text=explanation+f'附注列明{definitions}。{pending_subject}能否归入截至{day}的报告期，仍待核实。'
+    loc=f'docx/p/{block["index"]}'
+    siblings=[op['new'] for op in builder.operations if op['location']==loc and op['kind']=='insert_after']
+    existing=attached_disclosure(sources,siblings,block,text)
+    at=existing or block
+    evidence=set(refs)|{sources.para(at['index']),sources.para(block['index'])}
+    evidence.update(ref for f in unresolved for ref in f.refs)
+    builder.add('unchanged' if existing else 'ready','referenced_note_conflict',f'docx/p/{at["index"]}',at['text'],
+                reason,refs=sorted(evidence),rules=relevant_rules(builder),new=text,
+                op='insert_after',extra=dict(row_label=label,period=day,disclosed_gap=True,gap_summary=text))
+    if lists_each_field:
+        covered=sources.__dict__.setdefault('disclosed_note_period_fields',{})
+        for index in {block['index'],at['index']}:
+            covered.setdefault((day,index),set()).update(unresolved)
+    return True
+
+
 def bind_tables(builder):
     from .direct_obligations import relabel, shown
     sources=builder.facts.component_shares
@@ -70,6 +99,12 @@ def bind_tables(builder):
         caption=old['caption']
         old_caption=sources.blocks[caption]['text']
         table_loc=f'docx/t/{table["index"]}'
+        listing='、'.join(f'{name}{r["value"]:,.2f}元（{r["reason"]}）' for name,r in new['rows'].items())
+        if disclose_source_period(builder,sources.blocks[caption],end,
+                                  [r['source'] for r in [new['total'],*new['rows'].values()]],
+                                  f'受限资产附注的期末账面价值分项列示{listing}，合计{new["total"]["value"]:,.2f}元。',
+                                  refs,'受限资产明细'):
+            continue
         if ({name:row['reason'] for name,row in old['rows'].items()}
                 !={name:row['reason'] for name,row in new['rows'].items()}):
             builder.limits.append(dict(location=table_loc,reason='restricted_schedule_categories_or_reasons_changed',
@@ -110,10 +145,11 @@ def carrying_proof(sources,before,end):
         require(old_statement)
         current,sheet=current_balances(sources,INTANGIBLE,end)
         previous,original_total,old_refs=carrying.historical(sources,INTANGIBLE,LAND,before)
-        amounts,totals,new_refs=carrying.note_values(sources,INTANGIBLE,LAND,end)
+        net_cells=set()
+        amounts,totals,new_refs=carrying.note_values(sources,INTANGIBLE,LAND,end,component_cells=net_cells)
         require(original_total==numeric(old) and totals==current and totals[0]>0 and original_total>0)
         cache[before,end]=(previous,original_total,amounts[0],totals[0],old_refs,new_refs,
-                           {*sheet,*old_statement,*old_refs,*new_refs,TARGET})
+                           {*sheet,*old_statement,*old_refs,*new_refs,TARGET},net_cells)
     return cache[before,end]
 
 
@@ -211,6 +247,10 @@ def edits(builder,block,local_items):
             require(proof)
             old,new,evidence,rolled=proof
             previous,latest=old['total']['value'],new['total']['value']
+            require(agrees(previous/UNIT_SCALE[money[2]],money[1]))
+            if disclose_source_period(builder,block,end,[new['total']['source']],
+                                      f'受限资产附注期末账面价值合计{latest:,.2f}元。',evidence,'受限资产合计'):
+                return [],set()
             boundary=money.end()
             remaining=tail[boundary:]
             qual=re.match(r'[,，]\s*(?P<label>主要为|具体情况如下)',remaining)
@@ -229,22 +269,30 @@ def edits(builder,block,local_items):
             require(child)
             child_value=MONEY.match(tail,child.end())
             require(child_value and rate and re.fullmatch(r',占(?:发行人)?总资产(?:的)?',compact(tail[child_value.end():rate.start()])))
-            previous,_,latest,_,_,_,evidence=carrying_proof(sources,before,end)
+            previous,_,latest,_,_,_,evidence,net_cells=carrying_proof(sources,before,end)
             require(agrees(previous/UNIT_SCALE[money[2]],money[1]))
             pos=offset+child.start('tail')
             changes.append((pos,pos,qualifier))
             subclass_disclosure(builder,block,local_items,child['name'],child_value,rate,end,evidence)
+            if disclose_source_period(builder,block,end,net_cells,f'无形资产附注列示土地使用权期末账面价值{latest:,.2f}元。',
+                                      evidence,'土地使用权账面价值'):
+                return [],set()
         elif not money and rate and (mix:=LAND_MIX.fullmatch(subject)):
             require(not tail[rate.end():].strip('。 '))
             values=carrying_proof(sources,before,end)
-            previous,original_total,latest,current_total,old_refs,new_refs,evidence=values
+            previous,original_total,latest,current_total,old_refs,new_refs,evidence,net_cells=values
             classes=re.split('[、及和与]',mix['classes'])
             require(len(set(classes))==len(classes) and len(classes)>=2 and LAND in classes)
             require(net_classes(sources.base,sources.blocks.values(),old_refs)==set(classes))
             note_classes=[net_classes(rel,blocks,new_refs) for rel,blocks in sources.notes]
             require([v for v in note_classes if v]==[set(classes)])
             require(agrees(previous*100/original_total,rate[1]))
-            changes.append((offset+rate.start(1),offset+rate.end(1),percentage(latest,current_total,rate[1])))
+            printed=percentage(latest,current_total,rate[1])
+            if disclose_source_period(builder,block,end,net_cells,
+                                      f'无形资产附注期末账面价值中，土地使用权为{latest:,.2f}元，占表列无形资产合计'
+                                      f'{current_total:,.2f}元的{printed}%。',evidence,'土地使用权占比'):
+                return [],set()
+            changes.append((offset+rate.start(1),offset+rate.end(1),printed))
             return changes,refs|evidence
         else:
             return [],set()

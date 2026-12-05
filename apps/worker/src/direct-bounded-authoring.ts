@@ -14,7 +14,7 @@ import type {DirectFinancialReport} from './direct-financial-check.js';
 import type {FileAuthoringResult} from './file-authoring-stage.js';
 import type {UnifiedInput,UnifiedMaterial} from './unified-input.js';
 import {decodeDecisions,evidencePackets,evidenceSchema,MAX_PACKETS,type ApprovedEdit,type EvidenceGroup} from './direct-evidence-packets.js';
-import {disclosureNote,type DirectCheck as Check} from './direct-disclosure-note.js';
+import {directDeliveryNotes,type DirectCheck as Check} from './direct-disclosure-note.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -250,16 +250,16 @@ export async function boundedDirectAuthoring(ctx:StageContext,input:UnifiedInput
       runPython('direct_statement_tieout',['--root',root,'--document',clean],signal));
     if(finance.status!=='passed'||!finance.compared)return await rejected('DIRECT_FINANCIAL_MISMATCH',{financial_check:finance});
     const gaps=checked.documentary_gap_count??checked.pending.length;
-    const note=disclosureNote(checked,answers.decisions,finance.compared);
+    const note=directDeliveryNotes(checked,answers.decisions,finance.compared);
     const files:FileAuthoringResult['files']={};
-    for(const [name,bytes] of [['tracked.docx',trackedBytes],['clean.docx',rendered.clean],['delivery.md',Buffer.from(note)],
+    for(const [name,bytes] of [['tracked.docx',trackedBytes],['clean.docx',rendered.clean],['delivery.md',Buffer.from(note.markdown)],
       ['operations.json',await readFile(planFile)],['ledger.json',await readFile(join(root,ledgerDir+'ledger.json'))]] as const)files[name]=await persist(ctx,name,bytes);
     files['coverage.json']=reportRef;
     if(signal.aborted)throw signal.reason;
     const result:FileAuthoringResult={version:'codex-file-word-v1',input_hash:locked.input_hash,files,summary:{
       direct_authoring_version:'bounded-v1',format_execution:'bounded-v1',baseline_kind:'uploaded_source',source_sha256:source.pin.sha256,
       effective_baseline_sha256:source.pin.sha256,direct_checks:{page_check:rendered.pages,financial_check:finance},
-      authoring_summary:[note.slice(0,12000)],coverage_report:reportRef,operations:files['operations.json'],
+      authoring_summary:note.authoring_summary,coverage_report:reportRef,operations:files['operations.json'],
       obligation_count:checked.checked,documentary_gap_count:gaps,required_unresolved_count:checked.required_unresolved_count??0,
       indexed:info.version??1,decision_count:groups.length}};
     return {kind:'done',value:result,checkpoint:{bounded_result:result}};

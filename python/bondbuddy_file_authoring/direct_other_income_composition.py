@@ -113,26 +113,46 @@ def build(builder,blocks,scope,rules,trigger_refs):
     anchor,heading=paragraphs[0]
     amounts={label:format(value,'f') for label,value in printed.items()}
     fields='、'.join(f'{label}{value:,.2f}元' for label,value in printed.items())
-    statement=f'{dated(end,"flow")}，发行人合并利润表列示其他收益{total:,.2f}元，其中{fields}。'
+    statement=f'{dated(end,"flow")}，发行人合并利润表列示其他收益{total:,.2f}元'
+    from .direct_note_period_limits import column_definition,independently_dated,source_columns
+    columns=source_columns(sources,end)
+    uncertain={f for label in printed for ref in cells[label] if (f:=columns.get(ref))
+               and not independently_dated(builder.facts,f,end)}
+    if uncertain:
+        definitions='；'.join(sorted({column_definition(f) for f in uncertain}))
+        names='、'.join(label for label in printed if any(columns.get(ref) in uncertain for ref in cells[label]))
+        statement+=(f'。其他收益附注明细表列示{fields}。附注列明{definitions}。'
+                    f'{names}的金额能否归入上述合并利润表期间，仍待核实。')
+        refs.update(ref for f in uncertain for ref in f.refs)
+    else:
+        statement+=f'，其中{fields}。'
     base=builder.data['baseline_path']
     refs.update((f'{base}#docx/p/{heading}',f"{base}#docx/p/{anchor['index']}"))
     refs.update(r['source'] for r in admitted)
     evidence=sorted(refs)
     positions={label:list(cells[label]) for label in printed}
+    extra=dict(components=amounts,amount_cells=positions)
+    if uncertain:
+        extra.update(disclosed_gap=True,gap_summary=statement)
     for block,existing_heading in paragraphs:
-        if existing_disclosure(block['text'],builder.facts.issuer,end,total,printed):
+        matched=existing_disclosure(block['text'],builder.facts.issuer,end,total,printed)
+        if statement in block['text'] or (matched and not uncertain):
             existing_refs=[*evidence,f"{base}#docx/p/{existing_heading}",f"{base}#docx/p/{block['index']}"]
             builder.add('unchanged','other_income_composition',f"docx/p/{block['index']}",block['text'],
                         'current_other_income_components_present',new=block['text'],refs=existing_refs,rules=admitted,
-                        extra=dict(components=amounts,amount_cells=positions))
+                        extra=extra)
             return
+        if matched and uncertain:
+            anchor=block
+            evidence=sorted({*evidence,f"{base}#docx/p/{existing_heading}",f"{base}#docx/p/{block['index']}"})
     builder.add('ready','other_income_composition',f"docx/p/{anchor['index']}",anchor['text'],
                 'admitted_rule_requires_other_income_components',op='insert_after',new=statement,refs=evidence,rules=admitted,
-                extra=dict(components=amounts,amount_cells=positions))
+                extra=extra)
 
 
 def verifies(physical,stored,op,actual,anchor,rendered_anchor,expected_anchor):
-    if (anchor!=physical['old'] or any(physical.get(k)!=stored.get(k) for k in ('components','amount_cells','evidence','expected'))):
+    if (anchor!=physical['old'] or any(physical.get(k)!=stored.get(k) for k in
+                                      ('components','amount_cells','evidence','expected','disclosed_gap','gap_summary'))):
         return False
     if physical['status']=='unchanged':
         return not op and actual==anchor

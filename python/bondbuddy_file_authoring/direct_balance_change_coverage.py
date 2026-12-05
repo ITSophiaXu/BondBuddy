@@ -10,7 +10,8 @@ from .direct_source_facts import DATE, UNIT, UNIT_SCALE, compact, periods, scope
 MONEY = re.compile(r'([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(亿元|万元|千元|元)')
 BALANCE = re.compile(r'(?:余额|金额|账面(?:余额|价值))?(?:为|达|是)$')
 RATIO = re.compile(r'(?:占(?:发行人)?总(资产|负债)(?:的)?(?:比例|比重)?(?:为)?)(\d+(?:\.\d+)?)%')
-UNSAFE = re.compile(r'预测|预计|担保人|担保方|子公司|关联方|同比分别|同比|预算|假设|本部|部分业务')
+UNSAFE_SCOPE = re.compile(r'预测|预计|担保人|担保方|子公司|关联方|同比分别|预算|假设|本部|部分业务')
+UNSAFE = re.compile(UNSAFE_SCOPE.pattern+r'|同比')
 SENTENCE = re.compile(r'[。；;！？]')
 
 def plan_text(builder):
@@ -170,26 +171,30 @@ def reason_present(text,why):
         return len(known)==len(movements)
     return False
 
-def direct_business_cause(text,metric,day,issuer,change,*,dated_note=False):
+def direct_business_cause(text,metric,day,issuer,change,*,dated_note=False,flow=False):
     """A directly attributed operating event in the same dated, issuer-level assertion."""
     for sentence in SENTENCE.split(compact(text).replace(issuer,'发行人')):
         stamps={(d,k) for d,k,_ in periods(sentence)}
-        if stamps!={(day,'point')} and not (dated_note and not stamps and sentence.startswith('本期')):
+        if stamps!={(day,'flow' if flow else 'point')} and not (dated_note and not stamps and sentence.startswith('本期')):
             continue
         head,sep,tail=sentence.partition(metric)
         if (not sep or not re.fullmatch(r'(?:本期|截至|截止至|截止|于)?[,]?(?:发行人|公司|本公司|本集团)?(?:合并口径)?',
-                                        DATE.sub('',head)) or UNSAFE.search(sentence)):
+                                        DATE.sub('',head)) or (UNSAFE_SCOPE if flow else UNSAFE).search(sentence)):
             continue
-        cause=re.fullmatch(r'(?:余额|金额)?(?:较(?:年初|上年末))?(增加|增长|上升|减少|下降|降低)(?:了?'+MONEY.pattern+
+        basis=r'(?:同比|较(?:上年|去年)同期)' if flow else r'(?:较(?:年初|上年末))?'
+        cause=re.fullmatch(r'(?:余额|金额)?'+basis+r'(增加|增长|上升|减少|下降|降低)(?:了?'+MONEY.pattern+
                            r')?,(?:主要)?(?:经营|业务)?原因(?:系|是|为)([^,;。]{3,110})',tail)
         if not cause or (cause[1] in ('增加','增长','上升'))!=(change>0) or not change:
+            continue
+        printed,unit=cause.group(2,3)
+        if printed is not None and Decimal(printed.replace(',','').replace('−','-'))*UNIT_SCALE[unit]!=abs(change):
             continue
         detail=cause.groups()[-1].removesuffix('所致')
         # An accounting line increasing/decreasing is a bridge, not an
         # explanation of a transaction. Preserve uncertainty when the note
         # gives a possible reason or the reporting event is not identified.
         if (not re.search('签订|履约|交付|验收|结算|偿还|还款|支付|收回|到期|处置|购置|销售|投产|竣工|开工|退租|结清',detail)
-                or re.search('可能|预计|推测|假设|尚待|待确认|未核实|未能确认',detail)):
+                or re.search('可能|预计|推测|假设|尚待|待(?:进一步)?(?:核实|确认|复核|核验|核查)|未核实|未能确认',detail)):
             continue
         return detail
     return ''

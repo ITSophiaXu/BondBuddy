@@ -140,27 +140,44 @@ class IncomeSchedules(unittest.TestCase):
         self.build(previous_header='2030年1-6月')
         self.assertIn('原2031-06-30',self.cells.get(f'docx/t/{self.detail}/1/1',''))
 
-    def test_asset_composition_uses_point_periods_and_signed_current_detail(self):
+    def cash_composition(self, prior_bank=26, prior_cash=4, note_total=30, prior_header='年初余额',
+                         note_heading=None, comparative_label='银行存款', note_footer=None, extra_prior=None,
+                         support_axes=True):
         self.build()
         doc=Document(self.root/'base.docx')
         doc.add_paragraph('发行人合并资产负债表')
         doc.add_paragraph('单位：万元')
-        grid(doc,[['项目','2031年6月末','2030年末','2029年末'],['货币资金','50','30','20']])
+        history=[['项目','2031年6月末','2030年末','2029年末'],['货币资金','50','30','20']]
+        if support_axes:
+            history.append(['资产总计','240','210','170'])
+        grid(doc,history)
         doc.add_paragraph('表3-8 最近两年及一期末发行人货币资金构成情况')
         doc.add_paragraph('单位：万元')
-        t=grid(doc,[['项目','2031年6月末','2030年末','2029年末'],['库存现金',5,4,2],
-                    ['银行存款',45,26,18],['合计',50,30,20]])
+        t=grid(doc,[['项目','2031年6月末','2030年末','2029年末'],['库存现金',5,prior_cash,2],
+                    [comparative_label,45,prior_bank,18],['合计',50,30,20]])
         doc.save(self.root/'base.docx')
         from openpyxl import load_workbook
         book=load_workbook(self.root/'quarter.xlsx')
         sheet=book.create_sheet('合并资产负债表')
-        for row in [[sheet.title],['编制单位：'+ISSUER,'2031年9月末','单位：万元'],['项目','期末余额','年初余额'],['货币资金',90,30]]:
+        statement=[[sheet.title],['编制单位：'+ISSUER,'2031年9月末','单位：万元'],['项目','期末余额','年初余额'],['货币资金',90,30]]
+        if support_axes:
+            statement.append(['资产总计',250,210])
+        if extra_prior:
+            statement[2].append(extra_prior)
+            statement[3].append(20)
+            if support_axes:
+                statement[4].append(170)
+        for row in statement:
             sheet.append(row)
         book.save(self.root/'quarter.xlsx')
         book.close()
         note=Document(self.root/'note.docx')
         note.add_paragraph('（四）货币资金')
-        grid(note,[['项目','期末余额','年初余额'],['现金',3,4],['银行存款',87,26],['合计',90,30]])
+        if note_heading:
+            note.add_paragraph(note_heading)
+        grid(note,[['项目','期末余额',prior_header],['现金',3,4],['银行存款',87,26],['合计',90,note_total]])
+        if note_footer:
+            note.add_paragraph(note_footer)
         note.save(self.root/'note.docx')
         data=json.loads((self.root/'input.json').read_bytes())
         for f in data['materials']:
@@ -170,4 +187,83 @@ class IncomeSchedules(unittest.TestCase):
         plan=prepare(self.root)
         ops=json.loads((self.root/plan['plan']).read_bytes())['operations']
         cells={op['location']:op['new'] for op in ops}
+        return t,cells,ops
+
+    def test_asset_composition_uses_point_periods_and_signed_current_detail(self):
+        t,cells,_=self.cash_composition()
         self.assertEqual([cells.get(f'docx/t/{t}/{r}/1') for r in range(4)],['2031年9月末','3','87','90'])
+
+    def test_single_cash_comparative_error_reconciled_in_original_cell(self):
+        t,cells,ops=self.cash_composition(prior_bank='23.00')
+        location=f'docx/t/{t}/2/2'
+        self.assertEqual(cells.get(location),'26.00')
+        corrected=next(o for o in ops if o['location']==location)
+        self.assertTrue(any('#xlsx/' in ref for ref in corrected['evidence']))
+        self.assertTrue(any('note.docx#docx/t/' in ref for ref in corrected['evidence']))
+        self.assertNotIn(f'docx/t/{t}/2/3',cells)
+        apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',ops)
+        report=verify(self.root,'clean.docx')
+        self.assertTrue(report['ok'],report)
+
+    def test_cash_comparative_requires_an_identifiable_error_and_unchanged_basis(self):
+        for options in (dict(prior_cash=7),dict(note_total=28),dict(prior_header='重述后年初余额'),
+                        dict(prior_header='2029年末'),dict(comparative_label='其中：一般存款'),
+                        dict(note_heading='本表仅列母公司数据。'),dict(note_footer='注：年初比较数据已追溯调整。'),
+                        dict(note_heading='年初指本季度初。'),
+                        dict(note_footer='因会计政策变更，本表年初余额已经追溯调整。'),
+                        dict(note_footer='上述年初余额已经追溯调整。')):
+            with self.subTest(options=options):
+                t,cells,_=self.cash_composition(prior_bank=23,**options)
+                self.assertNotIn(f'docx/t/{t}/2/2',cells)
+
+    def test_conflicting_comparative_headers_need_independent_years_and_an_explanation(self):
+        for heading in ('上年年末余额','上年末余额'):
+            with self.subTest(heading=heading):
+                t,cells,ops=self.cash_composition(prior_bank=23,extra_prior=heading)
+                self.assertEqual(cells.get(f'docx/t/{t}/2/2'),'26')
+                self.assertTrue(any(op['kind']=='insert_after' and heading in op['new'] and '年初余额' in op['new']
+                                    and '30' in op['new'] and '20' in op['new'] for op in ops))
+                t,cells,_=self.cash_composition(prior_bank=23,extra_prior=heading,support_axes=False)
+                self.assertNotIn(f'docx/t/{t}/2/2',cells)
+        t,cells,_=self.cash_composition(prior_bank=23,extra_prior='2030年末')
+        self.assertNotIn(f'docx/t/{t}/2/2',cells)
+class NonoperatingResidualPeriod(unittest.TestCase):
+    def test_only_the_period_of_the_actual_residual_operands_can_date_a_missing_member(self):
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from bondbuddy_file_authoring import direct_statement_schedules as statement
+        from test_direct_asset_note_columns import block
+        issuer='合成西海实业有限公司'
+        day='2037-09-30'
+        def proof(period,local=None,second_missing=False):
+            rows=[['项目','本期金额','上期金额'],['经营外项目甲','15.75','5.50'],
+                  ['经营外项目乙','','2.00'],['经营外项目丙','' if second_missing else '20.55','3.00'],
+                  ['合计','15.75' if second_missing else '36.30','10.50']]
+            notes=[dict(index=0,text=issuer+'2037年9月30日财务报表附注'),
+                   dict(index=1,text='三、合并财务报表项目附注'),
+                   dict(index=2,text='除另有指明者外，“本期”指'+period+'，单位：元。'),
+                   dict(index=3,text='（一）营业外收入'),block(4,rows)]
+            if local:
+                notes.append(dict(index=5,text=local))
+            sources=SimpleNamespace(notes=[('financial.docx',notes)],issuer=issuer)
+            withheld={}
+            with patch.object(statement,'statement_comparator',return_value=Decimal('10.50')):
+                if period=='2037年1-6月' and not local:
+                    standard=statement.note_members(sources,'营业外收入',day,Decimal(rows[-1][1]))
+                    self.assertIsNone(standard[0]['经营外项目乙'])
+                values,refs,_=statement.note_members(sources,'营业外收入',day,Decimal(rows[-1][1]),withheld_details=withheld)
+            self.assertIn('financial.docx#docx/t/4/2/1',refs)
+            self.assertEqual(values['经营外项目甲'],Decimal('15.75'))
+            if period=='2037年1-6月' and not local:
+                operands,description=withheld['经营外项目乙']
+                self.assertEqual(operands,{f'financial.docx#docx/t/4/{r}/1' for r in (1,2,3,4)})
+                for entry in ('本期合计36.30元','经营外项目甲15.75元','经营外项目丙20.55元','差额为0.00元'):
+                    self.assertIn(entry,description)
+            else:
+                self.assertFalse(withheld)
+            return values['经营外项目乙']
+        self.assertIsNone(proof('2037年1-6月'))
+        self.assertEqual(proof('2037年1-9月'),0)
+        self.assertEqual(proof('2037年1-6月','上表“本期”指2037年1-9月。'),0)
+        self.assertIsNone(proof('2037年1-9月',second_missing=True))

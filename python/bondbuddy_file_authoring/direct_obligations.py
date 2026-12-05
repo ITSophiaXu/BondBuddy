@@ -414,13 +414,14 @@ class Builder:
             basis=ratio_basis(rows,h,first,c,topic) if c in ratios else None
             direct_ratio=basis and any(self.facts.ratio(label_key(row[0]),topic,scope,end,kind,basis,sections.get(r,(None,None))[0])
                                        for r,row in enumerate(rows[first:],first) if row)
-            from .direct_financial_ratio_schedules import profitability_cells
+            from .direct_financial_ratio_schedules import paired_period_header, profitability_cells
             profit_rows=profitability_cells(self.facts.component_shares,block,first,cols,c,scope,old_end,end)
+            paired_header=paired_period_header(rows[h][c],old_end,end,scope=scope,unit=unit) if end else None
             structural_safe=all(not row or candidate_col>=len(row) or not compact(row[candidate_col])
                                 or local(r,candidate_col) is not None for r,row in enumerate(rows[first:],first))
             unique_period=not sections or sum(p==(old_end,kind) and (i in ratios)==(c in ratios) for i,p in cols.items())==1
-            keep=profit_rows is None or not ((meaningful and unit or direct_ratio or profit_rows) and end and scope
-                                              and structural_safe and unique_period)
+            keep=(paired_header==rows[h][c] or profit_rows is None or not (
+                (meaningful and unit or direct_ratio or profit_rows) and end and scope and structural_safe and unique_period))
             if topic=='cashflow' and (not cash_table_safe or
                 any(not investment_outflow.column_basis(rows,h,first,col,self.facts.issuer,scope,unit) for col in shared)):
                 keep=True
@@ -446,11 +447,15 @@ class Builder:
                 if (topic=='cashflow' and re.fullmatch(r'(?:经营|投资|筹资)活动产生的现金流量',key)
                         and all(not compact(v) for v in row[1:])):
                     continue
-                if not old.strip() and key.endswith(('资产','负债','权益')) and all(not compact(v) for v in row[1:]):
-                    continue
                 axis,marker=sections.get(r,(None,None))
                 candidates=self.facts.lookup(key,topic,scope,end,kind,axis)
                 proven=[f for f in candidates if schedule_topic_matches(f,title)]
+                if key.endswith(('资产','负债','权益')) and all(not compact(v) for v in row[1:]):
+                    # A blank classification line has no measure. An identically placed account can
+                    # still have a reported amount, including an explicit zero in the current statement.
+                    headings={'资产','流动资产','非流动资产','负债','流动负债','非流动负债','所有者权益','股东权益'}
+                    if key in headings or not (topic=='balance' and unique(proven)):
+                        continue
                 conflicting_title=len(proven)!=len(candidates)
                 unbound_headings=self.facts.section_headings.get((key,topic,scope,end,kind),()) if not axis else ()
                 choices=proven if axis or unbound_headings or conflicting_title else [f for f in self.facts.by_key[key] if f['period']==end and
@@ -528,9 +533,8 @@ class Builder:
                              refs=proof,new=new,extra={**info,'statement_schedule':topic})
                 elif (not proven and topic=='无形资产' and c not in ratios and
                       (intangible:=closed_details.intangible_proof(self.facts.component_shares,block,r,c,key_meta))):
-                    new,proof=intangible
-                    self.add('unchanged' if old==new else 'ready','table_cell',loc,old,'verified_intangible_carrying_bridge',
-                             refs=proof,new=new,extra={**info,'statement_schedule':topic})
+                    from .direct_closed_intangibles import publish
+                    publish(self,loc,old,info,intangible)
                 elif (not proven and key in ('库存股','汇率变动对现金的影响额','应付票据及应付账款') and c not in ratios
                       and (bridge:=closed_details.primary_proof(self.facts.component_shares,block,r,c,cols,key_meta))):
                     new,proof=bridge
@@ -560,12 +564,15 @@ class Builder:
             if header_addr:
                 details_by_col[c]=by_row
                 old=str(rows[h][c] or '')
-                new=relabel(old,old_end,end,kind) if end else None
+                new=paired_header if paired_header is not None else (relabel(old,old_end,end,kind) if end else None)
                 if header_addr not in processed_headers:
                     if keep:
                         self.add('unchanged','period_header',header_addr,old,'historic_column_preserved',refs=header_refs,new=old)
                     elif new and new!=old:
-                        self.add('ready','period_header',header_addr,old,'reporting_column',refs=header_refs,new=new,extra=key_meta)
+                        header_meta=key_meta if paired_header is None else {**key_meta,'statement_schedule':'paired_reporting_period'}
+                        self.add('ready','period_header',header_addr,old,'reporting_column',refs=header_refs,new=new,extra=header_meta)
+                        if paired_header is not None:
+                            self.operations[-1].update(host_authorized=True,field_binding=dict(kind='paired_reporting_period',old=old,new=new))
                     processed_headers.add(header_addr)
         if not details_by_col or not topic or topic in PRIMARY_TOPICS or sections:
             return
@@ -700,10 +707,46 @@ def classify_locked_inputs(root,data):
         direct_table_introductions.bind(builder,blocks)
         from . import direct_referenced_note_conflicts
         direct_referenced_note_conflicts.bind(builder,blocks)
+        from . import direct_cash_opening_conflict
+        direct_cash_opening_conflict.bind(builder,blocks)
+        from . import direct_historical_identity_disclosures
+        direct_historical_identity_disclosures.bind(builder,blocks)
         from . import direct_issuance_basis
         direct_issuance_basis.bind(builder,blocks)
+        from . import direct_relationship_disclosures
+        direct_relationship_disclosures.bind(builder,blocks)
         from . import direct_balance_change_disclosures
         direct_balance_change_disclosures.bind(builder,blocks)
+        from . import direct_flow_changes
+        direct_flow_changes.bind(builder,blocks)
+        from . import direct_parent_flow_analysis
+        direct_parent_flow_analysis.bind(builder,blocks)
+        from . import direct_guarantee_disclosures
+        direct_guarantee_disclosures.bind(builder,blocks)
+        from . import direct_related_guarantees
+        direct_related_guarantees.bind(builder,blocks)
+        from . import direct_guarantor_solvency
+        direct_guarantor_solvency.bind(builder,blocks)
+        from . import direct_interim_audit_status
+        direct_interim_audit_status.bind(builder,blocks)
+        from . import direct_accounting_policy_disclosures
+        direct_accounting_policy_disclosures.bind(builder,blocks)
+        from . import direct_operating_projects
+        direct_operating_projects.bind(builder,blocks)
+        from . import direct_retained_reporting_series
+        direct_retained_reporting_series.bind(builder,blocks)
+        from . import direct_retained_compliance_period
+        direct_retained_compliance_period.bind(builder,blocks)
+        from . import direct_credit_disclosure_period
+        direct_credit_disclosure_period.bind(builder,blocks)
+        from . import direct_prior_proceeds
+        direct_prior_proceeds.bind(builder,blocks)
+        from . import direct_bond_interest_disclosure
+        direct_bond_interest_disclosure.bind(builder,blocks)
+        from . import direct_reporting_assertions
+        direct_reporting_assertions.bind(builder,blocks)
+        from . import direct_note_period_limits
+        direct_note_period_limits.bind(builder,blocks)
     return builder,applicable,sources,issues,printed_empty
 
 
@@ -815,6 +858,61 @@ def reviewed_value(group,op,actual,index=None):
     return False
 
 
+def gap_headers(table,row,col,reader):
+    """Map the checked physical cell to its logical Word columns before reading each header."""
+    if not row:
+        return []
+    columns=[i for i,physical in enumerate(table['source_coords'][row]) if physical==col]
+    measure=re.compile(r'(?:金额|余额|占比|比例|比重|账面余额|账面价值|坏账准备|减值准备)(?:\((?:%|(?:亿|千|万)?元)\))?')
+    labels=[]
+    for r in range(row):
+        if r:
+            measures=[compact(v) for v in table['rows'][r][1:] if compact(v)]
+            if not measures or not all(measure.fullmatch(v) for v in measures):
+                break
+        axis=table['source_coords'][r]
+        if not columns or any(i>=len(axis) or axis[i] is None for i in columns):
+            continue
+        values={reader.read(f'docx/t/{table["index"]}/{r}/{axis[i]}') for i in columns}
+        if len(values)==1:
+            label=values.pop()
+            if label:
+                labels.append(label)
+    return labels
+
+
+def readable_gap(item, anchors, reader, op):
+    """Describe the verified Word location using its printed labels and value."""
+    loc=item['location']
+    actual=reader.read(loc,op)
+    if not isinstance(actual,str):
+        return None
+    parts=loc.split('/')
+    if parts[1]=='p':
+        return actual if op and op['kind']=='insert_after' else f'原稿“{actual}”所涉本期资料待核实。'
+    block,row,col=map(int,parts[2:])
+    table=anchors.blocks[block]
+    prior=table['rows'][row]
+    coords=table['source_coords'][row]
+    label=next((str(v).strip() for v,c in zip(prior,coords) if c is not None and c<col and v
+                and re.search(r'[a-zA-Z\u3400-\u9fff]',v)),None)
+    # Keep the original table's identity even when a new period or project row was inserted.
+    caption=None
+    for preceding in range(block-1,max(-1,block-7),-1):
+        previous=anchors.blocks.get(preceding,{})
+        if 'rows' in previous:
+            break
+        title=previous.get('text','').strip()
+        if re.match(r'^表\s*[0-9一二三四五六七八九十]+',title):
+            caption=reader.read(f'docx/p/{preceding}') or title
+            break
+    metric=item.get('ratio_schedule',{}).get('label') or item.get('label')
+    headers=gap_headers(table,row,col,reader)
+    labels=list(dict.fromkeys(str(s) for s in (caption or item.get('statement_schedule'),label,metric,*headers) if s))
+    subject='，'.join(labels) or f'原表第{row+1}行第{col+1}格'
+    return f'{subject}。交付稿列示“{actual or "空白"}”，该项资料待核实。'
+
+
 def verify(root,document,decisions=None):
     root=Path(root).resolve()
     ledger=load(root/OUT/'ledger.json')
@@ -888,16 +986,30 @@ def verify(root,document,decisions=None):
         op=by_id.get(ident)
         actual=reader.read(loc,op)
         expected_anchor=point_anchors.get(loc,physical['old'])
-        if physical['kind'] in ('referenced_note_conflict','balance_change_analysis'):
+        if physical['kind'] in ('referenced_note_conflict','balance_change_analysis','flow_change_analysis','parent_flow_analysis',
+                                'issuer_relationship_disclosure','interim_financial_report_status',
+                                'issuer_outbound_guarantee','issuer_related_guarantee','guarantor_solvency','retained_reporting_series',
+                                'retained_compliance_period','credit_disclosure_period','credit_assessment_period','prior_bond_proceeds',
+                                'outstanding_bond_interest','reporting_assertion_scope','operating_project_disclosure'):
             ok=(physical['old']==anchors.read(loc) and reader.read(loc)==replaced.get(loc,physical['old'])
                 and set(physical['evidence'])==set(item['evidence']) and physical['row_label']==item.get('row_label')
-                and all(physical.get(k)==item.get(k) for k in ('account','period','disclosed_gap','placement','already_printed',
-                                                                'composition_supported','business_reason_supported'))
+                and all(physical.get(k)==item.get(k) for k in ('account','period','disclosed_gap','gap_summary','placement','already_printed',
+                                                                'composition_supported','business_reason_supported','note_period_calculations'))
                 and (not op and physical['status']=='unchanged' or op and op['kind']=='insert_after' and
                      op['location']==loc and op['old']==physical['old'] and actual==op['new']==physical['expected']
                      and set(op['evidence'])==set(physical['evidence'])))
             if ok and physical.get('disclosed_gap'):
-                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
+                                    disclosure=physical.get('gap_summary') or physical['expected']))
+        elif physical['kind'] in ('historical_identity_disclosure','accounting_change_declaration'):
+            if physical['kind']=='historical_identity_disclosure':
+                from .direct_historical_identity_disclosures import verifies as verify_field
+            else:
+                from .direct_accounting_policy_disclosures import verifies as verify_field
+            ok=verify_field(physical,item,op,actual,anchors.read(loc))
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
+                                    disclosure=physical['gap_summary']))
         elif physical['kind']=='issuance_pre_issue_basis':
             from . import direct_issuance_basis
             ok=direct_issuance_basis.verifies(physical,item,op,actual,anchors,reader)
@@ -907,6 +1019,9 @@ def verify(root,document,decisions=None):
             from . import direct_other_income_composition
             ok=direct_other_income_composition.verifies(physical,item,op,actual,anchors.read(loc),reader.read(loc),
                                                        replaced.get(loc,physical['old']))
+            if ok and physical.get('disclosed_gap'):
+                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
+                                    disclosure=physical['gap_summary']))
         elif physical['kind']=='subsidy_risk_assessment':
             from . import direct_subsidy_risk
             group=next((g for g in actual_builder.groups if g['id']==ident),None)
@@ -921,9 +1036,13 @@ def verify(root,document,decisions=None):
         elif physical['kind']=='debt_narrative':
             ok=approved_narrative(physical,item,op,anchors.read(loc),actual)
         elif physical['kind'] in ('debt_historical_conflict','debt_scope_gap'):
-            ok=approved_narrative(physical,item,op,anchors.read(loc),actual) and reader.read(loc)==expected_anchor
+            ok=(approved_narrative(physical,item,op,anchors.read(loc),actual) and reader.read(loc)==expected_anchor
+                and physical.get('gap_summary')==item.get('gap_summary'))
             if ok and physical.get('disclosed_gap'):
-                pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason']))
+                gap=dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'])
+                if physical.get('gap_summary'):
+                    gap['disclosure']=physical['gap_summary']
+                pending.append(gap)
         elif physical['kind'] in ('table_introduction','table_periods_note'):
             ok=direct_table_introductions.verifies(physical,item,op,actual,anchors.read(loc),reader)
             if physical['kind']=='table_periods_note':
@@ -1019,6 +1138,12 @@ def verify(root,document,decisions=None):
     if applicable and not any(ident not in physical_groups and op['kind'] in ('replace','insert_row','insert_after')
                                         for ident,op in by_id.items()):
         issues.append({'code':'no_verified_current_period_edits'})
+    for gap in pending:
+        if gap['action']=='disclosed_source_gap' and not any(gap.get(k) for k in ('disclosure','missing_fields','missing_periods','label')):
+            physical=actual_items[gap['id']]
+            detail=readable_gap(physical,anchors,reader,by_id.get(gap['id']))
+            if detail:
+                gap['disclosure']=detail
     return dict(ok=not issues,checked=len(ledger['obligations']),issues=issues,pending=pending,
                 required_unresolved_count=len({i['id'] for i in issues if i.get('code')=='disclosure_unverified'}),
                 documentary_gap_count=sum(p.get('action')=='disclosed_source_gap' for p in pending),
