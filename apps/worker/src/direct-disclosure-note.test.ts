@@ -2,6 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {directDeliveryNotes,disclosureNote} from './direct-disclosure-note.js';
 
+test('downloaded and published notes keep checked facts and open items under the two required headings',()=>{
+  const check={ok:true,checked:4,issues:[],documentary_gap_count:1,
+    pending:[{id:'p',action:'disclosed_source_gap',display_location:'费用明细第2行',
+      period:'2031-09-30',disclosure:'本期费用明细缺少分类金额。'}],
+    retained:[{display_location:'风险说明第3段',disclosure:'原段的历史风险仍有依据。'}],
+    source_issues:[
+      {reason:'interest_bearing_principal_reconciled',display_location:'债务构成第4行'},
+      {reason:'financial_source_formula_error',source_display:'合并利润表 D7',
+        period:'2031-09-30',error:'#DIV/0!'},
+    ]};
+  const notes=directDeliveryNotes(check,[],3);
+  assert.deepEqual(notes.authoring_summary,[notes.markdown]);
+  assert.deepEqual(notes.markdown.match(/^## .+$/gm),['## 一轮自查','## 待人工确认']);
+  const [verified,pending]=notes.markdown.split('## 待人工确认');
+  for(const term of ['风险说明第3段','历史风险仍有依据','债务构成第4行','勾稽'])assert.ok(verified.includes(term),term);
+  for(const term of ['费用明细第2行','本期费用明细缺少分类金额','合并利润表 D7','2031-09-30','#DIV/0!']){
+    assert.ok(pending.includes(term),term);
+    assert.ok(!verified.includes(term),term);
+  }
+  assert.doesNotMatch(notes.markdown,/清洁[版稿]|接受修订与|文件大小|哈希/);
+  const empty=directDeliveryNotes({ok:true,checked:1,issues:[],pending:[],source_issues:[]},[],1);
+  assert.deepEqual(empty.markdown.match(/^## .+$/gm),['## 一轮自查','## 待人工确认']);
+  assert.match(empty.markdown,/未登记待确认事项/);
+});
+
 test('delivery note carries each qualified determination and each documentary gap separately',()=>{
   const pending=[
     {location:'docx/p/4',id:'ob-1',action:'business_confirmation',label:'质押债券',

@@ -161,12 +161,12 @@ function sameFinding(p:Finding,s:Finding):boolean {
 
 export function disclosureNote(checked:DirectCheck,decisions:Record<string,unknown>[],compared:number):string {
   const pending=new Set(checked.pending.map(row).filter(Boolean));
-  const warnings=new Set<string>(), verified=new Set<string>();
+  const verified=new Set<string>();
   const pendingIds=new Set(checked.pending.map(p=>p.id));
   for(const s of checked.source_issues){
     if((s.covered_by_pending_id&&pendingIds.has(s.covered_by_pending_id))||checked.pending.some(p=>sameFinding(p,s)))continue;
     const detail=row(s);
-    if(detail)(reconciled[s.reason??s.code??'']?verified:warnings).add(detail);
+    if(detail)(reconciled[s.reason??s.code??'']?verified:pending).add(detail);
   }
   for(const d of decisions){
     if(d.action!=='unresolved'||!d.unbound_fields||typeof d.unbound_fields!=='object')continue;
@@ -180,11 +180,11 @@ export function disclosureNote(checked:DirectCheck,decisions:Record<string,unkno
   const business=checked.pending.filter(p=>p.action==='business_confirmation').length;
   const gaps=checked.documentary_gap_count??checked.pending.filter(p=>p.action==='disclosed_source_gap').length;
   const bullets=(rows:Set<string>)=>[...rows].map(text=>'- '+text).join('\n');
-  const parts=['## 自查','已检查清洁稿中的 '+checked.checked+' 个业务位置，登记 '+gaps+' 个材料缺口，另有 '+business+
-    ' 项业务判断待确认。主表勾稽完成 '+compared+' 次。接受修订与清洁稿一致，拒绝本轮修订可还原原稿。'];
-  if(checked.retained?.length)parts.push('## 已复核保留',bullets(new Set(checked.retained.map(row))));
-  if(verified.size)parts.push('## 已勾稽',bullets(verified));
-  if(warnings.size)parts.push('## 资料核查提示',bullets(warnings));
+  const parts=['## 一轮自查','已核对 '+checked.checked+' 个业务位置，登记 '+gaps+' 个材料缺口，另有 '+business+
+    ' 项业务判断待确认。主表勾稽完成 '+compared+' 次。拒绝本轮修订可还原原稿。'];
+  const findings=new Set((checked.retained??[]).map(row).filter(Boolean).map(detail=>'已复核保留。'+detail));
+  for(const detail of verified)findings.add(detail);
+  if(findings.size)parts.push(bullets(findings));
   parts.push('## 待人工确认',bullets(pending)||'核对范围内未登记待确认事项。');
   return parts.join('\n\n')+'\n';
 }
