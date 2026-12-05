@@ -195,6 +195,7 @@ def historical_metric_values(sources,table,tables,scope,col,period,unit,position
         return {},f'{stamp}同列债务和权益与原列债务资本比率不一致，公式所需的原始金额待核实，保留原列比例。'
     debt_value=shown(dict(value=total,unit='元'),unit,printed_debt)
     changes={}
+    different_rates=False
     if not agrees(total/UNIT_SCALE[unit],printed_debt):
         changes['全部债务']=debt_value
     try:
@@ -212,16 +213,25 @@ def historical_metric_values(sources,table,tables,scope,col,period,unit,position
         if financing!=total and financing+confirmed_equity>0:
             principal_rate=100*financing/(financing+confirmed_equity)
             printed_rate=shown(dict(value=principal_rate,unit='元'),'元',printed_ratio)
+            different_rates=printed_rate!=rate_value
             ratio_text+=f'使用同一权益金额，按融资项目账面余额口径复算为{printed_rate}%。'
     except AmbiguousNote:
         ratio_text='同期权益或比率的原列口径待核实，保留原列比例。'
     principal=shown(dict(value=history['合计'],unit='元'),unit,printed_debt)
+    if different_rates and amount(principal)==amount(debt_value):
+        # A whole-unit display can hide the difference that produces distinct rates.
+        principal=format((history['合计']/UNIT_SCALE[unit]).normalize(),',f')
+        debt_value=format((total/UNIT_SCALE[unit]).normalize(),',f')
     text=(f'{stamp}融资项目账面余额合计{principal}{unit}。原表全部债务列示{printed_debt.strip()}{unit}，'
           f'按表下公式计入一年内到期的非流动负债全额，全部债务为{debt_value}{unit}。'+ratio_text)
     residual=history['合计']-sum(history[k] for k in (*BALANCES,LEASE))
     if residual:
         printed_residual=shown(dict(value=abs(residual),unit='元'),unit,printed_debt)
         text+=f'按已列各分项精度复算，融资项目账面余额之和与原表合计有{printed_residual}{unit}尾差。'
+    if ('全部债务' in changes or different_rates) and agrees(history['合计']/UNIT_SCALE[unit],printed_debt):
+        # The published debt agrees with the dated financing schedule. A calculation using
+        # full current maturities explains another basis without restating the published measure.
+        return {},text+'原列债务与同期融资项目合计一致，两种计量口径的差异需编制方确认；保留原披露的历史债务及比率。'
     text+='原列指标采用的口径待编制方确认。'
     return changes,text
 

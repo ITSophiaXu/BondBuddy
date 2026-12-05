@@ -75,7 +75,7 @@ class FormulaReconciliation(unittest.TestCase):
         self.assertIn('note#type',actual[1])
 
     def history(self,printed='33.00',formula='全部债务/（全部债务+所有者权益）',detail='30',owner='发行人',
-                amount_unit='万元',maturity='10',primary=True,prior_equity='75'):
+                amount_unit='万元',maturity='10',primary=True,prior_equity='75',prior_debt='30',prior_year=2037):
         job=fixtures.RollingRatioSchedules()
         self.addCleanup(job.doCleanups)
         job.job(summary=True)
@@ -95,7 +95,7 @@ class FormulaReconciliation(unittest.TestCase):
             for c,v in zip(line.cells,values):
                 c.text=v
             summary.rows[row]._tr.addprevious(line._tr)
-        insert(3,['全部债务','30','30'])
+        insert(3,['全部债务','30',prior_debt])
         insert(4,['所有者权益','60','75'])
         insert(6,['债务资本比率（%）','33.33',printed])
         note=next(p for p in doc.paragraphs if p.text.startswith('1.流动比率='))
@@ -106,13 +106,33 @@ class FormulaReconciliation(unittest.TestCase):
         grid(doc,[['项目','2038年6月末','2037年末'],['','金额','金额'],
                   ['短期借款','5','5'],['一年内到期的非流动负债','10','10'],['长期借款','6','6'],
                   ['应付债券','7','7'],[metric.LEASE,'2','2'],['合计','30',detail]])
+        if prior_year!=2037:
+            for block in [*doc.paragraphs,*(p for t in doc.tables for row in t.rows for c in row.cells for p in c.paragraphs)]:
+                for run in block.runs:
+                    run.text=run.text.replace('2037',str(prior_year))
         doc.save(root/'base.docx')
-        data=json.loads((root/'input.json').read_bytes())
+        data=json.loads((root/'input.json').read_text(encoding='utf8').replace('2037-12-31',f'{prior_year}-12-31'))
         data['baseline_sha256']=data['materials'][0]['sha256']=hashlib.sha256((root/'base.docx').read_bytes()).hexdigest()
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         paths=prepare(root)
         ops=json.loads((root/paths['plan']).read_bytes())['operations']
         return root,ops,f'docx/t/{job.m}/6/2'
+
+    def test_published_historical_financing_basis_survives_an_alternative_formula_in_any_retained_year(self):
+        for year in (2036,2037):
+            with self.subTest(year=year):
+                root,ops,ratio=self.history(maturity='15',printed='28.57',prior_year=year)
+                debt=ratio.replace('/6/2','/3/2')
+                self.assertFalse(any(o['kind']=='replace' and o['location'] in (debt,ratio) for o in ops))
+                clean=root/'historical-clean.docx'
+                apply_protected_edits(root/'base.docx',root/'historical-tracked.docx',clean,'QA',ops)
+                checked=verify(root,clean)
+                self.assertTrue(checked['ok'],checked['issues'])
+                disclosure=next(p['disclosure'] for p in checked['pending'] if p.get('disclosure') and
+                                str(year)+'年末' in p['disclosure'] and '融资项目账面余额' in p['disclosure'])
+                for amount in ('30万元','35万元','28.57%','31.82%'):
+                    self.assertIn(amount,disclosure)
+                self.assertIn(disclosure,[p.text for p in Document(clean).paragraphs])
 
     def test_corroborated_annual_ratio_is_corrected_and_both_printed_values_reach_word_and_summary(self):
         root,ops,loc=self.history()
@@ -133,6 +153,13 @@ class FormulaReconciliation(unittest.TestCase):
         changed.save(clean)
         self.assertFalse(verify(root,clean)['ok'])
 
+    def test_rounding_the_two_debt_bases_to_one_displayed_amount_does_not_authorize_replacing_the_ratio(self):
+        _,ops,ratio=self.history(maturity='10.1',printed='28.57')
+        self.assertFalse(any(o['location']==ratio and o['kind']=='replace' for o in ops))
+        note=next(o['new'] for o in ops if o['kind']=='insert_after' and '2037年末融资项目账面余额' in o['new'])
+        for value in ('30万元','30.1万元','28.57%','28.64%'):
+            self.assertIn(value,note)
+
     def test_matching_history_and_unbound_operands_are_preserved(self):
         for options in (dict(printed='28.57'),dict(detail='35'),dict(owner='担保人'),dict(amount_unit='亿元'),
                         dict(formula='全部债务/所有者权益')):
@@ -142,21 +169,21 @@ class FormulaReconciliation(unittest.TestCase):
                 if 'detail' in options or 'owner' in options or 'amount_unit' in options:
                     self.assertTrue(any('保留原列比例' in o['new'] for o in ops))
 
-    def test_annual_full_maturity_is_used_even_when_printed_ratio_matches_principal(self):
+    def test_annual_full_maturity_calculation_is_disclosed_alongside_either_published_ratio_basis(self):
         for rate in ('31.82','28.57'):
             with self.subTest(rate=rate):
                 root,ops,ratio=self.history(printed=rate,maturity='15')
                 values={o['location']:o['new'] for o in ops if o['kind']=='replace'}
                 debt=ratio.replace('/6/2','/3/2')
-                self.assertEqual(values.get(debt),'35')
-                if rate=='31.82':
-                    self.assertNotIn(ratio,values)
-                else:
-                    self.assertEqual(values.get(ratio),'31.82')
+                self.assertNotIn(debt,values)
+                self.assertNotIn(ratio,values)
                 notes=[o['new'] for o in ops if o['kind']=='insert_after' and '2037年末' in o['new']]
                 self.assertTrue(any('全部债务' in text and '融资项目账面余额合计30万元' in text and '35' in text for text in notes))
                 self.assertTrue(any('按融资项目账面余额口径复算为28.57%' in text and '31.82%' in text for text in notes))
                 apply_protected_edits(root/'base.docx',root/'marked.docx',root/'clean.docx','QA',ops)
+                summary=next(t for t in Document(root/'clean.docx').tables if t.cell(0,0).text=='主要财务指标')
+                self.assertEqual(summary.cell(3,2).text,'30')
+                self.assertEqual(summary.cell(6,2).text,rate)
                 checked=verify(root,'clean.docx')
                 self.assertTrue(checked['ok'],checked['issues'])
                 self.assertTrue(any('按融资项目账面余额口径复算为28.57%' in p.get('disclosure','') and
@@ -167,8 +194,8 @@ class FormulaReconciliation(unittest.TestCase):
         self.assertFalse(any(o['location']==ratio for o in ops))
 
     def test_missing_equity_confirmation_does_not_hide_a_proven_annual_debt_amount(self):
-        _,ops,ratio=self.history(maturity='15',prior_equity='74')
+        _,ops,ratio=self.history(maturity='10',prior_equity='74',prior_debt='31')
         changes={o['location']:o['new'] for o in ops if o['kind']=='replace'}
-        self.assertEqual(changes.get(ratio.replace('/6/2','/3/2')),'35')
+        self.assertEqual(changes.get(ratio.replace('/6/2','/3/2')),'30')
         self.assertNotIn(ratio,changes)
         self.assertTrue(any('权益' in o['new'] and '待核实' in o['new'] for o in ops if o['kind']=='insert_after'))
