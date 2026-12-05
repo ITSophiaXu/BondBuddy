@@ -29,6 +29,7 @@ class Pair:
     source: str
     refs: frozenset
     section: str
+    current_cell: str
 
 
 def aligned_pair(sources,key,topic,end):
@@ -67,7 +68,7 @@ def aligned_pair(sources,key,topic,end):
                 section=title[:4]
                 refs.add(cell(prefix,i,label))
                 break
-    return Pair(cent(numeric(a)),cent(numeric(b)),prefix,frozenset(refs),section)
+    return Pair(cent(numeric(a)),cent(numeric(b)),prefix,frozenset(refs),section,a['source'])
 
 
 def anchors(blocks,issuer,metrics):
@@ -127,6 +128,25 @@ def description(name,pair,end,topic):
             f'同比{change(a,b)}{turn}{rate}。')
 
 
+def flow_placement(places,analysis,cause_gap,conflict):
+    """Keep the discrepancy at its verified site and preserve it in a separate discussion."""
+    full_gap=local_gap=cause_gap
+    existing_headings=set()
+    if conflict:
+        full_gap=conflict['gap_summary']+'该差异对变动分析的影响待核实。'+cause_gap
+        local_gap=f"主表与附注列报差异对{conflict['row_label']}变动分析的影响待核实。"+cause_gap
+        if conflict['status']=='unchanged':
+            existing_headings={h for b,h in places if f"docx/p/{b['index']}"==conflict['location']}
+    for body,heading in places:
+        if analysis+full_gap in body['text']:
+            return body,heading,full_gap,True
+        if heading in existing_headings and analysis+local_gap in body['text']:
+            return body,heading,local_gap,True
+    body,heading=next((p for p in places if '。' in p[0]['text']),places[0])
+    colocated=conflict and conflict['location']==f"docx/p/{body['index']}"
+    return body,heading,local_gap if colocated else full_gap,False
+
+
 def bind(builder,blocks):
     rule=rule_for(builder)
     days=builder.targets.get('consolidated',())
@@ -140,7 +160,9 @@ def bind(builder,blocks):
     if not locations:
         return
     from .direct_flow_change_drivers import explain
-    conflicts={o['row_label']:o for o in builder.obligations if o['kind']=='referenced_note_conflict'}
+    conflicts={o['row_label']:o for o in builder.obligations if o['kind']=='referenced_note_conflict'
+               and o['reason']=='referenced_period_sources_disagree' and o['period']==end
+               and o['status'] in ('ready','unchanged')}
     for topic in ('income','cashflow'):
         pairs={}
         for key in sorted(keys):
@@ -160,17 +182,16 @@ def bind(builder,blocks):
                 continue
             detail,more_refs,reason=explain(sources,key,pairs,topic,end)
             gap='' if reason else f'{key}同比变动的具体业务原因尚待核实。'
-            if key in conflicts:
-                conflict=conflicts[key]
+            conflict=conflicts.get(key) if topic=='income' else None
+            if conflict and pair.current_cell not in conflict['evidence']:
+                conflict=None
+            if conflict:
                 more_refs.update(conflict['evidence'])
-                disclosure=conflict.get('gap_summary') or f'{key}附注中的相关金额存在差异。'
-                gap=disclosure+'该差异对变动分析的影响待核实。'+gap
-            message=description(key,pair,end,topic)+detail+reason+gap
-            existing=next(((b,h) for b,h in places if message in b['text']),None)
-            body,heading=existing or next((p for p in places if '。' in p[0]['text']),places[0])
+            analysis=description(key,pair,end,topic)+detail+reason
+            body,heading,gap,existing=flow_placement(places,analysis,gap,conflict)
             builder.add('unchanged' if existing else 'ready','flow_change_analysis',f'docx/p/{body["index"]}',
                         body['text'],'consolidated_flow_comparison',op='insert_after',
                         refs=sorted(pair.refs|more_refs|{sources.para(heading),sources.para(body['index'])}),rules=rules,
-                        new=body['text'] if existing else message,extra=dict(account=key,period=end,row_label=key+'@'+end,
+                        new=body['text'] if existing else analysis+gap,extra=dict(account=key,period=end,row_label=key+'@'+end,
                             disclosed_gap=bool(gap),gap_summary=dated(end,'flow')+'合并口径'+gap if gap else '',
                             composition_supported=bool(detail),business_reason_supported=bool(reason)))

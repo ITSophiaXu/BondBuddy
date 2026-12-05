@@ -1,13 +1,16 @@
 import hashlib
 import json
 import unittest
+from zipfile import ZipFile
 
 from docx import Document
 from openpyxl import load_workbook
 
 import test_direct_income_schedules as fixture
+from test_direct_balance_change_disclosures import RULE as FLOW_RULE
 from bondbuddy_file_authoring.direct_obligations import prepare,verify
 from bondbuddy_file_authoring.direct_protection import apply_protected_edits,verify_protected_edits
+from bondbuddy_file_authoring.word_patch import q,xml
 
 
 RULE='保留相互冲突的值、版本、时点和来源。'
@@ -16,7 +19,8 @@ RULE='保留相互冲突的值、版本、时点和来源。'
 class ReferencedIncomeNotes(unittest.TestCase):
     def job(self,metric='资产处置收益',*,ref='五、（三）',previous=5,reported=4,formal=6,
             nonrecurring=False,rule=RULE,source_qualifier='',already=None,tail='',rows=None,
-            formal_format=None,second_total=None,previous_header='上期金额'):
+            formal_format=None,second_total=None,previous_header='上期金额',flow=False,discussion=(),
+            parallel_cash=False):
         source=fixture.IncomeSchedules()
         source.setUp()
         self.addCleanup(source.doCleanups)
@@ -28,6 +32,11 @@ class ReferencedIncomeNotes(unittest.TestCase):
         base.add_paragraph('发行人利润随经营活动变化。')
         if already:
             base.add_paragraph(already)
+        for paragraph in discussion:
+            base.add_paragraph(paragraph)
+        if parallel_cash:
+            base.add_paragraph('四、现金流量分析')
+            base.add_paragraph('发行人现金流量随经营活动变化。')
         base.save(root/'base.docx')
         note=Document(root/'note.docx')
         note.paragraphs[-1].text='（三）'+metric
@@ -60,9 +69,19 @@ class ReferencedIncomeNotes(unittest.TestCase):
         if formal_format:
             page.cell(6,3).number_format=formal_format
         page.cell(6,4).value=previous
+        if flow:
+            page.cell(3,3).value='2031年1-9月'
+            page.cell(3,4).value='2030年1-9月'
+        if parallel_cash:
+            cash=book.create_sheet('合并现金流量表')
+            for row in [[cash.title],['编制单位：'+fixture.ISSUER,'2031年1-9月','单位：万元'],
+                        ['项目','2031年1-9月','2030年1-9月'],[metric,7,3]]:
+                cash.append(row)
         book.save(root/'quarter.xlsx')
         book.close()
         data=json.loads((root/'input.json').read_bytes())
+        if flow:
+            data['target']['market']='sse'
         (root/'rule.md').write_text(rule,encoding='utf-8')
         digest=lambda name:hashlib.sha256((root/name).read_bytes()).hexdigest()
         if second_total is not None:
@@ -79,6 +98,76 @@ class ReferencedIncomeNotes(unittest.TestCase):
         ledger=json.loads((root/out['ledger']).read_bytes())['obligations']
         plan=json.loads((root/out['plan']).read_bytes())['operations']
         return root,[o for o in ledger if o['kind']=='referenced_note_conflict'],plan
+
+    def flow_outputs(self,**options):
+        opts=dict(formal=9,reported=2,flow=True,rule=RULE+'\n'+FLOW_RULE)
+        root,items,plan=self.job(**{**opts,**options})
+        clean,marked=root/'clean.docx',root/'marked.docx'
+        apply_protected_edits(root/'base.docx',marked,clean,'QA',plan)
+        self.assertEqual(verify_protected_edits(root/'base.docx',marked,clean,'QA',plan)['status'],'passed')
+        check=verify(root,clean)
+        self.assertTrue(check['ok'],check['issues'])
+        paths=prepare(root)
+        ledger=json.loads((root/paths['ledger']).read_bytes())['obligations']
+        flow,=[o for o in ledger if o['kind']=='flow_change_analysis' and o['account']=='资产处置收益']
+        views=[]
+        for document in (clean,marked):
+            with ZipFile(document) as arc:
+                body=xml(arc.read('word/document.xml')).find(q('body'))
+                views.append([''.join(n.text or '' for n in p.iter(q('t'))) for p in body.findall(q('p'))])
+        return items,flow,views,{row['id']:row['disclosure'] for row in check['pending'] if 'disclosure' in row}
+
+    def test_colocated_conflict_prints_once_with_distinct_flow_facts_and_customer_gaps(self):
+        items,flow,views,pending=self.flow_outputs(second_total=9)
+        conflict,=items
+        full=conflict['gap_summary']
+        self.assertEqual(conflict['location'],flow['location'])
+        for paras in views:
+            self.assertEqual(sum(p.count(full) for p in paras),1)
+            self.assertIn(flow['expected'],paras)
+        self.assertEqual(pending[conflict['id']],full)
+        self.assertNotIn(full,pending[flow['id']])
+        for marker in ('90,000.00元','上年同期为50,000.00元','同比增加40,000.00元'):
+            self.assertIn(marker,flow['expected'])
+        for marker in ('资产处置收益','影响待核实','具体业务原因尚待核实'):
+            self.assertIn(marker,pending[flow['id']])
+        for path,filename in (('note.docx','note.docx'),('second-note.docx','附注补充版.docx')):
+            self.assertIn(filename,full)
+            self.assertTrue(any(ref.startswith(path+'#docx/t/') for ref in flow['evidence']))
+        self.assertTrue(set(conflict['evidence']).issubset(flow['evidence']))
+
+        # A previous delivery has two independent paragraphs under this same heading.
+        again,known,_,_=self.flow_outputs(second_total=9,discussion=(full,flow['expected']))
+        self.assertEqual((again[0]['status'],known['status']),('unchanged','unchanged'))
+
+    def test_separate_locations_keep_context_and_unverified_conflicts_do_not_attach(self):
+        paragraphs=('（一）资产处置收益分析','发行人分析本项收益。')
+        items,flow,views,pending=self.flow_outputs(discussion=paragraphs)
+        conflict,=items
+        self.assertNotEqual(conflict['location'],flow['location'])
+        for paras in views:
+            self.assertIn(conflict['gap_summary'],paras)
+            self.assertIn(flow['expected'],paras)
+        self.assertIn(conflict['gap_summary'],flow['expected'])
+        self.assertIn(conflict['gap_summary'],pending[flow['id']])
+        for options in (dict(rule=FLOW_RULE),dict(ref='五、（八）'),dict(reported=9)):
+            with self.subTest(options=options):
+                items,flow,_,pending=self.flow_outputs(**options)
+                self.assertFalse(items)
+                self.assertNotIn('差异',flow['expected'])
+                self.assertIn('具体业务原因尚待核实',pending[flow['id']])
+
+    def test_income_conflict_cannot_attach_to_a_cashflow_line_with_the_same_name(self):
+        root,items,_=self.job(flow=True,rule=RULE+'\n'+FLOW_RULE,formal=9,reported=2,parallel_cash=True)
+        conflict,=items
+        paths=prepare(root)
+        ledger=json.loads((root/paths['ledger']).read_bytes())['obligations']
+        flows=[o for o in ledger if o['kind']=='flow_change_analysis' and o['account']==conflict['row_label']]
+        self.assertEqual(len(flows),2)
+        cash,=[o for o in flows if '合并现金流量表' in o['expected']]
+        self.assertIn('70,000.00元',cash['expected'])
+        self.assertNotIn('附注',cash['expected'])
+        self.assertFalse(any(ref.startswith('note.docx#') for ref in cash['evidence']))
 
     def test_exact_comparable_conflict_reaches_both_word_views(self):
         root,items,plan=self.job()

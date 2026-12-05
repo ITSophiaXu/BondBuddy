@@ -294,7 +294,7 @@ def bind(builder,blocks):
         existing=disclosure in anchor['text']
         builder.add('unchanged' if existing else 'ready','referenced_note_conflict',loc,anchor['text'],
                     'referenced_period_sources_disagree',refs=refs,rules=rules,op='insert_after',
-                    new=anchor['text'] if existing else disclosure,extra=dict(row_label=metric,disclosed_gap=True,
+                    new=anchor['text'] if existing else disclosure,extra=dict(row_label=metric,period=end,disclosed_gap=True,
                                                                               gap_summary=disclosure))
 
 
