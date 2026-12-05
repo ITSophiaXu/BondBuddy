@@ -90,7 +90,7 @@ def bind_rolling_sentences(builder,block,remaining,names):
             continue
         amount_start=sentence.start()+pieces[1].start()
         amount_end=sentence.start()+pieces[1].end()
-        if any(amount_start<=a<b<=amount_end and old[a:b]!=value for a,b,value in spans):
+        if any(amount_start<=a<b<=amount_end for a,b,_ in spans):
             selected.append(body)
     if selected:
         bind(builder,block,'。'.join(selected),names,(builder.document_scope or {}).get('scope'))
@@ -135,6 +135,7 @@ def bind(builder,block,remaining,names,scope):
             claims.append(text)
             refs.update(evidence)
             gaps.extend(dict(**issue,label=spec['label']+'占'+spec['denominator_label']+'的历史比例',
+                             historical_share_clause=parts[i+1][0],
                              reason='historical_share_conflict',disclosure=text) for issue in issues)
             deletions.append((sentence.start()+piece.start(),sentence.start()+parts[i+1].end()))
     if not claims:

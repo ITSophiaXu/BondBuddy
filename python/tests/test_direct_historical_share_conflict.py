@@ -14,7 +14,7 @@ from test_direct_component_share import ISSUER,grid
 
 class HistoricalShareConflict(unittest.TestCase):
     def job(self,issuer=ISSUER,latest='30%',middle='29%',history=True,opening='报告期内',
-            subject='发行人',amounts='10万元、24万元和45万元',rates=None,tail=''):
+            subject='发行人',amounts='10万元、24万元和45万元',rates=None,tail='',current='24'):
         area=tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root=Path(area.name)
@@ -33,7 +33,7 @@ class HistoricalShareConflict(unittest.TestCase):
         sheet=book.active
         sheet.title='合并资产负债表'
         for row in [[sheet.title],['编制单位：'+issuer,'2030年9月末','单位：万元'],['项目','期末余额','年初余额'],
-                    ['短期借款','24','24'],['流动资产合计','96','120']]:
+                    ['短期借款',current,'24'],['流动资产合计','96','120']]:
             sheet.append(row)
         files=[]
         for doc,name,role in [(base,'source.docx','historical'),(book,'quarter.xlsx','interimFinancial')]:
@@ -132,3 +132,16 @@ class HistoricalShareConflict(unittest.TestCase):
             with self.subTest(options=options):
                 self.assertEqual(self.job(tail=fixed,**options),[])
                 self.assertFalse(any(o['kind']=='replace' and o['location']==self.loc for o in self.ops))
+
+    def test_equal_displayed_amount_keeps_the_paragraph_and_dated_ratio_disclosure(self):
+        for tail in ('','合同于2029年末签署。'):
+            with self.subTest(tail=tail):
+                obligation,=self.job(current='45',tail=tail)
+                self.assertIn('短期借款为45万元，占流动资产的比例为47%',obligation['expected'])
+                self.assertIn('2028年12月31日、2029年12月31日、2030年6月30日',obligation['expected'])
+                apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
+                paragraphs=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+                self.assertEqual(paragraphs[paragraphs.index(self.paragraph)+1],obligation['expected'])
+                verified=verify(self.root,'clean.docx')
+                self.assertTrue(verified['ok'])
+                self.assertTrue(any(g.get('reason')=='historical_share_conflict' for g in verified['pending']))

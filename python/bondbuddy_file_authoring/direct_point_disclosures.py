@@ -230,6 +230,15 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             if any(max(a,x)<min(b,y) or a==b and x<a<y or x==y and a<x<b for x,y in spans):
                 return
             spans[a,b]=value
+    if not any(a<b and old[a:b]!=value for (a,b),value in spans.items()):
+        # A separate reconciliation already dates these exact shares. When the current balance rounds to
+        # the same text, the original paragraph needs no amendment solely to repeat that qualification.
+        dated_shares={gap['historical_share_clause'] for item in local_items if item.get('historical_share_conflict')
+                      for gap in item['documentary_gaps']}
+        if dated_shares:
+            spans={(a,b):value for (a,b),value in spans.items()
+                   if not (a==b and value.startswith('按截至') and value.endswith('的原报告期披露，') and
+                           compact(direct_rolling_disclosures.historical_percentage_clause(old[a:])) in dated_shares)}
     if not spans:
         return
     new=old
