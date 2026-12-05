@@ -5,7 +5,8 @@ from .direct_note_schedule_rollforward import header_basis_safe
 from .direct_note_table_declarations import qualified
 from .direct_source_facts import DATE, NOTE_CHAPTER, NOTE_ITEM, compact, label_key, periods
 
-POLICY_PREFIX=re.compile(r'^(?:(?:附注|说明|计量政策|披露口径|计量口径|编制口径|口径说明)[:.]?)*')
+PREFIX=r'附注|说明|计量政策|披露范围|披露口径|计量口径|编制口径|口径说明'
+POLICY_PREFIX=re.compile(r'^(?:(?:'+PREFIX+r')[:.]?)*')
 AREA=re.compile(r'^(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份)')
 TABLE=re.compile(r'(?:各(?:项|类)?|所有|全部)?(?:分类(?:表)?|明细(?:表)?|分项(?:表)?|各表|报表|项目)')
 GENERIC=re.compile(r'^(?:(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份|的|中|所列|列示的|各项|各类|全部|所有|各|有关|所附|及其))*$')
@@ -14,8 +15,9 @@ DENIED_MEASURE=re.compile(r'(?:未|不|不得|无需)(?:再|按|以|采用|使�
                           r'(?:进行)?(?:计量|列示|计算|核算|填列|口径)?')
 PROHIBITION=re.compile(r'(?:不得|不能|不可|禁止|无法|不应|不作为|不用于|不适用于|不支持|不具备).{0,30}'
                        r'(?:定期|认定|确定|核实|验证|确认|报告期|对应期间|时点|归属|依据|用途|使用)')
-NEW_GROUP=re.compile(r'[。,;](?=(?:(?:附注|说明|计量政策|披露口径|计量口径|编制口径|口径说明)[:.]?)*'
-                     r'(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份))')
+NEW_GROUP=re.compile(r'[。,;](?=(?:(?:'+PREFIX+r')[:.]?)*(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份|'
+                     r'[\u3400-\u9fff]{2,12}?(?:分类表|明细表)))')
+GENERAL_NOTE=re.compile(r'^(?:下列|以下)(?:财务报表)?项目附注(?:中|内)?[,，]?')
 OPEN=re.compile(r'期初|年初|上年(?:年)?末')
 CLOSE=re.compile(r'期末|年末|截止|截至')
 
@@ -45,11 +47,16 @@ def validate(line,issuer,day):
         stamps=list(DATE.finditer(clause))
         if not stamps:
             continue
-        dates=periods(clause)
-        require(len(dates)==len(stamps))
         previous=0
-        for stamp,(actual,kind,_) in zip(stamps,dates):
+        for stamp in stamps:
             axis=clause[previous:stamp.start()]
+            dates=periods(stamp[0])
+            if not dates and GENERAL_NOTE.match(line) and re.search(r'[“"]?期末[”"]?(?:是指|指|为)',axis):
+                # An impossible generic reporting definition cannot itself date the classifications.
+                # The caller must still reconcile the independently signed opening and closing axes.
+                continue
+            require(len(dates)==1)
+            actual,kind,_=dates[0]
             opening=bool(OPEN.search(axis) and not CLOSE.search(OPEN.sub('',axis)))
             allowed={str(int(day[:4])-1)+'-12-31',day[:4]+'-01-01'} if opening else {day}
             require(kind=='point' and actual in allowed)

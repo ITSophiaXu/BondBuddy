@@ -100,6 +100,10 @@ class PayableClassificationBridges(unittest.TestCase):
             ('本章存货分类表仅列示部分项目。',True,True),
             ('本章其他应付款分类表仅列示部分项目。',False,True),
             ('本章存货分类表仅列示部分项目。本章其他应付款分类表按公允价值列示。',False,True),
+            ('披露范围：以下分类表仅列示部分项目。',False,False),
+            ('下列项目附注中，“期末”指2036年6月31日数据。',True,True),
+            ('本章存货分类表仅列示部分项目；其他应付款分类表不得用于认定报告期归属。',False,True),
+            ('本章各分类表期末余额指2036年6月31日。',False,False),
             ('本章各分类表期末余额均为2036年9月30日。',True,True),
         ]
         for line,other,special in examples:
