@@ -4,15 +4,17 @@ from decimal import Decimal
 
 from .direct_component_note import (AmbiguousNote,CHAPTER,DEFINITION,SUBJECT,authority,cent,cover_refs,
                                     currency,other_subject,reference,require)
-from .direct_component_share import REPORT_WINDOW,SCHEDULE_PREFIX,surrounding
+from .direct_component_share import REPORT_WINDOW,SCHEDULE_PREFIX
 from .direct_narrative_comparisons import DECREASE,DELTA,agrees as movement_agrees,rate_change,year_end
 from .direct_narrative_series import agrees,sequence
 from .direct_obligations_narrative import MONEY,TARGET,dated,numeric
-from .direct_source_facts import CONTINUATION,DATE,FOREIGN,NOTE_CHAPTER,NOTE_ITEM,UNIT,UNIT_SCALE,amount,compact,label_key,periods
+from .direct_source_facts import CONTINUATION,DATE,NOTE_CHAPTER,NOTE_ITEM,UNIT,UNIT_SCALE,amount,compact,label_key,periods
+from .direct_note_table_declarations import BELOW,NOTE,qualified
 
 
 ACCOUNT='长期应付款'
 SPECIAL='专项应付款'
+THIS_OR_PREVIOUS=re.compile(rf'^(?:{NOTE})?(?:本表|上表|该表|此表|上述表格|表内|表中)')
 SERIES=re.compile(r'^(?:最近|近)[一二两三四五六七八九十\d]+年(?:及|和|又)一期末,发行人(?:合并(?:口径)?)?长期应付款(?:余额)?分别(?:为|是)(.+)$')
 MOVEMENT=re.compile(r'^(?:截至)?(?P<day>'+DATE.pattern+r')(?:末)?[,]?发行人(?:合并(?:口径)?)?长期应付款'
                     r'较(?P<base>(?:19|20)\d{2})年(?:末|底)?(?P<amount>.+?元),(?P<rate>[^,]+%)(?:,(?P<cause>.+))?$')
@@ -96,13 +98,28 @@ def printed_detail_reconciles(block,cols):
     return True
 
 
+def historical_policy_refs(sources,table,title,near,unit):
+    from .direct_classification_scope import different_basis
+    from .direct_financial_ratio_schedules import attached_basis
+    from .direct_note_schedule_rollforward import header_basis_safe
+    # A note attached below the preceding table stays there when the next caption follows it.
+    previous=next((sources.blocks[i] for i in range(title-1,-1,-1) if 'rows' in sources.blocks.get(i,{})),None)
+    former={i for i,line in attached_basis(sources,previous) if THIS_OR_PREVIOUS.match(line)} if previous else set()
+    context=[(i,line) for i,line in near if i not in former]
+    context.extend((i,line) for i,line in attached_basis(sources,table,through_section=True) if not BELOW.match(line))
+    require(header_basis_safe([table['rows'][0],*[[v] for _,v in context]],sources.issuer,'consolidated',unit))
+    require(not any(qualified(v) or different_basis(v) for _,v in context))
+    return {sources.para(i) for i,_ in context}
+
+
 def history(sources,days,compare_opening=None):
+    from .direct_financial_ratio_schedules import schedule_context
     result={}
     refs=set()
     for idx,table in sources.blocks.items():
         if 'rows' not in table:
             continue
-        nearby=surrounding(sources.blocks,idx)
+        nearby=schedule_context(sources,table)
         names=[]
         for i,line in nearby:
             title=SCHEDULE_PREFIX.sub('',line.replace(sources.issuer,'发行人'),count=1)
@@ -124,8 +141,8 @@ def history(sources,days,compare_opening=None):
         if not set(days)<=axis.keys():
             continue
         units=[(i,u) for i,s in nearby if i>=pos for u in UNIT.findall(s)]
-        require(len(units)==1 and kind not in result and not any('母公司' in s or FOREIGN.search(s) for _,s in nearby))
-        refs.update((sources.para(pos),sources.para(units[0][0])))
+        require(len(units)==1 and kind not in result)
+        refs.update(historical_policy_refs(sources,table,pos,nearby,units[0][1]))
         result[kind]=read_table(sources.base,table,{d:axis[d] for d in days},UNIT_SCALE[units[0][1]],refs)
         if kind=='classification' and compare_opening:
             opening,declared=compare_opening

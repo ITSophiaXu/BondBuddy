@@ -4,17 +4,15 @@ from .direct_asset_note_disclosures import current_balances, opening
 from .direct_classification_scope import scoped_authority_blocks
 from .direct_component_note import AmbiguousNote, cent, cover_refs, reference, relevant_schedules, require
 from .direct_component_share import REPORT_WINDOW, SCHEDULE_PREFIX
-from .direct_financial_ratio_schedules import attached_basis, schedule_context
+from .direct_financial_ratio_schedules import schedule_context
 from .direct_narrative_series import agrees
-from .direct_note_schedule_rollforward import actual_sources, header_basis_safe
-from .direct_note_table_declarations import qualified
-from .direct_payable_components import ACCOUNT, SPECIAL, classification_policy, reconciled_closing_cells
+from .direct_note_schedule_rollforward import actual_sources
+from .direct_payable_components import ACCOUNT, SPECIAL, classification_policy, historical_policy_refs, reconciled_closing_cells
 from .direct_source_facts import UNIT, UNIT_SCALE, amount, compact, periods
 
 OTHER='其他应付款'
 TOTAL='合计'
 MARKERS={'','-','—','–','－'}
-MEASUREMENT=re.compile(r'评估值|公允价值|折现值|预算金额|合同总额|资金计划')
 NATURE=r'(?:按|按照)款项性质列示(?:的其他应付款)?'
 
 
@@ -111,11 +109,9 @@ def check_history(sources,day,kind,expected,refs):
             continue
         require(len(titles)==len(axes)==1 and table.get('entity_section',{}).get('name') in (None,sources.issuer))
         units=[u for i,line in near if i>=titles[0] for u in UNIT.findall(line)]
-        context=[*near,*attached_basis(sources,table,through_section=True)]
-        require(len(units)==1 and header_basis_safe([rows[0],*[[v] for _,v in context]],sources.issuer,'consolidated',units[0]))
-        require(not any(qualified(v) or MEASUREMENT.search(v) for _,v in context))
+        require(len(units)==1)
         scale=UNIT_SCALE[units[0]];col=axes[0];keys=set()
-        evidence={sources.para(i) for i,_ in context}|{reference(sources.base,table,0,col,True)}
+        evidence=historical_policy_refs(sources,table,titles[0],near,units[0])|{reference(sources.base,table,0,col,True)}
         if not any('合并' in v for i,v in near if i==titles[0]):
             require(sources.scope_refs)
             evidence.update(sources.scope_refs)

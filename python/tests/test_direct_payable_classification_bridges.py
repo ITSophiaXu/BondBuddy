@@ -15,7 +15,8 @@ class PayableClassificationBridges(unittest.TestCase):
 
     def fields(self,*,other_caption='按照款项性质列示',project_caption='2、专项应付款',
                history_open='4',project_flow='20000',scope='',other_open='50000',
-               extra_prior='0.00',other_balance='120000',closing_marker='',project_marker='',project_second='项目乙',counterflow=False):
+               extra_prior='0.00',other_balance='120000',closing_marker='',project_marker='',project_second='项目乙',counterflow=False,
+               historical_other_marker=''):
         self.job(calendar='资产负债表项目“期末”指2036年6月31日。')
         data=ob.load(self.root/'input.json')
         old=Document(self.root/'base.docx'); note=Document(self.root/'notes.docx')
@@ -33,6 +34,8 @@ class PayableClassificationBridges(unittest.TestCase):
             old.add_paragraph('表2-3 发行人最近两年及一期末'+label)
             old.add_paragraph('单位：万元')
             grid(old,[order,*rows])
+            if historical_other_marker and label.startswith('按款项性质'):
+                old.add_paragraph(historical_other_marker)
         if scope:
             note.paragraphs[2].insert_paragraph_before(scope)
             self.summary+=1
@@ -100,6 +103,14 @@ class PayableClassificationBridges(unittest.TestCase):
                         self.assertEqual(bool(result[pos]),where!='closing_marker' or permitted)
                     for pos in [(self.summary,2,1),(self.projects,3,4)]:
                         self.assertEqual(bool(result[pos]),where!='project_marker' or permitted)
+
+    def test_historical_schedule_qualification_applies_to_its_own_comparative_only(self):
+        for line,permitted in [('注：本表不得用于认定报告期归属。',False),('注：本表不使用公允价值，一律按账面余额列示。',True)]:
+            with self.subTest(line=line):
+                result=self.fields(historical_other_marker=line)
+                self.assertEqual(tuple(bool(result[p]) for p in
+                                     ((self.classification,3,1),(self.classification,4,1),(self.nature,3,1))),(permitted,)*3)
+                self.assertTrue(result[self.summary,2,1] and result[self.projects,3,4])
 
     def test_scoped_report_date_basis_and_express_prohibitions(self):
         examples=[

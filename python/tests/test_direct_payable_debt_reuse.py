@@ -49,6 +49,21 @@ class PayableDebtReuse(unittest.TestCase):
     def test_another_accounts_chapter_restriction_leaves_the_payable_witness_in_force(self):
         self.check_ordinary_policy('本章存货分类表按母公司口径列示。','chapter',True)
 
+    def test_comparative_classification_and_ordinary_detail_use_the_actual_historical_basis(self):
+        for table in (1,2):
+            for line,permitted in [('注：本表不得用于认定报告期归属。',False),('注：本表为评估价值，不代表账面余额。',False),
+                                   ('注：本表不使用公允价值，一律按账面余额列示。',True)]:
+                with self.subTest(table=table,line=line):
+                    day='2036-09-30';self.job(calendar='资产负债表项目“期末”指2036年6月31日。')
+                    data=ob.load(self.root/'input.json');path=self.root/'base.docx';doc=Document(path)
+                    paragraph=doc.add_paragraph(line);doc.tables[table]._tbl.addnext(paragraph._p)
+                    doc.save(path)
+                    data['baseline_sha256']=data['materials'][0]['sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+                    builder,*_=ob.classify_locked_inputs(self.root,data)
+                    fields=source_columns(builder.facts.component_shares,day)
+                    value=fields[f'notes.docx#docx/t/{self.summary}/1/1']
+                    self.assertEqual(bool(independent_source(builder.facts,value,day)),permitted)
+
     def test_a_qualification_attached_to_the_last_continuation_governs_its_total(self):
         for line in ('注：本表不得用于认定报告期归属。','注：本表为评估价值，不代表账面余额。',
                      '注：本表仅列示部分融资租赁项目。'):
