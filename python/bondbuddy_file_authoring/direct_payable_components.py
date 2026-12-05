@@ -150,6 +150,20 @@ def history(sources,days,compare_opening=None):
     return classification,detail if result['detail_checked'] else {},refs
 
 
+def classification_policy(blocks,table,issuer,day,scale):
+    """Use the governing chapter and both sides of this physical table, including continuations."""
+    from .direct_classification_scope import classification_scope_refs,validate
+    from .direct_note_table_declarations import attached_declaration_lines,verified_marker_meanings
+    refs=classification_scope_refs(blocks,table['index'],issuer,day)
+    attached=attached_declaration_lines(blocks,[table],issuer,balance_columns=True)
+    for line in attached.values():
+        validate(line,issuer,day)
+    for axis in ('closing','opening'):
+        meanings=verified_marker_meanings(attached,issuer,day,'point',scale,balance_column=axis)
+        require(all(meaning=='zero' for meaning in meanings.values()))
+    return refs|set(attached)
+
+
 def note_tables(sources,end,opening,*,member_cells=None):
     from .direct_classification_scope import scoped_authority_blocks
     found=[]
@@ -173,6 +187,7 @@ def note_tables(sources,end,opening,*,member_cells=None):
                     continue
                 scale,positions=authority([global_policy,section_policy,local],sources.issuer,end)
                 refs.update(f'{rel}#docx/p/{i}' for i in [chapter,item,*positions])
+                refs.update(f'{rel}#docx/p/{i}' for i in classification_policy(blocks,block,sources.issuer,end,scale))
                 head=[compact(h) for h in block['rows'][0]]
                 closing=[c for c,h in enumerate(head) if h in ('期末余额','期末数')]
                 start=[c for c,h in enumerate(head) if h in ('年初余额','上年年末余额','期初余额')]
@@ -273,11 +288,8 @@ def reconciled_source(sources,field,end):
 
 def noncurrent_lease_receipt(sources,field,end,reported):
     """Reusing a dated payable as lease debt requires the entire independently reconciled lease roster."""
-    from .direct_classification_scope import classification_scope_refs
     from .direct_liability_notes import COMPANY_LEASE
-    from .direct_note_backed_series import note_item_authority
     from .direct_note_schedule_rollforward import actual_sources
-    from .direct_note_table_declarations import attached_declaration_lines,verified_marker_meanings
     if field.topic!=ACCOUNT or field.row!=ACCOUNT or not reconciled_source(sources,field,end):
         return set()
     _,_,proof=reconciled_closing_cells(sources,end)
@@ -287,19 +299,7 @@ def noncurrent_lease_receipt(sources,field,end,reported):
             {ref:value for value,ref in reported}!={ref:v for ref,(_,v) in members.items()}):
         return set()
     refs=set(proof)
-    rel=field.rel
-    checked={int(r.split('#docx/t/')[1].split('/')[0]) for r in [*members,*field.refs] if r.startswith(rel+'#docx/t/')}
     try:
-        blocks=next(bs for path,bs in sources.notes if path==rel)
-        for table in blocks:
-            if table['index'] not in checked:continue
-            scope=classification_scope_refs(blocks,table['index'],sources.issuer,end)
-            scale,_=note_item_authority(blocks,table['index'],ACCOUNT,sources.issuer,end)
-            local=attached_declaration_lines(blocks,[table],sources.issuer,balance_columns=True)
-            for axis in ('closing','opening'):
-                meanings=verified_marker_meanings(local,sources.issuer,end,'point',scale,balance_column=axis)
-                require(all(meaning=='zero' for meaning in meanings.values()))
-            refs.update(f'{rel}#docx/p/{i}' for i in [*scope,*local])
         actual_sources(sources,refs)
     except AmbiguousNote:
         return set()

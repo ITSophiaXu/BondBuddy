@@ -15,7 +15,7 @@ class PayableClassificationBridges(unittest.TestCase):
 
     def fields(self,*,other_caption='按照款项性质列示',project_caption='2、专项应付款',
                history_open='4',project_flow='20000',scope='',other_open='50000',
-               extra_prior='0.00',other_balance='120000',closing_marker='',project_second='项目乙',counterflow=False):
+               extra_prior='0.00',other_balance='120000',closing_marker='',project_marker='',project_second='项目乙',counterflow=False):
         self.job(calendar='资产负债表项目“期末”指2036年6月31日。')
         data=ob.load(self.root/'input.json')
         old=Document(self.root/'base.docx'); note=Document(self.root/'notes.docx')
@@ -40,6 +40,7 @@ class PayableClassificationBridges(unittest.TestCase):
         self.projects=grid(note,[['项目','年初余额','本年增加','本年减少','期末余额'],
                           ['项目甲','30000',project_flow,'','50000'],[project_second,'40000','10000' if counterflow else '','','40000'],
                           ['合计','70000','20000','0','90000']])
+        if project_marker:note.add_paragraph(project_marker)
         note.add_paragraph('（二）其他应付款')
         self.classification=grid(note,[['项目','期末余额','年初余额'],['应付利息','',''],['应付股利','',''],
                                  ['其他应付款',other_balance,'90000'],['合计',other_balance,'90000']])
@@ -87,6 +88,18 @@ class PayableClassificationBridges(unittest.TestCase):
                 if side in ('special','both'):
                     self.assertFalse(result[self.summary,2,1])
                     self.assertFalse(result[self.projects,3,4])
+
+    def test_local_measurement_and_report_date_qualifications_apply_only_to_their_own_table(self):
+        for line,permitted in [('注：本表不得用于认定报告期归属。',False),('注：本表为评估价值，不代表账面余额。',False),
+                               ('注：本表所列金额不代表账面余额。',False),('注：本表不使用公允价值，一律按账面余额列示。',True),
+                               ('注：本表不得按公允价值计量，一律按账面余额列示。',True)]:
+            for where in ('closing_marker','project_marker'):
+                with self.subTest(line=line,where=where):
+                    result=self.fields(**{where:line})
+                    for pos in [(self.classification,3,1),(self.classification,4,1),(self.nature,3,1)]:
+                        self.assertEqual(bool(result[pos]),where!='closing_marker' or permitted)
+                    for pos in [(self.summary,2,1),(self.projects,3,4)]:
+                        self.assertEqual(bool(result[pos]),where!='project_marker' or permitted)
 
     def test_scoped_report_date_basis_and_express_prohibitions(self):
         examples=[

@@ -1,14 +1,14 @@
 """Date payable classification members and their subtotals through two signed statement endpoints."""
 import re
 from .direct_asset_note_disclosures import current_balances, opening
-from .direct_classification_scope import classification_scope_refs, scoped_authority_blocks
+from .direct_classification_scope import scoped_authority_blocks
 from .direct_component_note import AmbiguousNote, cent, cover_refs, reference, relevant_schedules, require
 from .direct_component_share import REPORT_WINDOW, SCHEDULE_PREFIX
 from .direct_financial_ratio_schedules import attached_basis, schedule_context
 from .direct_narrative_series import agrees
 from .direct_note_schedule_rollforward import actual_sources, header_basis_safe
-from .direct_note_table_declarations import attached_declaration_lines, qualified, verified_marker_meanings
-from .direct_payable_components import ACCOUNT, SPECIAL, reconciled_closing_cells
+from .direct_note_table_declarations import qualified
+from .direct_payable_components import ACCOUNT, SPECIAL, classification_policy, reconciled_closing_cells
 from .direct_source_facts import UNIT, UNIT_SCALE, amount, compact, periods
 
 OTHER='其他应付款'
@@ -26,7 +26,8 @@ def schedule_contexts(sources,topic,day):
         cover=cover_refs(blocks,sources.issuer,day)
         if not cover:
             continue
-        groups=relevant_schedules(scoped_authority_blocks(blocks,topic),sources.issuer,topic,None,day,item_schedule='summary',
+        blocks=scoped_authority_blocks(blocks,topic)
+        groups=relevant_schedules(blocks,sources.issuer,topic,None,day,item_schedule='summary',
                                   classify=lambda s:'detail' if title.fullmatch(s) else None)
         for g in groups:
             require(len(g['summary'])==len(g['detail'])==1)
@@ -35,13 +36,8 @@ def schedule_contexts(sources,topic,day):
             tables=[]
             for stream in (g['summary'][0],g['detail'][0]):
                 (tab,scale,policy),=stream
-                common=classification_scope_refs(blocks,tab['index'],sources.issuer,day)
-                local=attached_declaration_lines(blocks,[tab],sources.issuer,balance_columns=True)
-                for axis in ('closing','opening'):
-                    meanings=verified_marker_meanings(local,sources.issuer,day,'point',scale,balance_column=axis)
-                    require(all(meaning=='zero' for meaning in meanings.values()))
-                require(not any(MEASUREMENT.search(v) for v in local.values()))
-                refs.update(f'{rel}#docx/p/{i}' for i in [*common,*policy,*local])
+                governing=classification_policy(blocks,tab,sources.issuer,day,scale)
+                refs.update(f'{rel}#docx/p/{i}' for i in [*policy,*governing])
                 tables.append((tab,scale))
             require(len(tables)==2)
             results.append((rel,tables,member,refs))
