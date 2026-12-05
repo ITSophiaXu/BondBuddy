@@ -12,7 +12,8 @@ import test_direct_income_schedules as fixture
 
 
 class IncomeDisclosurePeriod(unittest.TestCase):
-    def project(self, topic, period, legend='',*,interest_note=None,previous_interest=6,dated_fee=False):
+    def project(self, topic, period, legend='',*,interest_note=None,previous_interest=6,dated_fee=False,
+                finance_members=(),finance_interest='70000.00',finance_other='-'):
         case=fixture.IncomeSchedules()
         case.setUp()
         self.addCleanup(case.doCleanups)
@@ -42,8 +43,10 @@ class IncomeDisclosurePeriod(unittest.TestCase):
         if topic=='财务费用':
             old=[['利息支出','3.00','4.00','5.00'],['减：利息收入','1.00','1.00','1.00'],
                  ['手续费支出','0.50','0.50','0.50'],['其他','0.50','0.50','0.50']]
-            source=[['利息支出','70000.00','60000.00'],['减：利息收入','15000.00','15000.00'],
-                    ['手续费支出','5000.00','5000.00'],['其他','-','-']]
+            source=[['利息支出',finance_interest,'60000.00'],['减：利息收入','15000.00','15000.00'],
+                    ['手续费支出','5000.00','5000.00'],*finance_members]
+            if finance_other is not None:
+                source.append(['其他',finance_other,'-'])
         else:
             old=[['投资甲','1.00','1.00','1.00'],['投资乙','1.00','2.00','3.00'],['其他','1.00','1.00','1.00']]
             source=[['投资甲','—','10000.00'],['投资乙','60000.00','30000.00'],['其他','-','10000.00']]
@@ -83,6 +86,31 @@ class IncomeDisclosurePeriod(unittest.TestCase):
         self.assertTrue(all(k in text for k in ('其他','暂算','0.00元','1-6月','待核')))
         dated,_=self.project('财务费用','2031年1-9月')
         self.assertEqual(dated[-2:],['0.00','6.00'])
+
+    def test_finance_residual_keeps_the_template_group_separate_from_the_note_member(self):
+        examples=[
+            ('2031年1-6月','68000.00',[['汇兑损失','2000.00','-']],'2,000.00元'),
+            ('2031年1-9月','70000.00',[['汇兑损失','-',''],['借款担保费用','','-']],'0.00元'),
+            ('2031年1-9月','70000.00',[['汇兑损失','2000.00',''],['减：利息补贴','2000.00','']],'0.00元')]
+        for period,interest,rows,expected in examples:
+            with self.subTest(period=period,rows=rows):
+                column,text=self.project('财务费用',period,finance_members=rows,finance_interest=interest)
+                self.assertIn('本期未核实',column[-2])
+                self.assertIn('原2031-06-30列示0.50',column[-2])
+                self.assertIn('其余项目合计净额为'+expected,text)
+                self.assertTrue(all(row[0].replace('：',':') in text for row in rows))
+                self.assertIn('不能据此确定附注“其他”单项金额',text)
+                self.assertNotIn('“其他”的净额暂算为',text)
+
+    def test_explicit_individual_zero_does_not_block_the_unique_finance_residual(self):
+        column,text=self.project('财务费用','2031年1-9月',finance_members=[['汇兑损失','0.00','-']])
+        self.assertEqual(column[-2:],['0.00','6.00'])
+        self.assertNotIn('不能据此确定',text)
+
+    def test_unsigned_destination_member_is_not_assigned_zero_when_the_note_omits_it(self):
+        column,text=self.project('财务费用','2031年1-9月',finance_other=None)
+        self.assertIn('原2031-06-30列示0.50',column[-2])
+        self.assertIn('附注未单列“其他”',text)
 
     def test_expensed_interest_requires_the_primary_rows_note_reference_and_comparative(self):
         for ref,prior,unproved in [('五（三）',6,False),('五（四）',6,True),('五（三）',5,True)]:
