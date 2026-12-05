@@ -114,6 +114,11 @@ class OperatingFeeHistory(unittest.TestCase):
         names = ((FEE,'工程项目资金占用费'), (PARTY,'虚岚市财政局'), ('2029年','2027年'), ('2030年','2028年'))
         change = '虚岚市财政局与发行人已签署补充协议，2028年度工程项目资金占用费的计费比例由6.00%调整为5.00%。'
         self.assertEqual(self.job(later=change,renames=names)[1],[])
+        self.assertEqual(self.job(extra=(change,),renames=names)[1],[])
+        for later in (change + '本补充协议已由双方盖章。', '虚岚市财政局与发行人2028年度工程项目资金占用费的历史计费比例已撤回。'):
+            with self.subTest(later=later):
+                self.assertEqual(self.job(later=later,renames=names)[1],[])
+        self.assertEqual(len(self.job(later=change + '本补充协议尚未生效。',renames=names)[1]),2)
         for before, after in (('2028年度','2032年度'),('虚岚市财政局','南岭市财政局'),
                               ('与发行人','与其他公司'),('工程项目资金占用费','工程项目管理费'),
                               ('已签署','拟签署'),('已签署','尚未签署'),('与发行人已签署','如与发行人签署'),
@@ -126,6 +131,8 @@ class OperatingFeeHistory(unittest.TestCase):
                  ('12.00万元','6.00万元'),('18.00万元','12.00万元'),('200.00万元','100万元'),('300.00万元','200万元'))
         cash = '虚岚市财政局与发行人核对确认，2027年度和2028年度工程项目资金占用费6.00万元和12.00万元均为当年实际收款，其他业务收入分别为8.00万元和15.00万元。'
         self.assertEqual(self.job(later=cash,renames=names)[1],[])
+        self.assertEqual(self.job(extra=(cash,),renames=names)[1],[])
+        self.assertEqual(self.job(later=cash + '双方已对账。',renames=names)[1],[])
         for kwargs in (
                 {'later':'虚岚市财政局已撤回虚构云塔客运有限公司2028年度工程项目资金占用费的历史计费比例。'},
                 {'later':'发行人另向虚岚市财政局支付2028年度工程项目资金占用费，其计费比例已撤回。'},

@@ -46,6 +46,7 @@ RULE_INTRO = re.compile(r'(?:本(?:期|项目|次)(?:要求|应当|应)?:?)?|先
 RULE_ACTION = re.compile(r'(?:以下|下列|下述|如下)(?:的)?(?:要求|规则|操作|事项)?:?[“"]?$')
 RATE_FIELD = r'(?:历史)?(?:计费比例|费率|计费口径)'
 RETRACTION = r'(?:的|已|已经|予以|正式|被)*(?:撤回|撤销|作废|更正)[。]?'
+INEFFECTIVE = re.compile(r'(?:本|该|上述|前述)(?:补充)?协议(?:至今|仍|目前)?(?:尚未生效|未生效|尚待审批|已被撤销|已作废)')
 
 
 def effective_mandates(knowledge):
@@ -150,7 +151,7 @@ def risk_and_business_sections(blocks, issuer):
     return sites, sections
 
 
-def conflicts(sources, key, printed_rate, cutoff):
+def conflicts(sources, key, printed_rate, cutoff, historical_section):
     """Keep provenance for competing evidence about this issuer's *receivable* fee for the same years."""
     party, name, first, last, first_amount, last_amount = key
     expected = {first:first_amount, last:last_amount}
@@ -160,12 +161,12 @@ def conflicts(sources, key, printed_rate, cutoff):
                            + r'(?:由|从)\d+(?:\.\d+)?%(?:调整|变更|改)为(?P<new>\d+(?:\.\d+)?)%[。]?')
     receipts = re.compile(participants + r'(?:已)?(?:核对|共同)确认,' + YEARS + re.escape(name) + amounts('cash') +
                           r'均为(?:当年)?实际收款,(?:确认的)?其他业务收入分别为' + amounts('fee') + r'[。]?')
-    withdrawal = re.compile(re.escape(party) + r'(?:对(?:于)?|向)发行人(?:的)?(?:' + first + '|' + last +
+    withdrawal = re.compile(r'(?:' + participants + '|' + re.escape(party) + r'(?:对(?:于)?|向)发行人)(?:的)?(?:' + first + '|' + last +
                             r')年(?:度)?' + re.escape(name) + r'(?:的)?' + RATE_FIELD + RETRACTION)
     conflicts = set()
-    for path, blocks in sources.notes:
-        has_cover = any('财务报表附注' in b.get('text','') for b in blocks[:8])
-        if has_cover and not cover_refs(blocks,sources.issuer,cutoff):
+    baseline = [b for b,_ in historical_section]
+    for path, blocks in [(None,baseline), *sources.notes]:
+        if path and any('财务报表附注' in b.get('text','') for b in blocks[:8]) and not cover_refs(blocks,sources.issuer,cutoff):
             continue
         sections = []
         for block in blocks:
@@ -178,21 +179,21 @@ def conflicts(sources, key, printed_rate, cutoff):
             line = raw.replace(sources.issuer, '发行人')
             if name not in line or party not in line or not any(y + '年' in line for y in (first,last)):
                 continue
-            ref = f"{path}#docx/p/{block['index']}"
-            if change := amendment.fullmatch(line):
-                if Decimal(change['new']) != Decimal(printed_rate):
-                    conflicts.add(ref)
-            if classification := receipts.fullmatch(line):
-                for i in (1,2):
-                    year = classification[f'y{i}']
-                    value = Decimal(classification[f'fee{i}'].replace(',','')) * UNIT_SCALE[classification[f'feeu{i}']]
-                    if year in expected and value != expected[year]:
-                        conflicts.add(ref)
-            if withdrawal.fullmatch(line) and actual_withdrawal(line):
-                conflicts.add(ref)
+            ref = f"{path}#docx/p/{block['index']}" if path else sources.para(block['index'])
             sentences = line.rstrip('。').split('。')
-            if len(sentences) == 2:
-                payer, earned = TERMS.fullmatch(sentences[0]), EARNED.fullmatch(sentences[1])
+            for sentence, following in zip(sentences,[*sentences[1:],'']):
+                if change := amendment.fullmatch(sentence):
+                    if Decimal(change['new']) != Decimal(printed_rate) and not INEFFECTIVE.fullmatch(following):
+                        conflicts.add(ref)
+                if classification := receipts.fullmatch(sentence):
+                    for i in (1,2):
+                        year = classification[f'y{i}']
+                        value = Decimal(classification[f'fee{i}'].replace(',','')) * UNIT_SCALE[classification[f'feeu{i}']]
+                        if year in expected and value != expected[year]:
+                            conflicts.add(ref)
+                if withdrawal.fullmatch(sentence) and actual_withdrawal(sentence):
+                    conflicts.add(ref)
+                payer, earned = TERMS.fullmatch(sentence), EARNED.fullmatch(following)
                 if (payer and earned and payer['party'] == party and earned['fee'] == name and
                         set((first,last)).intersection((earned['y1'],earned['y2'])) and
                         Decimal(payer['rate']) != Decimal(printed_rate)):
@@ -221,7 +222,7 @@ def bind(builder, blocks):
         _, printed_rate, source_ids = basis
         location = f"docx/p/{block['index']}"
         refs = {sources.para(i) for i in (heading,*source_ids,block['index'])}
-        contrary = conflicts(sources,key,printed_rate,max(days))
+        contrary = conflicts(sources,key,printed_rate,max(days),lines)
         if contrary:
             builder.limits.append(dict(location=location, reason='historical_operating_fee_evidence_conflict',
                                        row_label=name, evidence=sorted(refs | contrary)))
