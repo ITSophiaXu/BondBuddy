@@ -3,7 +3,7 @@ from collections import defaultdict
 import re
 
 from .direct_financial_ratio_schedules import LOCAL_DECLARATION, attached_basis, schedule_context
-from .direct_note_schedule_rollforward import header_basis_safe
+from .direct_note_schedule_rollforward import PUBLISHED_GAP, header_basis_safe
 from .direct_source_facts import DATE, UNIT, amount, compact, periods, scopes
 
 CAPTION=re.compile(r'^表\s*(?:\d+(?:\s*[-.－]\s*\d+)*|[一二三四五六七八九十]+)[\s:：、.．]*')
@@ -128,12 +128,19 @@ def table_index(builder,blocks,old,end):
                       not debt and o['id'] in replacements and o['status']=='ready' and
                       (not changed_cols or int(o['location'].rsplit('/',1)[1]) in changed_cols))]
         gaps=[o for o in cells[i] if o.get('disclosed_gap') and o['location'] in coverage]
+        # A note schedule can have a verified target caption even when every
+        # closing amount is explicitly retained as an unverified historical figure.
+        note_caption=next((o for o in axes if o['location']==loc and o.get('statement_schedule') and o['reason']=='verified_note_schedule_rollforward'
+                           and changed_axis(o,old,end)=='point' and source_refs(builder,[o])),None)
+        note_gaps=[o for o in cells[i] if o.get('disclosed_gap') and o['reason']=='verified_note_schedule_rollforward'
+                   and o.get('statement_schedule')==note_caption.get('statement_schedule')
+                   and PUBLISHED_GAP.fullmatch(o.get('expected') or '') and source_refs(builder,[o])] if note_caption and not debt else []
         roster=next((o for o in caprefs if o['reason']=='loan_roster_balance_period_unconfirmed'),None)
         if roster:
             gaps.append(roster)
         uncovered=coverage-{o['location'] for o in amount_rows}
         raw_dates=periods(title)
-        refs=source_refs(builder,[*axes,*amount_rows,*gaps])
+        refs=source_refs(builder,[*axes,*amount_rows,*gaps,*note_gaps])
         refs.update(ref for gap in gaps for ref in gap['evidence'])
         refs.update(baseline+'#'+where for where in uncovered)
         refs.update(f'{baseline}#docx/p/{n}' for n,_ in nearby_basis)
@@ -154,13 +161,13 @@ def table_index(builder,blocks,old,end):
             confirmed.append(compact(table['rows'][r][0])+value+(suffix if suffix and not value.endswith(suffix) else ''))
         axis_rows={int(o['location'].split('/')[3]) for o in axes if o['location'].startswith('docx/t/')}
         printed_dates={(day,kind) for r in axis_rows for cell in table['rows'][r] for day,kind,_ in periods(cell)}
-        witnesses={loc:latest,**{o['location']:o['expected'] for o in [*axes,*amount_rows]}}
+        witnesses={loc:latest,**{o['location']:o['expected'] for o in [*axes,*amount_rows,*note_gaps]}}
         indexed[i]=dict(index=i,title=title,caption=caption['index'],subject=caption_subject(title,issuer),
                         lead=nearby[cut-1] if cut else None,scope=scope,date=date,latest=latest,
                         kinds={changed_axis(o,old,end) for o in axes},partial=bool(gaps or uncovered),unconfirmed=labels,
-                        confirmed=list(dict.fromkeys(confirmed)),roster=roster,
+                        confirmed=list(dict.fromkeys(confirmed)),roster=roster,has_note_gaps=bool(note_gaps),
                         witnesses=witnesses,printed_dates=printed_dates,
-                        refs=sorted(refs|{baseline+'#'+o['location'] for o in [*axes,*amount_rows]}|{baseline+'#'+loc}))
+                        refs=sorted(refs|{baseline+'#'+where for where in witnesses}))
     return indexed
 
 
@@ -176,7 +183,7 @@ def original_point(date_text,old):
 
 def local_date(builder,entry,old,end):
     p=entry['lead']
-    partial=entry.get('partial')
+    partial=entry.get('partial') or entry.get('has_note_gaps')
     if (not partial and (entry['date']!=end or entry['kinds']!={'point'}) or
             not p or p.get('heading_level') is not None or p.get('toc_entry')):
         return None
@@ -253,6 +260,7 @@ def store_change(builder,p,replacements,refs,group):
     else:
         builder.add('ready','table_introduction',loc,old,'linked_table_reporting_date',new=new,refs=sorted(refs),
                     extra={'table_introduction':group})
+    return True
 
 
 def primary_group(builder,blocks,position,entries,old,end):
@@ -368,7 +376,7 @@ def bind(builder,blocks):
         found=local_date(builder,entry,old,end)
         if found:
             clause,when,refs=found
-            if entry['partial']:
+            if entry['partial'] and not entry['has_note_gaps']:
                 if not re.search('借款|贷款|有息债务|有息负债',entry['subject']):
                     continue
                 subject=entry['subject']
@@ -380,8 +388,10 @@ def bind(builder,blocks):
                       f'{unresolved}归属于{end}的依据仍待核实；表内标有原期日期的金额仅作历史比较。')
                 disclose_dates(builder,entry['lead'],text,refs)
             else:
-                store_change(builder,entry['lead'],[(clause,clause.replace(when,relabel(when,old,end,'point'),1))],refs,
-                             dict(tables=[entry['index']],from_period=old,to_period=end,witnesses=entry['witnesses']))
+                changed=store_change(builder,entry['lead'],[(clause,clause.replace(when,relabel(when,old,end,'point'),1))],refs,
+                                     dict(tables=[entry['index']],from_period=old,to_period=end,witnesses=entry['witnesses']))
+                if changed and entry['has_note_gaps']:
+                    disclose_dates(builder,entry['lead'],'下表注明原期的金额仅作历史比较，相关分项的本期数待核实。',refs)
     for pos,p in enumerate(blocks):
         text=p.get('text','')
         if not p.get('toc_entry') and p.get('heading_level') is None and ('如下' in text or '下表' in text):
