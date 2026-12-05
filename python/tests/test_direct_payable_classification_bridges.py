@@ -87,3 +87,23 @@ class PayableClassificationBridges(unittest.TestCase):
                 if side in ('special','both'):
                     self.assertFalse(result[self.summary,2,1])
                     self.assertFalse(result[self.projects,3,4])
+
+    def test_scoped_report_date_basis_and_express_prohibitions(self):
+        examples=[
+            ('本章各分类表不得用于认定分类或明细的报告期归属。',False,False),
+            ('本章各分类表期末余额均为2036年8月31日；不使用九月末数据。',False,False),
+            ('计量政策：以下分类表按公允价值列示。',False,False),
+            ('披露口径：以下分类只包含部分项目。',False,False),
+            ('本章各分类表采用母公司口径。',False,False),
+            ('本章各分类表的编制单位为另一公司有限公司。',False,False),
+            ('本章各分类表不使用公允价值，一律按账面余额列示。',True,True),
+            ('本章存货分类表仅列示部分项目。',True,True),
+            ('本章其他应付款分类表仅列示部分项目。',False,True),
+            ('本章存货分类表仅列示部分项目。本章其他应付款分类表按公允价值列示。',False,True),
+            ('本章各分类表期末余额均为2036年9月30日。',True,True),
+        ]
+        for line,other,special in examples:
+            with self.subTest(line=line):
+                result=self.fields(scope=line)
+                self.assertEqual([bool(result[key]) for key in [(self.classification,3,1),(self.nature,3,1),
+                                 (self.summary,2,1),(self.projects,3,4)]],[other,other,special,special])

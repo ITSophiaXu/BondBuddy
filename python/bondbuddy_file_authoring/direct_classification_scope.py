@@ -1,0 +1,83 @@
+"""Scope a note's classification policies to their chapter, named account and physical table."""
+import re
+from .direct_component_note import NUMBERED, other_subject, require
+from .direct_note_schedule_rollforward import header_basis_safe
+from .direct_note_table_declarations import qualified
+from .direct_source_facts import DATE, NOTE_CHAPTER, NOTE_ITEM, compact, label_key, periods
+
+POLICY_PREFIX=re.compile(r'^(?:(?:附注|说明|计量政策|披露口径|计量口径|编制口径|口径说明)[:.]?)*')
+AREA=re.compile(r'^(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份)')
+TABLE=re.compile(r'(?:各(?:项|类)?|所有|全部)?(?:分类(?:表)?|明细(?:表)?|分项(?:表)?|各表|报表|项目)')
+GENERIC=re.compile(r'^(?:(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份|的|中|所列|列示的|各项|各类|全部|所有|各|有关|所附|及其))*$')
+MEASURE=r'(?:公允价值|评估(?:值|价|口径)|折现值|预算金额|合同总额|资金计划|逐宗|单宗|土地面积)'
+DENIED_MEASURE=re.compile(r'(?:未|不|不得|无需)(?:再|按|以|采用|使用|采取|适用|依据|按(?:照)?|以此)?'+MEASURE+
+                          r'(?:进行)?(?:计量|列示|计算|核算|填列|口径)?')
+PROHIBITION=re.compile(r'(?:不得|不能|不可|禁止|无法|不应|不作为|不用于|不适用于|不支持|不具备).{0,30}'
+                       r'(?:定期|认定|确定|核实|验证|确认|报告期|对应期间|时点|归属|依据|用途|使用)')
+NEW_GROUP=re.compile(r'[。,;](?=(?:(?:附注|说明|计量政策|披露口径|计量口径|编制口径|口径说明)[:.]?)*'
+                     r'(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份))')
+OPEN=re.compile(r'期初|年初|上年(?:年)?末')
+CLOSE=re.compile(r'期末|年末|截止|截至')
+
+
+def applies(line,topic,subheading):
+    head=POLICY_PREFIX.sub('',line,count=1)
+    if not AREA.match(head):
+        return bool(topic and head.startswith(topic) and TABLE.search(head[len(topic):]))
+    target=TABLE.search(head)
+    # A generic definition for primary-statement line items belongs to the existing note
+    # calendar reader. A separate declaration for the classification itself takes precedence.
+    if not target:
+        return bool(re.match(r'^(?:本章|本节|本附注|本报告).{0,8}(?:仅|只|采用|均为|不得|不使用)',head))
+    owner=head[:target.start()]
+    if GENERIC.fullmatch(owner):
+        return True
+    if topic and topic in owner or subheading and subheading in owner:
+        return True
+    return False
+
+
+def validate(line,issuer,day):
+    line=DENIED_MEASURE.sub('',line)
+    require(not re.search(MEASURE,line) and not qualified(line) and not PROHIBITION.search(line))
+    require(not other_subject(line,issuer) and header_basis_safe([[line]],issuer,'consolidated'))
+    for clause in re.split(r'[。,;]',line):
+        stamps=list(DATE.finditer(clause))
+        if not stamps:
+            continue
+        dates=periods(clause)
+        require(len(dates)==len(stamps))
+        previous=0
+        for stamp,(actual,kind,_) in zip(stamps,dates):
+            axis=clause[previous:stamp.start()]
+            opening=bool(OPEN.search(axis) and not CLOSE.search(OPEN.sub('',axis)))
+            allowed={str(int(day[:4])-1)+'-12-31',day[:4]+'-01-01'} if opening else {day}
+            require(kind=='point' and actual in allowed)
+            previous=stamp.end()
+
+
+def classification_scope_refs(blocks,table_index,issuer,day):
+    """Validate governing classification declarations and return their physical paragraph positions."""
+    cover=[];chapter=[];item=[];active=cover;topic=subheading=''
+    for b in blocks:
+        if b['index']==table_index:
+            require('rows' in b)
+            break
+        line=compact(b.get('text'))
+        if NOTE_CHAPTER.match(line):
+            chapter=[];item=[];active=chapter;topic=subheading=''
+        elif tag:=NOTE_ITEM.match(line):
+            item=[];active=item;topic=label_key(tag[2]);subheading=''
+        elif NUMBERED.match(line):
+            subheading=label_key(line)
+        elif line:
+            active.append((b['index'],line))
+    else:
+        require(False)
+    refs=set()
+    for index,line in (*cover,*chapter,*item):
+        for group in NEW_GROUP.split(line):
+            if applies(group,topic,subheading):
+                validate(group,issuer,day)
+                refs.add(index)
+    return refs

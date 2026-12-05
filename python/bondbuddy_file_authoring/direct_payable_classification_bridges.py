@@ -1,6 +1,7 @@
 """Date payable classification members and their subtotals through two signed statement endpoints."""
 import re
 from .direct_asset_note_disclosures import current_balances, opening
+from .direct_classification_scope import classification_scope_refs
 from .direct_component_note import AmbiguousNote, cent, cover_refs, reference, relevant_schedules, require
 from .direct_component_share import REPORT_WINDOW, SCHEDULE_PREFIX
 from .direct_financial_ratio_schedules import attached_basis, schedule_context
@@ -8,12 +9,11 @@ from .direct_narrative_series import agrees
 from .direct_note_schedule_rollforward import actual_sources, header_basis_safe
 from .direct_note_table_declarations import attached_declaration_lines, qualified, verified_marker_meanings
 from .direct_payable_components import ACCOUNT, SPECIAL, reconciled_closing_cells
-from .direct_source_facts import NOTE_CHAPTER, NOTE_ITEM, UNIT, UNIT_SCALE, amount, compact, periods
+from .direct_source_facts import UNIT, UNIT_SCALE, amount, compact, periods
 
 OTHER='其他应付款'
 TOTAL='合计'
 MARKERS={'','-','—','–','－'}
-DECLARATION=re.compile(r'^(?:(?:附注|说明)[:.]?)?(?:本(?:附注|章|节|报告|表)|以下|下列|上述|表内|表中|其他应付款|长期应付款|专项应付款)')
 MEASUREMENT=re.compile(r'评估值|公允价值|折现值|预算金额|合同总额|资金计划')
 NATURE=r'(?:按|按照)款项性质列示(?:的其他应付款)?'
 
@@ -32,24 +32,10 @@ def schedule_contexts(sources,topic,day):
             require(len(g['summary'])==len(g['detail'])==1)
             require(len(g['summary'][0])==len(g['detail'][0])==1)
             refs={f'{rel}#docx/p/{i}' for i in [*cover,*g['refs']]}
-            # A chapter-level limit applies even when the table caption itself is unqualified.
-            cover_policy={};chapter_policy={};item_policy={};active=cover_policy
             tables=[]
-            wanted={t['index']:(t,scale,policy) for stream in (g['summary'][0],g['detail'][0]) for t,scale,policy in stream}
-            for block in blocks:
-                line=compact(block.get('text'))
-                if NOTE_CHAPTER.match(line):
-                    chapter_policy={};item_policy={};active=chapter_policy
-                elif NOTE_ITEM.match(line):
-                    item_policy={};active=item_policy
-                elif line and DECLARATION.match(line):
-                    active[block['index']]=line
-                if block['index'] not in wanted:
-                    continue
-                tab,scale,policy=wanted[block['index']]
-                common={**cover_policy,**chapter_policy,**item_policy}
-                require(not any(qualified(v) or MEASUREMENT.search(v) or
-                                not header_basis_safe([[v]],sources.issuer,'consolidated') for v in common.values()))
+            for stream in (g['summary'][0],g['detail'][0]):
+                (tab,scale,policy),=stream
+                common=classification_scope_refs(blocks,tab['index'],sources.issuer,day)
                 local=attached_declaration_lines(blocks,[tab],sources.issuer,balance_columns=True)
                 for axis in ('closing','opening'):
                     meanings=verified_marker_meanings(local,sources.issuer,day,'point',scale,balance_column=axis)
