@@ -162,7 +162,7 @@ def note_tables(sources,end,opening):
         seen_chapter=seen_item=False
         classification=None
         detail={}
-        ordinary_cells={}
+        closing_cells={}
         for block in blocks:
             p=block['index']
             if 'rows' in block:
@@ -182,10 +182,11 @@ def note_tables(sources,end,opening):
                 else:
                     require(not (detail.keys()&table.keys()) and '合计' not in detail)
                     detail.update(table)
-                subaccount=ACCOUNT if mode=='classification' else '合计'
+                proven_rows=(ACCOUNT,'合计') if mode=='classification' else ('合计',)
                 for r,row in enumerate(block['rows'][1:],1):
-                    if compact(row[0])==subaccount:
-                        ordinary_cells[reference(rel,block,r,closing[0])]=(subaccount,table[subaccount][end])
+                    key=compact(row[0])
+                    if key in proven_rows:
+                        closing_cells[reference(rel,block,r,closing[0])]=(key,table[key][end])
                 continue
             line=compact(block.get('text',''))
             if not line or CONTINUATION.fullmatch(line.strip('():')):
@@ -224,13 +225,13 @@ def note_tables(sources,end,opening):
                         and cent(sum(v for v in values if v is not None))==cent(claimed))
                 if d==end:
                     require(None not in values)
-            found.append((classification,detail,refs,ordinary_cells))
+            found.append((classification,detail,refs,closing_cells))
     require(len(found)==1)
     return found[0]
 
 
-def dated_ordinary_cells(sources,end):
-    """Only the ordinary line and its own subtotal share this two-date proof."""
+def reconciled_closing_cells(sources,end):
+    """Date the classification total, the ordinary subaccount and the ordinary subtotal by their physical cells."""
     cache=sources.__dict__.setdefault('payable_subaccount_calendars',{})
     if end not in cache:
         try:
@@ -239,7 +240,7 @@ def dated_ordinary_cells(sources,end):
             controls=[sources.principal(ACCOUNT,d) for d in (end,opening)]
             require(all(controls))
             book=sources.book_headers(controls,end)
-            require(book and len(cells)==2)
+            require(book and len(cells)==3)
             ordinary,special,total=(classification[k] for k in (ACCOUNT,SPECIAL,'合计'))
             require(total[end]!=total[opening] and ordinary[end]!=ordinary[opening] and
                     all(special[d]>0 and cent(total[d])==cent(numeric(control))
@@ -251,10 +252,10 @@ def dated_ordinary_cells(sources,end):
     return cache[end]
 
 
-def ordinary_source(sources,field,end):
+def reconciled_source(sources,field,end):
     if not getattr(sources,'series',None) or field.axis!='期末' or field.unit not in UNIT_SCALE or field.value is None:
         return None
-    cells,source,_=dated_ordinary_cells(sources,end)
+    cells,source,_=reconciled_closing_cells(sources,end)
     if any(cells.get(r)==(field.row,field.value*UNIT_SCALE[field.unit]) for r in field.refs):
         return source
     return None
@@ -356,7 +357,7 @@ def prove(sources,text,loc):
         require(all(agrees(h[d]/UNIT_SCALE[u],v) for d,(v,u) in zip(days,samples)))
         for change in changes:
             original_change(change,h)
-        classification,detail,note_refs,ordinary_cells=note_tables(sources,end,opening)
+        classification,detail,note_refs,closing_cells=note_tables(sources,end,opening)
         principals=[sources.principal(ACCOUNT,d) for d in (end,opening)]
         require(all(principals))
         book_refs=sources.book_headers(principals,end)
@@ -384,8 +385,8 @@ def prove(sources,text,loc):
               (f.row==ACCOUNT or f.row in detail and lease_name(f.row) in names)}
     definition=cited_calendar(sources,end,included,note_refs)
     if definition:
-        verified,_,evidence=dated_ordinary_cells(sources,end)
-        if verified and verified==ordinary_cells:
+        verified,_,evidence=reconciled_closing_cells(sources,end)
+        if verified and verified==closing_cells:
             note_refs.update(evidence)
             sentence+=(f'合并资产负债表期末列示总额{numeric(principals[0]):,.2f}元，期末、年初余额分别与附注两列分类合计相符，'
                        '普通分项也分别与两列明细合计相符。'

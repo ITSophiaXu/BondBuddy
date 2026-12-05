@@ -220,9 +220,9 @@ def same_amount(field,printed,unit):
 def independent_source(facts,field,day):
     from .direct_primary_income_members import MEMBERS, corroboration
     if field.topic=='长期应付款' and field.row in ('长期应付款','合计'):
-        from .direct_payable_components import classification_total,ordinary_source
+        from .direct_payable_components import classification_total,reconciled_source
         sources=getattr(facts,'component_shares',None)
-        source=ordinary_source(sources,field,day)
+        source=reconciled_source(sources,field,day)
         if source or field.row=='长期应付款' or not classification_total(sources,field):
             return source
     if (field.topic,field.row) in MEMBERS:

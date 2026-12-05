@@ -15,7 +15,8 @@ class PayableComponents(unittest.TestCase):
     def job(self,*,old_amount='16',old_delta='4',basis='长期应付款',special='90000',
             note_scope='合并',old_scope='合并',close='240000',book_close='330000',wrong_name=False,extra=False,
             intro_party='',history_row='9',calendar='',equal_periods=False,
-            note_issuer=ISSUER,book_issuer=ISSUER,book_open='270000',detail_title='长期应付款按性质列示'):
+            note_issuer=ISSUER,book_issuer=ISSUER,book_open='270000',detail_title='长期应付款按性质列示',
+            first_detail_close='70000'):
         baseline=Document()
         baseline.add_paragraph(ISSUER)
         order=['2036年6月末','2035年末','2034年末']
@@ -42,12 +43,16 @@ class PayableComponents(unittest.TestCase):
         note.add_paragraph('（一）长期应付款')
         total='270000' if equal_periods else '330000'
         if equal_periods:
-            close,special,book_close='200000','70000',total
+            close,special='200000','70000'
+            if book_close=='330000':
+                book_close=total
         self.summary=grid(note,[['项目','期末余额','年初余额'],['长期应付款',close,'200000'],['专项应付款',special,'70000'],['合计',total,'270000']])
         note.add_paragraph('1、长期应付款')
         note.add_paragraph(detail_title)
         head=['项目','期末余额','年初余额']
-        self.detail=grid(note,[head,['丙方有限公司融资租赁' if wrong_name else '甲方有限公司融资租赁','70000','110000']])
+        first_detail=[] if first_detail_close is None else [
+            ['丙方有限公司融资租赁' if wrong_name else '甲方有限公司融资租赁',first_detail_close,'110000']]
+        self.detail=grid(note,[head,*first_detail])
         self.last=grid(note,[head,['乙方有限公司融资租赁','130000' if equal_periods else '170000','90000'],['合计','200000' if equal_periods else '240000','200000']])
         book=Workbook()
         sheet=book.active
@@ -148,6 +153,46 @@ class PayableComponents(unittest.TestCase):
                        dict(calendar='资产负债表项目“期末”指2036年6月30日。')):
             with self.subTest(change=change):
                 self.assertEqual(self.job(**change),[])
+
+    def test_calendar_warning_uses_the_same_physical_classification_total_as_the_dated_narrative(self):
+        from bondbuddy_file_authoring import direct_obligations as ob,direct_note_period_limits as limits
+        day='2036-09-30'
+        calendar='资产负债表项目“期末”指2036年6月31日。'
+        for close,confirmed in [(330000,True),(330000.000001,True),(330000.01,False)]:
+            with self.subTest(close=close):
+                matches=self.job(calendar=calendar,book_close=close)
+                self.assertEqual(bool(matches),confirmed)
+                builder,*_=ob.classify_locked_inputs(self.root,ob.load(self.root/'input.json'))
+                fields=limits.source_columns(builder.facts.component_shares,day)
+                ref=f'notes.docx#docx/t/{self.summary}/3/1'
+                total=fields[ref]
+                self.assertEqual(bool(limits.independent_source(builder.facts,total,day)),confirmed)
+                if confirmed:
+                    self.assertIn('期末列示总额330,000.00元',matches[0]['suggested_insert'])
+                    builder.knowledge=[dict(text='保留相互冲突的值、版本、时点和来源。',source='rule.md')]
+                    limits.bind(builder,list(builder.facts.component_shares.blocks.values()))
+                    warning,=[i for i in builder.obligations if i['location']==self.loc and i['reason']==limits.REASON]
+                    self.assertNotIn(ref,warning['evidence'])
+                    self.assertNotIn(limits.field_text(total),warning['expected'])
+                    self.assertIn('的归属仍待核实',warning['expected'])
+                    self.assertIn(limits.field_text(fields[f'notes.docx#docx/t/{self.summary}/2/1']),warning['expected'])
+
+    def test_fractional_fen_cannot_bind_a_classification_total_without_both_reconciled_schedules(self):
+        from bondbuddy_file_authoring import direct_obligations as ob,direct_note_period_limits as limits
+        day='2036-09-30'
+        for change in (dict(book_open=''),dict(book_open='270000.01'),dict(note_issuer='另一家企业有限公司'),
+                       dict(book_issuer='另一家企业有限公司'),dict(note_scope='母公司'),dict(first_detail_close=None),
+                       dict(first_detail_close=''),dict(detail_title='长期应付款按性质列示（部分）'),
+                       dict(equal_periods=True,book_close=270000.000001)):
+            with self.subTest(change=change):
+                options=dict(calendar='资产负债表项目“期末”指2036年6月31日。',book_close=330000.000001)
+                options.update(change)
+                self.job(**options)
+                builder,*_=ob.classify_locked_inputs(self.root,ob.load(self.root/'input.json'))
+                fields=limits.source_columns(builder.facts.component_shares,day)
+                for f in fields.values():
+                    if f.topic=='长期应付款':
+                        self.assertIsNone(limits.independent_source(builder.facts,f,day))
 
     def test_grouped_monetary_figures_stay_inside_their_clause(self):
         from bondbuddy_file_authoring.direct_payable_components import original
