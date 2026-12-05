@@ -1007,6 +1007,9 @@ def verify(root,document,decisions=None):
             if ok and physical.get('printed_interim_source'):
                 target, statement=physical['printed_interim_source']
                 ok=anchors.read(target)==reader.read(target)==statement
+            if ok and physical.get('rolling_interim_source'):
+                target, prior_statement, current_statement=physical['rolling_interim_source']
+                ok=anchors.read(target)==prior_statement and reader.read(target)==current_statement
             if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
                                     disclosure=physical['gap_summary']))

@@ -21,12 +21,13 @@ KIND = 'interim_financial_report_status'
 class InterimReportStatus(unittest.TestCase):
     def job(self, notes=(), sheet_status='', historical_status='', note_owner=ISSUER,
             sheet_owner=ISSUER, existing='', rules=RULE, note_day='2032年1-9月',
-            section='第五节 发行人主要财务情况', separate_report=(), extra_sheet=(), preamble=(), source=SOURCE):
+            section='第五节 发行人主要财务情况', separate_report=(), extra_sheet=(), preamble=(), source=SOURCE,
+            flow_scopes=('合并','合并'), flow_owner=None, before_source=(), balance_scope='合并'):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         base = Document()
-        for line in (ISSUER, section, '一、财务报告编制及审计情况', '（一）审计情况', source, HISTORY):
+        for line in (ISSUER, section, '一、财务报告编制及审计情况', '（一）审计情况', *before_source, source, HISTORY):
             base.add_paragraph(line)
         if existing:
             base.add_paragraph(existing)
@@ -36,12 +37,17 @@ class InterimReportStatus(unittest.TestCase):
         base.save(root/'draft.docx')
         wb = Workbook()
         sheet = wb.active
-        sheet.title = '合并资产负债表'
-        for row in (('合并资产负债表',),('编制单位：'+sheet_owner,'2032年9月30日','单位：元'),
+        sheet.title = balance_scope+'资产负债表'
+        for row in ((sheet.title,),('编制单位：'+sheet_owner,'2032年9月30日','单位：元'),
                     *[(line,) for line in preamble],
                     ('本公司2032年1-9月财务报表'+sheet_status+'。' if sheet_status else '',),
                     ('项目','2032年9月末','2031年末'+historical_status),('资产总计',34560,29400)):
             sheet.append(row)
+        for name,scope,label in zip(('利润表','现金流量表'),flow_scopes,('营业收入','经营活动产生的现金流量净额')):
+            flow=wb.create_sheet(scope+name)
+            for row in ((flow.title,),('编制单位：'+(flow_owner or sheet_owner),'2032年1-9月','单位：元'),
+                        ('项目','2032年1-9月'),(label,12500)):
+                flow.append(row)
         if extra_sheet:
             tab=wb.create_sheet('母公司资产负债表')
             for row in [('母公司资产负债表',),('编制单位：'+sheet_owner,'2032年9月末','单位：元'),
@@ -216,6 +222,32 @@ class InterimReportStatus(unittest.TestCase):
             doc.paragraphs[pos].text=wrong
             doc.save(root/'damaged.docx')
             self.assertFalse(verify(root,root/'damaged.docx')['ok'])
+
+    def test_partial_or_mixed_statement_sets_only_identify_the_supported_sheets(self):
+        for options,supported in (
+                (dict(flow_scopes=()),'合并资产负债表'),
+                (dict(flow_scopes=('母公司','母公司')),'合并资产负债表'),
+                (dict(flow_owner='合成其他乙有限公司'),'合并资产负债表'),
+                (dict(balance_scope='母公司',flow_scopes=('母公司','母公司')),'母公司资产负债表')):
+            with self.subTest(options=options):
+                _,items,ops=self.job(**options)
+                self.assertFalse(any(o['kind']=='replace' and o['location']=='docx/p/4' for o in ops))
+                self.assertIn(supported,items[0]['expected'])
+                self.assertNotIn('财务数据取自发行人本期财务报表',items[0]['expected'])
+
+    def test_local_alias_controls_issuer_wide_claims(self):
+        foreign='本小节中的“本公司”专指担保人合成其他乙有限公司。'
+        _,items,_=self.job(source=SOURCE.replace('来源于发行人','来源于本公司'),before_source=(foreign,))
+        self.assertFalse(items)
+        _,items,_=self.job(source=SOURCE,before_source=(foreign,))
+        self.assertEqual(items[0]['reason'],'closed_interim_report_source')
+
+    def test_ineffective_or_prohibited_source_rule_cannot_authorize_an_issuer_wide_claim(self):
+        for rule in ('本项目明确禁止依据“中期依据对应报表与附注”更新财务数据来源总括句。',
+                     '旧规则“中期依据对应报表与附注”已经废止。','示例：中期依据对应报表与附注。',
+                     RULE+'本项目明确禁止更新财务数据来源总括句。'):
+            with self.subTest(rule=rule):
+                self.assertFalse(self.job(rules=rule)[1])
 
     def test_local_declarations_override_an_issuers_cover(self):
         stated='报告主体：合成其他乙有限公司'
