@@ -24,7 +24,12 @@ TARGET = 'input.json#target/details/target_reporting_periods'
 RETRACTED = re.compile('(?:通知|决定|任免|前述事项|上述事项|上述说法|离任说法).{0,16}(?:作废|撤回|撤销|有误|不实|被否认)')
 OWNER = r'(?:发行人|本公司)'
 PROHIBIT = re.compile(r'(?:废止|停止|暂停|停用|禁止|不能|不得|不再|不应|无需|不适用)(?:继续)?(?:按|将|对|执行|适用|采用|要求|使用|应用|进行|启用|依据|落实|援引|套用)*[“"]?$')
-REVOKE = re.compile(r'^[”"]?(?:的)?(?:规则|规定|政策|要求|指引|做法|条款)?(?:现|均|已|予以|正式|已经|暂时)*(?:废止|失效|作废|停用|撤销|不再适用|不适用|不得(?:用于|适用|执行)|禁止执行)')
+REVOKE = re.compile(r'^[”"]?(?:的)?(?:旧版|旧有|旧|原有|原)?(?:规则|规定|政策|要求|指引|做法|条款)?(?:现|均|已|予以|正式|已经|暂时)*(?:废止|失效|作废|停用|撤销|不再适用|不适用|不得(?:用于|适用|执行)|禁止执行)')
+TIME_EDIT_BAN = re.compile(r'^(?:(?:本期|本次|本项目|现行)(?:规则|项目)?[:：]?)?'
+                           r'(?:严禁|禁止|不得|不允许|停止|暂停)(?:对|将)?'
+                           r'(?:历史(?:公司)?治理(?:风险)?(?:披露|段落|表述)?|治理(?:风险)?历史披露)'
+                           r'(?:的)?(?:作出|作|进行|实施|加以)?(?:时点|时态|时间归属)'
+                           r'(?:改写|调整|修改|限定|重写)(?:操作|处理)?$')
 DIRECTIVES = {
     '保留仍成立的历史风险': ('治理风险历史时点限定','历史风险保留'),
     '任职/监事安排仍须当期核验': ('任职/监事安排的当期核验','当期任职核验'),
@@ -38,9 +43,13 @@ def rule_refs(rules, text):
         for clause in re.split('[。,;\n]',compact(rule['text'])):
             if re.search('示例|反例|假设',clause):
                 continue
+            if text=='保留仍成立的历史风险' and TIME_EDIT_BAN.fullmatch(clause):
+                return set()
             for subject in (text,*DIRECTIVES.get(text,())):
                 for mention in re.finditer(re.escape(subject),clause):
-                    if PROHIBIT.search(clause[:mention.start()]) or REVOKE.match(clause[mention.end():]):
+                    before=clause[:mention.start()]
+                    ban=PROHIBIT.search(before)
+                    if (ban and not before[:ban.start()].endswith(('未','不','无需'))) or REVOKE.match(clause[mention.end():]):
                         return set()
                     if subject==text:
                         witnesses.add(rule['source'])
@@ -176,7 +185,7 @@ OFFICE=r'(?P<role>'+ROLE+r')'
 APPOINT=re.compile(DAY+r',?(?:(?:发行人|公司|本公司)(?:的)?)?'
                    r'(?:股东(?:会|大会)?|董事会)(?:决定|决议)?(?:正式)?(?:任命|聘任|选举)'
                    +PERSON+r'(?:为|担任)'+OWNER+r'(?:的)?'+OFFICE+r'(?:职务)?')
-INCUMBENT=re.compile(r'截至'+DAY+r',?'+OWNER+r'(?:的)?'+OFFICE+
+INCUMBENT=re.compile(r'截至'+DAY+r',?'+OWNER+r'(?:的)?(?:现任|在任)?'+OFFICE+
                      r'(?:(?P<vacancy>(?:职位|岗位|席位)?(?:仍然|仍|尚|为)?(?:空缺|暂缺|缺位))|(?:现任)?(?:为|由)'+PERSON+r'(?:担任)?)')
 INCUMBENT_FIRST=re.compile(r'截至'+DAY+r',?'+PERSON+r'(?:担任|在任)'+OWNER+r'(?:的)?'+OFFICE)
 NOT_NAME=re.compile('未|不详|拟|待定|候选|候任|代行|暂代|代理|可能|或|空缺|暂无|计划|推荐|姓名|先生|女士')
@@ -209,7 +218,7 @@ def documented_roles(sources,old,end):
         excluded=excluded_blocks(blocks,end)
         owner_refs=[f'{rel}#docx/p/{i}' for i in cover]
         own=True
-        last=None
+        recent={}
         # A retraction belongs to a physical record in this attachment.
         local=[]
         for b in blocks:
@@ -221,26 +230,39 @@ def documented_roles(sources,old,end):
             if m:=re.fullmatch(r'(?:公司名称|企业名称|报告主体):(.+)',line):
                 own=m[1]==sources.issuer
                 owner_refs=[*(f'{rel}#docx/p/{i}' for i in cover),ref]
-                last=None
+                recent.clear()
                 continue
             if b['index'] in excluded or not own:
-                last=None
+                recent.clear()
                 continue
             if re.search('假设|例如|示例|传闻|据称|未经证实|不属实|引述|[“”「」]',line):
-                last=None
+                recent.clear()
                 continue
             for sentence in re.findall(r'[^。！？!?]+[。！？!?]?',raw):
                 claim=compact(sentence)
-                if WITHDRAWN.fullmatch(claim) and last is not None:
-                    role,kind,*_=local[last][0]
-                    named=re.search(ROLE,claim)
-                    if (not named or named[0]==role) and (('任命' in claim)==(kind=='appointment') or '任职决定' in claim):
+                named=re.search(ROLE,claim)
+                role=named[0] if named else None
+                if WITHDRAWN.fullmatch(claim):
+                    kinds=('appointment','incumbent') if '任职决定' in claim else (
+                        'appointment' if '任命' in claim else 'incumbent',)
+                    matches=[recent[k,role] for k in kinds if (k,role) in recent]
+                    if matches:
+                        last=max(matches)
                         local[last]=None
+                        recent={key:idx for key,idx in recent.items() if idx!=last}
                 elif item:=current_record(sentence,sources.issuer,old,end):
-                    last=len(local)
+                    office,kind,*_=item
+                    recent[kind,office]=recent[kind,None]=len(local)
                     local.append((item,sentence.strip().rstrip('。')+'。',{ref,*owner_refs}))
-                    continue
-                last=None
+                elif CHAPTER.match(claim) or ORDINAL.match(claim) or b.get('heading_level') is not None:
+                    recent.clear()
+                elif re.search('任命|聘任|选举',claim):
+                    # The next unqualified reference can now refer to this other appointment.
+                    recent.pop(('appointment',None),None)
+                    recent.pop(('appointment',role),None)
+                elif named and re.search('在任|担任|现任|空缺',claim):
+                    recent.pop(('incumbent',None),None)
+                    recent.pop(('incumbent',role),None)
         for entry in local:
             if entry:
                 item,printed,refs=entry

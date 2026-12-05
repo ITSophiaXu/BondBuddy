@@ -155,6 +155,36 @@ class GovernanceRiskHistory(unittest.TestCase):
                 _,_,items=self.job(summary=SUMMARY,rule=RULE+'\n'+change)
                 self.assertEqual(len(items),count)
 
+    def test_explicit_governance_action_ban_and_repeal_of_the_old_directive(self):
+        prohibition='本期不得对历史治理披露作时点改写'
+        repeal='保留仍成立的历史风险的旧规则已废止'
+        for rule,count in ((prohibition+'；'+repeal+'。',0),(prohibition+'。',0),(repeal+'。',0),
+                           ('本期禁止对历史治理风险披露进行时点调整。',0),
+                           ('本期不得对历史土地披露作时点改写；保留仍成立的历史担保条款的旧规则已废止。',1),
+                           ('不得把历史治理风险误认作本期已发生风险。',1),
+                           ('本期不禁止对历史治理披露作时点改写。',1)):
+            with self.subTest(rule=rule):
+                self.assertEqual(len(self.job(rule=RULE+'\n'+rule)[2]),count)
+
+    def test_incumbent_before_the_office_and_named_issuer(self):
+        for owner in ('发行人',ISSUER):
+            with self.subTest(owner=owner):
+                fact='截至2033年9月30日，'+owner+'现任董事长为郑航。'
+                _,_,items=self.job(new_note=[fact])
+                self.assertIn(fact,items[0]['expected'])
+                self.assertIn('notes.docx#docx/p/3',items[0]['evidence'])
+
+    def test_withdrawal_survives_neutral_prose_and_respects_the_intervening_owner(self):
+        appoint='2033年8月1日，公司股东任命郑航为发行人董事长。'
+        neutral='会议按章程召开。'
+        retract='上述任命已被撤销。'
+        for evidence in ([appoint,neutral,retract],[appoint+neutral+retract]):
+            _,_,items=self.job(new_note=evidence)
+            self.assertNotIn(appoint,items[0]['expected'])
+        other='2033年8月3日，公司股东任命温晴为子公司董事长。'
+        _,_,items=self.job(new_note=[appoint,other,neutral,retract])
+        self.assertIn(appoint,items[0]['expected'])
+
     def test_independently_dated_historical_and_later_appointments_are_untouched(self):
         dated = '截至2033年6月30日，发行人董事长仍空缺。'
         new = '2033年8月1日，股东任命郑航为发行人董事长。'
