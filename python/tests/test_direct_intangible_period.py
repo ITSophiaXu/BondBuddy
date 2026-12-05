@@ -127,6 +127,23 @@ class IntangiblePeriod(unittest.TestCase):
             with self.subTest(line=line):
                 self.assert_category_date(lambda base, note, sheet: note.add_paragraph(line), expected)
 
+    def test_book_basis_and_the_basis_excluded_by_a_declaration_are_distinct(self):
+        declarations = (
+            ('本表所列金额不代表账面余额。', False),
+            ('本表并非不使用公允价值。', False),
+            ('本表采用评估价值，不代表账面净值。', False),
+            ('本表所列不是公允价值，按账面余额列示。', True),
+            ('本表不得按公允价值计量，一律按账面价值列示。', True),
+        )
+        for line, expected in declarations:
+            with self.subTest(line=line):
+                self.assert_category_date(lambda base, note, sheet: note.add_paragraph('注：' + line), expected)
+
+        def chapter_disclaims_book_amounts(base, note, sheet):
+            anchor = next(p for p in note.paragraphs if '金额单位' in p.text)
+            anchor.insert_paragraph_before('本章无形资产分类表所列金额不反映账面价值。')
+        self.assert_category_date(chapter_disclaims_book_amounts, False)
+
     def test_disclosed_movements_must_reconcile_to_both_ends_of_each_class(self):
         for label, flows, expected in (
             ('each printed row closes', [('20','0'),('10','0'),('10','0')], True),

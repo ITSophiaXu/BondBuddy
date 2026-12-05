@@ -10,9 +10,15 @@ POLICY_PREFIX=re.compile(r'^(?:(?:'+PREFIX+r')[:.]?)*')
 AREA=re.compile(r'^(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份)')
 TABLE=re.compile(r'(?:各(?:项|类)?|所有|全部)?(?:分类(?:表)?|明细(?:表)?|分项(?:表)?|各表|报表|项目)')
 GENERIC=re.compile(r'^(?:(?:本章|本节|本附注|本报告|以下|下列|上述|本次|本份|的|中|所列|列示的|各项|各类|全部|所有|各|有关|所附|及其))*$')
-MEASURE=r'(?:公允价值|评估(?:值|价|口径)|折现值|预算金额|合同总额|资金计划|逐宗|单宗|土地面积)'
-DENIED_MEASURE=re.compile(r'(?:未|不|不得|无需)(?:再|按|以|采用|使用|采取|适用|依据|按(?:照)?|以此)?'+MEASURE+
+MEASURE=r'(?:公允价值|评估(?:价值|值|价|口径)|折现值|预算金额|合同总额|资金计划|逐宗|单宗|土地面积)'
+DENIED_MEASURE=re.compile(r'(?:不是|并非|不代表|不反映|不得|无需|未|不)(?:再)?(?:按照|按|以|采用|使用|采取|适用|依据|以此)?'+MEASURE+
                           r'(?:进行)?(?:计量|列示|计算|核算|填列|口径)?')
+UNDONE_EXCLUSION=re.compile(r'(?:并非|并不|不是|不能|无法|不得|未能|尚未|未|是否|若|假如|可能)'
+                            r'(?:认定|断定|证实|证明|确定|确认|说明|排除|保证|要求)?[“「"]?$')
+DENIED_BOOK_BASIS=re.compile(r'(?:不代表|不反映|不对应|不构成|不属于|不等(?:同)?于|不能代表|无法反映|'
+                             r'不是|并非|而非|不按(?:照)?|未按(?:照)?|不采用|不使用|不以)'
+                             r'(?:该(?:项|类)|本(?:项|类|期)|期末|期初|年末|实际|会计|财务报表)?'
+                             r'(?:账面(?:余额|价值|金额|净值|净额)|摊余成本)')
 PROHIBITION=re.compile(r'(?:不得|不能|不可|禁止|无法|不应|不作为|不用于|不适用于|不支持|不具备).{0,30}'
                        r'(?:定期|认定|确定|核实|验证|确认|报告期|对应期间|时点|归属|依据|用途|使用)')
 STANDARD_ACCOUNTS={'存货','无形资产','其他应付款','长期应付款','专项应付款'}
@@ -76,9 +82,19 @@ def scoped_authority_blocks(blocks,topic):
     return filtered
 
 
+def different_basis(line):
+    """An explicit exclusion of fair value can support book amounts only when that exclusion stands."""
+    for clause in re.split(r'[。,，;；]',line):
+        def drop_excluded(match):
+            return match[0] if UNDONE_EXCLUSION.search(clause[:match.start()]) else ''
+        remaining=DENIED_MEASURE.sub(drop_excluded,clause)
+        if re.search(MEASURE,remaining) or DENIED_BOOK_BASIS.search(remaining) or PROHIBITION.search(remaining):
+            return True
+    return False
+
+
 def validate(line,issuer,day):
-    line=DENIED_MEASURE.sub('',line)
-    require(not re.search(MEASURE,line) and not qualified(line) and not PROHIBITION.search(line))
+    require(not different_basis(line) and not qualified(line))
     require(not other_subject(line,issuer) and header_basis_safe([[line]],issuer,'consolidated'))
     for clause in re.split(r'[。,;]',line):
         stamps=list(DATE.finditer(clause))

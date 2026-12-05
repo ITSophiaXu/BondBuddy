@@ -3,7 +3,7 @@ from decimal import Decimal
 import re
 from .direct_asset_note_disclosures import current_balances,disclose_source_period,opening
 from .direct_carrying_component import HEADINGS
-from .direct_classification_scope import DENIED_MEASURE,MEASURE,PROHIBITION,classification_scope_refs,scoped_authority_blocks
+from .direct_classification_scope import classification_scope_refs,different_basis,scoped_authority_blocks
 from .direct_closed_statement_details import DASH,exact_money
 from .direct_component_note import AmbiguousNote,CHAPTER,reference,require
 from .direct_component_share import REPORT_WINDOW,SCHEDULE_PREFIX
@@ -14,9 +14,6 @@ from .direct_note_schedule_rollforward import actual_sources,existing_period_gap
 from .direct_source_facts import CONTINUATION,NOTE_ITEM,NOTE_CHAPTER,UNIT,UNIT_SCALE,amount,compact,label_key,periods
 
 TOPIC='无形资产'
-
-def different_basis(line):
-    return re.search(MEASURE,DENIED_MEASURE.sub('',line)) or PROHIBITION.search(line)
 
 def positions(tables):
     result={}; axis=None; labels={}
