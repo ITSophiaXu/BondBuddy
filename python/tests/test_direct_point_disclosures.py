@@ -78,7 +78,8 @@ class PointDisclosures(unittest.TestCase):
         forecast='下列各项仅在项目获批的假设下适用。'
         actual='上述情景举例结束，发行人实际合并资产负债表列示。'
         for prefix,suffix,expected in [([opened],[closed],body),([opened,closed],[],new),
-                ([forecast],[],body),([forecast,actual],[],new),
+                ([forecast],[],body),(['经项目组说明，'+forecast],[],body),
+                (['经项目组说明，以下数据均为预计数。'],[],body),([forecast,actual],[],new),
                 ([forecast,'“发行人实际合并财务报表列示”引自预算示例。'],[],body),
                 ([forecast,'以上并非发行人实际合并资产负债表列示。'],[],body)]:
             with self.subTest(prefix=prefix):

@@ -175,7 +175,7 @@ def reporting_frame(sources,index):
             intro=SUBJECT_INTRO.search(text)
             if SCENARIO.search(text) or ACTUALS.search(text):
                 for sentence in re.split('[。；;！？!?]',text):
-                    if (re.match(r'^(?:以下|下列|下文|本段|本节|本章|该节|本部分)',sentence) or ACTUALS.search(sentence)
+                    if (re.search(r'(?:^|[,，:：])\s*(?:以下|下列|下文|本段|本节|本章|该节|本部分)',sentence) or ACTUALS.search(sentence)
                             or re.fullmatch(r'[^。；;]{0,40}(?:预算|假设|预测|模拟)(?:数据|条件)?如下[:：]?',sentence)):
                         scenario=scenario_after(sentence,scenario)
             if not intro:
