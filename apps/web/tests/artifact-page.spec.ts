@@ -535,3 +535,16 @@ test('readable delivery notes, clean-first cards and hidden diagnostics on deskt
   }
   expect(data.calls.every(c=>c.method==='GET')).toBe(true);
 });
+
+test('new update result offers only the canonical revision and downloads no clean artifact',async({page})=>{
+  const data=state();data.deliveryOverride={delivery_policy:'generated_revision_v1',clean_artifact_id:undefined,baseline_artifact_id:undefined};
+  await installApi(page,data);
+  await page.goto(`/#/artifacts/${ids.revision}`);
+  await expect(page.getByRole('button',{name:'下载修订版',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'下载清洁版',exact:true})).toHaveCount(0);
+  await expect(page.getByText('修订稿已生成，可以下载。',{exact:true})).toBeVisible();
+  const download=page.waitForEvent('download');
+  await page.getByRole('button',{name:'下载修订版',exact:true}).click();
+  await download;
+  expect(data.metadataReads[ids.clean]??0).toBe(0);
+});

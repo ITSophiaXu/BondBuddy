@@ -555,7 +555,7 @@ async function persistAvailableWord(pool:Pool,lease:Lease,inspection:DocxInspect
 // Generated pairs use file availability only; legacy processors retain their inspector.
 // Both policies require owned private storage and byte-for-byte readback.
 export async function promoteWordArtifact(pool:Pool,lease:Lease,candidate:Buffer,blobs:PrivateBlobs,policy?:import('@bondbuddy/contracts').GeneratedWordDeliveryPolicy):Promise<WordPromotionResult> {
-  const inspection=await withPerformanceSpan('document.inspect',{input_bytes:candidate.length},()=>(policy==='generated_pair_v1'||policy==='generated_review_v1')?inspectGeneratedWord(candidate):inspectDocx(candidate));
+  const inspection=await withPerformanceSpan('document.inspect',{input_bytes:candidate.length},()=>(policy==='generated_pair_v1'||policy==='generated_review_v1'||policy==='generated_revision_v1')?inspectGeneratedWord(candidate):inspectDocx(candidate));
   const identity=wordArtifactIdentity(lease,inspection);
   if(inspection.quality_status!=='passed')return persistRejectedWord(pool,lease,inspection,identity);
   await withPerformanceSpan('artifact.prepare_registration',{},()=>transaction(pool,async client=>{
@@ -692,6 +692,13 @@ export async function finish(pool:Pool,lease:Lease,outcome:'failed'|'succeeded'|
   }
   return withPerformanceSpan('run.terminal_persist',{outcome},()=>transaction(pool,async client=>{
     const {r,j}=await lockedLease(client,lease);
+    const lockedManifest=(await client.query('SELECT manifest FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND revision=$3',[r.owner_user_id,r.project_id,r.input_revision])).rows[0]?.manifest;
+    const revisionOnly=r.task_kind==='update'&&lockedManifest?.authoring?.word_delivery_policy==='revision_only_v1';
+    if(outcome==='succeeded'||outcome==='test_completed'){
+      const delivery=j.checkpoint?.stages?.word_delivery_pair;
+      if(revisionOnly ? delivery?.delivery_policy!=='generated_revision_v1'||delivery.revision_artifact_id!==artifact.id||!!delivery.clean_artifact_id
+        : delivery?.delivery_policy==='generated_revision_v1')throw new Problem(422,'DELIVERY_FAILED','Locked Word delivery policy not satisfied');
+    }
     // Charge the remaining locked price only when delivery is ready. Insufficient funds preserve the pair.
     if(outcome==='succeeded'&&!j.user_pause_requested){
       const coveredZero=(await client.query(`SELECT (EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage
@@ -729,9 +736,11 @@ export async function finish(pool:Pool,lease:Lease,outcome:'failed'|'succeeded'|
         if(!ready?.ready)throw new Problem(422,'DELIVERY_FAILED','Delivered immutable consistency report required');
       }else if((r.billing_mode==='fixed_credits'||coveredZero)&&r.task_kind!=='review'){
         const pair=j.checkpoint?.stages?.word_delivery_pair;
-        if(!pair?.revision_artifact_id||!pair?.clean_artifact_id||pair.revision_artifact_id!==artifact.id)
-          throw new Problem(422,'DELIVERY_FAILED','Both generated Word files required for settlement');
-        for(const id of [pair.revision_artifact_id,pair.clean_artifact_id]){
+        const single=revisionOnly;
+        if(!pair?.revision_artifact_id||pair.revision_artifact_id!==artifact.id||
+          (single ? pair.delivery_policy!=='generated_revision_v1'||!!pair.clean_artifact_id : !pair.clean_artifact_id))
+          throw new Problem(422,'DELIVERY_FAILED','Locked Word delivery policy not satisfied');
+        for(const id of single?[pair.revision_artifact_id]:[pair.revision_artifact_id,pair.clean_artifact_id]){
           const ready=await client.query(`SELECT 1 FROM bb_artifact_versions a JOIN bb_word_delivery_evidence e ON e.id=a.word_delivery_evidence_id
             WHERE a.id=$1 AND a.owner_user_id=$2 AND a.run_id=$3 AND a.delivery_status='available'
               AND e.owner_user_id=a.owner_user_id AND e.run_id=a.run_id AND e.artifact_id=a.id AND e.artifact_version=a.version

@@ -27,7 +27,7 @@ export function lockProspectusEditBase(current: Pick<ProspectusVersions['version
   if (!current) return requested;
   if (!current.artifact_id) return requested === undefined ? null : requested;
   if (requested === null)
-    throw conflict('INPUT_REVISION_CONFLICT', '当前已采用清洁稿，请使用当前稿默认基线，或选择准确的历史成果后重新开始。');
+    throw conflict('INPUT_REVISION_CONFLICT', '当前已采用募集书成果，请使用当前稿默认基线，或选择准确的历史成果后重新开始。');
   // A viewed successful historical result may differ from current. The existing
   // owner/quality/source/issuer checks below input locking verify its exact pin.
   if (requested !== undefined) return requested;

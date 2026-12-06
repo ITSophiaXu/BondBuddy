@@ -115,6 +115,10 @@ def audit(baseline_path, tracked_path, author, input_path=None, operations_path=
             if sha(raw) != result['baseline_sha256'] or data['revision_author'] != author:
                 raise ValueError('WORD_FORMAT_REPLAY_INPUT_MISMATCH')
             expected = editor.tracked_parts()
+            if data.get('delivery_policy')=='generated_revision_v1':
+                # The previous tracked version stays immutable; restoration compares its accepted view.
+                from .template_manifest import editing_model
+                before, baseline_roots, baseline_nodes = editing_model(before, True)
             from .format_plan import plan_summary
             result['format_adjustments'] = plan_summary(editor.format_plan)
             old_ids = {n.get(q('id')) for n in xml(before['word/document.xml']).iter()
@@ -148,7 +152,7 @@ def audit(baseline_path, tracked_path, author, input_path=None, operations_path=
                 strip_added_comment_markers(new, new_comment_ids)
                 if expected is not None:
                     from .format_plan import restore_absent_property_shells
-                    restore_absent_property_shells(new, editor.format_plan, part)
+                    restore_absent_property_shells(new, editor.format_plan, part, (baseline_roots,baseline_nodes) if data.get('delivery_policy')=='generated_revision_v1' else None)
                 if canonical(old) != canonical(new):
                     result['issues'].append({'code': 'UNEXPECTED_SOURCE_CHANGE', 'part': part,
                                              'areas': changed_properties(old, new)})

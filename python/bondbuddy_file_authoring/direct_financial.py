@@ -135,7 +135,8 @@ def text(node):
 
 
 def docx_facts(path, issuer):
-    root = parse_xml(package(path)['word/document.xml'])
+    from .check import resolve_revisions
+    root = resolve_revisions(parse_xml(package(path)['word/document.xml']), True)
     body = root.find(Q('body'))
     all_text = text(body)
     facts = defaultdict(list)

@@ -29,7 +29,7 @@ def render_pages(source: Path, area: Path, executable: str) -> int:
     return count
 
 
-def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path, author: str, minimum: float):
+def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float):
     tracked, baseline = package(tracked_path), package(baseline_path)
     revisions = [node for name, raw in tracked.items() if STORY.fullmatch(name)
                  for node in parse_xml(raw).iter() if node.tag in REV and node.get(Q('author')) == author]
@@ -37,9 +37,12 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path, author: s
         raise ValueError('WORD_NO_REVISIONS')
     if stories(tracked, False, author) != stories(baseline, True):
         raise ValueError('WORD_REJECT_MISMATCH')
-    clean(tracked_path, clean_path)
-    accepted = package(clean_path)
-    if stories(tracked, True) != stories(accepted) or stories(accepted) == stories(baseline, True):
+    if clean_path is not None:
+        clean(tracked_path, clean_path)
+        accepted = package(clean_path)
+        if stories(tracked, True) != stories(accepted):
+            raise ValueError('WORD_ACCEPT_MISMATCH')
+    if stories(tracked, True) == stories(baseline, True):
         raise ValueError('WORD_ACCEPT_MISMATCH')
     executable = shutil.which('libreoffice') or shutil.which('soffice')
     if not executable:
@@ -47,9 +50,14 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path, author: s
     version = subprocess.run([executable, '--version'], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix='bb-direct-pages-') as name:
         root = Path(name)
+        render_source=clean_path
+        if render_source is None:
+            # LibreOffice needs a file; this disposable read-only view is never an output artifact.
+            render_source=root/'accepted-view.docx'
+            clean(tracked_path,render_source)
         with ThreadPoolExecutor(max_workers=2) as executor:
             original = executor.submit(render_pages, baseline_path, root / 'original', executable)
-            result = executor.submit(render_pages, clean_path, root / 'result', executable)
+            result = executor.submit(render_pages, render_source, root / 'result', executable)
             before, after = original.result(), result.result()
     ratio = after / before
     return {'version': 'direct-docx-page-v1', 'status': 'passed' if ratio >= minimum else 'mismatch',
@@ -59,13 +67,17 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path, author: s
 
 def main():
     parser = argparse.ArgumentParser()
-    for arg in ('tracked', 'baseline', 'clean', 'author'):
+    for arg in ('tracked', 'baseline', 'author'):
         parser.add_argument('--' + arg, required=True)
+    parser.add_argument('--clean')
+    parser.add_argument('--revision-only', action='store_true')
     parser.add_argument('--minimum-ratio', type=float, required=True)
     args = parser.parse_args()
     if not 0 < args.minimum_ratio <= 1:
         raise ValueError('WORD_PAGE_THRESHOLD_INVALID')
-    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean), args.author, args.minimum_ratio)
+    if args.revision_only == bool(args.clean):
+        raise ValueError('WORD_DELIVERY_POLICY_INVALID')
+    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio)
     print(json.dumps(report, ensure_ascii=False))
 
 

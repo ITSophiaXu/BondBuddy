@@ -632,7 +632,7 @@ export class ProjectAssistant {
   private async delivery(c:AssistantCard){const r=c.run!,topic=this.workspace?.topic.topic_id;
     try{if(!r.artifact_id)return;const a=await this.api.artifact(r.artifact_id,this.controller.signal);if(!this.live||topic!==this.workspace?.topic.topic_id)return;
       const host=this.host.querySelector<HTMLElement>(`[data-delivery="${CSS.escape(r.run_id)}"]`);if(!host)return;
-      const pair=a.word_delivery;if(pair){host.innerHTML=`<button data-a="download" data-id="${esc(pair.revision_artifact_id)}">下载修订版</button><button data-a="download" data-id="${esc(pair.clean_artifact_id)}">下载清洁版</button>`;}
+      const pair=a.word_delivery;if(pair){host.innerHTML=`<button data-a="download" data-id="${esc(pair.revision_artifact_id)}">下载修订版</button>${pair.clean_artifact_id?`<button data-a="download" data-id="${esc(pair.clean_artifact_id)}">下载清洁版</button>`:''}`;}
       else host.innerHTML=`<button data-a="download" data-id="${esc(a.artifact_id)}">下载成果</button>`;
     }catch{/* project result remains available for a fresh authorized read */}
   }

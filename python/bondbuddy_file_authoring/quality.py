@@ -12,6 +12,7 @@ import json
 import re
 import sys
 from collections import Counter
+from lxml import etree as ET
 from pathlib import Path
 
 from .check import REV, STORY, package, resolve_revisions
@@ -128,24 +129,35 @@ def verify(input_path):
             return candidate
 
         outputs = data['output']
-        tracked_path, clean_path = path(outputs['tracked']), path(outputs['clean'])
-        tracked, clean = package(tracked_path), package(clean_path)
+        tracked_path = path(outputs['tracked'])
+        tracked = package(tracked_path)
+        single = data.get('delivery_policy') == 'generated_revision_v1'
+        clean_path = None if single else path(outputs['clean'])
+        # A read-only in-memory projection, never a second editable/output file.
+        clean = {name: ET.tostring(resolve_revisions(xml(raw), True)) if STORY.fullmatch(name) else raw
+                 for name, raw in tracked.items()} if single else package(clean_path)
         report['tracked_sha256'] = sha(tracked_path.read_bytes())
-        report['clean_sha256'] = sha(clean_path.read_bytes())
+        if single:
+            report['validation_scope'].remove('word_pair_consistency')
+            report['validation_scope'].append('tracked_manuscript_projection')
+        else:
+            report['clean_sha256'] = sha(clean_path.read_bytes())
         for name, raw in clean.items():
             if STORY.fullmatch(name) and any(n.tag in REV for n in xml(raw).iter()):
                 issue('WORD_CLEAN_HAS_REVISIONS', part=name)
-        accepted, cleaned = effective(tracked), effective(clean)
-        for name in sorted(accepted.keys() | cleaned.keys()):
-            if name not in accepted or name not in cleaned or canonical(accepted[name]) != canonical(cleaned[name]):
-                issue('WORD_ACCEPT_MISMATCH', part=name)
-        # A text-equal pair with different styles, tables, assets or relationships
-        # still renders differently. Check those independent package resources.
-        for name in sorted(tracked.keys() | clean.keys()):
-            if STORY.fullmatch(name) or name in {'docProps/core.xml', 'docProps/app.xml'}:
-                continue
-            if name not in tracked or name not in clean or not same_part(name, tracked[name], clean[name]):
-                issue('WORD_PAIR_RESOURCE_MISMATCH', part=name)
+        accepted = effective(tracked)
+        cleaned = accepted if single else effective(clean)
+        if not single:
+            for name in sorted(accepted.keys() | cleaned.keys()):
+                if name not in accepted or name not in cleaned or canonical(accepted[name]) != canonical(cleaned[name]):
+                    issue('WORD_ACCEPT_MISMATCH', part=name)
+            # A text-equal pair with different styles, tables, assets or relationships
+            # still renders differently. Check those independent package resources.
+            for name in sorted(tracked.keys() | clean.keys()):
+                if STORY.fullmatch(name) or name in {'docProps/core.xml', 'docProps/app.xml'}:
+                    continue
+                if name not in tracked or name not in clean or not same_part(name, tracked[name], clean[name]):
+                    issue('WORD_PAIR_RESOURCE_MISMATCH', part=name)
         result_stats = stats(cleaned)
         report['metrics']['output'] = result_stats
         if not result_stats['characters']:

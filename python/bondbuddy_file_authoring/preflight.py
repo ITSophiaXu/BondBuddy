@@ -199,7 +199,7 @@ def preflight(input_path, operations_path, report_path):
             trusted = {**data, 'baseline_path': 'baseline.docx', 'baseline_sha256': sha(baseline_raw),
                        'materials': [{'path': 'baseline.docx', 'sha256': sha(baseline_raw)}],
                        'operations_path': 'operations.json',
-                       'output': {'baseline': 'baseline.docx', 'tracked': 'tracked.docx', 'clean': 'clean.docx'}}
+                       'output': {'baseline': 'baseline.docx', 'tracked': 'tracked.docx', **({} if data.get('delivery_policy')=='generated_revision_v1' else {'clean':'clean.docx'})}}
             if data.get('original_pdf_path'):
                 original = checked_path(root, root / data['original_pdf_path'])
                 pdf_raw = regular_bytes(original, 100 * 1024 * 1024)
@@ -213,7 +213,8 @@ def preflight(input_path, operations_path, report_path):
             clean = {name: serialized(resolve_revisions(xml(raw), True)) if STORY.fullmatch(name) else raw
                      for name, raw in tracked.items()}
             write_package(area / 'tracked.docx', tracked)
-            write_package(area / 'clean.docx', clean)
+            if data.get('delivery_policy')!='generated_revision_v1':
+                write_package(area / 'clean.docx', clean)
             write_json(area / 'input.json', trusted)
             snapshots = {path: sha(regular_bytes(path, 100 * 1024 * 1024)) for path in area.iterdir()}
             report = quality.verify(area / 'input.json')

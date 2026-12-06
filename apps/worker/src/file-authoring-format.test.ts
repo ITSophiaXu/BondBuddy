@@ -543,3 +543,24 @@ test('diagnostics reject foreign or oversized references before reading storage'
   row.diagnostic.files.baseline = { ...ref, byte_size: 101 * 1024 * 1024 };
   assert.equal(validFormatDiagnostic(row), false);
 });
+
+test('new controlled updates persist one tracked output and preflight never materializes a clean draft',{skip:!python},async()=>{
+  const f=fixture(),root=await mkdtemp(join(tmpdir(),'bb-single-authoring-'));
+  f.ctx.run.task_kind='update';f.input.manifest.authoring.word_delivery_policy='revision_only_v1';
+  try{
+    const stage=fileAuthoringStage({load:async()=>f.input,model:options=>({name:'model_generation',run:async()=>{
+      await options.fileWorkspace!.prepare(root);
+      const input=JSON.parse(await readFile(join(root,'input.json'),'utf8'));
+      assert.equal(input.delivery_policy,'generated_revision_v1');assert.equal(input.output.clean,undefined);
+      assert.doesNotMatch(await readFile(join(root,'task.md'),'utf8'),/check clean output/);
+      await runFormatPython(['no_changes','--input',join(root,'input.json'),'--operations',join(root,'output/operations.json'),'--reason','Synthetic source preservation test.']);
+      return {kind:'done',value:await options.fileWorkspace!.collect(root,{call_id:'call'} as any)};
+    }})});
+    const result=await stage.run(f.ctx);assert.equal(result.kind,'done');if(result.kind!=='done')throw Error('expected model result');
+    const files=(result.value as FileAuthoringResult).files;assert.equal(files['clean.docx'],undefined);
+    f.ctx.values.set('model_generation',result.value);
+    const delivered=await f.delivery().run(f.ctx);
+    assert.equal(delivered.kind,'deliver',JSON.stringify(delivered));if(delivered.kind!=='deliver')throw Error('expected delivery');
+    assert.equal(delivered.deliveryPolicy,'generated_revision_v1');assert.equal(delivered.cleanBytes,undefined);
+  }finally{await rm(root,{recursive:true,force:true});}
+});

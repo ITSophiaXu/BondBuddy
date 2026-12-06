@@ -263,14 +263,20 @@ def apply_plan(plan,part,destinations,patcher,inserted_keys):
             if old is not None: run.remove(old)
             if entry['run_properties']: run.insert(0,xml(entry['run_properties'].encode()))
 
-def restore_absent_property_shells(root,plan,part):
+def restore_absent_property_shells(root,plan,part,source_model=None):
     """Only remove originally absent, now-empty property shells in trusted replay.
 
     Standard Word property-change XML represents absent properties as an empty
     old property group. Keep the general canonical comparator strict; scope the
     structural absence restoration to exact source IDs in the derived plan.
     """
-    nodes=build_nodes({part:root})
+    if source_model is None:
+        nodes=build_nodes({part:root})
+    else:
+        from .fixed_edit import path_to, at_path
+        roots,source_nodes=source_model
+        required={entry['source_node'] for entry in plan['properties'] if entry['part']==part and not entry['before_present'] and entry['source_node']}
+        nodes={key:(part,at_path(root,path_to(roots[part],source_nodes[key][1]))) for key in required if key in source_nodes}
     for entry in plan['properties']:
         if entry['part']!=part or entry['before_present'] or not entry['source_node']: continue
         found=nodes.get(entry['source_node'])

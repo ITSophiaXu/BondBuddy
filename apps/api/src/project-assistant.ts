@@ -74,12 +74,12 @@ export function registerProjectAssistant(app:FastifyInstance,db:()=>Pool,owner:(
     const user=await owner(request),id=param(request,'project_id'),p=await project(db(),user,id);
     const materials=(await db().query('SELECT DISTINCT ON(id) * FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2 AND deleted_at IS NULL AND NOT internal_template ORDER BY id,version DESC',[user,id])).rows.map(materialDto);
     const rows=(await db().query(`SELECT a.id,a.version,a.sha256,r.id AS run_id,r.created_at,r.input_revision,
-      COALESCE(m.filename,'清洁版募集说明书.docx') AS filename
+      COALESCE(m.filename,CASE WHEN j.checkpoint#>>'{stages,word_delivery_pair,delivery_policy}'='generated_revision_v1' THEN '修订版募集说明书.docx' ELSE '清洁版募集说明书.docx' END) AS filename
       FROM bb_artifact_versions a JOIN bb_runs r ON r.id=a.run_id AND r.owner_user_id=a.owner_user_id
       JOIN bb_jobs j ON j.run_id=r.id AND j.owner_user_id=r.owner_user_id
       LEFT JOIN bb_m4_artifacts m ON m.artifact_id=a.id AND m.artifact_version=a.version AND m.owner_user_id=a.owner_user_id
       WHERE r.owner_user_id=$1 AND r.project_id=$2 AND r.state='succeeded' AND a.delivery_status='available' AND a.quality_status='passed'
-      AND (a.id=j.checkpoint#>>'{stages,word_delivery_pair,clean_artifact_id}' OR m.kind='document') ORDER BY r.created_at DESC`,[user,id])).rows;
+      AND (a.id=CASE WHEN j.checkpoint#>>'{stages,word_delivery_pair,delivery_policy}'='generated_revision_v1' THEN j.checkpoint#>>'{stages,word_delivery_pair,revision_artifact_id}' ELSE j.checkpoint#>>'{stages,word_delivery_pair,clean_artifact_id}' END OR m.kind='document') ORDER BY r.created_at DESC`,[user,id])).rows;
     const results:AssistantResult[]=rows.map(a=>({pin:{source_project_id:id,artifact_id:a.id,artifact_version:a.version,sha256:a.sha256.trim()},
       run_id:a.run_id,filename:a.filename,label:`${a.filename} · ${date(a.created_at).slice(0,16).replace('T',' ')}`,created_at:date(a.created_at)}));
     return {project:projectDto(p),materials,results};
