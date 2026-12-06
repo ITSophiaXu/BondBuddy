@@ -2,7 +2,27 @@
 
 仅当 input.json 含 format_tools 时使用本接口。先读 input.json、相关知识和原稿。事实编制、修改范围与批注文案继续遵守 task.md。
 
-固定工具每次从锁定原稿及操作日志重放。模型只提交文字与位置数据；worker 用固定程序生成正式修订版和清洁版。不要通过任意 Word 脚本替代操作日志。
+固定工具每次从锁定原稿及操作日志重放。模型只提交文字与位置数据；worker 按 input.json.delivery_policy 用固定程序生成本次正式成果。不要通过任意 Word 脚本替代操作日志。
+
+## 按 input.json.delivery_policy 选择交付规则
+
+<!-- BB_DELIVERY:revision-only -->
+### 仅修订稿：generated_revision_v1
+
+所有实际修改只登记到 output/operations.json，正式修订稿由 worker 从锁定原稿和完整日志生成。模型不得自行生成或修复第二份文稿，也不能用任意 Word 文件替代操作日志。按原稿绑定的稳定 node_id 和预期原文提交修改；不把只读正文投影的位置直接当作原稿坐标。续改时在内存中接受已有修订，保留原稿绑定的节点标识，旧文件保持不变，本轮修改仍生成真实修订。
+
+累计质量预检只重放修订稿，质量检查读取其只读内存投影。任何后续修复仍通过固定工具更新日志；不进行独立双稿的一致性检查或反复重建。保留原稿还原、正文、目录、格式和事实核查要求，不能用 no_changes 或批注跳过应完成的更新。交付说明只将正式成果称为“修订版 Word”。
+
+质量检查由 worker 独立执行；不能修改检查输入、删除失败证据或把未执行的内容、事实与兼容性检查写成通过。模型自写报告不替代宿主检查或交付批准。
+
+<!-- BB_DELIVERY:end -->
+
+<!-- BB_DELIVERY:legacy-pair -->
+### 旧双稿：delivery_policy 缺省
+
+模型只提交文字与位置数据；worker 用固定程序生成正式修订版和清洁版。tracked 保留原有修订；clean 接受包括原有修订在内的全部受支持修订，不能称为只接受本轮修订。质量预检重放临时双稿并检查一致性，旧任务继续遵守双稿交付要求。
+
+<!-- BB_DELIVERY:end -->
 
 ## 读取位置
 
@@ -86,7 +106,7 @@ node_id为整张表的节点，before为该表当前完整text。column_index从
 /opt/venv/bin/python -B -m bondbuddy_file_authoring.fixed_edit no_changes --input input.json --operations output/operations.json --reason "说明已核对的范围以及为何无需改动"
 ```
 
-工具保存 no_changes_reason，不伪造本轮修订。已有实质修改时不能使用此命令。tracked 保留原有修订；clean 接受包括原有修订在内的全部受支持修订，不能称为只接受本轮修订。
+工具保存 no_changes_reason，不伪造本轮修订。已有实质修改时不能使用此命令。本次交付及旧修订处理方式遵守上方与 input.json.delivery_policy 对应的专用规则。
 
 如工具返回 WORD_EDIT_*_UNSUPPORTED，读取具体位置和能力限制，继续处理其他支持的更新。将错误码、node_id、命令、尝试过程及技术原因保留在 scratch/工作记录.md。output/delivery.md 按 task.md 的“面向用户的交付说明”约定，只说明受影响的实际章节或表格、未完成的结构变化及其用户影响、已知原因和需人工处理的事项，不照搬内部路径、哈希、工具命令或能力清单，也不把处理限制写成用户缺材料；有适用正文位置时用 add_comment 挂接待处理事项。不要用 no_changes 跳过应完成的更新，不宣称不支持的改动已经完成。
 
@@ -116,7 +136,7 @@ review_queue 将尚未修改且带有关期间和数值的正文突出为待核�
 /opt/venv/bin/python -B -m bondbuddy_file_authoring.fixed_edit preflight --input input.json --operations output/operations.json --report scratch/word-quality-preflight.json
 ```
 
-operations 必须是当前已保存的完整日志，报告路径只允许 scratch 下的 JSON 普通文件。工具在独占临时区重放临时双稿，直接调用宿主同一 `quality.verify`，不修改锁定输入、材料、日志或 output 正式文件。报告绑定 input／底稿／operations hash，标为 model_preflight_diagnostic_only；host_acceptance、delivery_registered 和 release_authorized 均为 false。自写报告不会被用作检查输入或宿主批准。
+operations 必须是当前已保存的完整日志，报告路径只允许 scratch 下的 JSON 普通文件。工具在独占临时区重放本次策略要求的临时文稿，直接调用宿主同一 `quality.verify`，不修改锁定输入、材料、日志或 output 正式文件。报告绑定 input／底稿／operations hash，标为 model_preflight_diagnostic_only；host_acceptance、delivery_registered 和 release_authorized 均为 false。自写报告不会被用作检查输入或宿主批准。
 
 失败退出码为1，stdout 给报告路径和问题摘要，stderr 标为 WORD_PREFLIGHT_REJECTED。读取报告 quality_report 和 diagnostics：失败章节含标题、原文／当前有效段落零基位置、稳定 inspect node_id 和 operation_ids；标题变更含 recognition。正文诊断有界，text_truncated／truncated 为 true 时使用 inspect --node 读取完整当前文，不带 operations 的 inspect 只作底稿对照。缺日志、哈希冲突、不安全路径或检查不可用不能通过。
 
@@ -128,7 +148,7 @@ operations 必须是当前已保存的完整日志，报告路径只允许 scrat
 
 ## 完成编制
 
-保留 output/operations.json，按 task.md 的“面向用户的交付说明”约定写好 output/delivery.md，准确说明实际修改、局部缺项、未完成事项的用户影响和未执行的视觉检查；内部执行证据留在私有工作记录，不向用户复述操作过程。worker 从锁定原稿重放操作并生成正式文件，再独立检查双稿、内容保留、目录和格式，通过后才能发布成功成果。跨期更新仅写批注、no_changes 或替换日期不能证明本期数据已更新。必要的新增列当前不支持时，必须如实记录未完成，不能覆盖应保留的历史比较数据。质量检查不代表财务事实、法规或 Word/WPS 专业验收。
+保留 output/operations.json，按 task.md 的“面向用户的交付说明”约定写好 output/delivery.md，准确说明实际修改、局部缺项、未完成事项的用户影响和未执行的视觉检查；内部执行证据留在私有工作记录，不向用户复述操作过程。worker 从锁定原稿重放操作并生成正式文件，再独立检查本次交付成果、内容保留、目录和格式，通过后才能发布成功成果。跨期更新仅写批注、no_changes 或替换日期不能证明本期数据已更新。必要的新增列当前不支持时，必须如实记录未完成，不能覆盖应保留的历史比较数据。质量检查不代表财务事实、法规或 Word/WPS 专业验收。
 
 报告期定义另列 period_definition_occurrences，覆盖释义表行及独立段落，不因没有财务行标签或已修改而略过。review_queue 的来源组为空仍必须查原件；保守词面别名仅是 ambiguous_needs_review 候选，原标签及主体／范围限定始终保留，不能借别名自动选择财务事实。
 

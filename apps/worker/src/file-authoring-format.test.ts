@@ -14,7 +14,7 @@ import { makeWorkerDocxFixture } from './docx-test-fixture.js';
 import type { UnifiedInput } from './unified-input.js';
 import { unifiedInputGate } from './unified-input.js';
 import type { StageContext } from './run-pipeline.js';
-import { FILE_AUTHORING_HOST_RENDER_HANDOFF, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FILE_AUTHORING_OUTPUT_LIMIT_RETRY } from './file-authoring-instructions.js';
+import { FILE_AUTHORING_HOST_RENDER_HANDOFF, selectFileAuthoringDeliveryInstructions, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FILE_AUTHORING_OUTPUT_LIMIT_RETRY } from './file-authoring-instructions.js';
 import { DIRECT_DOCX_RULE_LIST_VERSION } from './direct-docx-rules.js';
 
 const python = !!(process.env.BONDBUDDY_TEST_PYTHON || process.env.BONDBUDDY_WORD_PYTHON);
@@ -69,8 +69,8 @@ test('direct Word delivery keeps a low page ratio as a warning when financial ch
 });
 
 test('real first, repair and recovery prompts retain full instructions within the byte budget', async () => {
-  const task = await readFile(new URL('../../../python/bondbuddy_file_authoring/task.md', import.meta.url), 'utf8');
-  const fixed = await readFile(new URL('../../../python/bondbuddy_file_authoring/fixed-edit.md', import.meta.url), 'utf8');
+  const task = selectFileAuthoringDeliveryInstructions(await readFile(new URL('../../../python/bondbuddy_file_authoring/task.md', import.meta.url), 'utf8'));
+  const fixed = selectFileAuthoringDeliveryInstructions(await readFile(new URL('../../../python/bondbuddy_file_authoring/fixed-edit.md', import.meta.url), 'utf8'));
   for (const controlled of [false, true]) for (const repairing of [false, true])
     for (const resume of ['first', 'rotation', 'provider-output', 'later-rotation', 'unrelated-limit']) {
     const recovering=resume!=='first', smallBatches=['provider-output','later-rotation'].includes(resume);
@@ -552,7 +552,14 @@ test('new controlled updates persist one tracked output and preflight never mate
       await options.fileWorkspace!.prepare(root);
       const input=JSON.parse(await readFile(join(root,'input.json'),'utf8'));
       assert.equal(input.delivery_policy,'generated_revision_v1');assert.equal(input.output.clean,undefined);
-      assert.doesNotMatch(await readFile(join(root,'task.md'),'utf8'),/check clean output/);
+      for(const name of ['task.md','fixed-edit.md']){
+        const instructions=await readFile(join(root,name),'utf8');
+        assert.match(instructions,/质量检查由 worker 独立执行；不能修改检查输入、删除失败证据/u);
+        assert.doesNotMatch(instructions,/clean\.docx|清洁版为|生成两个文件|修订和清洁版/u);
+      }
+      const prompt=await options.buildPrompt(f.ctx);
+      assert.match(prompt,/质量检查由 worker 独立执行；不能修改检查输入、删除失败证据/u);
+      assert.doesNotMatch(prompt,/clean\.docx|清洁版为/u);
       await runFormatPython(['no_changes','--input',join(root,'input.json'),'--operations',join(root,'output/operations.json'),'--reason','Synthetic source preservation test.']);
       return {kind:'done',value:await options.fileWorkspace!.collect(root,{call_id:'call'} as any)};
     }})});
