@@ -92,6 +92,25 @@ class PointDisclosures(unittest.TestCase):
                 self.assertIn(expected,[p.text for p in Document(clean).paragraphs])
                 self.assertTrue(verify(self.root,clean)['ok'])
 
+    def test_isolated_unclosed_quote_cannot_cover_an_independent_statement_section(self):
+        body=fixtures.AggregateNarrative.listed.replace('，截至','。截至')
+        new=body.replace('3月末','8月末').replace('10.00%、15.00%和20.00%','16.00%、20.00%和10.00%')
+        heading=(1,'财务状况与会计分析')
+        orphan='历史资料提及“专项事项，其余情况另行说明。'
+        legal='本期合同条款原文如下：“第一条。'
+        for prefix,suffix,expected in [([orphan,'其他事项见“清单”。',heading],[],new),
+                ([legal,heading],['”以上为合同条款。'],body),
+                ([legal,heading],[],new)]:
+            with self.subTest(prefix=prefix,suffix=suffix):
+                self.job(body,prefix=prefix,suffix=suffix)
+                writes=[o for o in self.plan['operations'] if o['location']==self.location]
+                self.assertEqual([o['new'] for o in writes if o['kind']=='replace'],[new] if expected==new else [])
+                self.assertFalse(any('16.00%' in o['new'] for o in writes if o['kind']=='insert_after'))
+                origin,tracked,clean=(self.root/n for n in ('source.docx','tracked.docx','clean.docx'))
+                apply_protected_edits(origin,tracked,clean,'QA',self.plan['operations'])
+                self.assertIn(expected,[p.text for p in Document(clean).paragraphs])
+                self.assertTrue(verify(self.root,clean)['ok'])
+
     def test_missing_plan_cannot_certify_an_unchanged_document(self):
         self.job(self.summed)
         path=self.root/self.paths['plan']

@@ -31,6 +31,8 @@ PRIOR_CLAIM = re.compile(r'^(?:(?:更正(?:说明)?|补充说明|说明|注)[:�
                          r'(?:关于)?(?:新增业务板块|业务(?:板块|起始|开办)|表述|判断|说明|认定|说法|年份|年度|声明)')
 QUOTED = re.compile(r'“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)')
 QUOTE_END = {'“':'”','「':'」','『':'』','‘':'’','"':'"'}
+QUOTE_MARKS = re.compile('['+re.escape(''.join(QUOTE_END)+''.join(QUOTE_END.values()))+']')
+QUOTE_INTRO = re.compile(r'(?:[：:]|原文(?:如下)?|引述(?:如下)?|条款(?:如下)?|记载(?:如下)?)\s*$')
 SCENARIO = re.compile(r'预算|预估|假设|预测|模拟|备考|情景|预计|若|如(?:果|发行人|公司)')
 SUBJECT_INTRO=re.compile(r'^(?:以下|下列|下文|本节|本章|该节|本部分).{0,80}(?:财务|报表|口径|资料|数据)')
 STATEMENT=r'(?:合并|母公司)?(?:财务报表|资产负债表|利润表|现金流量表)'
@@ -142,18 +144,36 @@ def scenario_after(text, active):
     return active
 
 
-def unquoted_text(text,opened):
+def quote_mark(stack,ch,at):
+    if stack and ch==stack[-1][0]:
+        return stack.pop()[1]
+    if ch in QUOTE_END:
+        stack.append((QUOTE_END[ch],at))
+    return None
+
+
+def paired_paragraph_quotes(blocks):
+    """Find real cross-paragraph pairs without treating a later, separately paired quote as the closer."""
+    pairs=set()
+    stack=[]
+    for n,b in sorted(blocks.items()):
+        for mark in QUOTE_MARKS.finditer(b.get('text') or ''):
+            start=quote_mark(stack,mark[0],(n,mark.start()))
+            if start and start[0]!=n:
+                pairs.add(start)
+    return pairs
+
+
+def unquoted_text(text,opened,index=None):
     """Mask a quotation without moving offsets, including one opened in an earlier Word paragraph."""
     if not opened and not any(c in text for c in QUOTE_END):
         return text,opened
     closing=list(opened)
     visible=[]
-    for ch in text:
+    for pos,ch in enumerate(text):
         inside=bool(closing)
-        if inside and ch==closing[-1]:
-            closing.pop()
-        elif ch in QUOTE_END:
-            closing.append(QUOTE_END[ch])
+        if ch in QUOTE_END or inside and ch==closing[-1][0]:
+            quote_mark(closing,ch,(index,pos))
         visible.append(' ' if inside or closing else ch)
     return ''.join(visible),tuple(closing)
 
@@ -165,12 +185,17 @@ def reporting_frame(sources,index):
         current=None
         scenario=False
         opened=()
+        paired=paired_paragraph_quotes(sources.blocks)
         for n,b in sorted(sources.blocks.items()):
             if b.get('heading_level') is not None:
                 current=None
                 scenario=False
+                opened=tuple(mark for mark in opened if mark[1] in paired)
             cache[n]=current,scenario,opened
-            visible,opened=unquoted_text(b.get('text') or '',opened)
+            raw=b.get('text') or ''
+            visible,next_open=unquoted_text(raw,opened,n)
+            opened=tuple(mark for mark in next_open if mark[1] in paired or mark in opened
+                         or QUOTE_INTRO.search(raw[:mark[1][1]]))
             text=compact(visible).replace(sources.issuer,'发行人')
             intro=SUBJECT_INTRO.search(text)
             if SCENARIO.search(text) or ACTUALS.search(text):

@@ -27,7 +27,10 @@ class AggregateNarrative(unittest.TestCase):
         if title:
             base.add_heading(title,level=2)
         for line in prefix:
-            base.add_paragraph(line)
+            if isinstance(line,tuple):
+                base.add_heading(line[1],level=line[0])
+            else:
+                base.add_paragraph(line)
         anchor = base.add_paragraph(paragraph)
         self.location = f'docx/p/{list(base.element.body).index(anchor._p)}'
         for line in suffix:
