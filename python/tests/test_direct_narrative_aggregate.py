@@ -96,6 +96,16 @@ class AggregateNarrative(unittest.TestCase):
         self.assertIn('10.00%',self.proved[0]['expected'])
         self.assertTrue(any('流动资产' in g['unbound_fields'] for g in self.pending))
 
+    def test_proved_component_ratio_clears_only_its_reason_for_the_same_asset(self):
+        separate='截至2037年3月末，发行人受限流动资产为2万元。'
+        for paragraph in (self.summed+separate,separate+self.summed):
+            with self.subTest(paragraph=paragraph):
+                self.job(paragraph)
+                self.assertEqual(len(self.proved),1)
+                questions=[q for g in self.pending for q in g.get('business_questions',[]) if q['label']=='流动资产']
+                self.assertEqual([(q['reason'],q['periods']) for q in questions],[('narrower_measure',['2037-08-31'])])
+                self.assertIn('受限流动资产',questions[0]['disclosure'])
+
     def test_ambiguity_foreign_context_and_missing_operand(self):
         for args in [(self.listed,{'title':'合成泊川有限公司'}),
                      (self.listed.replace('三项','两项'),{}),(self.listed,{'cash':None}),

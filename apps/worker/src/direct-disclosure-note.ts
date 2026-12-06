@@ -170,11 +170,13 @@ export function disclosureNote(checked:DirectCheck,decisions:Record<string,unkno
   }
   for(const d of decisions){
     if(d.action!=='unresolved'||!d.unbound_fields||typeof d.unbound_fields!=='object')continue;
-    for(const [label,reason] of Object.entries(d.unbound_fields)){
-      if(typeof reason!=='string')continue;
-      const described=[...checked.pending,...checked.source_issues].some(f=>
-        (f.obligation_id??f.id)===d.obligation_id&&f.label===label&&f.reason===reason);
-      if(!described)pending.add(row({label,reason}));
+    for(const [label,value] of Object.entries(d.unbound_fields)){
+      for(const reason of Array.isArray(value)?value:[value]){
+        if(typeof reason!=='string')continue;
+        const described=[...checked.pending,...checked.source_issues].some(f=>
+          (f.obligation_id??f.id)===d.obligation_id&&f.label===label&&f.reason===reason);
+        if(!described)pending.add(row({label,reason}));
+      }
     }
   }
   const business=checked.pending.filter(p=>p.action==='business_confirmation').length;

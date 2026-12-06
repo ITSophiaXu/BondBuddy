@@ -114,3 +114,14 @@ test('carries the independently accepted retention reason outside pending busine
   assert.match(note,/已复核保留[\s\S]*风险因素第6段/);
   assert.doesNotMatch(note.split('## 待人工确认')[1],/补助/);
 });
+
+test('one unresolved measure can carry independent reasons alongside a previously described reason',()=>{
+  const pending=[{id:'ob-X',label:'流动资产',reason:'issuer_scope_not_bound',
+    action:'business_confirmation',disclosure:'请确认流动资产所指法人。'}];
+  const note=disclosureNote({ok:true,checked:1,issues:[],pending,source_issues:[]},[
+    {action:'unresolved',obligation_id:'ob-X',unbound_fields:{流动资产:['ratio_or_change_not_bound','issuer_scope_not_bound']}}
+  ],1);
+  assert.match(note,/流动资产所指法人/);
+  assert.match(note,/分子分母/);
+  assert.doesNotMatch(note,/本段所指法人/);
+});

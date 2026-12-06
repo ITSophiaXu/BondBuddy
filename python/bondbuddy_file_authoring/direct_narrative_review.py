@@ -79,7 +79,7 @@ def field_periods(observed,pairs):
 
 def questions(builder,block,fields,scope,comparison_issues,question_contexts):
     """Retain the period, exact outstanding measure, and what was searched for each field."""
-    if not (fields or comparison_issues) or set(fields.values())-CONFIRM.keys():
+    if not (fields or comparison_issues) or {reason for _,reason in fields}-CONFIRM.keys():
         return []
     old=block['text']
     pairs=sorted({(before,after) for (s,before),after in builder.pairs.items() if before!=after and (not scope or s==scope)})
@@ -103,7 +103,7 @@ def questions(builder,block,fields,scope,comparison_issues,question_contexts):
         text=f'{subject}的{measure}（原文期末 {day}，比较基期 {base}，原列{printed}）待人工确认。请核对两期同口径余额及所列变动。'
         questions.append(dict(label=label,reason='ratio_or_change_not_bound',subject=subject,periods=[day],
                               measure=measure,comparison=issue,evidence=refs,disclosure=text))
-    claims=((label,reason,origin) for label,reason in sorted(fields.items())
+    claims=((label,reason,origin) for label,reason in sorted(fields)
             for origin in question_contexts.get((label,reason),[(old,old,())]))
     for label,reason,(sentence,detail,dates) in claims:
         due,period=field_periods(dates,pairs)

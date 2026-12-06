@@ -1,5 +1,6 @@
 """Anchor current financial facts and documentary gaps to a historical paragraph."""
 import re
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -52,11 +53,10 @@ def evidence_positions(index, scope, end, kind, topic):
 def _positions(builder, text, history, scope, due, context,names,entity_section=None):
     """Bind each amount in its own clause, including a dated historical series."""
     from .direct_obligations import shown
-    slots, unbound, excluded = {}, {}, {}
+    slots, excluded = {}, {}
     comparison_issues=[]
     question_contexts={}
     def remember(label,reason):
-        unbound[label]=reason
         detail='，'.join(p[0] for p in pieces[max(0,clause_index-1):clause_index+1])
         context=(sentence,detail,tuple(sentence_dates))
         claims=question_contexts.setdefault((label,reason),[])
@@ -286,7 +286,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                                                           anchor_sources=[]))
                     position['anchor_sources'].extend(f['source'] for f in historical if f['scope']==subject)
                     last_amount=position if len(found)==1 else None
-    return list(slots.values()),unbound,excluded,comparison_issues,question_contexts
+    return list(slots.values()),set(question_contexts),excluded,comparison_issues,question_contexts
 
 
 def field_lookup(index, slot):
@@ -527,10 +527,10 @@ def current_context(builder, old, unresolved, discovery, anchor):
     value, caption, period and subject are checked again against the host index.
     """
     if not discovery:
-        return [],dict(unresolved)
+        return [],set(unresolved)
     changes,history,declared = discovery
-    results,retained = [],dict(unresolved)
-    for label,reason in unresolved.items():
+    results,retained = [],set(unresolved)
+    for label,reason in sorted(unresolved):
         if reason in ('mixed_issuer_and_third_party','section_entity_not_bound','narrower_measure','ratio_or_change_not_bound','historical_series_not_reconciled'):
             continue
         clauses=[compact(p[0]) for p in CLAUSES.finditer(old) if label in compact(p[0])]
@@ -551,8 +551,9 @@ def current_context(builder, old, unresolved, discovery, anchor):
         subject,end,kind,topic=targets.pop()
         slot=dict(label=label,scope=subject,period=end,period_kind=kind,topic=topic,display_unit=found[0]['unit'],
                   precision_example=found[0]['value'],anchor_sources=[anchor])
-        results.append(slot)
-        del retained[label]
+        if slot not in results:
+            results.append(slot)
+        retained.discard((label,reason))
     return results,retained
 
 
@@ -669,7 +670,7 @@ def build(builder, block, context):
         # A newly located missing amount still needs a labeled monetary position
         # and a historical source. A keyword alone cannot create a new judgment.
         slots = [slot for slot in slots if slot['anchor_sources']]
-        comparative={label:why for label,why in unbound.items() if why in ('historical_series_not_reconciled','section_entity_not_bound') or
+        comparative={(label,why) for label,why in unbound if why in ('historical_series_not_reconciled','section_entity_not_bound') or
                      why=='ratio_or_change_not_bound' and any(
                          f.get('issuer',builder.facts.issuer)==builder.facts.issuer and f['period'] in due for f in history[label])}
         excluded={key:entry for key,entry in excluded.items() if isinstance(entry,dict)}
@@ -694,7 +695,7 @@ def build(builder, block, context):
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],**gap))
     choices,unbound=current_context(builder,old,unbound,discovery,anchor)
     if concentration_pending:
-        unbound['前五名客户应收账款余额及其占账面余额的比例']='ranked_receivable_not_reconciled'
+        unbound.add(('前五名客户应收账款余额及其占账面余额的比例','ranked_receivable_not_reconciled'))
     if choices:
         proved,pending=[],[]
         for choice in choices:
@@ -713,7 +714,10 @@ def build(builder, block, context):
                                suggested_insert=text,suggested_replace=controlled,context=context[-2:]))
     if unbound or comparison_issues:
         from .direct_narrative_review import questions
-        fields={**{i['label']:'ratio_or_change_not_bound' for i in comparison_issues},**unbound}
+        reasons=defaultdict(set)
+        for label,why in sorted(unbound|{(i['label'],'ratio_or_change_not_bound') for i in comparison_issues}):
+            reasons[label].add(why)
+        fields={label:next(iter(values)) if len(values)==1 else sorted(values) for label,values in reasons.items()}
         labels = sorted(fields)
         basis_refs=sorted({r for label in labels for r in getattr(builder,'excluded_statement_refs',{}).get(BALANCE_TOTALS.get(label,label),())})
         review=questions(builder,block,unbound,scope,comparison_issues,question_contexts)
@@ -726,7 +730,7 @@ def build(builder, block, context):
         review_refs=sorted({ref for q in review for ref in q['evidence']})
         comparison_refs={r for issue in comparison_issues for r in issue['evidence']}
         facts_by_ref={f['source']:f for k in labels for f in builder.facts.by_key[k] if f['issuer']==builder.facts.issuer and
-                      (f['source'] in comparison_refs or k in unbound and (not scope or f['scope']==scope)
+                      (f['source'] in comparison_refs or k in fields and (not scope or f['scope']==scope)
                        and f['period'] in builder.targets.get(f['scope'],()))}
         # A question may cite a denominator under its formal account name, e.g.
         # 流动资产合计. Preserve the numeric witness behind that exact locator on the wire.
@@ -737,10 +741,14 @@ def build(builder, block, context):
         builder.add('review','narrative',loc,old,'narrative_business_binding_unverified',refs=[anchor,TARGET,*scope_refs,*basis_refs,*review_refs],
                     facts=list(facts_by_ref.values()),
                     rules=builder.rules(labels),allowed=['retain','unresolved'] if review else ['unresolved'],extra=decision)
-        for label,reason in unbound.items():
-            builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=label,
-                                       reason=reason,evidence=[anchor,TARGET,*basis_refs],required_periods=sorted(
-                                       {n for (s,o),n in builder.pairs.items() if o in due and (not scope or s==scope)})))
+        for label,reason in sorted(unbound):
+            matching=[q for q in review if q['label']==label and q['reason']==reason and not q.get('comparison')]
+            if not matching:
+                matching=[dict(evidence=[anchor,TARGET,*basis_refs],periods=sorted({
+                    n for (s,o),n in builder.pairs.items() if o in due and (not scope or s==scope)}))]
+            for q in matching:
+                builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=label,
+                                           reason=reason,evidence=q['evidence'],required_periods=q['periods']))
         for issue in comparison_issues:
             builder.limits.append(dict(location=loc,obligation_id=builder.obligations[-1]['id'],label=issue['label'],
                     reason='ratio_or_change_not_bound',evidence=sorted({anchor,TARGET,*issue['evidence']}),

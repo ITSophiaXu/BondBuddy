@@ -172,7 +172,7 @@ def bind(builder,block,scope,names,unbound,context,entity_section):
         return
     claims=[]
     pending=set()
-    existing=dict(unbound)
+    existing={label for label,_ in unbound}
     parts=re.split('[;；。！？]',original)
     for ordinal,part in enumerate(parts):
         text=compact(part)
@@ -195,8 +195,8 @@ def bind(builder,block,scope,names,unbound,context,entity_section):
         return
     for c in claims:
         label=c['spec']['denominator_label']
-        if label not in pending and existing.get(label) in ('ratio_or_change_not_bound','stated_quantity_not_bound'):
-            unbound.pop(label,None)
+        if label not in pending:
+            unbound.difference_update((label,reason) for reason in ('ratio_or_change_not_bound','stated_quantity_not_bound'))
     anchor=f'{builder.data["baseline_path"]}#docx/p/{block["index"]}'
     refs={anchor,TARGET}
     if builder.document_scope:

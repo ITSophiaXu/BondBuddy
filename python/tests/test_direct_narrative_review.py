@@ -129,6 +129,25 @@ class NarrativeReview(unittest.TestCase):
                 self.assertNotIn('2030',question['disclosure'])
                 self.assertTrue(any(later+'为21万元' in op['new'] for op in self.ops))
 
+    def test_independent_reasons_for_the_same_label_survive_in_both_source_orders(self):
+        share='截至2029年6月末，合并短期借款为7万元，已质押债券为2万元，占流动资产比例为4%。'
+        restricted='截至2030年6月末，发行人受限流动资产为20万元。'
+        axes=(['2029-06-30','2030-06-30'],['2029-09-30','2030-09-30'])
+        rows=[['项目','2029年6月末','2029年9月末','2030年6月末','2030年9月末'],
+              ['短期借款',7,11,8,12],['流动资产合计',70,50,80,60]]
+        for text in (share+restricted,restricted+share):
+            with self.subTest(first=text[:14]):
+                self.job([text],[('合并资产负债表',rows)],periods=axes)
+                group,=(g for g in self.groups if g.get('business_questions'))
+                check=self.render(group)
+                self.assertTrue(check['ok'],check['issues'])
+                found={r['reason']:r for r in check['pending'] if r['action']=='business_confirmation' and r['label']=='流动资产'}
+                self.assertEqual(set(found),{'ratio_or_change_not_bound','narrower_measure'})
+                self.assertEqual(found['ratio_or_change_not_bound']['periods'],['2029-09-30'])
+                self.assertEqual(found['narrower_measure']['periods'],['2030-09-30'])
+                self.assertIn('质押债券',found['ratio_or_change_not_bound']['disclosure'])
+                self.assertIn('受限流动资产',found['narrower_measure']['disclosure'])
+
     def render(self, group, notice=None, evidence=None):
         decision=dict(action='retain',obligation_id=group['id'],
                       reason=group['suggested_retain'] if notice is None else notice,
