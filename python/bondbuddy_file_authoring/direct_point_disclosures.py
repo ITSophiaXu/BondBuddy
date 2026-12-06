@@ -10,7 +10,6 @@ from .direct_source_facts import DATE, UNIT_SCALE, compact, periods, scopes
 
 
 REASON = 'in_place_dated_balance_disclosure'
-SENTENCES = re.compile(r'([^。；;！？]*)(?:[。；;！？]|$)')
 DAY = r'(?:截至|截止至|截止|于)?'
 SUBJECT = r'(?:发行人|本公司|本集团|公司)(?:的)?(?:合并(?:口径)?|母公司(?:口径)?)?'
 ACCOUNT = re.compile(r'^'+SUBJECT+r'(?P<label>[\u3400-\u9fff]{2,30}?)(?:账面价值|余额|金额|总额)(?:分别)?(?:为|是)$')
@@ -170,9 +169,10 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
         refs.add(sources.base+'#docx/p/'+str(section['index']))
     edits=[]
     last_period=None
-    for ordinal,part in enumerate(SENTENCES.finditer(old)):
+    for ordinal,(part,actual) in enumerate(aggregate.disclosure_sentences(sources,block)):
         # Absolute offsets are taken from the locked Word text, including whitespace throughout.
-        if not part[1]:
+        if not part[1] or not actual:
+            last_period=None
             continue
         numbering=NUMBERED.match(part[1]).end()
         phrase=part[1][numbering:]

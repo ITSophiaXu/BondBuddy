@@ -17,7 +17,7 @@ class AggregateNarrative(unittest.TestCase):
     summed = '截至2037年3月末，发行人应收账款余额为3.00万元，其他应收款余额为4.00万元，合计占当期期末流动资产的比例为35.00%。'
     listed = '发行人流动资产主要为货币资金、应收账款和其他应收款，截至2037年3月末，上述三项资产占期末流动资产的比例分别为10.00%、15.00%和20.00%。'
 
-    def job(self, paragraph, title=None, cash='40000', total='250000'):
+    def job(self, paragraph, title=None, cash='40000', total='250000', *, prefix=(), suffix=()):
         area = tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.root = Path(area.name)
@@ -26,8 +26,12 @@ class AggregateNarrative(unittest.TestCase):
         base.add_paragraph('除明确说明外，本募集说明书的财务指标均为合并口径。')
         if title:
             base.add_heading(title,level=2)
+        for line in prefix:
+            base.add_paragraph(line)
         anchor = base.add_paragraph(paragraph)
         self.location = f'docx/p/{list(base.element.body).index(anchor._p)}'
+        for line in suffix:
+            base.add_paragraph(line)
         base.add_paragraph('发行人合并资产负债表')
         base.add_paragraph('单位：万元')
         labels=['货币资金','应收账款','其他应收款','流动资产合计','存货']

@@ -48,6 +48,49 @@ class PointDisclosures(unittest.TestCase):
         apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan['operations'])
         self.assertFalse(any(i.get('location')==self.location for i in verify(self.root,'clean.docx')['issues']))
 
+    def test_scenario_and_contract_shares_stay_at_their_printed_dated_values(self):
+        body=fixtures.AggregateNarrative.listed.replace('，截至','。截至')
+        forecast='下列数据均为预计数。'
+        assumption='下列各项仅在项目获批的假设下适用。'
+        quoted='本期有效合同原文如下：“第一条。'+body+'”第二条。'
+        negated='前述数据不代表发行人实际合并财务报表。'
+        actual='上述情景举例结束，发行人实际合并资产负债表列示。'
+        new=body.replace('3月末','8月末').replace('10.00%、15.00%和20.00%','16.00%、20.00%和10.00%')
+        for before,after in [(forecast+body,forecast+body),(assumption+body,assumption+body),
+                             (quoted,quoted),(forecast+negated+body,forecast+negated+body),
+                             (forecast+body+actual+body,forecast+body+actual+new),
+                             (quoted+body,quoted+new)]:
+            with self.subTest(before=before):
+                self.job(before)
+                ops=[o for o in self.plan['operations'] if o['location']==self.location]
+                self.assertEqual([o['new'] for o in ops if o['kind']=='replace'],[after] if before!=after else [])
+                self.assertFalse(any('16.00%' in o['new'] for o in ops if o['kind']=='insert_after'))
+                origin,tracked,clean=(self.root/n for n in ('source.docx','tracked.docx','clean.docx'))
+                apply_protected_edits(origin,tracked,clean,'QA',self.plan['operations'])
+                self.assertIn(after,[p.text for p in Document(clean).paragraphs])
+                self.assertTrue(verify(self.root,clean)['ok'])
+
+    def test_scope_and_explicit_return_to_actuals_cross_word_paragraphs(self):
+        body=fixtures.AggregateNarrative.listed.replace('，截至','。截至')
+        new=body.replace('3月末','8月末').replace('10.00%、15.00%和20.00%','16.00%、20.00%和10.00%')
+        opened='本期有效合同原文如下：“第一条。'
+        closed='”以上为合同原文。'
+        forecast='下列各项仅在项目获批的假设下适用。'
+        actual='上述情景举例结束，发行人实际合并资产负债表列示。'
+        for prefix,suffix,expected in [([opened],[closed],body),([opened,closed],[],new),
+                ([forecast],[],body),([forecast,actual],[],new),
+                ([forecast,'“发行人实际合并财务报表列示”引自预算示例。'],[],body),
+                ([forecast,'以上并非发行人实际合并资产负债表列示。'],[],body)]:
+            with self.subTest(prefix=prefix):
+                self.job(body,prefix=prefix,suffix=suffix)
+                ops=[o for o in self.plan['operations'] if o['location']==self.location]
+                self.assertEqual([o['new'] for o in ops if o['kind']=='replace'],[new] if expected==new else [])
+                self.assertFalse(any('16.00%' in o['new'] for o in ops if o['kind']=='insert_after'))
+                origin,tracked,clean=(self.root/n for n in ('source.docx','tracked.docx','clean.docx'))
+                apply_protected_edits(origin,tracked,clean,'QA',self.plan['operations'])
+                self.assertIn(expected,[p.text for p in Document(clean).paragraphs])
+                self.assertTrue(verify(self.root,clean)['ok'])
+
     def test_missing_plan_cannot_certify_an_unchanged_document(self):
         self.job(self.summed)
         path=self.root/self.paths['plan']

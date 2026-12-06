@@ -30,6 +30,7 @@ START_SUBJECT = re.compile(r'新增|开办|开展|开始|起始|投产|设立')
 PRIOR_CLAIM = re.compile(r'^(?:(?:更正(?:说明)?|补充说明|说明|注)[:：])?(?:上述|前述|以上|刚才|该)'
                          r'(?:关于)?(?:新增业务板块|业务(?:板块|起始|开办)|表述|判断|说明|认定|说法|年份|年度|声明)')
 QUOTED = re.compile(r'“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)')
+QUOTE_END = {'“':'”','「':'」','『':'』','‘':'’','"':'"'}
 SCENARIO = re.compile(r'预算|预估|假设|预测|模拟|备考|情景|预计|若|如(?:果|发行人|公司)')
 SUBJECT_INTRO=re.compile(r'^(?:以下|下列|下文|本节|本章|该节|本部分).{0,80}(?:财务|报表|口径|资料|数据)')
 STATEMENT=r'(?:合并|母公司)?(?:财务报表|资产负债表|利润表|现金流量表)'
@@ -129,23 +130,54 @@ def historical_percentage_clause(text):
     return None
 
 
-def prior_reporting_basis(sources,index):
+def scenario_after(text, active):
+    """Apply an explicit forecast introduction or a return to the issuer's actual statements."""
+    for clause in re.split('[，,]',text):
+        if SCENARIO.search(clause):
+            if (re.search(r'(?:如下|为例|假设下|预测中)\s*$',clause) or
+                    re.search(r'(?:以下|下列|下文|本段|本节|数据|金额|资料|财务信息)',clause)):
+                active=True
+        elif ACTUALS.search(clause) and not NEGATED_ACTUAL.search(text):
+            active=False
+    return active
+
+
+def unquoted_text(text,opened):
+    """Mask a quotation without moving offsets, including one opened in an earlier Word paragraph."""
+    if not opened and not any(c in text for c in QUOTE_END):
+        return text,opened
+    closing=list(opened)
+    visible=[]
+    for ch in text:
+        inside=bool(closing)
+        if inside and ch==closing[-1]:
+            closing.pop()
+        elif ch in QUOTE_END:
+            closing.append(QUOTE_END[ch])
+        visible.append(' ' if inside or closing else ch)
+    return ''.join(visible),tuple(closing)
+
+
+def reporting_frame(sources,index):
     cache=sources.__dict__.get('_narrative_reporting_basis')
     if cache is None:
         cache={}
         current=None
         scenario=False
+        opened=()
         for n,b in sorted(sources.blocks.items()):
             if b.get('heading_level') is not None:
                 current=None
                 scenario=False
-            cache[n]=current,scenario
-            text=compact(b.get('text')).replace(sources.issuer,'发行人')
+            cache[n]=current,scenario,opened
+            visible,opened=unquoted_text(b.get('text') or '',opened)
+            text=compact(visible).replace(sources.issuer,'发行人')
             intro=SUBJECT_INTRO.search(text)
-            if SCENARIO.search(text) and (intro or re.fullmatch(r'[^。；;]{0,40}(?:预算|假设|预测|模拟)(?:数据|条件)?如下[:：。]?',text)):
-                scenario=True
-            elif ACTUALS.search(text) and not (SCENARIO.search(text) or NEGATED_ACTUAL.search(text)):
-                scenario=False
+            if SCENARIO.search(text) or ACTUALS.search(text):
+                for sentence in re.split('[。；;！？!?]',text):
+                    if (re.match(r'^(?:以下|下列|下文|本段|本节|本章|该节|本部分)',sentence) or ACTUALS.search(sentence)
+                            or re.fullmatch(r'[^。；;]{0,40}(?:预算|假设|预测|模拟)(?:数据|条件)?如下[:：]?',sentence)):
+                        scenario=scenario_after(sentence,scenario)
             if not intro:
                 continue
             other=bool(THIRD_PARTY.search(text) or OTHER_COMPANY.search(text))
@@ -153,7 +185,11 @@ def prior_reporting_basis(sources,index):
             if other or '发行人' in text or marked:
                 current=(other,next(iter(marked)) if len(marked)==1 and not other else None,sources.para(n))
         sources._narrative_reporting_basis=cache
-    return cache.get(index,(None,False))
+    return cache.get(index,(None,False,()))
+
+
+def prior_reporting_basis(sources,index):
+    return reporting_frame(sources,index)[:2]
 
 
 def dates_for(sources,scope,count=None,size=None):
@@ -455,12 +491,12 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
             (block.get('entity_section') or {}).get('name',sources.issuer)!=sources.issuer):
         return [],set()
     declared=(builder.document_scope or {}).get('scope') or ('consolidated' if sources.scope_refs else None)
-    nearby,scenario_intro=prior_reporting_basis(sources,block['index'])
+    nearby,scenario_intro,opened=reporting_frame(sources,block['index'])
     if nearby and nearby[1]:
         declared=nearby[1]
-    quoted=[m.span() for m in QUOTED.finditer(old)]
+    visible,_=unquoted_text(old,opened)
     # Full-length series may also rely on the same inception to explain a pre-operating dash.
-    businesses={m[1] for m in INCEPTION.finditer(QUOTED.sub('引文',old))}
+    businesses={m[1] for m in INCEPTION.finditer(visible)}
     starts={name:set(effective_inception(sources,block,name,declared,len(old))) for name in businesses}
     active=False
     window_term=None
@@ -483,12 +519,9 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
         witnesses.update(window[5])
 
     for sentence in re.finditer(r'[^。；;！？!?]+',old):
-        if ACTUALS.search(sentence[0]) and not (SCENARIO.search(sentence[0]) or NEGATED_ACTUAL.search(sentence[0])):
-            scenario_intro=False
-        in_scenario=scenario_intro
-        if SCENARIO.search(sentence[0]) and (re.search(r'(?:如下|为例|假设下|预测中)\s*$',sentence[0]) or
-                re.search(r'(?:以下|下列|下文|本段|本节|数据|金额|资料|财务信息)',sentence[0])):
-            scenario_intro=True
+        prior_scenario=scenario_intro
+        scenario_intro=scenario_after(visible[sentence.start():sentence.end()],scenario_intro)
+        in_scenario=prior_scenario and scenario_intro
         if HISTORICAL.search(sentence[0]):
             active=False
             previous=None
@@ -511,7 +544,7 @@ def edits(builder,block,ratio_cells=None,flow_fields=None,inception_gaps=None,pe
                 in_scenario=True
             if THIRD_PARTY.search(text) or OTHER_COMPANY.search(text):
                 needs_issuer=True
-            if (in_scenario or any(a<offset+len(phrase) and offset<b for a,b in quoted) or
+            if (in_scenario or visible[offset:offset+len(phrase)]!=phrase or
                     any(p.search(text) for p in (FOREIGN,NON_STATUTORY,THIRD_PARTY,OTHER_COMPANY,CONDITIONAL,LEGAL_CLAUSE))):
                 if explicit and re.search(r'\d',text) and not YEAR.search(text):
                     restore_snapshot(explicit)

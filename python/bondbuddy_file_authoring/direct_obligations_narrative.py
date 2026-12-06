@@ -667,8 +667,9 @@ def build(builder, block, context):
     remaining=direct_income_series.bind(builder,block,remaining,scope,names)
     from . import direct_historical_share_conflict
     remaining=direct_historical_share_conflict.bind(builder,block,remaining,names,scope)
-    slots,unbound,excluded,comparison_issues,question_contexts = _positions(builder,remaining,history,scope,due,context,names,entity_section)
     from . import direct_narrative_aggregate as aggregate
+    remaining=aggregate.without_nonactual_shares(builder.facts.component_shares,block,remaining,names)
+    slots,unbound,excluded,comparison_issues,question_contexts = _positions(builder,remaining,history,scope,due,context,names,entity_section)
     aggregate.bind(builder,block,scope,names,unbound,context,entity_section)
     if not discovery:
         # A newly located missing amount still needs a labeled monetary position

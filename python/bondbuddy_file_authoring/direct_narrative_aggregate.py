@@ -18,6 +18,34 @@ LIST_INTRO = re.compile('^'+SUBJECT+r'(.+?)(?:主要为|主要包括|主要由)(
 SINGULAR = re.compile('^'+SUBJECT+r'(.+?)(?:的)?(?:账面价值|账面余额|余额|金额)?(?:为|是|达)(.+)$')
 AMOUNT_CLAIM = re.compile(r'比例|比重|占比|变动|增幅|降幅|变化|增长|下降|增加|减少')
 REASON = 'current_statement_aggregate_shares'
+SENTENCES = re.compile(r'([^。；;！？]*)(?:[。；;！？]|$)')
+
+
+def disclosure_sentences(sources,block):
+    """Keep each financial claim and its subject list within actual, unquoted reporting text."""
+    from .direct_rolling_disclosures import SCENARIO,reporting_frame,scenario_after,unquoted_text
+    raw=block['text']
+    _,scenario,opened=reporting_frame(sources,block['index'])
+    visible,_=unquoted_text(raw,opened)
+    for part in SENTENCES.finditer(raw):
+        clear=visible[part.start(1):part.end(1)]
+        scenario=scenario_after(clear.replace(sources.issuer,'发行人'),scenario)
+        yield part,not (clear!=part[1] or scenario or SCENARIO.search(clear))
+
+
+def without_nonactual_shares(sources,block,text,names):
+    """Forecast and contract ratios do not create a request for current actuals."""
+    if '合计占' not in text and not any(w in text for w in ('上述','前述','以上')):
+        return text
+    masked=[]
+    previous=''
+    for part,actual in disclosure_sentences(sources,dict(block,text=text)):
+        if not actual and parse(part[1],names,sources.issuer,previous):
+            masked.append(' '*len(part[1])+part[0][len(part[1]):])
+        else:
+            masked.append(part[0])
+        previous=part[1]
+    return ''.join(masked)
 
 
 def number_of_items(text):
@@ -173,12 +201,14 @@ def bind(builder,block,scope,names,unbound,context,entity_section):
     claims=[]
     pending=set()
     existing={label for label,_ in unbound}
-    parts=re.split('[;；。！？]',original)
-    for ordinal,part in enumerate(parts):
-        text=compact(part)
-        if not text:
+    previous=''
+    for ordinal,(part,actual) in enumerate(disclosure_sentences(builder.facts.component_shares,block)):
+        text=compact(part[1])
+        if not text or not actual:
+            previous=''
             continue
-        spec=parse(text,names,builder.facts.issuer,parts[ordinal-1] if ordinal else '')
+        spec=parse(text,names,builder.facts.issuer,previous)
+        previous=part[1]
         proof=reconcile(builder.facts.statement_series,spec,scope) if spec else None
         if proof:
             claims.append(dict(sentence=ordinal,**proof))
