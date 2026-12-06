@@ -183,6 +183,11 @@ test('the material review selects the original for missing replacements, inserti
   const baseReceipt = score(base, 'material-base');
   const goldReceipt = score(gold, 'material-gold');
   const reviewHash = await hashFile(path);
+  const ruler = await json(rulerPath);
+  // The added disclosure contains 本期, also recorded by the reader as a reporting period.
+  const addedPeriods = ruler.items.filter(item => item.kind === 'period_expr' && item.expect === 'insert' &&
+    item.anchor.after_old_paragraph === 16 && item.anchor.insertion_ordinal === 1 && item.anchor.ordinal === 1);
+  assert.equal(addedPeriods.length, 1);
   for (const [receipt, correct] of [[runReceipt, 0], [goldReceipt, 0], [baseReceipt, 3]]) {
     const card = await json(resolvePrivate(receipt.scorecard_ref, home));
     const finding = card.material_acceptance;
@@ -193,7 +198,20 @@ test('the material review selects the original for missing replacements, inserti
     const evidence = await json(join(dirname(resolvePrivate(card.changes_ref, home)), 'evidence.json'));
     const results = evidence.material_acceptance_items.filter(row => row.policy === 'missing');
     assert.deepEqual(finding.missing, { correct, total: 3 }, JSON.stringify(results));
-    assert.deepEqual(new Set(results.map(row => row.id)), requested);
+    const scored = results.filter(row => row.counted !== false);
+    assert.equal(scored.length, requested.size);
+    assert.deepEqual(new Set(scored.map(row => row.id)), requested);
+    assert.equal(scored.filter(row => row.result === 'pass').length, correct);
+    const witnesses = results.filter(row => row.counted === false);
+    assert.deepEqual(witnesses.map(row => row.id), [addedPeriods[0].id]);
+    const [witness] = witnesses;
+    const owner = scored.find(row => row.id === addition.id);
+    assert.equal(witness.block_id, owner.id);
+    assert.equal(witness.reason, 'same_reviewed_text_field');
+    assert.equal(witness.review_reason, owner.review_reason);
+    assert.equal(witness.result, owner.result);
+    assert.equal(witness.required_change, false);
+    assert.equal(witness.extra_change, false);
     assert.ok(results.every(row => row.result === (correct === 3 ? 'pass' : 'fail')));
     assert.equal(card.expected_sha256, expectedSha);
   }
