@@ -1,6 +1,6 @@
 """Versioned rules shared by ruler extraction and update scoring."""
 
-SCORER_VERSION = "eval-update-scorer-10"
+SCORER_VERSION = "eval-update-scorer-11"
 SECTION_THRESHOLD = 0.60
 PARAGRAPH_THRESHOLD = 0.60
 MIN_SENTENCE_CHARS = 8

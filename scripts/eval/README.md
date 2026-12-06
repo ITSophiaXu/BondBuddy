@@ -66,9 +66,54 @@ npm run eval:expect -- --case upd-synthetic-001 --freeze
 npm run eval:score -- --case upd-synthetic-001 --docx /private/example/gold.docx --label gold
 ```
 
-成绩单写入私有 `scores/debug/<case_id>/<label>/scorecard.json`。其中的 `changes_ref` 和 `core_verdicts_ref` 指向本次逐项结果。同目录的 `evidence.json` 保留各维度的分母、逐节对齐、未解析表述、全文扫描和门槛依据。重复使用标签时，成绩单原子指向一套完整明细。
+成绩单写入私有 `scores/debug/<case_id>/<label>/scorecard.json`。其中的 `changes_ref` 和 `core_verdicts_ref` 指向本次逐项结果。与 `changes_ref` 在同一个版本目录的 `evidence.json` 保留各维度的分母、逐节对齐、未解析表述、全文扫描和门槛依据。重复使用标签时，成绩单原子指向一套完整明细。
 
 评分已封存的运行可使用 `--run <id>`。提供 `--case <id>` 或 `--split holdout` 可选择相应运行分区。评分前核对每份成果的 SHA-256。私有 `ignore/<case_id>.jsonl` 中的勘误和逐项人工决定在每次评分时重放。
+
+### 材料不全时的四步业务验收
+
+1. **取基线。** 使用案例索引 `expected_changes` 指定的冻结清单。它由评测案例的旧稿与目标稿生成，记录应改和应保留的位置。
+2. **生成募集书。** 生成端使用任务要求、旧稿和本轮已提供的材料。目标稿、冻结清单及复核单留在评分端。复评已交付的稿件时，从第 3 步开始。
+3. **提取实际更新清单。** 运行下列任一评分命令。读取器对齐旧稿和产物的实际 Word 内容，提取增加、删除、替换和保留的位置。验收使用这份更新清单，作者随稿的更新摘要可以辅助定位。
+4. **逐项验收。** 复核人检查本轮材料及可复算关系，将已核实的缺件字段记入下方复核单。同一次评分将实际清单与冻结基线、复核单逐项比较。普通项对照目标稿。缺件字段须保留旧稿内容和原时点，旧稿原无该项时产物也应无该项。每个适用位置都要正确（100%），多改或额外新增单列，待核事项单列。缺件项正确保留只计入缺件处理。
+
+```sh
+# 已封存运行。case 和 run 换成本批登记的 ID
+npm run eval:score -- --case upd-synthetic-001 --run sealed-example-001
+# 手上只有一份已生成的 Word，使用单稿入口
+npm run eval:score -- --case upd-synthetic-001 --docx /private/example/candidate.docx --label candidate
+```
+
+**填写材料复核单。** 在评分机的 `$BB_EVAL_CASES_DIR/<case_id>.json` 读取 `expected_changes.sha256`，并从 `materials` 逐条复制全部 `role` 和 `sha256`，包含历史稿。在 `expected_changes.ref` 指向的私有文件里查找位置，取 `items[].id` 或文字块 `text_changes[].id`。混合段落用原文中唯一的 `prefix`、`suffix` 限定一个字段，同段内有依据的其他事实仍逐项比对。以下是只有旧稿和一份报表的虚构示例，使用时替换占位符。
+
+```json
+{
+  "version": "eval-material-review-v1",
+  "case_id": "upd-synthetic-001",
+  "expected_sha256": "<本案冻结应改清单 SHA-256>",
+  "materials": [
+    {"role": "historical", "sha256": "<旧稿 SHA-256>"},
+    {"role": "financial", "sha256": "<报表 SHA-256>"}
+  ],
+  "reviewer": "评测复核人",
+  "items": [
+    {"item_id": "<董事长所在文字块 ID>", "status": "missing", "reason": "已核报表，本轮未提供证明任命的材料", "selector": {"prefix": "董事长为", "suffix": "，"}},
+    {"item_id": "<口径待核的金额项 ID>", "status": "unresolved", "reason": "待核该项应采用合并还是母公司口径"}
+  ]
+}
+```
+
+保存到 `private://source-evidence/<case_id>/material-review.json`，留出集使用 `private://holdout/source-evidence/<case_id>/material-review.json`。将 `private://` 换为 `$BB_EVAL_HOME/` 即为本机路径。未提供复核单或未登记例外的字段默认对照基线目标。材料尚待澄清时使用 `unresolved`，经核实确实缺少所需材料才使用 `missing`。
+
+| 虚构事项 | 旧稿 → 目标 | 产物 | 业务判定 |
+| --- | --- | --- | --- |
+| 报表可核的存货余额 | 80 → 90 万元 | 表中 90 万元 | 改对 |
+| 正文再次引用同一余额 | 80 → 90 万元 | 正文仍写 80 万元 | 该位置漏改 |
+| 同口径存货增幅可复算 | 应写 12.5% | 写为 15% | 错改 |
+| 董事长缺少任命文件 | 截至旧日期为甲 → 新任为乙 | 保留旧日期和甲 | 缺件保留正确 |
+| 旧稿无本期评级，已核缺评级报告 | 无 → 新增评级 | 自行新增评级 | 缺件位置不合格 |
+
+命令返回的 `scorecard_ref` 指向本次成绩单。命令的 `verdict` 是原评分器的整体结论，`material_verdict` 取自成绩单的 `material_acceptance.verdict`。在 `material_acceptance` 中，`baseline` 统计应与目标一致的位置，`missing` 统计缺件处理，`required_changes` 单列基线中确实应改的位置。各组均列出正确项数 `correct` 和总数 `total`。用 `extra_count` 查额外修改数，`pending_count` 查待核数，`review_sha256` 核对使用的复核单。出现已确认错误判 `fail`，仅剩待核事项判 `pending_human`，参考稿不可用或无验收项时判 `not_run`。要查具体错处，按该卡 `changes_ref` 进入其不可变版本目录，打开同目录 `evidence.json` 的 `material_acceptance_items`。
 
 ### 阅读和核实文字差异
 

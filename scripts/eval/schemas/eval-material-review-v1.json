@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bondbuddy:eval:material-review-v1",
+  "title": "eval-material-review-v1",
+  "description": "Evaluator decisions bound to the frozen case ruler and the exact materials supplied for generation.",
+  "type": "object",
+  "required": ["version", "case_id", "expected_sha256", "materials", "reviewer", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": "eval-material-review-v1"},
+    "case_id": {"$ref": "#/$defs/nonblank"},
+    "expected_sha256": {"$ref": "#/$defs/digest"},
+    "reviewer": {"$ref": "#/$defs/nonblank"},
+    "materials": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["role", "sha256"], "additionalProperties": false,
+        "properties": {"role": {"$ref": "#/$defs/nonblank"}, "sha256": {"$ref": "#/$defs/digest"}}
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["item_id", "status", "reason"], "additionalProperties": false,
+        "properties": {
+          "item_id": {"$ref": "#/$defs/nonblank"},
+          "status": {"enum": ["missing", "unresolved"]},
+          "reason": {"$ref": "#/$defs/nonblank"},
+          "selector": {
+            "type": "object", "required": ["prefix", "suffix"], "additionalProperties": false,
+            "properties": {"prefix": {"type": "string"}, "suffix": {"type": "string"}},
+            "anyOf": [
+              {"properties": {"prefix": {"type": "string", "minLength": 1}}},
+              {"properties": {"suffix": {"type": "string", "minLength": 1}}}
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "nonblank": {"type": "string", "pattern": "\\S"}
+  }
+}

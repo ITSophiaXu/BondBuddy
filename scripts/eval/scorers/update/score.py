@@ -12,7 +12,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
-from . import align, changes, config, core, disclosure, docx_model, gates, text_review
+from . import align, changes, config, core, disclosure, docx_model, gates, material_acceptance, text_review
 
 
 def _encoded(value):
@@ -234,13 +234,19 @@ def score_document(job, *, metrics, issuer_disclosure):
                             for d in changes.active_decisions(decisions, case["case_id"]).values()
                             if d.get("item_id") in prior_sentences]
     gold_hash = expected["sources"].get("gold_sha256")
-    if gold_hash and (no_raw_text or expected.get("period_alignment") != "separate_tenure"):
+    output_hash = file_hash(output_path)
+    prior = None
+    if gold_hash:
         path = job.get("gold_path")
-        if not path or file_hash(path) != gold_hash:
+        if not path or not Path(path).is_file() or file_hash(path) != gold_hash:
             raise ValueError("SCORE_TEXT_REFERENCE_TAMPERED")
-        reference = docx_model.read_docx(path)
-        prior = align.compare_documents(base, reference, target=expected["target"],
-                                        glossary_terms=reference["glossary_terms"], metrics=metrics)
+        reference = output if output is not None and output_hash == gold_hash else docx_model.read_docx(path)
+        if reference is output and glossary == reference["glossary_terms"]:
+            prior = comparison
+        else:
+            prior = align.compare_documents(base, reference, target=expected["target"],
+                                            glossary_terms=reference["glossary_terms"], metrics=metrics)
+    if prior is not None and (no_raw_text or expected.get("period_alignment") != "separate_tenure"):
         if expected.get("period_alignment") != "separate_tenure":
             prepared, period_replay = text_review.replay_legacy_periods(expected, prior, decisions)
         if no_raw_text:
@@ -260,7 +266,6 @@ def score_document(job, *, metrics, issuer_disclosure):
     observations = {**comparison, "observations": text_review.mechanical_rows(comparison["observations"], observed_tenure)}
     mechanical_errata = {key: value for key, value in errata.items() if value["kind"] != "sentence"}
     rows = changes.evaluate_changes(mechanical, observations, decisions=decisions, errata=mechanical_errata)
-    output_hash = file_hash(output_path)
     audit, facts, text_summary = [], [], dict.fromkeys(text_review.STATUSES, 0)
     if output is not None:
         audit, facts, text_summary = text_review.evaluate(
@@ -268,6 +273,14 @@ def score_document(job, *, metrics, issuer_disclosure):
             ruler_sha256=job["expected"]["sha256"], entities=(table or {}).get("entities", {}),
             source_directories=job.get("fact_source_directories"), output_sha256=output_hash)
     rows.extend(facts)
+    pending_ids = set(display_gaps)
+    for replay in period_replay:
+        pending_ids.update(decision["item_id"] for decision in replay["pending_decisions"])
+    material_score, material_items = material_acceptance.evaluate(
+        effective, rows, audit, job.get("material_review"), readable=output is not None, pending_ids=pending_ids,
+        actual_blocks=comparison["text_blocks"], actual_observations=comparison["observations"],
+        reference_changes=reference_changes, reference_observations=prior["observations"] if prior else ())
+    material_score["review_sha256"] = job.get("material_review_sha256")
     core_result = (core.evaluate_core(case, table, base, actual, metrics=metrics, decisions=decisions,
                                        issuer_disclosure=issuer_disclosure) if table else
                    {"verdicts": [], "unresolved_metrics": [], "unparsed_stale": [], "stale_hits": []})
@@ -308,6 +321,9 @@ def score_document(job, *, metrics, issuer_disclosure):
                 "alignment_by_section": comparison["alignment_by_section"],
                 **{k: core_result[k] for k in ("unresolved_metrics", "unparsed_stale", "stale_hits")}}
     evidence["text_review"] = text_summary
+    evidence["material_acceptance_items"] = material_items
+    evidence["material_acceptance"] = material_score
+    evidence["material_review"] = job.get("material_review")
     evidence["legacy_display_review"] = list(display_gaps.values())
     evidence["legacy_period_replay"] = period_replay
     evidence["legacy_sentence_decisions"] = legacy_decisions
@@ -327,7 +343,8 @@ def score_document(job, *, metrics, issuer_disclosure):
             "ignore_list_sha256": job["ignore_sha256"], "hard_gates": status, "states": states, "core": summary,
             "scores": stats, "flags": flags, "alignment": comparison["alignment"], "verdict": verdict,
             "changes_ref": ref + "changes.jsonl", "core_verdicts_ref": ref + "core.jsonl",
-            "text_review": text_summary, "text_audit_ref": ref + "text-audit.jsonl"}
+            "text_review": text_summary, "text_audit_ref": ref + "text-audit.jsonl",
+            "material_acceptance": material_score}
     return {"scorecard": card, "generation": version}
 
 

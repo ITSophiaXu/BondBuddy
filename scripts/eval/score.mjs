@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { atomicWriteJson, caseDirectory, evalPython } from './lib/case-store.mjs';
 import { hashFile, sha256, verifySeal } from './lib/hash.mjs';
 import { evalHome, resolvePrivate, safeId } from './lib/paths.mjs';
@@ -23,7 +23,57 @@ async function frozen(record, version, caseId, home) {
   if (sha256(raw) !== record.sha256) throw new Error('SCORE_RULER_TAMPERED');
   const doc = validate(version, JSON.parse(raw));
   if (doc.case_id !== caseId) throw new Error('SCORE_RULER_MISMATCH');
-  return { path, sha256: record.sha256 };
+  return { path, sha256: record.sha256, sources: doc.sources };
+}
+
+async function materialReview(descriptor, sources, prefix, home) {
+  const path = resolvePrivate('private://' + prefix + 'source-evidence/' + descriptor.case_id + '/material-review.json', home);
+  let raw;
+  try { raw = await optional(path); }
+  catch { throw new Error('SCORE_MATERIAL_REVIEW_UNREADABLE'); }
+  if (raw === null) return { material_review: null, material_review_sha256: null };
+  let review;
+  try {
+    review = validate('eval-material-review-v1', JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)));
+  } catch {
+    throw new Error('SCORE_MATERIAL_REVIEW_INVALID');
+  }
+  const manifestRef = 'private://' + prefix + 'manifests/' + descriptor.case_id + '.json';
+  if (descriptor.materials_manifest !== manifestRef) throw new Error('SCORE_MATERIAL_REVIEW_MISMATCH');
+  let registration;
+  try { registration = JSON.parse(await readFile(resolvePrivate(manifestRef, home), 'utf8')); }
+  catch { throw new Error('SCORE_MATERIAL_REGISTRATION_UNREADABLE'); }
+  const materialKeys = entries => Array.isArray(entries)
+    ? entries.map(row => JSON.stringify([row?.role, row?.sha256])).sort() : null;
+  const actual = materialKeys(descriptor.materials);
+  const historical = descriptor.materials.find(row => row.role === 'historical');
+  const financial = descriptor.materials.filter(row => row.role !== 'historical').map(row => row.sha256).sort();
+  const gold = descriptor.gold?.sha256 ?? null;
+  const matchesRegistration = registration?.case_id === descriptor.case_id && registration.split === descriptor.split &&
+    (registration.gold?.sha256 ?? null) === gold && isDeepStrictEqual(materialKeys(registration.materials), actual);
+  const matchesRuler = sources.gold_sha256 === gold && sources.historical_sha256 === historical.sha256 &&
+    Array.isArray(sources.financial_sha256) && isDeepStrictEqual(financial, [...sources.financial_sha256].sort());
+  if (review.case_id !== descriptor.case_id || review.expected_sha256 !== descriptor.expected_changes.sha256 ||
+      !matchesRegistration || !matchesRuler || !isDeepStrictEqual(materialKeys(review.materials), actual)) {
+    throw new Error('SCORE_MATERIAL_REVIEW_MISMATCH');
+  }
+  const selectorsByItem = new Map();
+  for (const { item_id, selector } of review.items) {
+    const key = selector ? JSON.stringify([selector.prefix, selector.suffix]) : null;
+    const keys = selectorsByItem.get(item_id) || new Set();
+    if ((selector && !/^B-[0-9a-f]{64}$/u.test(item_id)) || keys.has(key) || keys.has(null) ||
+        (key === null && keys.size > 0)) throw new Error('SCORE_MATERIAL_REVIEW_INVALID');
+    keys.add(key);
+    selectorsByItem.set(item_id, keys);
+  }
+  for (const digest of new Set(descriptor.materials.map(material => material.sha256))) {
+    const materialPath = resolvePrivate('private://' + prefix + 'materials/' + digest, home);
+    let actualDigest;
+    try { actualDigest = await hashFile(materialPath); }
+    catch { throw new Error('SCORE_MATERIAL_SOURCE_TAMPERED'); }
+    if (actualDigest !== digest) throw new Error('SCORE_MATERIAL_SOURCE_TAMPERED');
+  }
+  return { material_review: review, material_review_sha256: sha256(raw) };
 }
 
 async function scorePython(job) {
@@ -96,12 +146,13 @@ export async function scoreCase(options) {
   }
   if (!declared.clean) throw new Error('SCORE_CLEAN_REQUIRED');
   if (!descriptor.expected_changes) throw new Error('SCORE_EXPECTED_NOT_FROZEN');
-  const expected = await frozen(descriptor.expected_changes, 'expected-changes-v1', id, home);
+  const { sources, ...expected } = await frozen(descriptor.expected_changes, 'expected-changes-v1', id, home);
   const core = descriptor.core_metrics?.status === 'frozen'
     ? await frozen(descriptor.core_metrics, 'core-metrics-v1', id, home) : null;
   const historical = descriptor.materials.filter(m => m.role === 'historical');
   if (historical.length !== 1 || historical[0].ext !== '.docx') throw new Error('SCORE_HISTORICAL_DOCX_REQUIRED');
   const base = resolvePrivate('private://' + prefix + 'materials/' + historical[0].sha256, home);
+  const materialEvidence = await materialReview(descriptor, sources, prefix, home);
   const rawDecisions = await optional(resolvePrivate('private://' + prefix + 'ignore/' + id + '.jsonl', home)) || Buffer.alloc(0);
   const decisions = rawDecisions.toString('utf8').split(/\r?\n/u).filter(Boolean).map(line => validate('ignore-v1', JSON.parse(line)));
   const review = options.review ? JSON.parse(await readFile(resolvePrivate(options.review, home))) : null;
@@ -133,7 +184,7 @@ export async function scoreCase(options) {
       .map(key => [key, run[key]])) : null;
     const result = await scorePython({ case: descriptor, debug_id: run ? null : 'debug-' + id + '-' + label,
       run: qualityRun, base_path: base, base_sha256: historical[0].sha256, output_paths: outputPaths,
-      core, expected, review, decisions, ignore_sha256: sha256(rawDecisions), page_receipts: receipts,
+      core, expected, review, decisions, ...materialEvidence, ignore_sha256: sha256(rawDecisions), page_receipts: receipts,
       gold_path: descriptor.gold ? resolvePrivate('private://' + prefix + 'cases/' + id + '/gold/updated.docx', home) : null,
       fact_source_directories: {
         materials: dirname(base),
@@ -145,7 +196,8 @@ export async function scoreCase(options) {
       throw new Error('SCORE_EVALUATION_FAILED');
     }
     await publish(stage, directory, card, result.generation);
-    return { case_id: id, verdict: card.verdict, scorecard_ref: scoresRef + '/scorecard.json' };
+    return { case_id: id, verdict: card.verdict, material_verdict: card.material_acceptance.verdict,
+      scorecard_ref: scoresRef + '/scorecard.json' };
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 
