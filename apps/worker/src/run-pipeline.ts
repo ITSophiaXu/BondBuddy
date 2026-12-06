@@ -702,7 +702,7 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
         const result=await finishM4Qa(pool,lease,outcome.reply);
         return result.state==='succeeded'?'succeeded':'paused';
       }
-      if ((outcome.deliveryPolicy === 'generated_pair_v1' ? !outcome.cleanBytes : Boolean(outcome.cleanBytes) !== Boolean(outcome.baselineBytes)) ||
+      if ((outcome.deliveryPolicy === 'generated_revision_v1' ? Boolean(outcome.cleanBytes)||Boolean(outcome.baselineBytes)||!outcome.wordSummary : outcome.deliveryPolicy === 'generated_pair_v1' ? !outcome.cleanBytes : Boolean(outcome.cleanBytes) !== Boolean(outcome.baselineBytes)) ||
         (outcome.cleanBytes && !outcome.wordSummary)) {
         await finish(pool, lease, 'failed', { errorCode: 'VALIDATION_FAILED', failedStage: stage.name });
         return 'failed';
@@ -774,7 +774,7 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
           VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(run_id,kind) DO UPDATE SET artifact_id=EXCLUDED.artifact_id,artifact_version=EXCLUDED.artifact_version`,
         [run.owner_user_id,run.project_id,run.id,artifact.id,artifact.version,artifact.kind,`${artifact.kind}-${run.id}.docx`]);
       }
-      if (cleanArtifactId) {
+      if (cleanArtifactId || outcome.deliveryPolicy==='generated_revision_v1') {
         const pair = { ...outcome.wordSummary, revision_artifact_id: delivered.artifactId,
           clean_artifact_id: cleanArtifactId, baseline_artifact_id: baselineArtifactId };
         await checkpointStage(pool, lease, 'word_delivery_pair', pair);

@@ -91,6 +91,7 @@ export async function unifiedInputGate(pool: Pool, run: RunRow, input: InputRevi
   const m = input.manifest as UnifiedManifest;
   if (!Value.Check(UpdateDetailsSchema, m.update_details) || m.update_details.authoring_mode !== 'unified_v1' ||
       !Array.isArray(m.materials) || !Array.isArray(m.authoring.source_prospectuses) || !Array.isArray(m.authoring.knowledge) || !Array.isArray(m.authoring.requirements)) return fail;
+  if(Object.hasOwn(m.authoring,'word_delivery_policy') && (m.authoring.word_delivery_policy!=='revision_only_v1'||run.task_kind!=='update'||m.authoring.review_revision))return fail;
   const format=m.authoring.format_policy;
   if(Object.hasOwn(m.authoring,'format_policy')){
     if(!Value.Check(SourceFormatPolicySchema,format))return fail;

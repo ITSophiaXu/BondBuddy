@@ -74,14 +74,14 @@ export async function finalizeFormat(input: {
     // The model cannot choose host paths or the output directory.
     const trusted = { ...data, baseline_path: 'materials/baseline.docx',
       materials: [{ path: 'materials/baseline.docx', sha256: data.baseline_sha256 }],
-      output: { baseline: 'output/baseline.docx', tracked: 'output/tracked.docx', clean: 'output/clean.docx' } };
+      output: { baseline: 'output/baseline.docx', tracked: 'output/tracked.docx', ...(data.delivery_policy==='generated_revision_v1'?{}:{clean:'output/clean.docx'}) } };
     await writeFile(join(root, 'input.json'), JSON.stringify(trusted));
     await writeFile(join(root, 'materials/baseline.docx'), input.baselineBytes);
     await writeFile(join(root, 'operations.json'), input.operations);
     await runFormatPython(['finalize', '--input', join(root, 'input.json'), '--operations', join(root, 'operations.json'),
       '--output-dir', join(root, 'output'), '--skip-report'], input.signal);
     const files = new Map<string, Buffer>();
-    for (const name of ['tracked.docx', 'clean.docx', 'baseline.docx', 'operations.json', 'format-plan.json'])
+    for (const name of ['tracked.docx', ...(data.delivery_policy==='generated_revision_v1'?[]:['clean.docx']), 'baseline.docx', 'operations.json', 'format-plan.json'])
       files.set(name, await readFormatFile(join(root, 'output'), name, name.endsWith('.json') ? FORMAT_JSON_MAX : WORD_FILE_MAX));
     return files;
   } finally {

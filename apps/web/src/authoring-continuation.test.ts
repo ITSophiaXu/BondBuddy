@@ -110,7 +110,7 @@ test('assistant preparation keeps the explicitly viewed historical result even w
 test('result choice never promotes failed, active or internal test runs into a formal baseline', () => {
   for (const candidate of [run({ state: 'failed' }), run({ state: 'running' }),
     run({ state: 'test_completed', channel: 'non_production_test' }), run({ channel: 'non_production_test' })]) {
-    assert.throws(() => resolveContinuationBasis(versions(), projectId, candidate, 'result'), /正式清洁版/);
+    assert.throws(() => resolveContinuationBasis(versions(), projectId, candidate, 'result'), /正式募集书成果/);
   }
   assert.equal(resolveContinuationBasis(versions(), projectId, run({ state: 'failed' }), 'current').version?.version_id, 'new-version');
 });
@@ -178,7 +178,7 @@ test('matching the result run id cannot conceal a revision-artifact mismatch', (
 
 test('a succeeded production run without a valid primary artifact cannot claim a result baseline', () => {
   for (const artifact_id of [null, '', ' '.repeat(2), 'x'.repeat(129)]) {
-    assert.throws(() => resolveContinuationBasis(versions(), projectId, run({ artifact_id }), 'result'), /正式清洁版/);
+    assert.throws(() => resolveContinuationBasis(versions(), projectId, run({ artifact_id }), 'result'), /正式募集书成果/);
   }
 });
 
@@ -239,4 +239,13 @@ test('all externally supplied summary text is escaped including original dates, 
   const html = renderContinuationSummary(basis, draft, [material({ filename: attack })]);
   assert.doesNotMatch(html, /<img|onerror="|<script/);
   assert.equal(html.split('&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; &#39;quoted&#39;').length - 1, 4);
+});
+
+test('single revision continues from its exact revision artifact with fresh metadata',async()=>{
+  const value=generated({artifact_id:'old-revision'}),source=versions({current_version_id:value.version_id,versions:[value]});
+  const legacy=sharedFirstDraft();
+  const metadata:Dto<'ArtifactResponse'>={...legacy,word_delivery:{...legacy.word_delivery!,baseline_kind:'uploaded_source',delivery_policy:'generated_revision_v1',clean_artifact_id:undefined}};
+  const basis=await readContinuationBasis(source,projectId,run(),'result',async()=>metadata);
+  assert.equal(basis.editBase?.artifact_id,'old-revision');assert.equal(basis.version?.sha256,value.sha256);
+  assert.throws(()=>resolveContinuationBasis(source,projectId,run(),'result',{...metadata,word_delivery:{...metadata.word_delivery!,clean_artifact_id:'unexpected'}}),/准确版本/);
 });

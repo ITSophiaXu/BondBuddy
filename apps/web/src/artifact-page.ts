@@ -57,8 +57,9 @@ export class ArtifactPage {
     const directChecks=delivery?.direct_checks;
     const pending = delivery ? Math.max(delivery.pending_review_count ?? 0, delivery.pending_review.length) : 0;
     const generatedPair = delivery?.delivery_policy === 'generated_pair_v1';
+    const single=delivery?.delivery_policy==='generated_revision_v1';
     const files = delivery
-      ? (['clean', 'revision'] as const).map(variant => ({ id: delivery[`${variant}_artifact_id`], variant, ...variants[variant], ...(delivery.baseline_kind === 'none' ? { description: '本次为首次编制，没有旧文对照；两份均为可编辑首稿。' } : {}) }))
+      ? (delivery.clean_artifact_id?['clean', 'revision'] as const:['revision'] as const).map(variant => ({ id: delivery[`${variant}_artifact_id`]!, variant, ...variants[variant], ...(delivery.baseline_kind === 'none' ? { description: single?'本次为首次编制，没有旧文对照；这是可编辑首稿。':'本次为首次编制，没有旧文对照；两份均为可编辑首稿。' } : {}) }))
       : [{ id: artifact.artifact_id, variant: undefined, label: 'Word 成果', description: '此历史成果未提供修订、清洁版和基线的分类信息。' }];
     const context=navigationProjectContext(location.hash),returnId=context?.projectId;
     const back=returnId?projectWorkHref('files',returnId):'#/projects/'+encodeURIComponent(project.project_id);
@@ -69,11 +70,11 @@ export class ArtifactPage {
         <p class="muted" data-artifact-result-context hidden>本轮成果 · ${artifact.display_version ? `第 ${artifact.display_version} 版` : '显示版本未提供'} · 任务记录时间 <time datetime="${esc(run.updated_at)}">${esc(date(run.updated_at))}</time></p>
         ${artifact.delivery_status === 'test_only' ? '<p>内部测试工作稿·未经专业审核·不得对外使用</p>' : ''}
         <div class="artifact-files">${files.map((file, index) => `<article class="artifact-file ${index === 0 ? 'artifact-file-primary' : ''}"><h3>${file.label}${file.variant === 'clean' ? '<span class="artifact-recommended">推荐阅读</span>' : ''}</h3><p>${file.description}</p><button class="button ${index === 0 ? 'primary' : 'secondary'}" data-artifact-file="${index}">下载${file.label}</button><p class="artifact-download-status" data-download-status="${index}" role="status"></p></article>`).join('')}</div>
-        ${delivery ? '<p class="artifact-download-note">两版均可能保留待人工确认的标记或批注，请在使用前核对。</p>' : ''}
+        ${delivery ? `<p class="artifact-download-note">${single?'修订稿':'两版均'}可能保留待人工确认的标记或批注，请在使用前核对。</p>` : ''}
         <a class="button secondary" href="#consistency?${esc(consistency.toString())}">检查文件一致性</a>
       </section>
       <section class="panel artifact-page" aria-labelledby="artifact-summary"><h2 id="artifact-summary">${artifact.delivery_status === 'test_only' ? '内部测试工作稿·未经专业审核·不得对外使用' : pending ? '工作稿已生成，含待人工确认事项' : '工作稿已生成'}</h2>
-        <p>${generatedPair ? '修订版和清洁版已生成，可以下载。' : '文件已通过服务端交付检查；生成完成不表示业务事实已全部确认或达到正式申报条件。'}</p>
+        <p>${single?'修订稿已生成，可以下载。':generatedPair ? '修订版和清洁版已生成，可以下载。' : '文件已通过服务端交付检查；生成完成不表示业务事实已全部确认或达到正式申报条件。'}</p>
         ${directChecks?`<div class="artifact-review"><h3>本次检查状态</h3><p>页数：原稿 ${directChecks.page_check.baseline_pages} 页，成稿 ${directChecks.page_check.result_pages} 页。${directChecks.page_check.status==='mismatch'?`成稿页数低于原稿的 ${Math.round(directChecks.page_check.minimum_ratio*100)}%，请核对是否有正文遗漏或排版变化；页数差距不影响下载。`:'未触发页数差距提示。'}</p><p>财务勾稽：${directChecks.financial_check.status==='passed'?'已完整核对且一致':directChecks.financial_check.status==='not_checked'?'部分项目未核对':'存在不一致'}；已比较 ${directChecks.financial_check.compared} 项。</p>${directChecks.financial_check.unchecked.length?`<p>未核对：${esc(directChecks.financial_check.unchecked.join('、'))}</p>`:''}</div>`:''}
         ${delivery ? `<p>${delivery.baseline_kind === 'none' ? '本次为首次编制，没有历史修订对照。' : delivery.replacements !== null && delivery.columns !== null ? `本轮完成 ${delivery.replacements} 处替换、${delivery.columns} 处表格增列。` : ''}</p>${delivery.source_issuer ? `<p>${delivery.baseline_kind === 'project_output' ? '对照本项目上一版成果，发行人：' : '对照原稿企业：'}${esc(delivery.source_issuer)}${delivery.baseline_kind === 'reconstructed_pdf' ? '；原稿来自 PDF，请核对转换后的排版。' : ''}</p>` : ''}
           ${generatedPair ? '' : `
@@ -82,7 +83,7 @@ export class ArtifactPage {
       </section>
       ${delivery?.authoring_summary?.length ? `<section class="panel artifact-page" aria-labelledby="authoring-summary-title"><h2 id="authoring-summary-title">本次更新说明</h2><div class="authoring-summary">${authoringSummary(delivery.authoring_summary)}</div></section>` : ''}`, 'projects');
     const resultContext=document.querySelector<HTMLElement>('[data-artifact-result-context]');if(resultContext)resultContext.hidden=!resultContext.closest('.embedded-artifact');
-    document.querySelector('#assistant-artifact')?.addEventListener('click',()=>window.dispatchEvent(new CustomEvent('bondbuddy:assistant',{detail:{projectId:project.project_id,artifactId:delivery?.clean_artifact_id}})));
+    document.querySelector('#assistant-artifact')?.addEventListener('click',()=>window.dispatchEvent(new CustomEvent('bondbuddy:assistant',{detail:{projectId:project.project_id,artifactId:delivery?.clean_artifact_id??delivery?.revision_artifact_id}})));
     document.querySelector('#refresh-artifact')!.addEventListener('click', () => { void this.render(artifact.artifact_id); });
     document.querySelectorAll<HTMLButtonElement>('[data-artifact-file]').forEach(button => {
       const index = Number(button.dataset.artifactFile);
@@ -108,6 +109,7 @@ export class ArtifactPage {
           if (fresh.artifact_id !== file.id || fresh.run_id !== artifact.run_id || fresh.version !== artifact.version ||
             fresh.quality_status !== 'passed' || fresh.delivery_status !== artifact.delivery_status ||
             (file.variant && ((!firstDraftCleanAlias && freshDelivery?.variant !== file.variant) ||
+              freshDelivery?.delivery_policy !== delivery?.delivery_policy ||
               freshDelivery?.revision_artifact_id !== delivery?.revision_artifact_id ||
               freshDelivery?.clean_artifact_id !== delivery?.clean_artifact_id))) throw new ApiError(0, 'DATA_UNAVAILABLE');
           const bytes = await this.api.artifactBytes(fresh, signal);

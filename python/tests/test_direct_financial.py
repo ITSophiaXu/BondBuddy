@@ -21,6 +21,31 @@ class DirectFinancialTests(unittest.TestCase):
                                                                   citations or {}, [])):
             return financial.verify('unused.docx', self.data)
 
+    def test_tracked_financial_view_excludes_deleted_old_amount(self):
+        from zipfile import ZipFile,ZIP_DEFLATED
+        from bondbuddy_file_authoring.check import package
+        from bondbuddy_file_authoring.word_patch import Patcher,q,xml,serialized,paragraph_text
+        with TemporaryDirectory() as name:
+            path=Path(name)/'tracked.docx'
+            doc=Document()
+            doc.add_paragraph(self.data['issuer_name'])
+            doc.add_paragraph('合并报表，单位：万元')
+            table=doc.add_table(rows=2,cols=2)
+            table.cell(0,0).text='项目';table.cell(0,1).text='2025年6月末'
+            table.cell(1,0).text='营业收入';table.cell(1,1).text='100'
+            doc.save(path)
+            parts=package(path);root=xml(parts['word/document.xml'])
+            cell=root.find(q('body')).find(q('tbl')).findall(q('tr'))[1].findall(q('tc'))[1]
+            paragraph=cell.find(q('p'))
+            Patcher(root,True,'Current author').patch(paragraph,paragraph_text(paragraph),'120')
+            parts['word/document.xml']=serialized(root)
+            with ZipFile(path,'w',ZIP_DEFLATED) as archive:
+                for key,value in parts.items():archive.writestr(key,value)
+            facts,_,_=financial.docx_facts(path,self.data['issuer_name'])
+            amounts=facts[('consolidated','2025-06','revenue')]
+            self.assertEqual(len(amounts),1)
+            self.assertEqual(amounts[0][0],Decimal('1200000'))
+
     def test_pass_requires_every_source_metric(self):
         self.assertEqual(self.report()['status'], 'mismatch')  # 100 != 100 + 100
         target = dict(self.target)

@@ -50,7 +50,7 @@ export async function listArtifactHistory(
       to_char(r.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
       a.id AS primary_id,a.version AS primary_version,a.sha256 AS primary_sha256,
       a.object_key AS primary_object_key,ae.byte_size AS primary_size,
-      pair.value IS NOT NULL AS has_pair,
+      (pair.value IS NOT NULL AND COALESCE(pair.value->>'delivery_policy','')<>'generated_revision_v1') AS has_pair,
       c.id AS clean_id,c.version AS clean_version,c.sha256 AS clean_sha256,
       c.object_key AS clean_object_key,c.byte_size AS clean_size,
       b.id AS baseline_id,b.version AS baseline_version,b.sha256 AS baseline_sha256,
@@ -99,7 +99,7 @@ export async function listArtifactHistory(
       AND ((r.channel='production' AND r.state='succeeded') OR
         (r.channel='non_production_test' AND $3::boolean AND r.state='test_completed'
          AND tg.revoked_at IS NULL AND tg.expires_at>now() AND tg.grant_id IS NOT NULL))
-      AND (pair.value IS NULL OR
+      AND (pair.value IS NULL OR (pair.value->>'delivery_policy'='generated_revision_v1' AND pair.value->>'revision_artifact_id'=a.id AND NOT (pair.value ? 'clean_artifact_id')) OR
         (jsonb_typeof(pair.value)='object' AND jsonb_typeof(pair.value->'revision_artifact_id')='string'
          AND pair.value->>'revision_artifact_id'=a.id AND c.id IS NOT NULL
          AND b.id IS NOT NULL AND a.id<>c.id AND a.id<>b.id AND c.id<>b.id))
