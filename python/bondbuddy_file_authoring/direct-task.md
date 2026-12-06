@@ -8,7 +8,9 @@
 
 知识用于判断本次需要更新的内容和披露口径，不因提供知识文件就逐段重核所有历史非财务描述。保留有明确历史时点且仍适用的原稿内容；旧期发行条款、机构、批准文件或增信安排不得直接写作本期事实。缺少本期材料的事项集中写入 `output/delivery.md` 的“待人工确认”小节；仅在正文必需的本期字段保留必要空位。除用户明确要求外，不新增逐处核查批注，也不要把“待核”“待确认”“前稿不代表本期有效”等内部核查话语成批写入正文、标题、风险因素或声明。已由材料证实的风险事实仍应正常披露，未证实的结论不得写成肯定事实。确需在正文披露的事实缺口按适用披露要求和用户明确要求逐项处理，不用笼统提示代替具体披露。
 
-先把需要修改的位置、原文和新文集中写入 `scratch/edit-plan.json`，格式为 `{"version":"direct-batch-v1","operations":[{"location":"docx/p/12","old":"原文","new":"新文"}]}`；表格位置使用索引返回的 `docx/t/正文索引/物理行/物理列`，同一位置只写一项。对普通段落及单元格修改，运行一次 `/opt/venv/bin/python direct_batch.py apply` 批量生成 `output/tracked.docx`。涉及增删行列、嵌套表或其他结构修改时，可在 `scratch/build.py` 编写一次性集中编辑脚本；不要每一处修改都重新启动 Python。只写 `output/tracked.docx` 和 `output/delivery.md`；不要写清洁版，不调用固定编辑工具，不重复运行预检或反向回查。修订稿必须用 Word 修订标记表示相对于原稿的修改，所有本次新增修订的 `w:author` 必须逐字使用 `input.json` 中的 `revision_author`，不要自取作者名称。保留原稿版式、表格和页眉页脚。
+先把需要修改的位置、原文和新文集中写入 `scratch/edit-plan.json`，格式为 `{"version":"direct-batch-v1","operations":[{"location":"docx/p/12","old":"原文","new":"新文"}]}`；表格位置使用索引返回的 `docx/t/正文索引/物理行/物理列`，同一位置只写一项。对普通段落及单元格修改，运行一次 `/opt/venv/bin/python direct_batch.py apply` 批量生成 `output/tracked.docx`。涉及增删行列、嵌套表或其他结构修改时，可在 `scratch/build.py` 编写一次性集中编辑脚本；不要每一处修改都重新启动 Python。只写一份募集书 `output/tracked.docx` 和 `output/delivery.md`；确有整表删除时另写内部 `output/table-decisions.json`。不要写清洁版，不调用固定编辑工具，不重复运行预检或反向回查。修订稿必须用 Word 修订标记表示相对于原稿的修改，所有本次新增修订的 `w:author` 必须逐字使用 `input.json` 中的 `revision_author`，不要自取作者名称。保留原稿版式、表格和页眉页脚。
+
+单稿交付只改变成果份数，不缩小历史稿逐表处理范围。原稿的财务附注明细表、账龄表、前五名表、存货构成表等，不能仅因已经写了摘要或只更新六张主报表就整表删除。按历史稿的物理表顺序编号 `docx/t/0` 起，仅对**实际整表删除**的表在 `output/table-decisions.json` 写 `{"version":"direct-table-decisions-v1","decisions":[{"source_table_id":"docx/t/0","reason_text":"具体删除理由","evidence_refs":["材料文件及页/表/行"],"replacement_locations":["docx/t/1"],"no_replacement_reason":null}]}`。无替代表时使用空数组并明确写 `no_replacement_reason`。理由必须说明为何不再保留该表，依据须指向本轮真实材料；缺材料、过期猜测和篇幅缩减不是删表理由。结构性修改后重新核对每张被删除表的实际去向，无法判断的写待人工确认。
 
 <!-- BB_DELIVERY:revision-only -->
 完成编辑后只做一轮自查：重新打开修订稿，确认文件可读、修订确实存在、用户要求逐项落实，并在副本中拒绝本轮修订，核对正文、表格、页眉页脚能还原原稿；不得留下未标修订的修改。output/delivery.md 只写“## 一轮自查”和“## 待人工确认”两个小节，正式成果称“修订版 Word”，准确记录实际修改、未完成事项和未执行检查。不生成或维护第二份成果。宿主读取修订稿的只读正文投影，执行页数和财务勾稽检查；任何修复仍落在修订稿。
