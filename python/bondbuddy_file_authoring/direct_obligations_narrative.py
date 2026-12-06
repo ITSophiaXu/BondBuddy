@@ -248,6 +248,10 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                         proofs.append(f)
                 windows = active_dates or sorted({(f['period'],f['period_kind']) for f in proofs})
                 if not windows:
+                    if series_heading and len(series)>1 and clause_index+1<len(pieces):
+                        from .direct_narrative_series import has_dated_rolling_amount
+                        if has_dated_rolling_amount(builder.facts.statement_series,phrase,compact(pieces[clause_index+1][0]),names,label,active_scope):
+                            continue
                     remember(label,'reporting_period_not_bound')
                     continue
                 for before,kind in windows:

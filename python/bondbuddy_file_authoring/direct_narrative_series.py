@@ -44,6 +44,24 @@ def parse(amount_clause,share_clause,names,issuer):
                 amounts=[list(m) for m in values],shares=[r[0] for r in rates])
 
 
+def has_dated_rolling_amount(series,clause,following,names,label,scope):
+    """Recheck the periods of an entire printed amount series before asking for a date."""
+    from .direct_rolling_disclosures import ALIASES
+    ratio=SHARE.fullmatch(following)
+    if not ratio or ratio[1] not in ALIASES:
+        return False
+    start,end=ratio.span(1)
+    normalized=following[:start]+ALIASES[ratio[1]]+following[end:]
+    spec=parse(clause,normalized,names,series.index.issuer)
+    if not spec or spec['label']!=label:
+        return False
+    proof=series.reconcile(spec,scope,'amount')
+    if not proof or proof['topic']!='balance':
+        return False
+    current=series.formal_current(label,proof['scope'],proof['period'],'point','balance')
+    return bool(current) and len({Decimal(f['value'])*UNIT_SCALE[f['unit']] for f in current})==1
+
+
 def agrees(value,printed):
     expected=amount(printed)
     return expected is not None and value.quantize(Decimal(1).scaleb(expected.as_tuple().exponent),

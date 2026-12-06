@@ -15,6 +15,27 @@ class PointDisclosures(unittest.TestCase):
     job = fixtures.AggregateNarrative.job
     summed = fixtures.AggregateNarrative.summed
 
+    def test_individual_dated_component_shares_change_in_place_and_only_the_proved_summary_retires(self):
+        fixed='发行人承诺按原合同偿付。'
+        intro='发行人流动资产主要为货币资金、应收账款和其他应收款。'
+        dated='截至2037年3月末，上述三项资产占期末流动资产的比例分别为10.00%、15.00%和20.00%。'
+        text=intro+dated+fixed
+        self.job(text)
+        loc=self.location
+        expected=intro+dated.replace('3月末','8月末').replace('10.00%、15.00%和20.00%','16.00%、20.00%和10.00%')+fixed
+        edits=[o for o in self.plan['operations'] if o['location']==loc]
+        self.assertEqual([o['new'] for o in edits if o['kind']=='replace'],[expected])
+        self.assertFalse(any('16.00%' in o['new'] for o in edits if o['kind']=='insert_after'))
+        proof,=[o for o in self.items if o.get('point_disclosure')]
+        for cell in ('B4','B5','B6','B7'):
+            self.assertTrue(any(ref.endswith('/'+cell) for ref in proof['evidence']))
+        from bondbuddy_file_authoring.direct_protection import verify_protected_edits
+        origin,tracked,clean=(self.root/n for n in ('source.docx','tracked.docx','clean.docx'))
+        apply_protected_edits(origin,tracked,clean,'QA',self.plan['operations'])
+        self.assertEqual(verify_protected_edits(origin,tracked,clean,'QA',self.plan['operations'])['status'],'passed')
+        self.assertIn(expected,[p.text for p in Document(clean).paragraphs])
+        self.assertTrue(verify(self.root,clean)['ok'])
+
     def test_in_place_balance_retires_only_the_same_supplement(self):
         cash='截至2037年3月末，发行人货币资金余额为2.00万元。'
         other='截至2037年3月末，发行人合并存货为1万元。'

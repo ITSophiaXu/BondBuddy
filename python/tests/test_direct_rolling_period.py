@@ -64,6 +64,7 @@ class RollingPeriodProbe(unittest.TestCase):
                   source_reporting_periods=before,target=dict(issuer_name=issuer,details=dict(target_reporting_periods=after)))
         (root/'input.json').write_text(json.dumps(data),encoding='utf-8')
         paths=prepare(root)
+        self.ledger=json.loads((root/paths['ledger']).read_bytes())['obligations']
         self.ops=json.loads((root/paths['plan']).read_bytes())['operations']
         return {op['location']:op['new'] for op in self.ops if op['kind']=='replace'}
 
@@ -75,6 +76,21 @@ class RollingPeriodProbe(unittest.TestCase):
             self.assertEqual(cells.get(loc),old.replace('30.00','-8.00')+tail)
         apply_protected_edits(self.root/'origin.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',self.ops)
         self.assertTrue(verify(self.root,'clean.docx')['ok'])
+
+    def test_dated_relative_balance_does_not_request_its_proven_period_again(self):
+        balances=('最近两年及一期末，发行人流动负债分别为20.00万元、30.00万元和50.00万元，'
+                  '占负债总额的比例分别为25.00%、30.00%和40.00%。')
+        sibling='截至2031年6月末，发行人应付债券为12.00万元，发行人受限流动负债为2万元。'
+        cells=self.job([balances+sibling])
+        loc,=self.locations
+        self.assertIn('90.00万元',cells[loc])
+        self.assertIn('60.00%',cells[loc])
+        additions=''.join(o['new'] for o in self.ops if o['location']==loc and o['kind']=='insert_after')
+        self.assertNotIn('流动负债为90.00万元',additions)
+        self.assertNotIn('流动负债占负债合计比例为60.00%',additions)
+        questions=[q for o in self.ledger if o['location']==loc for q in o.get('business_questions',[]) if q['label']=='流动负债']
+        self.assertEqual([(q['reason'],q['periods']) for q in questions],[('narrower_measure',['2031-09-30'])])
+        self.assertIn('受限流动负债',questions[0]['disclosure'])
 
     def test_percentages_and_amounts_reconcile_independently_at_the_rolling_column(self):
         old=('最近两年及一期末，发行人负债总额分别为80.00万元、100.00万元和125.00万元。'

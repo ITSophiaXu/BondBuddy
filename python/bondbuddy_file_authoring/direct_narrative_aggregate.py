@@ -226,3 +226,23 @@ def verifies(group,op,text,index):
             and group.get('aggregate_claims')==claims and loc==op.get('location') and op.get('kind')=='insert_after'
             and text==op.get('new')==group.get('suggested_insert')==expected
             and set(group.get('evidence',[]))==set(op.get('evidence',[]))==set(refs))
+
+
+def consume_in_place(builder,item,moved):
+    """Keep only sibling claims which still need their own supplemental paragraph."""
+    ident,loc=item['id'],item['location']
+    left=[claim for claim in item['aggregate_claims'] if claim not in moved]
+    summary=''.join(sentence(claim) for claim in left)
+    if left:
+        item.update(aggregate_claims=left,expected=summary,suggested_insert=summary)
+        operation=next(op for op in builder.operations if op['obligation_id']==ident)
+        operation['new']=summary
+        builder.facts.aggregate_witnesses[loc]=(item['old'],left,summary,item['evidence'])
+    else:
+        builder.obligations[:]=[o for o in builder.obligations if o['id']!=ident]
+        builder.operations[:]=[o for o in builder.operations if o['obligation_id']!=ident]
+        del builder.facts.aggregate_witnesses[loc]
+    for group in [*builder.obligations,*builder.groups]:
+        if group['location']==loc and group.get('prepared_disclosures_at_anchor'):
+            group['prepared_disclosures_at_anchor']=[dict(o,text=summary) if o['obligation_id']==ident else o
+                for o in group['prepared_disclosures_at_anchor'] if o['obligation_id']!=ident or left]

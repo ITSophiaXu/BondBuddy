@@ -101,13 +101,18 @@ def matched_values(phrase, values, before, after):
     return changes
 
 
-def sum_changes(series, phrase, claim):
+def aggregate_changes(series, phrase, claim):
     spec=claim['spec']
-    if spec['mode']!='sum':
-        return None
     values=[]
     matches=list(MONEY.finditer(phrase))
     rates=list(re.finditer(r'([-−]?\d+(?:\.\d+)?)\s*[%％]',phrase))
+    if spec['mode']=='individual':
+        if matches or [compact(r[1]) for r in rates]!=spec['rates'] or len(rates)!=len(claim['values']):
+            return None
+        dates=matched_values(phrase,[],spec['period'],claim['period'])
+        if dates:
+            return dates+[(*r.span(1),value) for r,value in zip(rates,claim['values'])]
+        return None
     if len(matches)!=len(spec['labels']) or len(rates)!=1 or compact(rates[0][1])!=spec['rates'][0]:
         return None
     for sample,label in zip(matches,spec['labels']):
@@ -149,11 +154,13 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
                     new=text,op='insert_after',extra=dict(row_label=business,period=end,disclosed_gap=True,gap_summary=text))
     carrying_cells=set()
     note_edits,note_refs=direct_asset_note_disclosures.edits(builder,block,local_items,carrying_value_cells=carrying_cells)
-    if not (rolled or note_edits) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
-        return
-    loc=f'docx/p/{block["index"]}'
     found={item['reason']:item for item in local_items}
     aggregates={claim['sentence']:claim for claim in found.get(aggregate.REASON,{}).get('aggregate_claims',[])}
+    individual=any(claim['spec']['mode']=='individual' for claim in aggregates.values())
+    if not (rolled or note_edits or individual) and (not DATE.search(old) or not MONEY.search(old) or not local_items):
+        return
+    loc=f'docx/p/{block["index"]}'
+    moved_shares=[]
     details=found.get('current_other_receivable_detail',{})
     is_aged=details.get('other_receivable_detail',{}).get('kind')=='aging_collections'
     aged_proof=(aged.prove(sources,old,loc,section) if is_aged else None)
@@ -173,9 +180,11 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
         changes=None
         qualifier_day=None
         if ordinal in aggregates:
-            changes=sum_changes(sources.series, phrase, aggregates[ordinal])
+            changes=aggregate_changes(sources.series, phrase, aggregates[ordinal])
             if changes:
                 refs.update(found[aggregate.REASON]['evidence'])
+                if aggregates[ordinal]['spec']['mode']=='individual':
+                    moved_shares.append(aggregates[ordinal])
         elif deduction and restricted.CLAIM.fullmatch(compact(phrase).replace(sources.issuer,'发行人')):
             d=deduction['restricted_assets']
             changes=matched_values(phrase,d['values'],d['before'],d['period'])
@@ -273,6 +282,7 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
             other_spans=[dict(start=a,end=b,value=v) for a,b,v in other]
         builder.add('ready','narrative',loc,old,REASON,refs=sorted(refs),new=new,
                     extra=dict(point_disclosure=True,historical_qualifiers=qualifiers,issuer=sources.issuer,documentary_gaps=[],
+                               **({'individual_shares':moved_shares} if moved_shares else {}),
                                **({'carrying_value_cells':sorted(carrying_cells)} if carrying_cells else {}),
                                **({'restricted_assets':consumed_deduction['restricted_assets']} if consumed_deduction else {}),
                                **({'note_flow_fields':note_fields} if note_fields else {}),
@@ -289,6 +299,8 @@ def bind(builder, block, local_items, *, allow_ratio_cells=True):
                 binding['ratio_cells']=ratio_cells
                 binding['other_spans']=other_spans
             builder.operations[-1].update(host_authorized=True,field_binding=binding)
+        if moved_shares:
+            aggregate.consume_in_place(builder,found[aggregate.REASON],moved_shares)
     elif note_fields:
         builder.add('unchanged','narrative',loc,old,'current_note_flow_at_printed_value',refs=sorted(refs),new=old,
                     extra=dict(note_flow_fields=note_fields))
@@ -314,6 +326,7 @@ def approved(physical, stored, op, baseline, actual):
             return False
     return bool(physical and physical.get('point_disclosure') and physical['reason']==REASON and op
                 and stored.get('point_disclosure') is True and physical['issuer']==stored.get('issuer')
+                and physical.get('individual_shares')==stored.get('individual_shares')
                 and physical.get('note_flow_fields')==stored.get('note_flow_fields')
                 and physical.get('restricted_assets')==stored.get('restricted_assets')
                 and physical.get('note_period_narrative')==stored.get('note_period_narrative')

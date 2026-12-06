@@ -83,11 +83,28 @@ class AggregateNarrative(unittest.TestCase):
 
     def test_individual_shares_supported_and_unrelated_anchored_amount_survives(self):
         self.job(self.listed.replace('发行人流动资产','发行人的流动资产').replace('，截至','。截至')+'截至2037年3月末，发行人存货余额为1万元。')
-        self.assertEqual(len(self.proved),1)
-        text=self.proved[0]['expected']
+        item,=[o for o in self.items if o.get('individual_shares')]
+        edits=[o for o in self.plan['operations'] if o['location']==self.location]
+        text,=[o['new'] for o in edits if o['kind']=='replace' and o['obligation_id']==item['id']]
+        self.assertEqual(text,item['expected'])
         for rate in ('16.00%','20.00%','10.00%'):
             self.assertIn(rate,text)
-        self.assertTrue(any('存货' in op['new'] for op in self.plan['operations'] if op['location']==self.location))
+            self.assertFalse(any(rate in o['new'] for o in edits if o['kind']=='insert_after'))
+        self.assertIn('发行人存货余额为1万元',text)
+        self.assertEqual(self.proved,[])
+
+    def test_partial_consumption_preserves_the_remaining_aggregate_and_its_witness(self):
+        self.job(self.listed.replace('，截至','。截至')+self.summed)
+        moved,=[o for o in self.items if o.get('individual_shares')]
+        remaining,=self.proved
+        self.assertEqual([c['spec']['mode'] for c in moved['individual_shares']],['individual'])
+        self.assertEqual([c['spec']['mode'] for c in remaining['aggregate_claims']],['sum'])
+        insert,=[o for o in self.plan['operations'] if o['obligation_id']==remaining['id']]
+        self.assertEqual(insert['new'],remaining['suggested_insert'])
+        self.assertIn('30.00%',insert['new'])
+        self.assertNotIn('16.00%',insert['new'])
+        apply_protected_edits(self.root/'source.docx',self.root/'tracked.docx',self.root/'clean.docx','QA',self.plan['operations'])
+        self.assertTrue(verify(self.root,'clean.docx')['ok'])
 
     def test_one_term_sum_and_unproved_sibling_with_same_denominator(self):
         single='截至2037年3月末，发行人其他应收款余额为4万元，合计占期末流动资产的比例为20.00%。'
