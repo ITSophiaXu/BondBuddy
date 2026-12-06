@@ -128,16 +128,11 @@ def description(name,pair,end,topic):
             f'同比{change(a,b)}{turn}{rate}。')
 
 
-def flow_placement(places,analysis,cause_gap,conflict,verified_texts):
+def flow_placement(places,analysis,full_gap,local_gap,conflict,verified_sites):
     """Keep the discrepancy at its verified site and preserve it in a separate discussion."""
-    full_gap=local_gap=cause_gap
     full_sites={}
-    verified_sites=set()
     if conflict:
-        full_gap=conflict['gap_summary']+'该差异对变动分析的影响待核实。'+cause_gap
-        local_gap=f"{conflict['conflict_basis']}差异对{conflict['row_label']}变动分析的影响待核实。"+cause_gap
         full_sites={b['index']:h for b,h in places if conflict['gap_summary'] in b['text']}
-        verified_sites={b['index'] for b,_ in places if b['text'] in verified_texts}
     for body,heading in places:
         if analysis+full_gap in body['text']:
             return body,heading,full_gap,None
@@ -170,8 +165,9 @@ def bind(builder,blocks):
     conflicts={o['row_label']:o for o in builder.obligations if o['kind']=='referenced_note_conflict'
                and o['reason']=='referenced_period_sources_disagree' and o['period']==end
                and o['status'] in ('ready','unchanged')}
-    verified_texts={o['gap_summary'] for o in builder.obligations if o['status']=='unchanged'
-                    and o.get('gap_summary')==o['old'] and o['old']}
+    verified_sites={int(o['location'].split('/')[-1]) for o in builder.obligations if o['status']=='unchanged'
+                    and o['location'].startswith('docx/p/') and o.get('gap_summary')==o['old'] and o['old']}
+    analyses=[]
     for topic in ('income','cashflow'):
         pairs={}
         for key in sorted(keys):
@@ -190,17 +186,25 @@ def bind(builder,blocks):
             if not places:
                 continue
             detail,more_refs,reason=explain(sources,key,pairs,topic,end)
-            gap='' if reason else f'{key}同比变动的具体业务原因尚待核实。'
+            full_gap=local_gap='' if reason else f'{key}同比变动的具体业务原因尚待核实。'
             conflict=conflicts.get(key) if topic=='income' else None
             if conflict and pair.current_cell not in conflict['evidence']:
                 conflict=None
             if conflict:
                 more_refs.update(conflict['evidence'])
+                full_gap=conflict['gap_summary']+'该差异对变动分析的影响待核实。'+full_gap
+                local_gap=f"{conflict['conflict_basis']}差异对{key}变动分析的影响待核实。"+local_gap
             analysis=description(key,pair,end,topic)+detail+reason
-            body,heading,gap,addition=flow_placement(places,analysis,gap,conflict,verified_texts)
-            builder.add('ready' if addition else 'unchanged','flow_change_analysis',f'docx/p/{body["index"]}',
-                        body['text'],'consolidated_flow_comparison',op='insert_after',
-                        refs=sorted(pair.refs|more_refs|{sources.para(heading),sources.para(body['index'])}),rules=rules,
-                        new=addition or body['text'],extra=dict(account=key,period=end,row_label=key+'@'+end,
-                            disclosed_gap=bool(gap),gap_summary=dated(end,'flow')+'合并口径'+gap if gap else '',
-                            composition_supported=bool(detail),business_reason_supported=bool(reason)))
+            forms={analysis+full_gap,analysis+local_gap}
+            verified_sites.update(b['index'] for b,_ in places if b['text'] in forms)
+            extra=dict(account=key,period=end,row_label=key+'@'+end,composition_supported=bool(detail),
+                       business_reason_supported=bool(reason))
+            analyses.append((places,analysis,full_gap,local_gap,conflict,pair.refs|more_refs,extra))
+    # All intervening paragraphs must themselves be independently verified at their own sites.
+    for places,analysis,full_gap,local_gap,conflict,refs,extra in analyses:
+        body,heading,gap,addition=flow_placement(places,analysis,full_gap,local_gap,conflict,verified_sites)
+        extra.update(disclosed_gap=bool(gap),gap_summary=dated(end,'flow')+'合并口径'+gap if gap else '')
+        builder.add('ready' if addition else 'unchanged','flow_change_analysis',f'docx/p/{body["index"]}',
+                    body['text'],'consolidated_flow_comparison',op='insert_after',
+                    refs=sorted(refs|{sources.para(heading),sources.para(body['index'])}),rules=rules,
+                    new=addition or body['text'],extra=extra)

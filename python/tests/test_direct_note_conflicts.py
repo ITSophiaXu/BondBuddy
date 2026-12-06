@@ -1,6 +1,7 @@
 import hashlib
 import json
 import unittest
+from copy import deepcopy
 from zipfile import ZipFile
 
 from docx import Document
@@ -20,7 +21,7 @@ class ReferencedIncomeNotes(unittest.TestCase):
     def job(self,metric='资产处置收益',*,ref='五、（三）',previous=5,reported=4,formal=6,
             nonrecurring=False,rule=RULE,source_qualifier='',already=None,tail='',rows=None,
             formal_format=None,second_total=None,previous_header='上期金额',flow=False,discussion=(),
-            parallel_cash=False):
+            parallel_cash=False,second_metric=None):
         source=fixture.IncomeSchedules()
         source.setUp()
         self.addCleanup(source.doCleanups)
@@ -58,6 +59,9 @@ class ReferencedIncomeNotes(unittest.TestCase):
                 t.cell(i,1).text=printed
         if tail:
             note.add_paragraph(tail)
+        if second_metric:
+            title=note.add_paragraph('（四）'+second_metric)
+            title._p.addnext(deepcopy(t._tbl))
         note.save(root/'note.docx')
         book=load_workbook(root/'quarter.xlsx')
         page=book.active
@@ -72,6 +76,8 @@ class ReferencedIncomeNotes(unittest.TestCase):
         if flow:
             page.cell(3,3).value='2031年1-9月'
             page.cell(3,4).value='2030年1-9月'
+        if second_metric:
+            page.append([second_metric,'五、（四）',formal,previous])
         if parallel_cash:
             cash=book.create_sheet('合并现金流量表')
             for row in [[cash.title],['编制单位：'+fixture.ISSUER,'2031年1-9月','单位：万元'],
@@ -195,6 +201,27 @@ class ReferencedIncomeNotes(unittest.TestCase):
             position=paragraphs.index(earlier)
             self.assertEqual(paragraphs[position+1],full)
             self.assertEqual(sum(p.count(earlier) for p in paragraphs),1)
+
+    def test_existing_contiguous_group_of_two_different_conflicts_and_comparisons_is_stable(self):
+        opts=dict(flow=True,rule=RULE+'\n'+FLOW_RULE,formal=9,reported=2,second_metric='信用减值损失')
+        root,conflicts,ops=self.job(**opts)
+        self.assertEqual(len(conflicts),2)
+        names={c['row_label'] for c in conflicts}
+        loc=conflicts[0]['location']
+        wanted=[op for op in ops if op['location']==loc and op['kind']=='insert_after' and
+                any(name in op['new'] for name in names)]
+        physical_file=root/'clean.docx'
+        apply_protected_edits(root/'base.docx',root/'marked.docx',physical_file,'QA',ops)
+        texts={op['new'] for op in wanted}
+        ordered=[p.text for p in Document(physical_file).paragraphs if p.text in texts]
+        self.assertEqual(len(ordered),4)
+        root,conflicts,ops=self.job(**opts,discussion=ordered)
+        paths=prepare(root)
+        ledger=json.loads((root/paths['ledger']).read_bytes())['obligations']
+        rows=[*conflicts,*[i for i in ledger if i['kind']=='flow_change_analysis' and i['account'] in names]]
+        self.assertEqual(len(rows),4)
+        self.assertTrue(all(i['status']=='unchanged' for i in rows))
+        self.assertTrue({o['obligation_id'] for o in ops}.isdisjoint(i['id'] for i in rows))
 
     def test_exact_comparable_conflict_reaches_both_word_views(self):
         root,items,plan=self.job()
