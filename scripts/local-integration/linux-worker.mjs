@@ -74,7 +74,8 @@ export function workerArgs(config){
     BB_COPILOT_OAUTH_FILE:'/run/secrets/bb-copilot-oauth',BB_CODEX_MODEL:'gpt-6-sol',
     BB_CODEX_PROVIDER:'copilot_enterprise',BB_CODEX_BASE_URL:'https://api.enterprise.githubcopilot.com',
     BB_CODEX_REASONING_EFFORT:'max',BB_CODEX_CONFIG_VERSION:'local-copilot-direct-20261012',
-    BB_CODEX_TIMEOUT_MS:'120000',BB_CODEX_AUTHORING_TIMEOUT_MS:'18000000',BB_PYTHON_BIN:'/opt/venv/bin/python',
+    BB_CODEX_TIMEOUT_MS:'120000',BB_CODEX_AUTHORING_TIMEOUT_MS:instance==='pr1812-v102-20261206'?'7200000':'18000000',
+    ...(instance==='pr1812-v102-20261206'?{BB_DIRECT_DOCX_TIME_LIMIT_MS:'9000000',BB_DIRECT_DOCX_FIX_HOOKS:'1',BB_DIRECT_DOCX_BUDGET_MODE:'measure'}:{}),BB_PYTHON_BIN:'/opt/venv/bin/python',
     BB_PYTHON:'/opt/venv/bin/python',BB_REPO_ROOT:'/app'};
   return ['--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
     '--security-opt',`seccomp=${seccomp}`,

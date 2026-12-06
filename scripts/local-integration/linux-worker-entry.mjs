@@ -3,7 +3,8 @@ import {WorkerRuntime,workerRuntimeOptionsFromEnv} from '../../apps/worker/dist/
 import {azureBlobs} from '../../apps/api/dist/data.js';
 const database=new URL(process.env.DATABASE_URL);
 const instance=process.env.BB_LOCAL_INSTANCE||'20261012';
-const allowed=instance==='20261012'?{db:'55438',path:'/bb_integration_20261012',blob:'10018'}:
+const allowed=instance==='pr1812-v102-20261206'?{db:'15472',path:'/bb_integration_pr1812_v102_20261206',blob:'10052'}:
+  instance==='20261012'?{db:'55438',path:'/bb_integration_20261012',blob:'10018'}:
   instance==='batch-20261130'?{db:'15454',path:'/bb_integration_batch_20261130',blob:'10034'}:
   instance==='direct-20261125'?{db:'15453',path:'/bb_integration_direct_20261125',blob:'10033'}:
   instance==='qa-20261021'?{db:'15447',path:'/bb_integration_qa_20261021',blob:'10027'}:
