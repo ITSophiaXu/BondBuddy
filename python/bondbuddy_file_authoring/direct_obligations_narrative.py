@@ -54,6 +54,14 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
     from .direct_obligations import shown
     slots, unbound, excluded = {}, {}, {}
     comparison_issues=[]
+    question_contexts={}
+    def remember(label,reason):
+        unbound[label]=reason
+        detail='，'.join(p[0] for p in pieces[max(0,clause_index-1):clause_index+1])
+        context=(sentence,detail,tuple(sentence_dates))
+        claims=question_contexts.setdefault((label,reason),[])
+        if context not in claims:
+            claims.append(context)
     active_dates = []
     active_scope = scope
     last_amount = None
@@ -126,7 +134,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                         comparison_issues.extend(dict(issue,sentence_index=sentence_index,clause_index=clause_index)
                                                  for issue in comparison.pending)
                     elif not comparison.complete:
-                        unbound[label]='ratio_or_change_not_bound'
+                        remember(label,'ratio_or_change_not_bound')
                     if comparison.uses_next:
                         consumed_share=clause_index+1
                     continue
@@ -137,7 +145,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                     consumed_share=clause_index+1
                     proof=builder.facts.statement_series.reconcile(spec,active_scope)
                     if not proof:
-                        unbound[spec['denominator_label']]='historical_series_not_reconciled'
+                        remember(spec['denominator_label'],'historical_series_not_reconciled')
                         proof=builder.facts.statement_series.reconcile(spec,active_scope,'amount')
                     if proof:
                         refs=sorted({r for p in proof['periods'] for r in p['numerator_sources']+p['denominator_sources']+p['scope_sources']})
@@ -153,7 +161,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                                 'precision_example':spec['shares'][-1],'display_unit':'%'}
                         last_amount=None
                         continue
-                    unbound[spec['label']]='historical_series_not_reconciled'
+                    remember(spec['label'],'historical_series_not_reconciled')
                     continue
             found = list(names.finditer(phrase))
             collective = {}
@@ -168,13 +176,13 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                 tail = phrase[match.end():found[i+1].start() if i+1<len(found) else len(phrase)]
                 money = list(MONEY.finditer(tail))
                 if other_entity and external and not issuer and not conditional and (money or re.search(r'\d[\d.]*[%％]',tail)):
-                    unbound[label]='section_entity_not_bound'
+                    remember(label,'section_entity_not_bound')
                     continue
                 if external and not issuer or conditional:
                     excluded[label] = 'third_party_subject' if external else 'conditional_statement'
                     continue
                 if external:
-                    unbound[label] = 'mixed_issuer_and_third_party'
+                    remember(label,'mixed_issuer_and_third_party')
                     continue
                 if match.start() in collective:
                     money = [collective[match.start()]]
@@ -183,7 +191,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                     percent=re.search(r'[-−]?\d+(?:\.\d+)?[%％]',tail)
                     if share and percent:
                         if last_amount is None:
-                            unbound[label]='ratio_or_change_not_bound'
+                            remember(label,'ratio_or_change_not_bound')
                         else:
                             previous=last_amount
                             key=(previous['label'],label,previous['scope'],previous['period'],'share')
@@ -215,18 +223,18 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                                         anchor_sources=sorted({f['source'] for f in known if f['period']==before}))
                                     bound_here = True
                         if not bound_here:
-                            unbound[label] = 'ratio_or_change_not_bound'
+                            remember(label,'ratio_or_change_not_bound')
                     elif re.search(r'(?:金额|余额|总额|分别)[为是]|分别',tail):
-                        unbound[label] = 'stated_quantity_not_bound'
+                        remember(label,'stated_quantity_not_bound')
                     else:
                         excluded[label] = 'mention_without_current_amount'
                     continue
                 if match.start() not in collective and not VALUE_LINK.fullmatch(tail[:money[0].start()]):
-                    unbound[label] = ('ratio_or_change_not_bound' if re.search('较|同比|增加|减少|下降|增幅|降幅|变动额',tail[:money[0].start()])
-                                      else 'amount_definition_not_bound')
+                    remember(label,'ratio_or_change_not_bound' if re.search('较|同比|增加|减少|下降|增幅|降幅|变动额',tail[:money[0].start()])
+                             else 'amount_definition_not_bound')
                     continue
                 if re.search(r'(?:受限|受限制|质押|抵押|逾期|已到期|新增|境外|其中的|平均)$',phrase[:match.start()]):
-                    unbound[label] = 'narrower_measure'
+                    remember(label,'narrower_measure')
                     continue
                 series = money if '分别' in tail[:money[0].start()] else money[:1]
                 proofs = []
@@ -240,7 +248,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                         proofs.append(f)
                 windows = active_dates or sorted({(f['period'],f['period_kind']) for f in proofs})
                 if not windows:
-                    unbound[label] = 'reporting_period_not_bound'
+                    remember(label,'reporting_period_not_bound')
                     continue
                 for before,kind in windows:
                     if before not in due:
@@ -259,7 +267,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                             subject = possible.pop()
                     target = builder.pairs.get((subject,before))
                     if not subject or not target or target==before:
-                        unbound[label] = 'issuer_scope_not_bound'
+                        remember(label,'issuer_scope_not_bound')
                         continue
                     topics = {f['topic'] for f in historical if f['scope']==subject}
                     if not topics:
@@ -268,7 +276,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                         if not topics <= PRIMARY_TOPICS:
                             topics = set()
                     if len(topics)!=1:
-                        unbound[label] = 'accounting_topic_not_bound'
+                        remember(label,'accounting_topic_not_bound')
                         continue
                     topic = topics.pop()
                     sample = series[-1]
@@ -278,7 +286,7 @@ def _positions(builder, text, history, scope, due, context,names,entity_section=
                                                           anchor_sources=[]))
                     position['anchor_sources'].extend(f['source'] for f in historical if f['scope']==subject)
                     last_amount=position if len(found)==1 else None
-    return list(slots.values()),unbound,excluded,comparison_issues
+    return list(slots.values()),unbound,excluded,comparison_issues,question_contexts
 
 
 def field_lookup(index, slot):
@@ -654,7 +662,7 @@ def build(builder, block, context):
     remaining=direct_income_series.bind(builder,block,remaining,scope,names)
     from . import direct_historical_share_conflict
     remaining=direct_historical_share_conflict.bind(builder,block,remaining,names,scope)
-    slots,unbound,excluded,comparison_issues = _positions(builder,remaining,history,scope,due,context,names,entity_section)
+    slots,unbound,excluded,comparison_issues,question_contexts = _positions(builder,remaining,history,scope,due,context,names,entity_section)
     from . import direct_narrative_aggregate as aggregate
     aggregate.bind(builder,block,scope,names,unbound,context,entity_section)
     if not discovery:
@@ -708,7 +716,7 @@ def build(builder, block, context):
         fields={**{i['label']:'ratio_or_change_not_bound' for i in comparison_issues},**unbound}
         labels = sorted(fields)
         basis_refs=sorted({r for label in labels for r in getattr(builder,'excluded_statement_refs',{}).get(BALANCE_TOTALS.get(label,label),())})
-        review=questions(builder,block,context,unbound,scope,comparison_issues)
+        review=questions(builder,block,unbound,scope,comparison_issues,question_contexts)
         decision=dict(labels=labels,scope=scope,unbound_fields=fields,context=context[-2:])
         if review:
             decision.update(business_questions=review,suggested_retain=''.join(q['disclosure'] for q in review))

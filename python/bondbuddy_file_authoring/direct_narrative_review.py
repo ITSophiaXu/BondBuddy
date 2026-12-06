@@ -61,31 +61,23 @@ def requested_detail(old,label,reason):
     return label
 
 
-def field_periods(text,label,pairs):
-    observed=[]
-    for sentence in re.split('[；;。！？]',text):
-        current=[]
-        for clause in CLAUSES.finditer(sentence):
-            part=compact(clause[0])
-            current=periods(part) or current
-            if label in part:
-                observed.extend(current)
+def field_periods(observed,pairs):
     if not observed:
         targets=sorted({after for _,after in pairs})
         return (targets,'本次目标报告日 '+targets[0]) if len(targets)==1 else ([], '本项适用期间待核对')
     descriptions=[]
     due=set()
-    for end,kind,token in dict.fromkeys(observed):
+    for end,kind in dict.fromkeys(observed):
         for before,after in pairs:
             if end!=before:
                 continue
             due.add(after)
-            descriptions.append('原段期间 '+token+'，目标期间 '+dated(after,'flow') if kind=='flow' else
+            descriptions.append('原段期间 '+dated(before,'flow')+'，目标期间 '+dated(after,'flow') if kind=='flow' else
                                 '原段列示期末 '+before+'，目标期末 '+after)
     return sorted(due),'；'.join(dict.fromkeys(descriptions))
 
 
-def questions(builder,block,context,fields,scope,comparison_issues=()):
+def questions(builder,block,fields,scope,comparison_issues,question_contexts):
     """Retain the period, exact outstanding measure, and what was searched for each field."""
     if not (fields or comparison_issues) or set(fields.values())-CONFIRM.keys():
         return []
@@ -111,12 +103,14 @@ def questions(builder,block,context,fields,scope,comparison_issues=()):
         text=f'{subject}的{measure}（原文期末 {day}，比较基期 {base}，原列{printed}）待人工确认。请核对两期同口径余额及所列变动。'
         questions.append(dict(label=label,reason='ratio_or_change_not_bound',subject=subject,periods=[day],
                               measure=measure,comparison=issue,evidence=refs,disclosure=text))
-    for label,reason in sorted(fields.items()):
-        due,period=field_periods(old,label,pairs)
+    claims=((label,reason,origin) for label,reason in sorted(fields.items())
+            for origin in question_contexts.get((label,reason),[(old,old,())]))
+    for label,reason,(sentence,detail,dates) in claims:
+        due,period=field_periods(dates,pairs)
         if not period:
             return []
-        subject,subject_refs=subject_at(builder,block,label)
-        measure=requested_detail(old,label,reason)
+        subject,subject_refs=subject_at(builder,{**block,'text':sentence},label)
+        measure=requested_detail(detail,label,reason)
         key=BALANCE_TOTALS.get(label,label)
         candidates=sorted({f['source'] for k in {label,key} for f in builder.facts.by_key[k]
                            if f['period'] in due})
@@ -124,6 +118,7 @@ def questions(builder,block,context,fields,scope,comparison_issues=()):
         refs=sorted({anchor,TARGET,*files,*candidates,*basis,*subject_refs})
         requirement=CONFIRM[reason]
         text=f'{subject}的{measure}（{period}）待人工确认：{requirement}。'
-        questions.append(dict(label=label,reason=reason,subject=subject,periods=due,measure=measure,
-                              evidence=refs,disclosure=text))
+        question=dict(label=label,reason=reason,subject=subject,periods=due,measure=measure,evidence=refs,disclosure=text)
+        if question not in questions:
+            questions.append(question)
     return questions

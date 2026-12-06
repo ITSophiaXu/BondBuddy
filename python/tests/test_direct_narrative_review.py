@@ -110,6 +110,25 @@ class NarrativeReview(unittest.TestCase):
         self.assertIn('2030年1-9月',q['disclosure'])
         self.assertNotIn('期末',q['disclosure'])
 
+    def test_denominator_in_a_separate_verified_amount_does_not_change_the_question_period(self):
+        axes=(['2029-06-30','2030-06-30'],['2029-09-30','2030-09-30'])
+        for later in ('流动资产合计','非流动资产合计'):
+            with self.subTest(later=later):
+                para=('截至2029年6月末，合并短期借款为7万元，已质押债券为2万元，占流动资产比例为4%。'
+                      f'截至2030年6月末，合并{later}为20万元。')
+                rows=[['项目','2029年6月末','2029年9月末','2030年6月末','2030年9月末'],
+                      ['短期借款',7,11,8,12],['流动资产合计',70,50,20,21]]
+                if later!='流动资产合计':
+                    rows.append([later,15,17,20,21])
+                self.job([para],[('合并资产负债表',rows)],periods=axes)
+                group,=(g for g in self.groups if g.get('business_questions'))
+                report=self.render(group)
+                self.assertTrue(report['ok'],report['issues'])
+                question,=(r for r in report['pending'] if r['action']=='business_confirmation')
+                self.assertEqual(question['periods'],['2029-09-30'])
+                self.assertNotIn('2030',question['disclosure'])
+                self.assertTrue(any(later+'为21万元' in op['new'] for op in self.ops))
+
     def render(self, group, notice=None, evidence=None):
         decision=dict(action='retain',obligation_id=group['id'],
                       reason=group['suggested_retain'] if notice is None else notice,
