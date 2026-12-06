@@ -20,6 +20,7 @@ import { deliverWithSizeRepair, readAuthoringFile, type SizeRepair } from './fil
 import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION} from './direct-docx-rules.js';
 import {acceptAndRenderDirectDocx} from './direct-docx-delivery.js';
 import {verifyDirectFinancial} from './direct-financial-check.js';
+import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -28,7 +29,7 @@ const MAX=100*1024*1024;
 type FileRef={key:string;sha256:string;byte_size:number};
 export type FileAuthoringResult={version:'codex-file-word-v1';input_hash:string;files:Record<string,FileRef>;summary:Record<string,unknown>;error?:string};
 type DirectRepair={previous:FileAuthoringResult;feedback:FileRef};
-const fileNames=['tracked.docx','clean.docx','baseline.docx','delivery.md','operations.json','template-manifest.json','input.json','source-original.pdf'] as const;
+const fileNames=['tracked.docx','clean.docx','baseline.docx','delivery.md','operations.json','template-manifest.json','input.json','source-original.pdf','financial-plan.json'] as const;
 const requiredFiles=['tracked.docx','clean.docx'] as const;
 export function directAuthoringSummary(delivery:string):string[]{
   // The host creates the actual clean file after the model returns. Keep the
@@ -110,16 +111,19 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     const controlled=input.manifest.authoring.format_policy?.version==='source-format-v1' && source?.mediaType===DOCX;
     const selectedRules=direct?directDocxRuleList(input.manifest.market,input.manifest.offering,input.manifest.authoring.direct_rule_list_version):null;
     if(direct&&!selectedRules)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
-    const taskInstructions=direct?Buffer.from((await readFile(join(helpers,'direct-task.md'),'utf8'))+'\n\n'+selectedRules):await readFile(join(helpers,'task.md'));
+    let taskInstructions=direct?Buffer.from((await readFile(join(helpers,'direct-task.md'),'utf8'))+'\n\n'+selectedRules):await readFile(join(helpers,'task.md'));
     const fixedEditInstructions=controlled?await readFile(join(helpers,'fixed-edit.md')):undefined;
     const logicalCallId=options.directRepair?'file-authoring-direct-financial-repair-v1':options.repair?`file-authoring-size-repair-${options.repair.round}`:'file-authoring-v1';
     let savedRecovery:ReturnType<typeof authorizedFileAuthoringRecovery>,deadlineAt:string|undefined;
     try { savedRecovery=authorizedFileAuthoringRecovery(ctx,logicalCallId);deadlineAt=savedRecovery?.deadline_at??fileAuthoringContextDeadline(ctx,logicalCallId); }
     catch { return {kind:'fail',code:'INPUT_REVISION_CONFLICT'}; }
+    if(direct&&savedRecovery&&!savedRecovery.files.some(f=>f.path==='scratch/.host-financial-occurrences.json'))
+      taskInstructions=Buffer.concat([taskInstructions,Buffer.from('\n旧任务恢复：本次没有宿主财务清单，仍在原一轮自查中核对全部财务改动和未改动引用，不以运行成功表示数值正确。')]);
     const smallBatches=fileAuthoringUsesSmallBatches(ctx,savedRecovery);
     const baseStageName=options.directRepair?'file_authoring_direct_financial_repair':options.repair?`file_authoring_size_repair_${options.repair.round}`:'file_authoring_v1';
     const modelStageName=savedRecovery?`${baseStageName}_resume_${digest(savedRecovery.attempt_id).slice(0,12)}`:baseStageName;
     let lockedInput:Buffer|undefined;
+    let frozenFinancialPlan:Buffer|undefined;
     const originals=new Map<string,string>();
     const prepare=async(cwd:string)=>{
       // Capacity has been acquired, but no provider intent exists yet. The first
@@ -172,7 +176,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       originals.set('input.json',digest(await readFile(join(cwd,'input.json'))));
       await writeFile(join(cwd,'task.md'),taskInstructions,{mode:0o400});
       originals.set('task.md',digest(taskInstructions));
-      for(const name of ['read_material.py','word_patch.py','pdf_pages.py',...(direct?['direct_batch.py']:[])])
+      for(const name of ['read_material.py','word_patch.py','pdf_pages.py',...(direct?['direct_batch.py','financial_occurrences.py']:[])])
         await copyFile(join(helpers,name),join(cwd,name));
       if(controlled){
         await writeFile(join(cwd,'fixed-edit.md'),fixedEditInstructions!,{mode:0o400});
@@ -208,6 +212,19 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         if(!savedRecovery)await writeFile(join(cwd,'output','tracked.docx'),previous,{mode:0o600});
       }
       if(savedRecovery)await restoreFileAuthoringWork(ctx,cwd,savedRecovery);
+      if(direct){
+        if(!savedRecovery)await prepareDirectFinancialWorkspace(cwd,
+          process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',ctx.signal);
+        try{
+          const plan=await checkedFile(cwd,'scratch/.host-financial-occurrences.json',64*1024*1024);
+          const parsed=JSON.parse(plan.toString('utf8'));
+          if(parsed.version!=='financial-occurrences-v1'||parsed.input_hash!==ctx.run.input_hash.trim()
+              ||parsed.baseline_sha256!==source?.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
+          frozenFinancialPlan=plan;
+        }catch(error){
+          if(!savedRecovery||error instanceof Error&&error.message==='INPUT_REVISION_CONFLICT')throw error;
+        }
+      }
     };
     const collect=async(cwd:string,intent:{call_id:string},response?:{text:string;diagnostics?:unknown})=>{
       for(const [path,hash] of originals)if(digest(await checkedFile(cwd,path))!==hash)throw Error('INPUT_REVISION_CONFLICT');
@@ -225,6 +242,10 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
           else if(controlled && name.endsWith('.docx'))continue;
           else if(direct && name==='clean.docx')continue;
           else if(name==='input.json')bytes=lockedInput!;
+          else if(name==='financial-plan.json'){
+            if(!direct||!frozenFinancialPlan)continue;
+            bytes=frozenFinancialPlan;
+          }
           else if(controlled && name==='template-manifest.json')bytes=await checkedFile(cwd,name,FORMAT_JSON_MAX);
           else if(!controlled && ['operations.json','template-manifest.json'].includes(name))continue;
           else bytes=await checkedFile(join(cwd,'output'),name,name==='delivery.md'?256*1024:name.endsWith('.json')?FORMAT_JSON_MAX:MAX);
@@ -287,6 +308,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
           try{
             await progressStage('recovery_capture');
             for(const [path,hash] of originals)if(digest(await checkedFile(cwd,path))!==hash)throw Error('INPUT_REVISION_CONFLICT');
+            if(frozenFinancialPlan)await freezeFinancialPlanForRecovery(cwd,frozenFinancialPlan);
             await saveFileAuthoringRecovery(ctx,cwd,intent,{checkpoint:options.checkpoint,capture:options.capture,deadlineAt});
             await progressStage('recovery_finalize');
           }catch(error){
@@ -354,11 +376,21 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         if(!validDirectInputs(prior,ctx)||prior.summary.financial_repair_round!==1)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
         candidate=prior;
       }
+      let financialPlan:Buffer|undefined;
+      if(value.files['financial-plan.json']){
+        const ref=value.files['financial-plan.json'];
+        if(!ref.key.startsWith(prefix(ctx))||ref.key.includes('..')||ref.byte_size>64*1024*1024)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+        financialPlan=await readAuthoringFile(ctx,ref,64*1024*1024);
+        const data=JSON.parse(financialPlan.toString('utf8'));
+        if(data.version!=='financial-occurrences-v1'||data.input_hash!==ctx.run.input_hash.trim()
+          ||data.baseline_sha256!==digest(baseline))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      }
       const evaluate=async(result:FileAuthoringResult)=>{
-        const tracked=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
-        const rendered=await (options.renderDirect??acceptAndRenderDirectDocx)({tracked,baseline,author:lockedInput.revision_author as string,signal:ctx.signal});
-        const finance=await (options.financialCheck??verifyDirectFinancial)(ctx,rendered.clean);
-        return {tracked,rendered,finance};
+        const original=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
+        const rendered=await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,
+          author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan});
+        const finance=rendered.financialCheck??await (options.financialCheck??verifyDirectFinancial)(ctx,rendered.clean);
+        return {tracked:rendered.tracked??original,rendered,finance};
       };
       let assessed;
       try{assessed=await evaluate(candidate);}
@@ -368,7 +400,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
           return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
         throw error;
       }
-      if(assessed.finance.status==='mismatch'&&!prior){
+      if(assessed.finance.status==='mismatch'&&!prior&&!financialPlan){
         const draft={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
           tracked:candidate.files['tracked.docx'],page_check:assessed.rendered.pages,financial_check:assessed.finance,
           format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
@@ -391,14 +423,35 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         assessed=await evaluate(candidate);
       }
       const {tracked,rendered,finance}=assessed;
+      let trackedRef=candidate.files['tracked.docx'];
+      if(digest(tracked)!==trackedRef.sha256){
+        const sha256=digest(tracked),key=prefix(ctx)+'financial-corrected/'+sha256+'/tracked.docx';
+        await ctx.blobs.put(key,tracked,'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        trackedRef={key,sha256,byte_size:tracked.length};
+      }
+      let financialAudit:FileRef|undefined;
+      if(rendered.financialAudit){
+        const sha256=digest(rendered.financialAudit),key=prefix(ctx)+'financial-audit/'+sha256+'/financial-audit.json';
+        await ctx.blobs.put(key,rendered.financialAudit,'application/json');
+        financialAudit={key,sha256,byte_size:rendered.financialAudit.length};
+      }
+      const coverage=finance.coverage;
+      const financeSummary=coverage
+        ? '宿主财务核对：固定 '+coverage.total+' 个位置，已核 '+coverage.covered+' 个，正确 '+coverage.correct+
+          ' 个；漏填 '+coverage.missing+' 个、错填 '+coverage.wrong+' 个、未覆盖 '+coverage.uncovered+' 个、待核 '+coverage.unresolved+
+          ' 个；自动补改 '+(finance.corrected??0)+' 处。未解决项目需人工复核。'
+        : '宿主财务核对：已比较 '+finance.compared+' 项，状态 '+finance.status+'。';
+      const authoringSummary=[financeSummary,...(Array.isArray(candidate.summary.authoring_summary)?candidate.summary.authoring_summary:[])];
       const result={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
-        tracked:candidate.files['tracked.docx'],page_check:rendered.pages,financial_check:finance,
+        tracked:trackedRef,page_check:rendered.pages,financial_check:finance,...(financialAudit?{financial_audit:financialAudit}:{}),
         format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
-      if(finance.status==='mismatch')return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
+      if(finance.status==='mismatch'&&!financialPlan)return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
       return {kind:'deliver',deliveryPolicy:'generated_pair_v1',bytes:tracked,cleanBytes:rendered.clean,
         wordSummary:{...candidate.summary,writer_version:'bondbuddy-direct-docx-v1',delivery_policy:'generated_pair_v1',
           content_review:'not_performed',direct_checks:result,format_diagnostic:result.format_diagnostic,
-          effective_baseline_sha256:digest(baseline),replacements:null,columns:null,pending:null,pending_review:[]}};
+          authoring_summary:authoringSummary,effective_baseline_sha256:digest(baseline),replacements:null,columns:null,
+          pending:finance.status==='passed'?0:1,pending_review:finance.status==='passed'?[]:[{
+            record_id:'financial-coverage',message:financeSummary}]}};
     }
     if(validControlledInputs(value,ctx)){
       const lockedInput=await read('input.json'), baselineBytes=await read('baseline.docx'), operations=await read('operations.json');
