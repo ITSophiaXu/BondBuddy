@@ -46,45 +46,83 @@ UNCONFIRMED=re.compile(r'(?:尚未|未能|未曾|未|拟|将)[^。；,]{0,16}(?:
                        r'(?:若|如)(?:以后|将来|未来|今后)|并未(?:同意|出具|批准)')
 INACTIVE_RULE=re.compile(r'(?:无须|无需|不(?:要求|需要|应当|应|必|再)?)(?:.{0,6})核对|不适用|已(?:废止|失效|撤销)')
 NAME=re.compile(r'本[期次](?:公司)?债券(?:全称|名称)(?:为|是|:)?《([^《》]{8,100})》')
-CURRENT=re.compile(r'(?:有效期|效力|适用范围)(?:继续)?(?:覆盖|适用于)本[次期](?:债券)?发行')
-QUALIFIED=re.compile(r'失效|过期|撤销|撤回|作废|尚待|另行审批|不适用|未覆盖|未批准|'
+CURRENT=r'(?:本)?(?:决议|批复|担保函|保证函|无异议函|意见)?(?:有效期|效力|适用范围)(?:继续)?(?:覆盖|适用于)本[次期](?:债券)?发行'
+QUALIFIED=re.compile(r'失效|无效|过期|撤销|撤回|作废|尚待|另行审批|不适用|未覆盖|未批准|不再适用|未纳入|'
                      r'拟(?:批准|同意|签署|出具)|草案|仅供参考|如获批准|不予(?:批准|受理)|已到期')
+COMPANY=r'[\u3400-\u9fffA-Za-z0-9()·]{2,45}?(?:有限责任公司|有限公司|股份公司|集团公司|合伙企业)'
+EXCHANGES={'上海证券交易所':'上海证券交易所','上交所':'上海证券交易所','深圳证券交易所':'深圳证券交易所',
+           '深交所':'深圳证券交易所','北京证券交易所':'北京证券交易所','北交所':'北京证券交易所'}
+EXCHANGE='(?:'+'|'.join(EXCHANGES)+')'
+OWNER=r'(?:发行人(?:的)?股东(?:大会|会)?|发行人(?:的)?股东'+COMPANY+r')'
 PRIMARY={
-    '发行决议': (r'发行人股东(?:会|大会)?决议已(?:经)?(?:批准|同意)',('发行事项','额度')),
-    '用途批复': (r'发行人股东(?:会|大会)?(?:批复|决议)已(?:经)?(?:批准|同意|确认)',('募集资金用途','使用计划')),
-    '担保函': (r'(?:保证人|担保人)[^,。;]{2,36}(?:已出具|已签署)(?:担保函|保证函)',('保证范围','保证期限','履行方式')),
-    '挂牌条件确认': (r'(?:证券交易所|上交所)已出具(?:挂牌条件确认意见|挂牌转让无异议函)',('挂牌','额度')),
+    '发行决议': (rf'(?P<actor>{OWNER})决议已(?:经)?(?:批准|同意)',r'的发行事项(?:和|及|、)(?:发行)?额度',r'股东|决议'),
+    '用途批复': (rf'(?P<actor>{OWNER})(?:批复|决议)已(?:经)?(?:批准|同意|确认)',r'的募集资金用途(?:和|及|、)使用计划',r'用途|使用计划'),
+    '担保函': (rf'(?:保证人|担保人)(?P<actor>{COMPANY})已(?:出具|签署)(?:担保函|保证函),对',r'明确保证范围、保证期限(?:和|及|、)履行方式',r'担保函|保证函'),
+    '挂牌条件确认': (rf'(?P<actor>{EXCHANGE})已出具(?:挂牌条件确认意见|挂牌转让无异议函),载明',r'的挂牌条件(?:和|及|、)额度',r'挂牌|无异议'),
 }
 
 
-def admitted_confirmations(root,materials,blocks,issuer):
+def authority(spec,clause,issuer):
+    if spec.name=='挂牌条件确认':
+        return {EXCHANGES[x] for x in re.findall(EXCHANGE,clause)} or {'上海证券交易所'}
+    if spec.name=='担保函':
+        names=re.findall(r'(?:由|保证人[为系是]?|担保人[为系是]?)('+COMPANY+r')(?=提供|承担|为本|(?:已)?出具|(?:已)?签署|[,。;])',clause)
+        if names:
+            return set(names)
+        return {None} if re.search(COMPANY,clause.replace(issuer,'')) else set()
+    named=re.findall(r'(?:发行人(?:的)?)?股东('+COMPANY+r')(?=的?(?:股东)?(?:决议|决定|批复)|[,。;])',clause)
+    if named:
+        return {'发行人股东'+n for n in named}
+    meetings=set(re.findall(r'股东(?:大会|会)',clause))
+    if meetings:
+        return {'发行人'+m for m in meetings}
+    return {None} if re.search(COMPANY,clause.replace(issuer,'')) else set()
+
+
+def admitted_confirmations(root,materials,blocks,issuer,sites):
     """Only explicit applicability of the named instrument can settle a cited document."""
     titles=defaultdict(set)
     for b in blocks:
         if not b.get('toc_entry'):
             for name in NAME.findall(compact(b.get('text',''))):
-                if name.startswith(issuer) and '债券' in name and re.search(r'20\d\d年|第[一二三四五六七八九十\d]+期',name):
+                if re.fullmatch(re.escape(issuer)+r'20\d\d年[^《》]{0,60}债券(?:\(第[一二三四五六七八九十\d]+期\))?',name):
                     titles[name].add(b['index'])
     if len(titles)!=1:
         return {}
     title,indices=next(iter(titles.items()))
     found=defaultdict(set)
+    disqualified=set()
+    actors={s:set().union(*(authority(s,clause,issuer) for _,_,clause in hits)) for s,hits in sites.items()}
+    marker='《'+title+'》'
     for _,m in materials:
-        eligible=[s for s in CHECKS if m.get('role') in s.roles|{'legal','other','corporate','issuerStatement'}]
+        eligible=[s for s in sites if m.get('role') in s.roles|{'legal','other','corporate','issuerStatement'}]
         if not eligible or not m['path'].lower().endswith('.docx'):
             continue
         path=checked_path(root,m['path'],m['sha256'])
         paragraphs=[(b['index'],compact(b['text'])) for b in word_content(path) if b.get('text') and not b.get('toc_entry')]
-        if any(QUALIFIED.search(line) or OTHER.search(line) for _,line in paragraphs):
+        if not any(marker in line for _,line in paragraphs):
+            continue
+        if any(QUALIFIED.search(line) for _,line in paragraphs):
+            for spec in eligible:
+                if any(re.search(PRIMARY[spec.name][2],line) for _,line in paragraphs):
+                    disqualified.add(spec)
             continue
         for i,line in paragraphs:
-            if '《'+title+'》' not in line or not CURRENT.search(line):
-                continue
-            for spec in eligible:
-                action,terms=PRIMARY[spec.name]
-                if re.match(action,line) and all(term in line for term in terms):
+            for sentence in re.split(r'[。;！？!?]',line):
+                if sentence.count(marker)!=1:
+                    continue
+                before,after=sentence.split(marker)
+                for spec in eligible:
+                    action,terms,_=PRIMARY[spec.name]
+                    signed=re.fullmatch(action,before)
+                    if not signed or not re.fullmatch(terms+','+CURRENT,after):
+                        continue
+                    actor=signed['actor'].replace('发行人的股东','发行人股东')
+                    actor=EXCHANGES.get(actor,actor)
+                    if actors[spec] and actors[spec]!={actor}:
+                        continue
                     found[spec].add(f"{m['path']}#docx/p/{i}")
-    return {s:(sorted(refs),sorted(indices)) for s,refs in found.items()}
+    return {s:(sorted(refs),sorted(indices)) for s,refs in found.items() if s not in disqualified}
 
 
 def bind(root,builder,blocks):
@@ -117,11 +155,11 @@ def bind(root,builder,blocks):
                 if not authority or not re.search(spec.clause,clause):
                     continue
                 if ISSUE.search(clause) or recent_heading or spec.name=='用途批复' and ISSUE.search(line):
-                    sites[spec].append((block,heading if recent_heading else None))
-    confirmations=admitted_confirmations(root,supplemental,blocks,builder.facts.issuer) if sites else {}
+                    sites[spec].append((block,heading if recent_heading else None,clause))
+    confirmations=admitted_confirmations(root,supplemental,blocks,builder.facts.issuer,sites) if sites else {}
     for spec,matches in sites.items():
         anchor=matches[0][0]
-        refs=[f'{source}#docx/p/{i}' for i in sorted({i for b,h in matches for i in (b['index'],h) if i is not None})]
+        refs=[f'{source}#docx/p/{i}' for i in sorted({i for b,h,_ in matches for i in (b['index'],h) if i is not None})]
         refs.extend(f'input.json#materials/{i}' for i,_ in supplemental)
         roles={m.get('role') for _,m in supplemental}
         # A registered legal or generic attachment may contain the underlying instrument.
