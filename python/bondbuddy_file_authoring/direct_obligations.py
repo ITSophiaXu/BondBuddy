@@ -718,6 +718,8 @@ def classify_locked_inputs(root,data):
         direct_historical_identity_disclosures.bind(builder,blocks)
         from . import direct_issuance_basis
         direct_issuance_basis.bind(builder,blocks)
+        from . import direct_issuance_documents
+        direct_issuance_documents.bind(root,builder,blocks)
         from . import direct_relationship_disclosures
         direct_relationship_disclosures.bind(builder,blocks)
         from . import direct_balance_change_disclosures
@@ -1065,6 +1067,11 @@ def verify(root,document,decisions=None):
             if ok and physical.get('disclosed_gap'):
                 pending.append(dict(id=ident,location=loc,action='disclosed_source_gap',reason=physical['reason'],
                                     disclosure=physical['gap_summary']))
+        elif physical['kind']=='issuance_document_check':
+            ok=not op and item==physical and anchors.read(loc)==physical['old'] and reader.read(loc)==expected_anchor
+            if ok and not physical['document_confirmed']:
+                pending.append(dict(id=ident,location=loc,action='business_confirmation',reason=physical['reason'],
+                                    label=physical['row_label'],evidence=physical['evidence'],disclosure=physical['gap_summary']))
         elif physical['kind']=='issuance_pre_issue_basis':
             from . import direct_issuance_basis
             ok=direct_issuance_basis.verifies(physical,item,op,actual,anchors,reader)
