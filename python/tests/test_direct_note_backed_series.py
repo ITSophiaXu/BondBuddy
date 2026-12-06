@@ -9,7 +9,7 @@ from docx import Document
 from openpyxl import Workbook
 
 from bondbuddy_file_authoring.direct_obligations import prepare,verify
-from bondbuddy_file_authoring.direct_protection import apply_protected_edits
+from bondbuddy_file_authoring.direct_protection import apply_protected_edits,verify_protected_edits
 
 
 class NoteBackedSeries(unittest.TestCase):
@@ -81,7 +81,6 @@ class NoteBackedSeries(unittest.TestCase):
         self.assertEqual(len(amount_share),1)
 
     def test_signed_current_balance_and_share_roll_at_their_original_positions(self):
-        from bondbuddy_file_authoring.direct_protection import verify_protected_edits
         for reverse in [False, True]:
             with self.subTest(reverse=reverse):
                 tail='发行人应按原协议支付本息。'
@@ -130,18 +129,26 @@ class NoteBackedSeries(unittest.TestCase):
                 operations=list(self.plan['operations'])
                 groups=json.loads((self.root/self.paths['groups']).read_bytes())['groups']
                 self.assertEqual(len(groups),0 if valid else 1)
+                decisions=[]
                 for group in groups:
                     self.assertEqual(group['reason'],'narrative_business_binding_unverified')
-                    self.assertIn('insert_after',group['allowed_actions'])
-                    operations.append(dict(obligation_id=group['id'],location=group['location'],old=group['old'],
-                                           kind='insert_after',new=group['suggested_insert'],evidence=group['evidence']))
+                    self.assertEqual(group['allowed_actions'],['retain','unresolved'])
+                    decisions.append(dict(obligation_id=group['id'],action='retain',reason=group['suggested_retain'],evidence=group['evidence']))
                 choices=self.root/'review.json'
-                choices.write_text(json.dumps(dict(operations=operations,decisions=[])),encoding='utf-8')
+                choices.write_text(json.dumps(dict(operations=operations,decisions=decisions)),encoding='utf-8')
                 apply_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',operations)
+                self.assertEqual(verify_protected_edits(self.root/'base.docx',self.root/'tracked.docx',self.root/'clean.docx','Synthetic QA',operations)['status'],'passed')
                 checked=verify(self.root,'clean.docx',choices.name)
                 self.assertTrue(checked['ok'],checked['issues'])
                 if not valid:
-                    self.assertIn(self.paragraph,[p.text for p in Document(self.root/'clean.docx').paragraphs])
+                    texts=[p.text for p in Document(self.root/'clean.docx').paragraphs]
+                    self.assertIn(self.paragraph,texts)
+                    pending=[q for q in checked['pending'] if q['id']==groups[0]['id'] and q['action']=='business_confirmation']
+                    self.assertTrue(pending)
+                    for q in pending:
+                        self.assertEqual(q['location'],self.loc)
+                        self.assertIn('base.docx#'+self.loc,q['evidence'])
+                        self.assertFalse(any(q['disclosure'] in t for t in texts))
 
     def test_only_latest_verified_amount_share_and_physical_witness_are_published(self):
         self.job()

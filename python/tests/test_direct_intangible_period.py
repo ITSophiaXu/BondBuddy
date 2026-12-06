@@ -7,7 +7,7 @@ from pathlib import Path
 from docx import Document
 from openpyxl import Workbook
 from bondbuddy_file_authoring.direct_obligations import prepare,verify
-from bondbuddy_file_authoring.direct_protection import apply_protected_edits
+from bondbuddy_file_authoring.direct_protection import apply_protected_edits,verify_protected_edits
 from test_direct_component_share import ISSUER,grid
 
 
@@ -78,20 +78,38 @@ class IntangiblePeriod(unittest.TestCase):
         bundle=prepare(root)
         ops=json.loads((root/bundle['plan']).read_bytes())['operations']
         decisions=[]
+        reviews={}
         for group in json.loads((root/bundle['groups']).read_bytes())['groups']:
             receipt=dict(obligation_id=group['id'],evidence=group['evidence'])
             if group['allowed_actions']==['unresolved']:
                 decisions.append(dict(receipt,action='unresolved',reason=group['reason']))
+            elif group.get('business_questions'):
+                self.assertEqual(group['allowed_actions'],['retain','unresolved'])
+                decisions.append(dict(receipt,action='retain',reason=group['suggested_retain']))
+                reviews[group['id']]=group
             else:
                 action,suggestion=next((action,key) for action,key in [('insert_after','suggested_insert'),('replace','suggested_replace')]
                                        if action in group['allowed_actions'] and group.get(key))
                 ops.append(dict(receipt,kind=action,location=group['location'],old=group['old'],new=group[suggestion]))
         (root/'decisions.json').write_text(json.dumps(dict(operations=ops,decisions=decisions)),encoding='utf-8')
         apply_protected_edits(root/'origin.docx',root/'marked.docx',root/'clean.docx','Synthetic QA',ops)
+        if reviews:
+            self.assertEqual(verify_protected_edits(root/'origin.docx',root/'marked.docx',root/'clean.docx','Synthetic QA',ops)['status'],'passed')
         checked=verify(root,'clean.docx','decisions.json')
         self.assertTrue(checked['ok'],checked['issues'])
+        clean=Document(root/'clean.docx')
+        texts=[p.text for p in clean.paragraphs]
+        for ident,group in reviews.items():
+            pending=[q for q in checked['pending'] if q['id']==ident and q['action']=='business_confirmation']
+            self.assertEqual({q['disclosure'] for q in pending},{q['disclosure'] for q in group['business_questions']})
+            self.assertIn(group['old'],texts)
+            self.assertFalse(any(op['obligation_id']==ident for op in ops))
+            for q in pending:
+                self.assertEqual(q['location'],group['location'])
+                self.assertIn('origin.docx#'+group['location'],q['evidence'])
+                self.assertFalse(any(q['disclosure'] in s for s in texts))
         self.ops=ops
-        return Document(root/'clean.docx'),checked['pending']
+        return clean,checked['pending']
 
     def assert_category_date(self, mutate, expected):
         doc, _ = self.job(category=True, mutate=mutate)
