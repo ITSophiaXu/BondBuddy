@@ -6,6 +6,30 @@ components. Restrictions and maturity subsets do not change the whole-account
 fact. Every rule includes a counterexample to its tempting overgeneralization.
 """
 VERSION = 'financial-semantic-rules-v1'
+PERIOD_VERSION = 'financial-period-binding-v1'
+PERIOD_RULES = {
+    'entity_identifier': {'pattern':r'^[^。；;\n:：]*(?:有限责任公司|股份有限公司|有限公司|股份公司|公司|(?i:Ltd\.?|Limited|Inc\.?|LLC|Corporation|Corp\.?|Plc))$',
+        'basis':'A complete publisher-name line is an identifier, not financial vocabulary or a period declaration',
+        'counterexample':'Scope labels 本公司/母公司/子公司 do not establish a legal reporting entity.'},
+    'entity_role_aliases': {'values':('公司','本公司','母公司','子公司','参股公司','担保公司','发行人'),
+        'basis':'These are grammatical roles rather than complete legal entity declarations',
+        'counterexample':'A full declared entity name containing one of these words remains opaque.'},
+    'event_actor': {'pattern':r'^(?:发行人|本公司|母公司|该公司|公司)',
+        'basis':'A named reporting entity or explicit actor precedes the finite event predicate',
+        'counterexample':'Words inside a legal entity name are not predicates; strip only an exact known actor prefix.'},
+    'event_after': {'pattern':r'^\s*(?:[，,]?\s*)?(?:签发|出具|设立|成立|获批|批准|发行了|兑付了|签订|发布|改制|收购|更名)',
+        'basis':'A finite corporate/legal event dates that event rather than a financial balance',
+        'counterexample':'截至某日资产为某额 is a measurement date.'},
+    'event_before': {'pattern':r'(?:签发日|出具日|成立日|设立日|批准日|签订日|发布日期|历史节点)(?:期)?(?:为|是|于|[:：])?\s*$',
+        'basis':'An explicitly named event date retains its own historical identity',
+        'counterexample':'A financial statement column date covers its own values.'},
+    'data_before': {'pattern':r'(?:截至|截止|报告期(?:末)?(?:为)?)\s*$',
+        'basis':'An explicit cutoff constrains the following financial measurement',
+        'counterexample':'An event predicate cannot be rolled with the report cutoff.'},
+    'series': {'pattern':r'分别',
+        'basis':'An explicit ordered period list pairs with the corresponding ordered numeric series',
+        'counterexample':'Several unrelated dates are not a period series.'},
+}
 REVIEW_VERSION = 'financial-independent-review-v1'
 REVIEW_RULES = {
     'report_entity_title': {'pattern':r'^([^:：；;]*(?:有限责任公司|股份有限公司|有限公司|股份公司))(?=(?:\d{4}年[^:：；;]*?)?(?:合并|母公司)?(?:资产负债表|利润表|现金流量表|财务报表|财务报告|审计报告))',

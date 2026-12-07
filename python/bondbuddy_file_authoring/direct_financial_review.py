@@ -14,8 +14,8 @@ from lxml import etree as E
 
 from .check import parse_xml, resolve_revisions
 from .word_patch import q, paragraph_text
-from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES
-from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION
+from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name
+from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES
 
 EQUATIONS=REVIEW_RULES['statement_equations']['equations']
 
@@ -24,19 +24,42 @@ def rounded(value,quantum):
     return (value/quantum).quantize(Decimal(1),rounding=ROUND_HALF_UP)*quantum
 
 
-def _owner(texts, issuer):
-    claims={m[1] for text in texts for m in re.finditer(VOCABULARY['publisher_declaration']['pattern'],compact(text))}
+def _event_date(text,date,owner=None):
+    lo,hi=date['span']
+    begin=max(text.rfind(mark,0,lo) for mark in '。；;')+1
+    ends=[text.find(mark,hi) for mark in '。；;'];end=min([i for i in ends if i>=0]+[len(text)])
+    predicate=compact(text[hi:end]).lstrip(',，')
+    if isinstance(owner,str) and owner and predicate.startswith(compact(owner)):predicate=predicate[len(compact(owner)):]
+    else:predicate=re.sub(PERIOD_RULES['event_actor']['pattern'],'',predicate,count=1)
+    return bool(re.search(PERIOD_RULES['event_before']['pattern'],text[begin:lo]) or
+                re.search(PERIOD_RULES['event_after']['pattern'],predicate))
+
+
+def _event_claims(root,blocks,owner):
+    claims=Counter();body=root.find(q('body'))
+    for bi in blocks:
+        for paragraph in body[bi].iter(q('p')):
+            text=paragraph_text(paragraph)
+            for date in periods(text):
+                if _event_date(text,date,owner):claims[(date.get('start'),date['end'])]+=1
+    return claims
+
+
+def _owner(texts, issuer, publisher_line=False):
+    claims={entity_literal(m[1]) for text in texts for m in re.finditer(VOCABULARY['publisher_declaration']['pattern'],entity_literal(text))}
     if claims:return next(iter(claims)) if len(claims)==1 else False
     for text in texts:
-        value=compact(text)
+        value=entity_literal(text)
         if value==issuer:return issuer
         if value.startswith(issuer):
             tail=value[len(issuer):]
             for dt in reversed(periods(tail)):tail=tail[:dt['span'][0]]+tail[dt['span'][1]:]
             tail=re.sub(VOCABULARY['report_title']['pattern'],'',tail)
             if not re.sub(r'[^\w\u4e00-\u9fff]','',tail):return issuer
-    titled={m[1] for text in texts if (m:=re.match(REVIEW_RULES['report_entity_title']['pattern'],compact(text)))}
+    titled={entity_literal(m[1]) for text in texts if (m:=re.match(REVIEW_RULES['report_entity_title']['pattern'],entity_literal(text)))}
     if titled:return next(iter(titled)) if len(titled)==1 else False
+    named={entity_literal(t) for t in texts[:1] if publisher_line and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entity_literal(t)) and entity_literal(t) not in PERIOD_RULES['entity_role_aliases']['values']}
+    if named:return next(iter(named)) if len(named)==1 else False
     return None
 
 
@@ -50,7 +73,7 @@ def _perimeter(title, issuer):
 
 def _descriptor(owner, title, label, header, sc, dt, measure_unit):
     """Independent evidence decisions; never consume primary identity objects."""
-    title=compact(title);label=compact(label);header=compact(header)
+    title=compact(semantic_text(title,(owner,)));label=compact(label);header=compact(semantic_text(header,(owner,)))
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
     if base is None:
@@ -104,34 +127,45 @@ def _cells(table):
 
 def _prose_observations(text,bi,owner,current_scope,baseline_periods):
     observations=[]
-    paragraph_scope=scope(text) or ('consolidated' if '发行人' in text else current_scope)
+    paragraph_scope=current_scope
     amounts=re.compile(r'([-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)\s*(亿元|万元|元|%|倍)')
     for clause_match in re.finditer(r'[^。；;]+',text):
-        clause=clause_match[0];dates=periods(clause)
-        declarations=list(re.finditer(r'([\u4e00-\u9fffA-Za-z]+?)(?:[（(][^）)]*[）)])?(?:分别)?为',clause))
+        clause=clause_match[0];dates=[d for d in periods(clause) if not within_declared_name(clause,d['span'],(owner,))]
+        declarations=list(re.finditer(r'([\u4e00-\u9fffA-Za-z\d\s]+?)(?:[（(][^）)]*[）)])?(?:分别)?为',clause))
         for index,declaration in enumerate(declarations):
-            raw_label=declaration[1].removesuffix('分别')
+            raw_label=declaration[1].removesuffix('分别').strip()
+            overlap=[d for d in dates if declaration.start(1)<d['span'][1]<=declaration.end(1)]
+            if overlap:raw_label=raw_label[max(d['span'][1] for d in overlap)-declaration.start(1):]
             suffixes=[a for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
             label=max(suffixes,key=len) if suffixes else raw_label
             qualifier=raw_label[:-len(label)]
+            names_owner=isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
+            qualifier=qualifier[len(owner):] if names_owner else qualifier
             if qualifier and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier):label=raw_label
             stop=declarations[index+1].start() if index+1<len(declarations) else len(clause)
             matches=list(amounts.finditer(clause,declaration.end(),stop))
-            local=[d for d in dates if d['span'][1]<=declaration.end()]
+            local=[d for d in dates if d['span'][1]<=declaration.end() and not _event_date(clause,d,owner)]
             # A local parenthetic date list belongs to this series. Otherwise
             # use its explicit preceding dates, never an adjacent amount.
-            annotated=periods(declaration[0])
-            if annotated:local=annotated
+            annotated=[d for d in periods(declaration[0]) if not within_declared_name(declaration[0],d['span'],(owner,)) and not _event_date(declaration[0],d,owner)]
+            if annotated:
+                local=[{**d,'span':[i+declaration.start() for i in d['span']]} for d in annotated]
             if not local and '分别' in declaration[0] and baseline_periods:
                 local=[{'end':p,'start':None} if isinstance(p,str) else p for p in baseline_periods]
             for ordinal,match in enumerate(matches):
                 candidates=local if '分别' in declaration[0] and len(local)==len(matches) else local[-1:]
                 dt=candidates[ordinal] if len(candidates)==len(matches) else candidates[0] if len(candidates)==1 else {}
+                reference_context=semantic_text(clause[min(dt.get('span',[declaration.start()])[0],declaration.start()):declaration.start()],(owner,))
+                for name in sorted(PRIMARY_ACCOUNTS|set(ALIASES),key=len,reverse=True):reference_context=reference_context.replace(name,'')
+                own_scope=scope(qualifier)
+                reference_scope=own_scope or scope(reference_context) or paragraph_scope
+                if reference_scope is None and ('发行人' in qualifier or '发行人' in reference_context):reference_scope='consolidated'
+                if not own_scope and '合并' in reference_context and '母公司' in reference_context:reference_scope=None
                 tail=clause[declaration.end():match.start()]
                 # Arithmetic/change clauses require their own derived identity;
                 # literal-reference review cannot certify them as balances.
                 derived=bool(re.search(REVIEW_RULES['derived_clause']['pattern'],tail))
-                key=_descriptor(owner,'主要财务指标',label,'',paragraph_scope,dt,match[2]) if dt and not derived else None
+                key=_descriptor(owner,'主要财务指标',label,'',reference_scope,dt,match[2]) if dt and not derived else None
                 parsed=decimal(match[1])
                 if parsed is None:continue
                 observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],
@@ -145,13 +179,15 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
     """Extract identity/value observations directly from accepted XML."""
     root=resolve_revisions(parse_xml(E.tostring(root)),True)
     body=root.find(q('body'));paragraphs=[paragraph_text(n) for n in body if n.tag==q('p')]
-    owner=issuer if target else _owner([headers,*paragraphs],issuer)
+    owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
+    if not target and owner and owner!=issuer:return []
+    semantic=lambda value:semantic_text(value,(owner,issuer))
     result=[];prior=[];current_unit=None;current_scope=None;last_statement=None
     for bi,node in enumerate(body):
         if node.tag==q('p'):
             text=paragraph_text(node)
-            if unit(text):current_unit=unit(text)
-            if scope(text):current_scope=scope(text)
+            if unit(semantic(text)):current_unit=unit(semantic(text))
+            if scope(semantic(text)) and len(text)<150 and '。' not in text:current_scope=scope(semantic(text))
             if text:prior.append(text)
             result.extend(_prose_observations(text,bi,owner,current_scope,baseline_periods))
         elif node.tag==q('tbl'):
@@ -159,10 +195,10 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
             title=next((x for x in reversed(prior) if len(x)<150 and '。' not in x),'')
             own=_owner([title,*(x[2] for r in rows[:5] for x in r)],issuer)
             table_owner=own if own is not None else owner
-            title_scope=scope(title) or ('consolidated' if '发行人' in title else current_scope)
-            measure_unit=unit(title) or current_unit
+            title_scope=scope(semantic(title)) or ('consolidated' if '发行人' in semantic(title) else current_scope)
+            measure_unit=unit(semantic(title)) or current_unit
             columns={};started=False;head_count=0;header={}
-            leading=' '.join(x[2] for r in rows[:5] for x in r)
+            leading=semantic(' '.join(x[2] for r in rows[:5] for x in r))
             if re.search(r'资产负债表|利润表|现金流量表',leading):title=leading
             elif not title and last_statement:title=last_statement
             last_statement=title if re.search(r'资产负债表|利润表|现金流量表',title) else None
@@ -172,7 +208,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
                 for col,width,value in row:
                     for logical in range(col,col+width):
                         header[logical]=header.get(logical,'')+' '+value
-                        ds=periods(value)
+                        ds=[d for d in periods(value) if not within_declared_name(value,d['span'],(table_owner,issuer)) and not _event_date(value,d,table_owner)]
                         if len({d['end'] for d in ds})==1:columns[logical]=ds[0];started=True
                 head_count+=1
                 if head_count>=12:break
@@ -260,7 +296,7 @@ def contradictions(records):
 
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
-        started=time.perf_counter();self.issuer=compact(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set()
+        started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set()
         self.reconciliation_conflicts=set()
         self.baseline_periods=tuple(baseline_periods)
         for source in sources or []:
@@ -293,7 +329,33 @@ class OriginalReviewer:
     def certify(self,root):
         return [{**record,'review':self.verdict(record)} for record in scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods)]
 
+    def caption_coverage(self,before,after,blocks,records):
+        old=before.find(q('body'));new=after.find(q('body'));compared=0
+        for bi in blocks:
+            if new[bi].tag!=q('p') or bi+1>=len(new) or new[bi+1].tag!=q('tbl'):continue
+            old_text=paragraph_text(old[bi]);new_text=paragraph_text(new[bi])
+            old_dates=[d for d in periods(old_text) if not _event_date(old_text,d,self.issuer)]
+            new_dates=[d for d in periods(new_text) if not _event_date(new_text,d,self.issuer)]
+            if [(d.get('start'),d['end']) for d in old_dates]==[(d.get('start'),d['end']) for d in new_dates]:continue
+            # A caption is structurally adjacent and contains no monetary
+            # observations of its own; its coverage is proved by actual columns.
+            if re.search(r'\d[\d,.，．]*\s*(?:亿元|万元|元|%|倍)',new_text):continue
+            table_records=[r for r in records if r['block']==bi+1]
+            if not table_records or any(self.verdict(r)!='independently_verified' for r in table_records):
+                return False,'independent_caption_source_unconfirmed',compared
+            header_dates=[d for row in _cells(new[bi+1])[:3] for _,_,value in row for d in periods(value) if not _event_date(value,d,self.issuer)]
+            if not new_dates or any(d['end'] not in {h['end'] for h in header_dates} for d in new_dates):
+                return False,'independent_caption_column_conflict',compared
+            for date in new_dates:
+                if date.get('start') and any(r['key'][6]=='flow' and r['key'][10]==date['end'] and
+                    r['key'][9]!=date['start'] for r in table_records):
+                    return False,'independent_caption_interval_conflict',compared
+            compared+=len(table_records)
+        return True,'independent_caption_verified',compared
+
     def check(self,before,after,blocks):
+        if _event_claims(before,blocks,self.issuer)!=_event_claims(after,blocks,self.issuer):
+            return False,'independent_event_date_changed',0
         old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods)
         new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods)
         signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'))
@@ -307,5 +369,8 @@ class OriginalReviewer:
             if verdict!='independently_verified':return False,verdict,reviewed
             reviewed+=1
         if contradictions(new)-contradictions(old):return False,'independent_new_reconciliation_conflict',reviewed
+        caption_ok,caption_reason,caption_count=self.caption_coverage(before,after,blocks,new)
+        if not caption_ok:return False,caption_reason,reviewed
+        reviewed+=caption_count
         if self.errors:return False,self.errors[0],reviewed
         return (True,'independently_verified',reviewed) if reviewed else (False,'independent_changed_fact_unresolved',0)

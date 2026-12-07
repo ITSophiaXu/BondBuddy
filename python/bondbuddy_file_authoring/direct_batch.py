@@ -56,7 +56,7 @@ def _records(root: Path):
             body = document.find(q('body'))
             yield {'file':material['path'],'location':'financial-layout','text':'',
                    'financial_layout':{'file':material['path'],'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
-                                       'headers':headers,'auxiliary':auxiliary,'blocks':layout_document(body,headers)}}
+                                       'headers':headers,'auxiliary':auxiliary,'blocks':layout_document(body,headers,data.get('target',{}).get('issuer_name',''))}}
             for body_index, node in enumerate(body):
                 if node.tag == q('p'):
                     value = paragraph_text(node)

@@ -3,7 +3,7 @@ import copy
 import hashlib
 import json
 import re
-from .primitives import compact, account, periods, PRIMARY_ACCOUNTS, FLOW, RATIOS
+from .primitives import compact, account, periods, PRIMARY_ACCOUNTS, FLOW, RATIOS,semantic_text,entity_literal
 from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, VERSION as RULE_VERSION
 
 UNKNOWN = 'unknown'
@@ -12,10 +12,10 @@ DIMENSIONS = ('entity','scope','account','members','perimeter','measure','level'
 
 def declared_entity(texts,expected=None):
     """Return (entity, declaration-present); ambiguity cannot inherit an owner."""
-    normalized=[compact(text) for text in texts if text]
+    normalized=[entity_literal(text) for text in texts if text]
     claims={match[1] for text in normalized for match in re.finditer(VOCABULARY['publisher_declaration']['pattern'],text)}
     if claims:return (next(iter(claims)) if len(claims)==1 else UNKNOWN),True
-    expected=compact(expected)
+    expected=entity_literal(expected)
     if expected:
         for text in normalized:
             if text==expected:return expected,True
@@ -52,8 +52,8 @@ def unknown_column_member(header,field,issuer):
 
 
 def make_identity(table, field, header='', issuer=UNKNOWN):
-    issuer=compact(table.get('_identity_issuer',issuer)) or UNKNOWN
-    title=compact(table.get('title',''));label=compact(field.get('label',''))
+    issuer=entity_literal(table.get('_identity_issuer',issuer)) or UNKNOWN
+    title=compact(semantic_text(table.get('title',''),(issuer,)));label=compact(field.get('label',''))
     a=field.get('account',UNKNOWN);parts=a.split('/')
     base=next((x for x in parts if x in PRIMARY_ACCOUNTS),None)
     if base is None:
@@ -62,11 +62,12 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     family=table.get('family','')
     role='supplement' if re.search(VOCABULARY['supplement_caption']['pattern'],title) else 'statement' if family in ('balance','income','cash') else 'analysis' if (
         family in ('metrics','solvency','noncurrent_composition') or re.search(VOCABULARY['analysis_caption']['pattern'],title)) else 'note'
-    evidence=compact(header+' '+label+' '+title)
+    header=semantic_text(header,(issuer,))
+    evidence=compact(header+' '+semantic_text(label,(issuer,))+' '+title)
     # More specific column/row evidence outranks table-level language.
     measure=UNKNOWN
     for text in (header,label,a,title):
-        hits={name for name,pattern,_,_ in MEASURES if re.search(pattern,compact(text))}
+        hits={name for name,pattern,_,_ in MEASURES if re.search(pattern,compact(semantic_text(text,(issuer,))))}
         if hits:
             measure=next(iter(hits)) if len(hits)==1 else UNKNOWN
             break
@@ -141,7 +142,7 @@ def compatible(target,source):
 
 
 def with_entity(identity,issuer):
-    issuer=compact(issuer) or UNKNOWN
+    issuer=entity_literal(issuer) or UNKNOWN
     result=copy.deepcopy(identity)
     if result.get('entity') in (None,UNKNOWN):result['entity']=issuer or UNKNOWN
     if issuer and result.get('role') in ('note','supplement') and result.get('perimeter'):
