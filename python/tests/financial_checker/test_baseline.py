@@ -28,6 +28,9 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(cohort['host']['broken'], 0)
         self.assertEqual(cohort['host']['maintained_correct'], 357)
 
+    def test_identity_repair_never_corrupts_an_originally_correct_position(self):
+        self.assertEqual(self.result['totals']['broken'],0)
+
     @unittest.expectedFailure
     def test_R1_R2_R10_baseline_known_failures(self):
         # Remove xfail only once all independently observed damage is repaired.

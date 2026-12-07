@@ -17,7 +17,7 @@ export async function prepareDirectFinancialWorkspace(cwd:string,python:string,s
     console.warn(JSON.stringify({event:'direct_financial_inventory_unavailable',
       error_class:error instanceof Error?error.name:'unknown'}));
     await writeFile(join(cwd,'scratch','.host-financial-occurrences.json'),JSON.stringify({
-      version:'financial-occurrences-v1',input_hash:data.input_hash,baseline_sha256:data.baseline_sha256,
+      version:'financial-occurrences-v2',input_hash:data.input_hash,baseline_sha256:data.baseline_sha256,
       positions:[],tables:[],source_facts:[],unresolved:['financial_inventory_unavailable']}));
   }
 }

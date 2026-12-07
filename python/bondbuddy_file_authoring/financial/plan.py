@@ -1,6 +1,8 @@
 """Financial checker plan; moved without behavior changes."""
 from __future__ import annotations
 from .identity import *
+from .fact_identity import identity_key, identity_token
+from .identity_plan import finalize_identity_plan
 
 def requested_periods(data):
     details = data.get("target", {}).get("details") or {}
@@ -103,9 +105,9 @@ def build_plan(data, layouts):
     source_starts={x["end"]:x["start"] for x in data.get("source_reporting_periods",[]) if x.get("end") and x.get("start")}
     _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted)
     _auxiliary_positions(baseline, label_rx, positions)
-    return {"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+    return finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
-            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
+            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline)
 
 
 def write_plan(data, layouts, path):
@@ -117,6 +119,7 @@ def write_plan(data, layouts, path):
 def _table_positions(baseline, data, facts, known_accounts, positions, resolve_fact, table_specs, target_starts, wanted):
     default_unit = None
     for t in (b for b in baseline["blocks"] if b["kind"]=="t"):
+        t={**t,'_identity_issuer':data.get('target',{}).get('issuer_name')}
         if t["external"] or t["family"] == "proforma":
             continue
         own=("发行人" in t["title"] or data.get("target",{}).get("issuer_name","__none__") in t["title"]
@@ -141,12 +144,14 @@ def _table_positions(baseline, data, facts, known_accounts, positions, resolve_f
         spec={"id":len(table_specs),"family":t["family"],"title":t["title"],"baseline_block":t["block"],"baseline_periods":old_periods,
               "periods":active,"starts":target_starts,"unit":u,"scope":t["scope"] or "consolidated", "scope_evidence":t.get("scope_evidence"), "labels":sorted({f["account"] for f in fs})}
         table_specs.append(spec)
-        grouped=defaultdict(list)
+        grouped=defaultdict(list);repeats=defaultdict(int)
         for f in fs:
-            grouped[(f["account"],f["unit"],f["scope"],f["row"])].append(f);known_accounts.add(f["account"])
+            group=(f["account"],f["unit"],f["scope"],f["row"],identity_key(f.get("identity",{}),False))
+            repeat=repeats[(group,f['period'])];repeats[(group,f['period'])]+=1
+            grouped[(*group,repeat)].append(f);known_accounts.add(f["account"])
         instances=defaultdict(int)
-        for (a,measure,sc,ri), originals in grouped.items():
-            occurrence=instances[(a,measure,sc)];instances[(a,measure,sc)]+=1
+        for (a,measure,sc,ri,identity_group,repeat), originals in grouped.items():
+            occurrence=instances[(a,measure,sc,identity_group)];instances[(a,measure,sc,identity_group)]+=1
             for p in active:
                 before=next((f for f in originals if f["period"]==p), None)
                 representative=before or originals[0]
@@ -159,7 +164,7 @@ def _table_positions(baseline, data, facts, known_accounts, positions, resolve_f
                     numerator=unique_fact(facts,(representative["scope"],p,a))
                     denominator=unique_fact(facts,(representative["scope"],p,denom))
                     fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
-                           "source":"composition_ratio","priority":100,"location":t["title"]}
+                           "source":"composition_ratio","priority":100,"location":t["title"],"inputs":[numerator,denominator]}
                           if numerator and denominator and Decimal(denominator["value"])>0 else None)
                 conflict = bool(facts.get((representative["scope"],p,a))) and fact is None
                 expected = fact["value"] if fact else before["value"] if before and not conflict else None
@@ -167,7 +172,7 @@ def _table_positions(baseline, data, facts, known_accounts, positions, resolve_f
                     "account":a,"occurrence":occurrence,"label":representative["label"],"scope":representative["scope"],"period":p,"start":expected_start,
                     "unit":measure,"precision":representative["precision"],"expected":expected,
                     "action":"update" if fact else "unresolved" if conflict else "retain" if before else "retain_absence" if representative["value"] is None and all(f["value"] is None for f in originals if f["period"] in active) else "unresolved",
-                    "source":fact,"old":before or representative})
+                    "source":fact,"old":before or representative,"identity":representative.get("identity",{})})
         _structure_new_positions(active, facts, fs, positions, spec, t, u)
         _statement_new_positions(active, facts, fs, positions, spec, t, u)
         _noncurrent_positions(active, facts, fs, positions, spec, t, u)
@@ -288,7 +293,7 @@ def _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, decla
                 fact=None
             conflict=bool(facts.get((sc,np,a))) and fact is None and not other_entity and not constraint
             positions.append({"id":f"p:{b['block']}:{m['span'][0]}","kind":"prose","block":b["block"],
-                "text":txt,"section":b.get("section"),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
+                "text":txt,"other_entity":other_entity or related,"section":b.get("section"),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
                 "precision":max(0,-value.as_tuple().exponent) if value is not None else 2,
                 "expected":None if related else fact["value"] if fact else str(value*SCALES[m["unit"]]) if value is not None and np==op and not ambiguous and not conflict and (op is not None or constraint) else None,
                 "action":"unresolved" if related else "update" if fact else "retain" if np==op and not ambiguous and not conflict and (op is not None or constraint) else "unresolved",

@@ -22,7 +22,7 @@ try:
 except ImportError:
     from word_patch import q, xml, paragraph_text, serialized, Patcher
 
-VERSION = "financial-occurrences-v1"
+VERSION = "financial-occurrences-v2"
 SCALES = {"元": Decimal(1), "万元": Decimal(10000), "亿元": Decimal(100000000), "%": Decimal(1), "倍": Decimal(1), "元/股": Decimal(1)}
 NUM = re.compile(r"[-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?")
 DATE = re.compile(r"(20\d{2})年(?:(?:(\d{1,2})\s*[-—–至]\s*)?(\d{1,2})月(?:(\d{1,2})日|末)?|度|末|(?=[、，,和及]))")
@@ -184,6 +184,8 @@ def financial_heading(text):
 
 def aggregate_account(table):
     """A whole-account total, not ageing/gross balances or a restricted subset."""
+    if not table.get("_whole_account_complete"):
+        return None  # Mere caption similarity never proves an exhaustive net composition.
     title=compact(table.get("title", ""))
     if "账龄" in title and "应付账款" not in title:return None
     if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|有息|期限|占比",title):return None
