@@ -143,7 +143,12 @@ def index(root: Path):
                 count += 1
         temporary.replace(target)
         data=json.loads((root/'input.json').read_text(encoding='utf-8'))
-        write_plan(data,layouts,root/'scratch/.host-financial-occurrences.json')
+        plan=write_plan(data,layouts,root/'scratch/.host-financial-occurrences.json')
+        disclosure=[{k:p[k] for k in ('id','context_account','account','scope','period','basis','applicability')}|
+                    {'source_location':{'file':p['source']['source'],'location':p['source']['location']}}
+                    for p in plan['positions'] if p['kind']=='disclosure']
+        (root/'scratch/financial-disclosure-requirements.json').write_text(
+            json.dumps({'version':'financial-disclosure-requirements-v1','requirements':disclosure},ensure_ascii=False),encoding='utf-8')
     finally:
         temporary.unlink(missing_ok=True)
     print(json.dumps({'index': str(target.relative_to(root)), 'records': count, 'bytes': size,
