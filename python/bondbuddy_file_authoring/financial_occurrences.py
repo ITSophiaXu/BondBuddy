@@ -119,9 +119,18 @@ def periods(text):
         if not 1 <= day <= calendar.monthrange(int(m[1]), month)[1]:
             continue
         end = f"{m[1]}-{month:02d}-{day:02d}"
+        stop=m.end()
+        while stop<len(str(text)) and str(text)[stop]=="末" and str(text)[stop-1]=="末":stop+=1
         result.append({"end": end, "start": f"{m[1]}-{int(m[2] or 1):02d}-01" if m[2] else None,
-                       "raw": m[0], "span": [m.start(), m.end()]})
+                       "raw": str(text)[m.start():stop], "span": [m.start(),stop],"role":date_role(str(text),m.start(),stop)})
     return result
+
+
+def date_role(text, start, end):
+    before=text[max(0,start-24):start];after=text[end:end+24]
+    if re.match(r"(?:的)?(?:审计报告|审计财务报告|财务报告|财务报表附注|年度报告)",after):return "report_year"
+    if re.search(r"(?:签发|签订|批准|设立|成立|召开|注册登记)(?:日期)?(?:为|于|在)?$",before) or re.match(r"(?:正式)?(?:成立|设立|签发|签订|召开|注册登记)",after):return "historical_event"
+    return "data_period"
 
 def scope(text):
     c = compact(text)
@@ -725,6 +734,10 @@ def replace_text(node, old, new, patcher, author):
 
 
 def try_replace(node, old, new, patcher, author):
+    # Collapse only an immediately repeated 'as of' qualifier, never an entire
+    # period vector or equal dates attached to different facts.
+    new=re.sub(r"(截至20\d{2}年(?:\d{1,2}月末|末))[，,](?:截至)?([^，,。；;]+)[，,]",
+               lambda m:m[1]+"，" if m[2]==m[1].removeprefix("截至") else m[0],new)
     try:
         replace_text(node,old,new,patcher,author)
         return True
@@ -934,7 +947,7 @@ def build_plan(data, layouts):
     for b in baseline["blocks"]:
         if b["kind"]!="p" or b["external"]:
             continue
-        txt=b["text"]; ps=periods(txt); spans=[p["span"] for p in ps]
+        txt=b["text"]; all_dates=periods(txt);ps=[dt for dt in all_dates if dt["role"]=="data_period"];spans=[p["span"] for p in all_dates]
         occurrences=list(label_rx.finditer(compact(txt)))
         if not occurrences:
             continue
@@ -1056,6 +1069,7 @@ def build_plan(data, layouts):
                 "action":"unresolved" if related else "update" if fact else "retain" if np==op and not ambiguous and not conflict and (op is not None or constraint) else "unresolved",
                 "reason":"related_entity_source_unresolved" if related else "narrative_delta_or_subset" if ambiguous else "financial_constraint_preserved" if constraint else None,"source":fact,"basis":identity,
                 "span":m["span"],"old_literal":m["literal"],"unit_suffix":m["unit_suffix"],
+                "period_binding":{"role":"data_period","source_period":op,"target_period":np,"group":amount_groups.get(index)},
                 "period_index":group.index(index) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
                 "period_count":len(group) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
                 "implicit_periods":declared_group,"group":amount_groups.get(index),
@@ -1128,7 +1142,7 @@ def narrative_references(text, accounts):
         prefix=text[max(0,m["span"][0]-200):m["span"][0]]
         hits=list(rx.finditer(compact(prefix)))
         if not hits:continue
-        a=account(hits[-1][0]);ps=[d for d in periods(text) if d["span"][1]<=m["span"][0]]
+        a=account(hits[-1][0]);ps=[d for d in periods(text) if d["role"]=="data_period" and d["span"][1]<=m["span"][0]]
         if m["unit"]=="%" and a=="资产总计" and previous:
             a=previous+"/占资产总计比例"
         elif m["unit"] in {"元","万元","亿元"}:
@@ -1277,7 +1291,7 @@ def audit(plan, blocks, selection=None):
                     index=next((i for i,m in enumerate(originals) if m["span"][0]==p["span"][0]),None)
                     if index is not None and index<len(matches):
                         m=matches[index]
-                        if b["block"] not in period_cache:period_cache[b["block"]]=periods(b["text"])
+                        if b["block"] not in period_cache:period_cache[b["block"]]=[dt for dt in periods(b["text"]) if dt["role"]=="data_period"]
                         ps=period_cache[b["block"]]
                         if p.get("period_count"):
                             observed=sorted({x["end"] for x in ps})
@@ -1369,6 +1383,7 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
                 new_texts=[]
                 for text in texts:
                     for dt in reversed(periods(text)):
+                        if dt["role"]!="data_period":continue
                         text=text[:dt["span"][0]]+period_text(period,bool(dt["start"] or "年度" in dt["raw"]),spec.get("starts",{}).get(period))+text[dt["span"][1]:]
                     new_texts.append(text)
                 texts=new_texts
@@ -1443,6 +1458,7 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
                     dates=periods(raw)
                     if len(dates)!=1 or dates[0]["end"] not in mapping:continue
                     d=dates[0];new=mapping[d["end"]]
+                    if d["role"]!="data_period":continue
                     if d["end"]==new:continue
                     flow=bool(d["start"] or "年度" in raw or "年1" in raw)
                     replacement=raw[:d["span"][0]]+period_text(new,flow,spec.get("starts",{}).get(new))+raw[d["span"][1]:]
@@ -1543,6 +1559,7 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     prefix=(match.start(),match.end(),"、".join(period_text(pe,flow,next((p.get("start") for p in implicit if p["period"]==pe),None)) for pe in dates))
                     changes.append(prefix)
             for dt in periods(clause):
+                if dt["role"]!="data_period":continue
                 if prefix and prefix[0]<=dt["span"][0]<prefix[1]:continue
                 desired=period_map.get(dt["end"])
                 if desired and next(iter(desired))!=dt["end"]:
@@ -1604,6 +1621,7 @@ def _repair_document(root, plan, author):
             changes=[(*p["span"],display(p["expected"],p["unit"],p["precision"])+(p["unit"] if p.get("unit_suffix",True) else "")) for p in group]
             mapping={p["old_period"]:p["period"] for p in group if p["old_period"]}
             for d in periods(clause):
+                if d["role"]!="data_period":continue
                 if d["end"] in mapping:changes.append((*d["span"],period_text(mapping[d["end"]],bool(d["start"] or "年度" in d["raw"]),next((p.get("start") for p in group if p["old_period"]==d["end"] and p.get("start")),None))))
             for lo,hi,value in sorted(changes,reverse=True):clause=clause[:lo]+value+clause[hi:]
             clause=re.sub(r"^\s*\d+[、.]","",clause).rstrip("，,")+"。"
@@ -1619,6 +1637,7 @@ def _repair_document(root, plan, author):
             if p["old_period"]:period_map[p["old_period"]].add(p["period"])
         if any(len(v)>1 for v in period_map.values()):continue
         for d in periods(source):
+            if d["role"]!="data_period":continue
             if not any(clause_span(source,p["target"]["span"][0])==clause_span(source,d["span"][0]) for p in group):continue
             desired=period_map.get(d["end"])
             if desired and next(iter(desired))!=d["end"]:
