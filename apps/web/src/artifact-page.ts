@@ -55,6 +55,7 @@ export class ArtifactPage {
   private show(artifact: Artifact, run: Dto<'RunResponse'>, project: Dto<'ProjectResponse'>, generation: number) {
     const delivery = artifact.word_delivery;
     const directChecks=delivery?.direct_checks;
+    const financialEvidence=delivery?.financial_delivery;
     const pending = delivery ? Math.max(delivery.pending_review_count ?? 0, delivery.pending_review.length) : 0;
     const generatedPair = delivery?.delivery_policy === 'generated_pair_v1';
     const single=delivery?.delivery_policy==='generated_revision_v1';
@@ -75,6 +76,7 @@ export class ArtifactPage {
       </section>
       <section class="panel artifact-page" aria-labelledby="artifact-summary"><h2 id="artifact-summary">${artifact.delivery_status === 'test_only' ? '内部测试工作稿·未经专业审核·不得对外使用' : pending ? '工作稿已生成，含待人工确认事项' : '工作稿已生成'}</h2>
         <p>${single?'修订稿已生成，可以下载。':generatedPair ? '修订版和清洁版已生成，可以下载。' : '文件已通过服务端交付检查；生成完成不表示业务事实已全部确认或达到正式申报条件。'}</p>
+        ${financialEvidence?`<p role="status">文件：可下载；财务核对：${financialEvidence.financial_status==='passed'?'本次已核范围通过':financialEvidence.financial_status==='mismatch'?'存在不一致，须逐项处理':'尚未完成'}；用户验收：未记录。${financialEvidence.audit_bound?'':'财务核验尚未绑定最终交付文件。'}</p>`:''}
         ${directChecks?`<div class="artifact-review"><h3>本次检查状态</h3><p>页数：原稿 ${directChecks.page_check.baseline_pages} 页，成稿 ${directChecks.page_check.result_pages} 页。${directChecks.page_check.status==='mismatch'?`成稿页数低于原稿的 ${Math.round(directChecks.page_check.minimum_ratio*100)}%，请核对是否有正文遗漏或排版变化；页数差距不影响下载。`:'未触发页数差距提示。'}</p><p>财务勾稽：${directChecks.financial_check.status==='passed'?'所列财务位置一致':directChecks.financial_check.status==='not_checked'?'部分项目未核对':'存在不一致'}；已比较 ${directChecks.financial_check.compared} 项。</p>${directChecks.financial_check.coverage?'<p>固定位置 '+directChecks.financial_check.coverage.total+' 个，已覆盖 '+directChecks.financial_check.coverage.covered+' 个；未覆盖 '+directChecks.financial_check.coverage.uncovered+' 个，待核 '+directChecks.financial_check.coverage.unresolved+' 个。</p>':''}${directChecks.financial_check.unchecked.length?`<p>未核对：${esc(directChecks.financial_check.unchecked.join('、'))}</p>`:''}</div>`:''}
         ${delivery ? `<p>${delivery.baseline_kind === 'none' ? '本次为首次编制，没有历史修订对照。' : delivery.replacements !== null && delivery.columns !== null ? `本轮完成 ${delivery.replacements} 处替换、${delivery.columns} 处表格增列。` : ''}</p>${delivery.source_issuer ? `<p>${delivery.baseline_kind === 'project_output' ? '对照本项目上一版成果，发行人：' : '对照原稿企业：'}${esc(delivery.source_issuer)}${delivery.baseline_kind === 'reconstructed_pdf' ? '；原稿来自 PDF，请核对转换后的排版。' : ''}</p>` : ''}
           ${generatedPair ? '' : `

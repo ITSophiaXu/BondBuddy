@@ -6,6 +6,8 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {withPerformanceSpan} from '@bondbuddy/api/performance-trace';
 import type {DirectFinancialReport} from './direct-financial-check.js';
+import {Value} from '@sinclair/typebox/value';
+import {DirectFinancialCheckSchema} from '@bondbuddy/contracts';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 export type DirectPageReport={version:'direct-docx-page-v1';status:'passed'|'mismatch';baseline_pages:number;result_pages:number;
@@ -38,6 +40,7 @@ async function renderDirect(input:DirectInput,single:boolean):Promise<RenderResu
 
 export function parseDirectRenderReport(stdout:string,minimum:number):{pages:DirectPageReport;financialCheck?:DirectFinancialReport}{
   const {financial_check:financialCheck,...pages}=JSON.parse(stdout.trim()) as DirectPageReport & {financial_check?:DirectFinancialReport};
+  if(financialCheck&&!Value.Check(DirectFinancialCheckSchema,financialCheck))throw Error('WORD_FINANCIAL_REPORT_INVALID');
     if(pages.version!=='direct-docx-page-v1'||!['passed','mismatch'].includes(pages.status)||
       !Number.isInteger(pages.baseline_pages)||pages.baseline_pages<1||!Number.isInteger(pages.result_pages)||pages.result_pages<1||
       !Number.isFinite(pages.ratio)||pages.minimum_ratio!==minimum||typeof pages.libreoffice_version!=='string')

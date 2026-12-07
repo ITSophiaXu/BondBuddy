@@ -20,3 +20,7 @@ test('legacy render output remains valid and invalid page counts still fail',()=
   assert.equal(parsed.financialCheck,undefined);
   assert.throws(()=>parseDirectRenderReport(JSON.stringify({...pages,result_pages:0}),0.7),/WORD_PAGE_REPORT_INVALID/);
 });
+
+test('malformed financial findings cannot inherit a valid technical page result',()=>{
+  assert.throws(()=>parseDirectRenderReport(JSON.stringify({...pages,financial_check:{version:'direct-financial-v1',status:'passed',compared:-1,issues:[],unchecked:[]}}),0.7),/WORD_FINANCIAL_REPORT_INVALID/);
+});

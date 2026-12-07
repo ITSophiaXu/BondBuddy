@@ -2046,8 +2046,9 @@ def summary(report):
             "not_checked" if not report["total"] or report["uncovered"]+report["unresolved"] or report["unresolved_sources"] else "passed",
             "compared":report["covered"],"coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},
             "issues":[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],
-                       "scope":p["scope"],"period":p["period"]} for p in report["positions"] if p["verdict"] in {"missing","wrong"}][:100],
+                       "scope":p.get("scope") or "unresolved","period":p.get("period") or "unresolved","reason":p.get("reason") or p["verdict"]} for p in report["positions"] if p["verdict"]!="correct"][:100],
             "unchecked":(["financial_scope_source_conflict"] if any(p.get("reason")=="financial_scope_source_conflict" for p in report["positions"]) else [])+\
                 (["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
                 (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:97],
-            "corrected":len(report.get("corrected",[]))}
+            "corrected":len(report.get("corrected",[])),
+            **({"artifact_sha256":report["final_artifact_sha256"],"accepted_view_sha256":report["accepted_view_sha256"]} if report.get("final_artifact_sha256") else {})}
