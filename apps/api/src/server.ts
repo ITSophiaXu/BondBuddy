@@ -897,7 +897,7 @@ export function createServer(settings: Settings = {}) {
       if (p.update_details?.authoring_mode === 'unified_v1') {
         const previous = (await client.query(`SELECT a.id,a.version,a.sha256,r.id AS run_id,r.input_revision,i.manifest
           FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id AND j.owner_user_id=r.owner_user_id
-          JOIN bb_artifact_versions a ON a.id=j.checkpoint#>>'{stages,word_delivery_pair,clean_artifact_id}' AND a.owner_user_id=r.owner_user_id AND a.run_id=r.id
+          JOIN bb_artifact_versions a ON a.id=CASE WHEN j.checkpoint#>>'{stages,word_delivery_pair,delivery_policy}'='generated_revision_v1' THEN j.checkpoint#>>'{stages,word_delivery_pair,revision_artifact_id}' ELSE j.checkpoint#>>'{stages,word_delivery_pair,clean_artifact_id}' END AND a.owner_user_id=r.owner_user_id AND a.run_id=r.id
           JOIN bb_input_revisions i ON i.owner_user_id=r.owner_user_id AND i.project_id=r.project_id AND i.revision=r.input_revision
           WHERE r.owner_user_id=$1 AND r.project_id=$2 AND r.state='succeeded' AND r.channel='production'
             AND a.quality_status='passed' AND a.delivery_status='available'
@@ -927,6 +927,7 @@ export function createServer(settings: Settings = {}) {
         if(b.edit_base&&!authoring.previous_output)throw conflict('INPUT_REVISION_CONFLICT','所选版本的发行人或来源与当前材料不同，请核对后再修改。');
         if (['update','generation'].includes(p.kind)) assertAuthoringSourceRequired(resolved, authoring.previous_output);
         inheritPreviousOutputFormat(authoring);
+        if(p.kind==='update')authoring.word_delivery_policy='revision_only_v1';
         if(directDocxEligible({kind:p.kind,market:p.market,offering:p.offering,
           issuerName:p.issuer_name,authoring,materials:formatMaterials})) {
           if(!await directDocxWorkerAvailable(client,process.env))
@@ -1663,11 +1664,11 @@ export function createServer(settings: Settings = {}) {
     const variant=pair?.revision_artifact_id===a.id?'revision':pair?.clean_artifact_id===a.id?'clean':pair?.baseline_artifact_id===a.id?'baseline':null;
     const wordDelivery=variant ? {variant,revision_artifact_id:pair!.revision_artifact_id,clean_artifact_id:pair!.clean_artifact_id,
       baseline_artifact_id:pair!.baseline_artifact_id,writer_version:pair!.writer_version,
-      source_sha256:pair!.source_sha256,baseline_hash:pair!.baseline_hash,
-      effective_baseline_sha256:pair!.effective_baseline_sha256,plan_hash:pair!.plan_hash,
+      source_sha256:pair!.source_sha256??null,baseline_hash:pair!.baseline_hash??null,
+      effective_baseline_sha256:pair!.effective_baseline_sha256??null,plan_hash:pair!.plan_hash??null,
       replacements:pair!.replacements,columns:pair!.columns,pending_review_count:pair!.pending,
       pending_review:pair!.pending_review,
-      ...(pair!.delivery_policy==='generated_pair_v1' ? {delivery_policy:'generated_pair_v1',content_review:'not_performed'} : {}),
+      ...(['generated_pair_v1','generated_revision_v1'].includes(String(pair!.delivery_policy)) ? {delivery_policy:pair!.delivery_policy,content_review:'not_performed'} : {}),
       ...(directChecks ? {direct_checks:{page_check:directChecks.page_check,financial_check:directChecks.financial_check}} : {}),
       ...(pair!.revision_handling ? {revision_handling:pair!.revision_handling,review_passed:false} : {}),
       ...(pair!.baseline_kind ? {baseline_kind:pair!.baseline_kind, source_issuer:pair!.source_issuer ?? null, authoring_summary:pair!.authoring_summary ?? []} : {})} : undefined;

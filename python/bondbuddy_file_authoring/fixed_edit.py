@@ -21,7 +21,7 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 from lxml import etree as ET
 
 from .check import STORY, package, resolve_revisions
-from .template_manifest import (build_manifest, build_nodes, capability_limits,
+from .template_manifest import (build_manifest, build_nodes, editing_model, capability_limits,
                                 describe_nodes, node_text, sha)
 from .word_patch import Patcher, paragraph_run_reference, paragraph_text, q, run_with_text, serialized, xml
 
@@ -125,10 +125,10 @@ def load_input(input_path):
     return data, source, raw
 
 
-def prepare_source_manifest(source):
+def prepare_source_manifest(source, accept_existing=False):
     """Classify confirmed source data faults without hiding host/IO failures."""
     try:
-        return build_manifest(source)
+        return build_manifest(source,accept_existing)
     except (BadZipFile, ET.XMLSyntaxError, zlib.error):
         error('WORD_EDIT_SOURCE_UNREADABLE')
     except ValueError as exc:
@@ -198,9 +198,7 @@ class ReplayPatcher(Patcher):
 class Editor:
     def __init__(self, data, source):
         self.data = data
-        self.parts = package(source)
-        self.roots = {part: xml(raw) for part, raw in self.parts.items() if STORY.fullmatch(part)}
-        self.nodes = build_nodes(self.roots)
+        self.parts,self.roots,self.nodes=editing_model(package(source),data.get('delivery_policy')=='generated_revision_v1')
         self.original_paragraphs = {key: copy.deepcopy(node) for key, (_, node) in self.nodes.items() if node.tag == q('p')}
         self.touched = set()
         self.inserted_paragraphs = set()
@@ -616,7 +614,8 @@ def finalize(input_path, operations_path, output_dir, skip_report=False):
     if output_dir.is_symlink():
         error('WORD_EDIT_OUTPUT_UNSAFE')
     output_dir.mkdir(parents=True, exist_ok=True)
-    names = ['baseline.docx', 'tracked.docx', 'clean.docx', 'operations.json', 'format-report.json', 'format-plan.json']
+    single = data.get('delivery_policy') == 'generated_revision_v1'
+    names = ['baseline.docx', 'tracked.docx', *([] if single else ['clean.docx']), 'operations.json', 'format-report.json', 'format-plan.json']
     for name in names:
         path = output_dir / name
         if path.exists() and (path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1):
@@ -625,9 +624,10 @@ def finalize(input_path, operations_path, output_dir, skip_report=False):
     tracked_parts = editor.tracked_parts()
     write_json(output_dir / 'format-plan.json', editor.format_plan)
     write_package(output_dir / 'tracked.docx', tracked_parts)
-    clean_parts = {name: serialized(resolve_revisions(xml(raw), True)) if STORY.fullmatch(name) else raw
-                   for name, raw in tracked_parts.items()}
-    write_package(output_dir / 'clean.docx', clean_parts)
+    if not single:
+        clean_parts = {name: serialized(resolve_revisions(xml(raw), True)) if STORY.fullmatch(name) else raw
+                       for name, raw in tracked_parts.items()}
+        write_package(output_dir / 'clean.docx', clean_parts)
     write_json(output_dir / 'operations.json', log)
     report = {'version': 'word-format-report-v1', 'status': 'not_run', 'visual_review': 'not_run'}
     if not skip_report:
@@ -662,7 +662,7 @@ def main():
             data, source, raw = load_input(args.input)
             if not args.manifest:
                 error('WORD_EDIT_MANIFEST_REQUIRED')
-            manifest = prepare_source_manifest(source)
+            manifest = prepare_source_manifest(source,data.get('delivery_policy')=='generated_revision_v1')
             write_json(args.manifest, manifest)
             result = {'version': manifest['version'], 'baseline_sha256': manifest['baseline_sha256'],
                       'node_count': len(manifest['nodes']), 'heading_count': len(manifest['headings']),

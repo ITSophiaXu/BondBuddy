@@ -71,3 +71,15 @@ test('direct-file route requires both files and unrelated input contracts are un
     assert.deepEqual(await completionFeedback(root,false),{});
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('revision-only completion never requests a clean manuscript; legacy pairs still do',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'bb-single-completion-'));
+  try{
+    await mkdir(join(root,'output'));
+    await writeFile(join(root,'input.json'),JSON.stringify({version:'codex-file-input-v1',delivery_policy:'generated_revision_v1'}));
+    const missing=await completionFeedback(root,false);
+    assert.match(String(missing.reason),/tracked.docx/);assert.doesNotMatch(String(missing.reason),/tracked.docx 和 output\/clean/);
+    await writeFile(join(root,'output/tracked.docx'),'available; semantic validation remains on host');
+    assert.deepEqual(await completionFeedback(root,false),{});
+  }finally{await rm(root,{recursive:true,force:true});}
+});

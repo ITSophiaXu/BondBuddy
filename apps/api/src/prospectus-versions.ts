@@ -32,7 +32,7 @@ export async function assertProspectusRemovable(c:PoolClient,owner:string,id:str
 export async function prospectusVersions(db: Pool | PoolClient, owner: string, id: string): Promise<ProspectusVersions> {
   const p=await project(db, owner, id);
   const selection = (await db.query('SELECT * FROM bb_prospectus_selection WHERE owner_user_id=$1 AND project_id=$2', [owner,id])).rows[0];
-  const versions = (await db.query(`SELECT v.*,${deletionReason} AS delete_block_reason FROM bb_prospectus_versions v
+  const versions = (await db.query(`SELECT v.*,CASE WHEN v.origin='generated' THEN CASE WHEN EXISTS(SELECT 1 FROM bb_jobs j WHERE j.owner_user_id=v.owner_user_id AND j.run_id=v.run_id AND j.checkpoint#>>'{stages,word_delivery_pair,delivery_policy}'='generated_revision_v1') THEN 'revision' ELSE 'clean' END END AS artifact_variant,${deletionReason} AS delete_block_reason FROM bb_prospectus_versions v
     WHERE v.owner_user_id=$1 AND v.project_id=$2 AND (v.material_id IS NULL OR EXISTS(
       SELECT 1 FROM bb_material_versions m WHERE m.owner_user_id=v.owner_user_id AND m.id=v.material_id
         AND m.version=v.material_version AND m.deleted_at IS NULL)) ORDER BY v.sequence DESC`, [owner,id])).rows;
@@ -45,7 +45,7 @@ export async function prospectusVersions(db: Pool | PoolClient, owner: string, i
   return { project_id:id, upload_docx_only:p.kind==='update', current_version_id:selection?.version_id ?? null, selection_revision:selection?.revision ?? 0,
     inactive_material_ids:current||p.kind==='update'&&p.update_details?.authoring_mode==='unified_v1'?versions.filter(v=>v.material_id&&!active.includes(v.material_id)).map(v=>v.material_id):[],
     versions:versions.map(v => ({version_id:v.id,sequence:v.sequence,origin:v.origin,filename:v.filename,sha256:v.sha256.trim(),created_at:date(v.created_at),
-      material_id:v.material_id,material_version:v.material_version,artifact_id:v.artifact_id,artifact_version:v.artifact_version,revision_artifact_id:v.revision_artifact_id,run_id:v.run_id,delete_block_reason:v.delete_block_reason})) };
+      material_id:v.material_id,material_version:v.material_version,artifact_id:v.artifact_id,artifact_version:v.artifact_version,revision_artifact_id:v.revision_artifact_id,run_id:v.run_id,artifact_variant:v.artifact_variant??undefined,delete_block_reason:v.delete_block_reason})) };
 }
 
 export async function changed(c:PoolClient, owner:string, id:string, versionId:string|null) {
@@ -86,17 +86,20 @@ export async function reselectAfterProspectusRemoval(c:PoolClient,owner:string,i
   await c.query("UPDATE bb_projects SET update_details=update_details-'format_template' WHERE owner_user_id=$1 AND id=$2",[owner,id]);
 }
 
-/** Completion archives both outputs, but only promotes if the user has not switched/uploaded since input lock. */
+/** Register the canonical output; legacy pairs use clean, single updates use tracked. */
 export async function registerGeneratedProspectus(c:PoolClient,r:any,pair:any) {
-  if(!['update','review'].includes(r.task_kind)||r.channel!=='production'||!pair?.clean_artifact_id||!pair?.revision_artifact_id)return;
+  if(!['update','review'].includes(r.task_kind)||r.channel!=='production'||!pair?.revision_artifact_id)return;
+  const single=r.task_kind==='update'&&pair.delivery_policy==='generated_revision_v1';
+  if(!single&&!pair.clean_artifact_id)return;
+  const canonicalId=single?pair.revision_artifact_id:pair.clean_artifact_id;
   await project(c,r.owner_user_id,r.project_id,true);
   if((await c.query('SELECT 1 FROM bb_prospectus_versions WHERE project_id=$1 AND run_id=$2',[r.project_id,r.id])).rowCount)return;
   const a=(await c.query(`SELECT * FROM bb_artifact_versions WHERE owner_user_id=$1 AND run_id=$2 AND id=$3
-    AND quality_status='passed' AND delivery_status='available' ORDER BY version DESC LIMIT 1`,[r.owner_user_id,r.id,pair.clean_artifact_id])).rows[0];
+    AND quality_status='passed' AND delivery_status='available' ORDER BY version DESC LIMIT 1`,[r.owner_user_id,r.id,canonicalId])).rows[0];
   if(!a)return;
   const v=(await c.query(`INSERT INTO bb_prospectus_versions(id,owner_user_id,project_id,sequence,origin,filename,sha256,artifact_id,artifact_version,revision_artifact_id,run_id)
-    SELECT $1,$2,$3,COALESCE(max(sequence),0)+1,'generated','募集说明书清洁版.docx',$4,$5,$6,$7,$8 FROM bb_prospectus_versions WHERE project_id=$3 RETURNING *`,
-    [uid(),r.owner_user_id,r.project_id,a.sha256.trim(),a.id,a.version,pair.revision_artifact_id,r.id])).rows[0];
+    SELECT $1,$2,$3,COALESCE(max(sequence),0)+1,'generated',$9,$4,$5,$6,$7,$8 FROM bb_prospectus_versions WHERE project_id=$3 RETURNING *`,
+    [uid(),r.owner_user_id,r.project_id,a.sha256.trim(),a.id,a.version,pair.revision_artifact_id,r.id,single?'募集说明书修订版.docx':'募集说明书清洁版.docx'])).rows[0];
   const manifest=(await c.query('SELECT manifest FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND revision=$3',[r.owner_user_id,r.project_id,r.input_revision])).rows[0]?.manifest;
   const s=(await c.query('SELECT revision FROM bb_prospectus_selection WHERE project_id=$1',[r.project_id])).rows[0];
   if(r.task_kind==='update'&&!manifest?.review&&(s?.revision??0)===(manifest?.prospectus_selection?.revision??0))await changed(c,r.owner_user_id,r.project_id,v.id);

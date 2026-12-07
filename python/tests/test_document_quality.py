@@ -68,6 +68,24 @@ class DocumentQualityTests(unittest.TestCase):
     def codes(self, report):
         return {issue['code'] for issue in report['issues']}
 
+    def test_single_revision_quality_uses_read_only_projection_without_clean_file(self):
+        self.data['delivery_policy']='generated_revision_v1'
+        del self.data['output']['clean']
+        text='截至2025年6月末，合并口径净资产为100万元；历史比较期信息继续保留。'*8
+        report=self.generate([{'id':'single','kind':'replace_text','node_id':self.node(text)['node_id'],
+                              'before':text,'after':text.replace('100','120'),'reason':'Synthetic supported update'}])
+        self.assertEqual(report['status'],'passed',report)
+        self.assertNotIn('word_pair_consistency',report['validation_scope'])
+        self.assertNotIn('clean_sha256',report)
+        self.assertFalse((self.root/'output/clean.docx').exists())
+        def drift(parts):
+            body=xml(parts['word/document.xml'])
+            paragraph=body.find(q('body')).find(q('p'))
+            ET.SubElement(paragraph.find(q('pPr')),q('spacing'),{q('after'):'9999'})
+            parts['word/document.xml']=serialized(body)
+        self.mutate(self.root/'output/tracked.docx',drift)
+        self.assertEqual(verify(self.input)['status'],'failed')
+
     def test_numeric_period_update_keeps_template_and_passes_pair(self):
         text = '截至2025年6月末，合并口径净资产为100万元；历史比较期信息继续保留。' * 8
         node = self.node(text)

@@ -14,7 +14,7 @@ const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 export type DirectFinancialReport={version:'direct-financial-v1';status:'passed'|'not_checked'|'mismatch';compared:number;
   issues:{code:string;scope?:string;period?:string;metric?:string;source?:string;document?:string}[];unchecked:string[]};
 
-export async function verifyDirectFinancial(ctx:StageContext,clean:Buffer):Promise<DirectFinancialReport>{
+export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):Promise<DirectFinancialReport>{
   const input=await withPerformanceSpan('direct_financial.source.load',{},()=>loadUnifiedInput(ctx,{originalFiles:true}));
   const sourceMaterials=input.materials.filter(m=>['audit','financial','interimFinancial'].includes(m.pin.role));
   const root=await mkdtemp(join(tmpdir(),'bb-direct-financial-'));
@@ -49,8 +49,8 @@ export async function verifyDirectFinancial(ctx:StageContext,clean:Buffer):Promi
         sourceUnchecked.push(`financial_source_parse_unchecked:${material.pin.material_id}`);
       }
     }
-    const doc=join(root,'clean.docx'),data=join(root,'input.json');
-    await Promise.all([writeFile(doc,clean),writeFile(data,JSON.stringify({issuer_name:input.manifest.issuer_name,materials,source_unchecked:sourceUnchecked}))]);
+    const doc=join(root,'manuscript.docx'),data=join(root,'input.json');
+    await Promise.all([writeFile(doc,manuscript),writeFile(data,JSON.stringify({issuer_name:input.manifest.issuer_name,materials,source_unchecked:sourceUnchecked}))]);
     const {stdout}=await withPerformanceSpan('direct_financial.check',{material_count:materials.length},()=>promisify(execFile)(
       process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',
       ['-B','-s','-m','bondbuddy_file_authoring.direct_financial','--clean',doc,'--input',data],

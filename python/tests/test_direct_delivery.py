@@ -47,6 +47,23 @@ class DirectDeliveryTests(unittest.TestCase):
             command.return_value.stdout = 'LibreOffice 7.4.7.2\n'
             return deliver(self.tracked, self.baseline, self.clean, self.author, 0.7)
 
+    def test_single_revision_has_only_tracked_output_and_render_view_is_disposed(self):
+        self.revise()
+        original=self.tracked.read_bytes()
+        rendered=[]
+        def pages(source, area, executable):
+            rendered.append(source)
+            return 10 if source==self.baseline else 8
+        with patch('bondbuddy_file_authoring.direct_delivery.shutil.which',return_value='libreoffice'), \
+             patch('bondbuddy_file_authoring.direct_delivery.subprocess.run') as command, \
+             patch('bondbuddy_file_authoring.direct_delivery.render_pages',side_effect=pages):
+            command.return_value.stdout='LibreOffice test'
+            report=deliver(self.tracked,self.baseline,None,self.author,0.7)
+        self.assertEqual(report['status'],'passed')
+        self.assertFalse(self.clean.exists())
+        self.assertEqual(self.tracked.read_bytes(),original)
+        self.assertFalse(rendered[1].exists())
+
     def test_accepts_revision_and_generates_clean_copy(self):
         self.revise()
         report = self.checked(8)

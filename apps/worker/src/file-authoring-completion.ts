@@ -39,14 +39,14 @@ export async function completionFeedback(root: string, continued: boolean, direc
   const input = JSON.parse(await readFile(join(root, 'input.json'), 'utf8'));
   if (input.version !== 'codex-file-input-v1') return {};
   const controlled = input.format_tools?.version === 'controlled-docx-v1';
+  const single=input.delivery_policy==='generated_revision_v1'||input.format_policy?.version==='direct-docx-v1';
   const missing = [];
-  const required = direct ? ['tracked.docx', 'delivery.md'] : controlled ? ['operations.json'] : ['tracked.docx', 'clean.docx'];
+  const required = direct ? ['tracked.docx', 'delivery.md'] : controlled ? ['operations.json'] : single ? ['tracked.docx'] : ['tracked.docx', 'clean.docx'];
   for (const name of required) {
-    const maxBytes = name === 'delivery.md' ? 256 * 1024 : (controlled ? 32 : 100) * 1024 * 1024;
-    if (!await available(root, `output/${name}`, maxBytes)) missing.push(name);
+    if (!await available(root, `output/${name}`, (name === 'delivery.md' ? 256 * 1024 : (controlled ? 32 : 100) * 1024 * 1024))) missing.push(name);
   }
   if (!missing.length) return {};
-  return { decision: 'block', reason: `BB_AUTHORING_OUTPUT_INCOMPLETE：必需交付文件 ${missing.join('、')} 尚未实际保存。本次执行尚未完成，请在当前工作目录继续已有工作，排查工具错误并保存实际成果。${direct ? '保存 output/tracked.docx 和 output/delivery.md。' : controlled ? '阅读 fixed-edit.md，使用固定编辑工具分批 apply 将有依据的修改写入 output/operations.json；不要以任意 Word 文件替代操作日志，不得用空日志或 no_changes 跳过应完成的更新。' : '实际写出 output/tracked.docx 和 output/clean.docx；不得以旧原稿或空模板冒充更新结果。'}保留 scratch/工作记录.md，准确记录仍无法完成的事项。不能完成时如实说明，不要声称交付成功。` };
+  return { decision: 'block', reason: `BB_AUTHORING_OUTPUT_INCOMPLETE：必需交付文件 ${missing.join('、')} 尚未实际保存。本次执行尚未完成，请在当前工作目录继续已有工作，排查工具错误并保存实际成果。${direct ? '保存 output/tracked.docx 和 output/delivery.md。' : controlled ? '阅读 fixed-edit.md，使用固定编辑工具分批 apply 将有依据的修改写入 output/operations.json；不要以任意 Word 文件替代操作日志，不得用空日志或 no_changes 跳过应完成的更新。' : single?'实际写出 output/tracked.docx；所有修改保留本轮修订，不生成清洁版。':'实际写出 output/tracked.docx 和 output/clean.docx；不得以旧原稿或空模板冒充更新结果。'}保留 scratch/工作记录.md，准确记录仍无法完成的事项。不能完成时如实说明，不要声称交付成功。` };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

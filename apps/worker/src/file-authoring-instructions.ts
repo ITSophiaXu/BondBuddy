@@ -15,6 +15,35 @@ export const FILE_AUTHORING_OUTPUT_LIMIT_RETRY = '本次从单步输出达到上
 // Execution guidance only. The diagnostic remains failed, and the host always
 // rebuilds and checks the final operation log independently before delivery.
 export const FILE_AUTHORING_HOST_RENDER_HANDOFF = '只接受固定工具重新计算、snapshot_current=true、status=failed 且 issues 全部为 WORD_PAGE_COUNT_UNAVAILABLE 的简短预检结果。若其含 host_handoff.action=defer_page_rendering_to_host，且 operations_sha256 对应当前日志，则只将页数渲染留给 worker；预检仍 failed、退出码 1，宿主仍须独立重建双稿、真实渲染并检查正文质量。实际页数低于原稿 70% 只提示核对，不单独拒绝交付。authoring_completion=not_verified 表示工具不判断业务编制是否完成，不是新增人工确认或资料齐备门槛。不得据此跳过原任务剩余材料阅读、章节和事实更新、来源回查或其他待办；按既定缺项工作稿政策完成本轮业务编制后，对最终操作日志重新回查和预检，若仍仅有该环境失败，再保留失败报告、完成交付说明，将 bb_continuation.checkpoint 的 phase 设为 prepare_download 并记录实际待核事项及“结束本次模型执行，交宿主验收”的下一步，随后正常结束执行，由 worker 独立真实渲染验收。检查点不授权验收，也不要求等待沙箱页数转为通过。中途日志继续更新后不能复用旧指引；不要只为渲染环境反复改正文或重跑相同预检。没有该指引、日志已变或有其他质量失败时仍按对应问题修复并重新预检。指引和模型结束均不表示编制、预检或成果已通过。';
+export const FILE_AUTHORING_REVISION_HOST_RENDER_HANDOFF = '只接受固定工具重新计算、snapshot_current=true、status=failed 且 issues 全部为 WORD_PAGE_COUNT_UNAVAILABLE 的简短预检结果。若其含 host_handoff.action=defer_page_rendering_to_host，且 operations_sha256 对应当前日志，则只将页数渲染留给 worker；预检仍 failed、退出码 1，宿主仍须独立重建修订稿、真实渲染并检查正文质量。实际页数低于原稿 70% 只提示核对，不单独拒绝交付。authoring_completion=not_verified 表示工具不判断业务编制是否完成，不是新增人工确认或资料齐备门槛。不得据此跳过原任务剩余材料阅读、章节和事实更新、来源回查或其他待办；按既定缺项工作稿政策完成本轮业务编制后，对最终操作日志重新回查和预检，若仍仅有该环境失败，再保留失败报告、完成交付说明，将 bb_continuation.checkpoint 的 phase 设为 prepare_download 并记录实际待核事项及“结束本次模型执行，交宿主验收”的下一步，随后正常结束执行，由 worker 独立真实渲染验收。检查点不授权验收，也不要求等待沙箱页数转为通过。中途日志继续更新后不能复用旧指引；不要只为渲染环境反复改正文或重跑相同预检。没有该指引、日志已变或有其他质量失败时仍按对应问题修复并重新预检。指引和模型结束均不表示编制、预检或成果已通过。';
+
+/** Select explicit delivery blocks without changing any instruction text.
+ * Common lines and selected block bytes (including CRLF) remain verbatim.
+ */
+export function selectFileAuthoringDeliveryInstructions(source:string, deliveryPolicy?:string):string {
+  if(typeof source!=='string'||!source.trim()||deliveryPolicy!==undefined&&deliveryPolicy!=='generated_revision_v1')
+    throw new FileAuthoringInstructionsError('AUTHORING_INSTRUCTIONS_INVALID');
+  const selected=deliveryPolicy==='generated_revision_v1'?'revision-only':'legacy-pair';
+  let block:'revision-only'|'legacy-pair'|null=null;
+  const counts={'revision-only':0,'legacy-pair':0};
+  const output:string[]=[];
+  for(const line of source.split(/(?<=\n)/)){
+    const marker=line.trimEnd();
+    if(marker==='<!-- BB_DELIVERY:revision-only -->'||marker==='<!-- BB_DELIVERY:legacy-pair -->'){
+      if(block!==null)throw new FileAuthoringInstructionsError('AUTHORING_INSTRUCTIONS_INVALID');
+      block=marker==='<!-- BB_DELIVERY:revision-only -->'?'revision-only':'legacy-pair';counts[block]++;
+    }else if(marker==='<!-- BB_DELIVERY:end -->'){
+      if(block===null)throw new FileAuthoringInstructionsError('AUTHORING_INSTRUCTIONS_INVALID');
+      block=null;
+    }else{
+      if(marker.startsWith('<!-- BB_DELIVERY:'))throw new FileAuthoringInstructionsError('AUTHORING_INSTRUCTIONS_INVALID');
+      if(block===null||block===selected)output.push(line);
+    }
+  }
+  if(block!==null||counts['revision-only']!==1||counts['legacy-pair']!==1)
+    throw new FileAuthoringInstructionsError('AUTHORING_INSTRUCTIONS_INVALID');
+  return output.join('');
+}
 
 export class FileAuthoringInstructionsError extends Error {
   constructor(readonly code: 'AUTHORING_INSTRUCTIONS_INVALID' | 'AUTHORING_INSTRUCTIONS_TOO_LARGE', readonly byteLength?: number) {

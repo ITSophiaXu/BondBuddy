@@ -78,6 +78,60 @@ class FixedEditTests(unittest.TestCase):
             for name, raw in parts.items():
                 archive.writestr(name, raw)
 
+    def test_single_revision_keeps_source_node_ids_after_old_deleted_paragraph(self):
+        from bondbuddy_file_authoring.template_manifest import editing_model
+        parts=package(self.source)
+        root=xml(parts['word/document.xml'])
+        paragraph=root.find(q('body')).findall(q('p'))[0]
+        prop=paragraph.find(q('pPr'))
+        rprop=ET.SubElement(prop,q('rPr'))
+        ET.SubElement(rprop,q('del'),{q('author'):'Previous author',q('id'):'900'})
+        parts['word/document.xml']=serialized(root)
+        raw,raw_roots,raw_nodes=editing_model(parts)
+        expected=next(key for key,(_,node) in raw_nodes.items() if node.tag==q('p') and '100万元' in paragraph_text(node))
+        projected,roots,nodes=editing_model(parts,True)
+        self.assertIn(expected,nodes)
+        self.assertEqual(paragraph_text(nodes[expected][1]),'截至2024年末净资产100万元。')
+        self.assertNotIn(next(key for key,(_,node) in raw_nodes.items() if node is raw_roots['word/document.xml'].find(q('body')).find(q('p'))),nodes)
+
+    def test_single_revision_next_round_uses_prior_tracked_manuscript_as_baseline(self):
+        from bondbuddy_file_authoring.check import stories
+        self.data['delivery_policy']='generated_revision_v1'
+        write_json(self.input,self.data)
+        before='截至2024年末净资产100万元。'
+        first,receipt=self.generate([{'id':'first','kind':'replace_text','node_id':self.node(before)['node_id'],
+                                     'before':before,'after':'截至2025年末净资产120万元。'}],skip_report=True)
+        self.source=first/'tracked.docx'
+        self.data.update(input_hash='b'*64,revision_author='BondBuddy-next-round',baseline_path='delivered/tracked.docx',baseline_sha256=sha(self.source.read_bytes()))
+        self.data.update(baseline_kind='project_output',operations_path='operations.json',output={'tracked':'next-round/tracked.docx','baseline':'delivered/tracked.docx'})
+        write_json(self.input,self.data)
+        manifest=build_manifest(self.source)
+        node=next(n for n in manifest['nodes'] if n['kind']=='paragraph' and '120' in n['text'])
+        log=empty_log(self.data,self.source.read_bytes())
+        log['operations']=[{'id':'next','kind':'replace_text','node_id':node['node_id'],'before':node['text'],'after':node['text'].replace('120','130')}]
+        write_json(self.log_path,log)
+        output=self.root/'next-round'
+        finalize(self.input,self.log_path,output,skip_report=True)
+        self.assertFalse((output/'clean.docx').exists())
+        self.assertEqual(stories(package(output/'tracked.docx'),False,self.data['revision_author']),stories(package(self.source),True))
+        self.assertIn('130',str(stories(package(output/'tracked.docx'),True)))
+        from bondbuddy_file_authoring.quality import verify
+        report=verify(self.input)
+        self.assertEqual(report['status'],'passed',report)
+
+    def test_revision_only_finalize_writes_no_clean_file_and_preserves_rejection(self):
+        self.data['delivery_policy']='generated_revision_v1'
+        write_json(self.input,self.data)
+        original='截至2024年末净资产100万元。'
+        node=self.node(original)
+        dest,receipt=self.generate([{'id':'single','kind':'replace_text','node_id':node['node_id'],
+                                    'before':original,'after':'截至2025年末净资产120万元。','reason':'Synthetic update'}],skip_report=True)
+        self.assertTrue((dest/'tracked.docx').is_file())
+        self.assertFalse((dest/'clean.docx').exists())
+        self.assertNotIn('clean.docx',receipt['files'])
+        from bondbuddy_file_authoring.check import stories
+        self.assertEqual(stories(package(dest/'tracked.docx'),False,self.data['revision_author']),stories(package(self.source),True))
+
     def test_manifest_has_styles_grid_sections_and_header_anchors(self):
         manifest = build_manifest(self.source)
         self.assertEqual(manifest['baseline_sha256'], self.data['baseline_sha256'])
