@@ -1,5 +1,5 @@
 import {spawnSync} from 'node:child_process';
-import {mkdirSync,readFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 
@@ -22,8 +22,10 @@ def document(filename,period,values):
 document('original.docx','2025年末',[100,40,60,100,60,10,8,2])
 document('source.docx','2026年6月末',[130,50,80,120,70,15,12,3])
 `;
- const result=spawnSync(python,['-X','utf8','-c',code,dir],{encoding:'utf8',windowsHide:true});
- if(result.status!==0)throw Error(result.stderr||'Synthetic Word fixture creation failed');
+ if(!['original.docx','source.docx'].every(name=>existsSync(join(dir,name)))){
+  const result=spawnSync(python,['-X','utf8','-c',code,dir],{encoding:'utf8',windowsHide:true});
+  if(result.status!==0)throw Error(result.stderr||'Synthetic Word fixture creation failed');
+ }
  return {case_id:'synthetic-financial',synthetic:true,issuer:'通用财务回归合成有限公司',market:'sse',offering:'private',
   requested_target_cutoff:'2026-06-30',source_latest_cutoff:'2025-12-31',target_confirmation:{status:'confirmed'},
   files:[['original.docx','historical'],['source.docx','audit']].map(([name,upload_role])=>{const path=join(dir,name);return {file_id:name,path,upload_role,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')};})};

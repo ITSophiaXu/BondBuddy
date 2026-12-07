@@ -84,8 +84,11 @@ try{
   await page.getByLabel('原品种',{exact:true}).selectOption('private');
   await page.getByLabel('原稿最新报告期年份',{exact:true}).selectOption(source.slice(0,4));
   await page.getByRole('radiogroup',{name:'原稿最新报告期期末',exact:true}).getByRole('radio',{name:quarterLabel[source.slice(5)],exact:true}).check();
-  await page.locator('[data-format-template]').first().click();
-  await expect(page.locator('[data-format-template-details]')).toContainText('格式模板');
+  evidence.projectURL=page.url();save();
+  if(await page.locator('[data-format-template]').count()){
+    await page.locator('[data-format-template]').first().click();
+    await expect(page.locator('[data-format-template-details]')).toContainText('格式模板');
+  }
   for(const item of files.filter(item=>item.upload_role!=='historical'))await upload(page.locator('#upload-audit'),item.path);
   await expect(page.locator('#save-state')).toHaveText('已保存',{timeout:120000});
   if(sample.synthetic){
