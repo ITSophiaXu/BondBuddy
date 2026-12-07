@@ -228,8 +228,10 @@ class PeriodBindingTests(unittest.TestCase):
                     paragraph=fixture.original.paragraphs[-1]
                     paragraph.text=paragraph.text.replace('发行人资产总计',owner+'资产总计')
                     plan=document_plan(fixture);root=fixture.original._element;before=serialized(root)
-                    f.repair_document(root,plan,'Synthetic periods',from_fixture(fixture))
-                    if mode=='update':self.assertIn(f'{expected:,.2f}'+unit,f.paragraph_text(paragraph._p))
+                    report=f.repair_document(root,plan,'Synthetic periods',from_fixture(fixture))
+                    if mode=='update':
+                        self.assertIn(f'{expected:,.2f}'+unit,f.paragraph_text(paragraph._p))
+                        self.assertEqual(report['wrong']+report['missing'],0)
                     else:self.assertEqual(before,serialized(root))
                     self.assertIn(owner,f.paragraph_text(paragraph._p))
         fixture,_,_,_,_,_,_=period_document('update')

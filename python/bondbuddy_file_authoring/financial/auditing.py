@@ -201,7 +201,9 @@ def audit(plan, blocks, selection=None):
                     index=next((i for i,m in enumerate(originals) if m["span"][0]==p["span"][0]),None)
                     if index is not None and index<len(matches):
                         m=matches[index]
-                        if b["block"] not in period_cache:period_cache[b["block"]]=periods(b["text"])
+                        if b["block"] not in period_cache:
+                            from .period_binding import date_roles
+                            period_cache[b["block"]]=[d for d in date_roles(b['text'],entities=(plan.get('reporting_entity_literal') or plan.get('issuer_name'),)) if d['role'] in ('data','interval','coverage')]
                         ps=period_cache[b["block"]]
                         if p.get("period_count"):
                             observed=sorted({x["end"] for x in ps})
