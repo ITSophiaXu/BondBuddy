@@ -191,6 +191,35 @@ def segment_name(text):
     return re.sub(r"(?:板块|业务)$", "", re.sub(r"小计$", "", account(text)))
 
 
+def fact_basis(table, label, key, column=""):
+    """Semantic qualifiers, shared by source, target and write protection.
+
+    Technical parser families are not accounting concepts. Missing identity is
+    never permission to select another known subset or measurement basis.
+    """
+    title=compact(table.get("title",""));text=title+" "+compact(label)+" "+compact(column)
+    measure="reported"
+    if re.search(r"账面余额|按性质|款项性质|性质分类",text):measure="gross"
+    if re.search(r"净额|账面价值|账面净值",text) or table.get("family")=="balance" and key in {"其他应收款","应收账款","固定资产","无形资产"}:measure="net"
+    if re.search(r"原价|原值",column or label) or key.endswith("/原价"):measure="original"
+    elif re.search(r"累计.*摊销|累计折旧",column or label) or key.endswith("/累计摊销"):measure="accumulated"
+    elif re.search(r"坏账准备|减值准备",column or label):measure="allowance"
+    extent="whole"
+    if "不含专项" in text or "不包括专项" in text:extent="excluding_special"
+    elif "含专项" in text or "包括专项" in text:extent="including_special"
+    elif re.search(r"有息|计息",text):extent="interest_bearing"
+    elif re.search(r"受限|受到限制",text):extent="restricted"
+    elif "融资租赁" in text:extent="finance_lease"
+    elif re.search(r"关联方|关联交易|交易对手",title):extent="counterparty"
+    parent=key.rsplit("/",1)[0] if "/" in key else ""
+    return {"measure":measure,"range":extent,"parent":parent,
+            "role":"total" if key in PRIMARY_ACCOUNTS or re.search(r"合计|总计",label) else "component"}
+
+
+def same_basis(left, right):
+    return left is not None and right is not None and all(left.get(k)==right.get(k) for k in ("measure","range","parent","role"))
+
+
 def table_layout(node):
     rows = []
     for ri, row in enumerate(node.findall(q("tr"))):
@@ -392,7 +421,8 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if source and table["family"]=="balance" and parent_account in {"存货","固定资产","无形资产"} and a!=parent_account and (compact(label).startswith("其中") or len(label)-len(label.lstrip())>=4):key=parent_account+"/"+a
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
-            values.append({**cell, **col, "account": key, "label": label,
+            header=" ".join(c["text"] for r in table["rows"][:count] for c in r if c["col"]<=cell["col"]<c["col"]+c["span"])
+            values.append({**cell, **col, "account": key, "label": label,"basis":fact_basis(table,label,key,header),
                            "value": str(value * SCALES[col["unit"]]) if value is not None else None,
                            "precision": max(0, -value.as_tuple().exponent) if value is not None else 2})
     return values
@@ -484,7 +514,7 @@ def source_facts(layouts, data):
                     location=f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f['cell']+1)}{f['row']+1}"
                 else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
                 extracted+=1
-                facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
+                facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],"basis":f["basis"],"entity":issuer,
                                    "family": table["family"],
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
@@ -526,7 +556,7 @@ def source_facts(layouts, data):
                 if f["period"]!=pe or f["value"] is None or not f["account"].startswith("segment/"):continue
                 added_records.append((sc,pe,f["account"]))
                 facts[(sc,pe,f["account"])].append({"value":f["value"],"priority":50,"source":layout["file"],
-                    "family":"segment","start":start or next(iter(main_starts)),
+                    "family":"segment","start":start or next(iter(main_starts)),"basis":f["basis"],"entity":issuer,
                     "location":f"docx/t/{table['block']}/{f['row']}/{f['cell']}","scope_evidence":"main_statement_totals"})
         if recovered and len(resolved_periods)>1:
             prefix=f"docx/t/{table['block']}/"
@@ -539,6 +569,10 @@ def source_facts(layouts, data):
 
 def unique_fact(facts, key):
     records = facts.get(tuple(key[:3]), [])
+    if len(key)>5 and key[5] is not None:
+        records=[r for r in records if same_basis(r.get("basis"),key[5])]
+    elif len({json.dumps(r.get("basis"),sort_keys=True) for r in records})>1:
+        return None  # Known distinct meanings are not a numerical conflict.
     expected_start=key[3] if len(key)>3 else key[1][:4]+"-01-01" if key[2] in FLOW and key[1] else None
     if expected_start:
         records=[r for r in records if r.get("start") in {None,expected_start}]
@@ -740,8 +774,9 @@ def build_plan(data, layouts):
     if len(set(expense_formulas))==1:formulas.extend(expense_formulas[:1])
     derived_cache={}
     def resolve_fact(key):
-        if key not in derived_cache:derived_cache[key]=formula_fact(facts,key,formulas)
-        return derived_cache[key]
+        cache_key=tuple(key[:5])+(json.dumps(key[5],sort_keys=True),) if len(key)>5 else key
+        if cache_key not in derived_cache:derived_cache[cache_key]=formula_fact(facts,key,formulas)
+        return derived_cache[cache_key]
     wanted = requested_periods(data)
     target_starts={x["end"]:x.get("start") for x in (data.get("target",{}).get("details") or {}).get("target_reporting_periods",[]) if isinstance(x,dict) and x.get("end")}
     all_source = sorted({k[1] for k in facts}, reverse=True)
@@ -784,7 +819,8 @@ def build_plan(data, layouts):
                 before=next((f for f in originals if f["period"]==p), None)
                 representative=before or originals[0]
                 expected_start=target_starts.get(p) or p[:4]+"-01-01" if a in FLOW or t["family"] in {"income","cash"} else None
-                fact=resolve_fact((representative["scope"],p,a,expected_start,measure))
+                identity=representative.get("basis")
+                fact=resolve_fact((representative["scope"],p,a,expected_start,measure,identity))
                 if measure=="%" and a not in RATIOS:
                     fact=None  # A monetary literal is never a composition percentage.
                     denom=account(t["rows"][-1][0]["text"])
@@ -798,7 +834,7 @@ def build_plan(data, layouts):
                 expected = fact["value"] if fact else before["value"] if before and not conflict else None
                 positions.append({"id":f"t:{spec['id']}:{occurrence}:{sc}:{a}:{measure}:{p}","kind":"cell","table":spec["id"],
                     "account":a,"occurrence":occurrence,"label":representative["label"],"scope":representative["scope"],"period":p,"start":expected_start,
-                    "unit":measure,"precision":representative["precision"],"expected":expected,
+                    "unit":measure,"precision":representative["precision"],"expected":expected,"basis":identity,
                     "action":"update" if fact else "unresolved" if conflict else "retain" if before else "retain_absence" if representative["value"] is None and all(f["value"] is None for f in originals if f["period"] in active) else "unresolved",
                     "source":fact,"old":before or representative})
         # New nonzero statement accounts also belong to aggregate asset/liability
@@ -974,13 +1010,17 @@ def build_plan(data, layouts):
                 last_amount=a if fact and not ambiguous and not constraint else None
             elif m["unit"]=="%" and a not in RATIOS and (not fact or fact.get("source") not in {"project_formula","narrative_ratio"}):
                 fact=None
+            basis_lo,basis_hi=clause_span(txt,m["span"][0])
+            identity=fact_basis({"title":txt[basis_lo:basis_hi],"family":"income" if a in FLOW else "balance"},a,a)
+            if fact and fact.get("source") not in {"project_formula","narrative_ratio","composition_ratio"}:
+                fact=unique_fact(facts,(sc,np,a,expected_start,m["unit"],identity))
             conflict=bool(facts.get((sc,np,a))) and fact is None and not other_entity and not constraint
             positions.append({"id":f"p:{b['block']}:{m['span'][0]}","kind":"prose","block":b["block"],
                 "text":txt,"section":b.get("section"),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
                 "precision":max(0,-value.as_tuple().exponent) if value is not None else 2,
                 "expected":None if related else fact["value"] if fact else str(value*SCALES[m["unit"]]) if value is not None and np==op and not ambiguous and not conflict and (op is not None or constraint) else None,
                 "action":"unresolved" if related else "update" if fact else "retain" if np==op and not ambiguous and not conflict and (op is not None or constraint) else "unresolved",
-                "reason":"related_entity_source_unresolved" if related else "narrative_delta_or_subset" if ambiguous else "financial_constraint_preserved" if constraint else None,"source":fact,
+                "reason":"related_entity_source_unresolved" if related else "narrative_delta_or_subset" if ambiguous else "financial_constraint_preserved" if constraint else None,"source":fact,"basis":identity,
                 "span":m["span"],"old_literal":m["literal"],"unit_suffix":m["unit_suffix"],
                 "period_index":group.index(index) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
                 "period_count":len(group) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
@@ -1626,7 +1666,7 @@ def independent_plan(plan):
         source=p.get("source") or {}
         if source.get("source") in {"project_formula","composition_ratio","narrative_ratio"}:
             continue  # Derived dependencies are verified by the typed formula adapter.
-        evidence=unique_fact(indexed,(p.get("scope"),p.get("period"),p.get("account"),p.get("start")))
+        evidence=unique_fact(indexed,(p.get("scope"),p.get("period"),p.get("account"),p.get("start"),p.get("unit"),p.get("basis")))
         if evidence is None or Decimal(evidence["value"])!=Decimal(p["expected"]):
             rejected.append({"id":p["id"],"reason":"independent_source_disagrees"})
             p.update(expected=None,action="unresolved",reason="independent_source_disagrees")
@@ -1668,6 +1708,11 @@ def repair_document(root, plan, author):
     for p in after["positions"]:
         if p["id"] in previously_correct and p["verdict"]!="correct":
             target=(previously_correct[p["id"]].get("target") or {})
+            if p["kind"]=="prose" and target.get("span") and "block" in target:
+                original_text=next((b["text"] for b in original_blocks if b["block"]==target["block"]),"")
+                lo,hi=clause_span(original_text,target["span"][0]);clause=original_text[lo:hi]
+                current=next((b.get("text","") for b in candidate_blocks if b["block"]==target["block"]),"")
+                if clause and current.count(clause)==1:continue  # unchanged proven fact; shape matching alone was lost
             if "block" in target:rollback.add(target["block"])
     prior_relations=relation_failures(original_blocks)
     rollback.update(key[0] for key,delta in relation_failures(candidate_blocks).items() if delta>prior_relations.get(key,Decimal(0)))
@@ -1678,7 +1723,9 @@ def repair_document(root, plan, author):
         new_body=copy.deepcopy(old_body);rollback=set(range(len(old_body)))
     else:
         for bi in rollback:new_body.replace(new_body[bi],copy.deepcopy(old_body[bi]))
-    root.replace(old_body,new_body)
+    # Keep the original body object: callers such as python-docx cache it.
+    for node in list(old_body):old_body.remove(node)
+    for node in list(new_body):old_body.append(node)
     final=audit(trusted,layout_document(root.find(q("body"))))
     before_verdicts={p["id"]:p["verdict"] for p in before["positions"]}
     final["corrected"]=[p["id"] for p in final["positions"] if p["verdict"]=="correct" and before_verdicts.get(p["id"])!="correct"]
