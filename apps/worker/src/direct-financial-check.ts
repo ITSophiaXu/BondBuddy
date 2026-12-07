@@ -14,6 +14,27 @@ import type {StageContext} from './run-pipeline.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 export type DirectFinancialReport=Static<typeof DirectFinancialCheckSchema>;
+export type OriginalFinancialSources={issuer_name:string;materials:{name:string;content:Buffer}[];baseline_periods?:{end:string;start?:string|null}[];unchecked?:string[]};
+
+/** Host-only original bytes; never load source selections from a model plan. */
+export async function loadOriginalFinancialSources(ctx:StageContext):Promise<OriginalFinancialSources>{
+  const input=await loadUnifiedInput(ctx,{originalFiles:true});
+  const materials:OriginalFinancialSources['materials']=[];
+  const unchecked:string[]=[];
+  const types=new Map([
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document','.docx'],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.xlsx'],
+  ]);
+  for(const material of input.materials){
+    if(!['audit','financial','interimFinancial','notes'].includes(material.pin.role))continue;
+    const suffix=types.get(material.mediaType);
+    if(!suffix){unchecked.push('independent_source_format_unavailable');continue;}
+    const content=await ctx.blobs.getIfExistsBounded(material.objectKey,100*1024*1024);
+    if(!content||createHash('sha256').update(content).digest('hex')!==material.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
+    materials.push({name:`original-${materials.length}${suffix}`,content});
+  }
+  return {issuer_name:input.manifest.issuer_name,materials,unchecked};
+}
 
 export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):Promise<DirectFinancialReport>{
   const input=await withPerformanceSpan('direct_financial.source.load',{},()=>loadUnifiedInput(ctx,{originalFiles:true}));

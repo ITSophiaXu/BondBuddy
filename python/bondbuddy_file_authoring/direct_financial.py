@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .check import package, parse_xml
 from bondbuddy_word_delivery.writer import Q
+from .direct_financial_review import OriginalReviewer
 
 VERSION = 'direct-financial-v1'
 METRICS = {'资产总计': 'assets', '资产合计': 'assets', '负债合计': 'liabilities',

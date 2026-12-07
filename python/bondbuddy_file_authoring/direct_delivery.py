@@ -31,7 +31,7 @@ def render_pages(source: Path, area: Path, executable: str) -> int:
     return count
 
 
-def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None):
+def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None, financial_sources=None):
     tracked, baseline = package(tracked_path), package(baseline_path)
     revisions = [node for name, raw in tracked.items() if STORY.fullmatch(name)
                  for node in parse_xml(raw).iter() if node.tag in REV and node.get(Q('author')) == author]
@@ -56,7 +56,20 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
                         "positions":[{**p,"expected":None,"verdict":"unresolved","reason":"legacy_plan_identity_rebuild_required"} for p in plan.get("positions",[])],
                         "corrected":[],"unresolved_sources":["legacy_plan_identity_rebuild_required"]}
             else:
-                report=repair_document(root,plan,author)
+                originals=None
+                if financial_sources is not None:
+                    source_path=Path(financial_sources)
+                    source_data=json.loads(source_path.read_text(encoding='utf-8'))
+                    originals={'issuer_name':source_data.get('issuer_name',''),'materials':[],
+                               'baseline_periods':source_data.get('baseline_periods',[]),
+                               'unchecked':source_data.get('unchecked',[])}
+                    for material in source_data.get('materials',[]):
+                        local=(source_path.parent/material['path']).resolve()
+                        if not local.is_relative_to(source_path.parent.resolve()):raise ValueError('independent_source_path_invalid')
+                        raw=local.read_bytes()
+                        if hashlib.sha256(raw).hexdigest()!=material['sha256']:raise ValueError('independent_source_hash_mismatch')
+                        originals['materials'].append({'name':material['path'],'content':raw})
+                report=repair_document(root,plan,author,originals)
             revised=serialized(root)
             candidate={**tracked,'word/document.xml':revised}
             if stories(candidate,False,author)!=stories(baseline,True):
@@ -131,12 +144,13 @@ def main():
     parser.add_argument('--minimum-ratio', type=float, required=True)
     parser.add_argument('--financial-plan')
     parser.add_argument('--financial-audit')
+    parser.add_argument('--financial-sources')
     args = parser.parse_args()
     if not 0 < args.minimum_ratio <= 1:
         raise ValueError('WORD_PAGE_THRESHOLD_INVALID')
     if args.revision_only == bool(args.clean):
         raise ValueError('WORD_DELIVERY_POLICY_INVALID')
-    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit)
+    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit,args.financial_sources)
     print(json.dumps(report, ensure_ascii=False))
 
 

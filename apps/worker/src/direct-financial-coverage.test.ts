@@ -28,11 +28,21 @@ function fixture(){
   return {ctx,value,objects,file,plan,tracked};
 }
 
+test('original source integrity failures stop before rendering',async()=>{
+  const f=fixture();let rendered=false;
+  const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>{throw Error('INPUT_REVISION_CONFLICT');},
+    renderDirect:async()=>{rendered=true;throw Error('must not render');}
+  }).run(f.ctx);
+  assert.equal(outcome.kind,'fail');assert.equal(rendered,false);
+});
+
 test('new financial coverage preserves delivery on unresolved findings without another render or financial model round',async()=>{
   const f=fixture();let renders=0,legacyChecks=0;
   const repaired=Buffer.from('synthetic corrected tracked'),clean=Buffer.from('synthetic accepted corrected');
   const coverage={total:4,covered:2,correct:1,missing:1,wrong:0,uncovered:1,unresolved:1};
   const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
     auditTables:async()=>({version:'direct-table-audit-v1',source_tables:0,retained_source_tables:0,
       deleted_source_tables:[],inserted_tables:0,accepted_tables:0,ledger_version:null,reviewed_deletions:0,issues:[]}),
     renderDirect:async input=>{renders++;assert.deepEqual(input.financialPlan,f.plan);return {tracked:repaired,clean,
@@ -86,6 +96,7 @@ test('single-revision financial corrections and table findings survive together 
   const f=fixture();f.value.summary.delivery_policy='generated_revision_v1';
   const repaired=Buffer.from('synthetic single corrected tracked');let renderCalls=0,tableCalls=0;
   const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
     renderDirect:async()=>{throw Error('Pair renderer must not run');},
     renderDirectRevision:async input=>{
       renderCalls++;assert.deepEqual(input.financialPlan,f.plan);
@@ -118,6 +129,7 @@ test('mismatch without a frozen plan remains downloadable and lists every missin
   const issues=[{code:'FINANCIAL_MISSING',position_id:'position-a',metric:'资产总计',period:'synthetic-a'},
     {code:'FINANCIAL_WRONG',position_id:'position-b',metric:'负债合计',period:'synthetic-b'}];
   const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
     renderDirect:async()=>({clean:Buffer.from('synthetic clean'),pages:{version:'direct-docx-page-v1',status:'passed',
       baseline_pages:3,result_pages:3,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'}}),
     financialCheck:async()=>({version:'direct-financial-v1',status:'mismatch',compared:2,issues,unchecked:[]}),
@@ -134,6 +146,7 @@ test('mismatch without a frozen plan remains downloadable and lists every missin
 test('stale financial audit hashes cannot accompany a passed financial status',async()=>{
   const f=fixture();
   const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
     renderDirect:async()=>({tracked:f.tracked,clean:Buffer.from('synthetic clean'),pages:{version:'direct-docx-page-v1',status:'passed',
       baseline_pages:3,result_pages:3,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'},
       financialCheck:{version:'direct-financial-v1',status:'passed',compared:1,issues:[],unchecked:[]},
