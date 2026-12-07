@@ -120,4 +120,26 @@ class EvalFinancialRegressions(unittest.TestCase):
  def test_historical_capital_risk_is_not_blindly_rebased_to_latest_year(self):
   old=doc();old.add_paragraph('第二节 风险因素');old.add_paragraph('截至2010年末，发行人实收资本为5万元，注册资本尚未缴足。');source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2024年6月末','2023年末'],['实收资本','30','25'],['资产总计','100','90']]);locked=plan(old,source,('2022-12-31','2023-06-30'),('2023-12-31','2024-06-30'));p=next(p for p in locked['positions']if p['kind']=='prose');self.assertEqual(p['period'],'2010-12-31');self.assertIsNone(p['expected']);f.repair_document(old._element,locked,AUTHOR);self.assertIn('截至2010年末',paragraph_text(old.paragraphs[-1]._element));self.assertIn('5万元',paragraph_text(old.paragraphs[-1]._element))
 
+
+ def test_parent_section_survives_neutral_metrics_caption(self):
+  old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('（二）母公司财务状况');t=table(old,'主要财务指标 单位：万元',[['项目','2024年末'],['资产总计','10']]);source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2025年6月末'],['资产总计','200']]);table(source,'母公司资产负债表 单位：万元',[['项目','2025年6月末'],['资产总计','20']]);locked=plan(old,source,('2024-12-31',),('2025-06-30',))
+  p=next(p for p in locked['positions']if p.get('account')=='资产总计');self.assertEqual(p['scope'],'parent');self.assertEqual(p['expected'],'200000')
+  t.cell(0,1).text='2025年6月末';t.cell(1,1).text='20';before=serialized(old._element);report=f.repair_document(old._element,locked,AUTHOR);self.assertEqual(report['correct'],1);self.assertEqual(before,serialized(old._element))
+
+ def test_peer_section_ends_parent_context(self):
+  old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('（二）母公司财务状况');table(old,'主要财务指标 单位：万元',[['项目','2024年末'],['资产总计','10']]);old.add_paragraph('（三）财务状况分析');table(old,'主要财务指标 单位：万元',[['项目','2024年末'],['资产总计','100']])
+  blocks=[b for b in f.layout_document(old._element.body)if b['kind']=='t'];self.assertEqual(blocks[0]['scope'],'parent');self.assertNotEqual(blocks[1]['scope'],'parent')
+
+ def test_weak_scope_plan_cannot_overwrite_source_matching_other_scope(self):
+  old=doc();old.add_paragraph('第五节 财务信息');table(old,'母公司现金流量表 单位：万元',[['项目','2024年度'],['净利润','1']]);t=table(old,'表6-2-7：经营成果概览 单位：万元',[['项目','2024年末'],['资产总计','100']]);source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2025年6月末'],['资产总计','200']]);table(source,'母公司资产负债表 单位：万元',[['项目','2025年6月末'],['资产总计','20']]);locked=plan(old,source,('2024-12-31',),('2025-06-30',));spec=next(t for t in locked['tables']if '经营成果概览'in t['title']);self.assertEqual(spec['scope'],'parent')
+  t.cell(0,1).text='2025年6月末';t.cell(1,1).text='200';before=serialized(old._element);report=f.repair_document(old._element,locked,AUTHOR);positions=[p for p in report['positions']if p.get('table')==spec['id']];self.assertEqual(before,serialized(old._element));self.assertTrue(all(p['verdict']=='unresolved'and p.get('reason')=='financial_scope_source_conflict'for p in positions));self.assertEqual(report['total'],len(locked['positions']));self.assertIn('financial_scope_source_conflict',f.summary(report)['unchecked'])
+
+ def test_explicit_parent_caption_still_repairs_wrong_consolidated_value(self):
+  old=doc();old.add_paragraph('第五节 财务信息');t=table(old,'母公司主要财务指标 单位：万元',[['项目','2024年末'],['资产总计','10']]);source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2025年6月末'],['资产总计','200']]);table(source,'母公司资产负债表 单位：万元',[['项目','2025年6月末'],['资产总计','20']]);locked=plan(old,source,('2024-12-31',),('2025-06-30',));t.cell(0,1).text='2025年6月末';t.cell(1,1).text='200'
+  report=f.repair_document(old._element,locked,AUTHOR);rows=f.table_layout(old._element.body.find(q('tbl')));self.assertEqual(rows[1][1]['text'],'20');self.assertEqual(report['correct'],1)
+
+ def test_missing_interest_component_does_not_clear_independent_ebitda(self):
+  old=doc();old.add_paragraph('第五节 财务信息');t=table(old,'发行人主要财务指标 单位：万元',[['项目','2024年度'],['EBITDA','10'],['EBITDA利息倍数','2']]);old.add_paragraph('EBITDA=利润总额+利息支出+折旧+无形资产摊销+长期待摊费用摊销；EBITDA利息保障倍数=EBITDA/(利息支出+资本化利息)。');source=doc();table(source,'合并利润表 单位：万元',[['项目','2025年1—6月'],['利润总额','20'],['利息支出','3'],['折旧','2'],['无形资产摊销','1'],['长期待摊费用摊销','1']]);locked=plan(old,source,('2024-12-31',),('2025-06-30',));baseline=copy.deepcopy(old._element)
+  report=f.repair_document(old._element,locked,AUTHOR);self.assertTrue(any(p['account']=='EBITDA'and p['period']=='2025-06-30'and p['verdict']=='correct'for p in report['positions']));self.assertTrue(any(p['account']=='EBITDA利息保障倍数'and p['expected']is None for p in report['positions']));rows=f.table_layout(old._element.body.find(q('tbl')));self.assertIn('27',[c['text']for c in rows[1]]);self.assertIn('2',[c['text']for c in rows[2]]);assert_reject(self,baseline,old._element)
+
 if __name__=='__main__':unittest.main()

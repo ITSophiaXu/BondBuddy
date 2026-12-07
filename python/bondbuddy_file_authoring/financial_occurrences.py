@@ -208,24 +208,50 @@ def table_layout(node):
         rows.append(cells)
     return rows
 
+def heading_rank(node, text):
+    """Scope sections outlive table captions, but end at a peer heading."""
+    props=node.find(q("pPr"))
+    outline=props.find(q("outlineLvl")) if props is not None else None
+    if outline is not None:
+        value=outline.get(q("val"),"")
+        if value.isdigit() and int(value)<9:return int(value)+1
+    style=props.find(q("pStyle")) if props is not None else None
+    style_name=style.get(q("val"),"") if style is not None else ""
+    match=re.fullmatch(r"(?:Heading|标题)([1-9])",style_name,re.I)
+    if match:return int(match[1])
+    c=compact(text)
+    if re.match(r"第[一二三四五六七八九十]+[章节]",c):return 1
+    if re.match(r"[一二三四五六七八九十]+[、.]",c):return 2
+    if re.match(r"[（(][一二三四五六七八九十]+[）)]",c):return 3
+    if re.match(r"[0-9]+[、.]",c):return 4
+    return None
+
+
 def layout_document(body, headers="", issuer="", table_rows=None):
     """Called on the already parsed XML during indexing/acceptance."""
     blocks = []; preceding = []; current_scope = None; current_unit = None; external = False; section = "front"
+    section_scope=None; section_rank=None
     for bi, node in enumerate(body):
         if node.tag == q("p"):
             text = paragraph_text(node)
             if text.strip():
+                rank=heading_rank(node,text) if section_scope is not None else None
+                if rank is not None and section_scope is not None and section_rank is not None and rank<=section_rank:
+                    section_scope=None;section_rank=None;current_scope=None
                 if unit(text):current_unit=unit(text)
                 if re.match(r"第[一二三四五六七八九十]+[章节]", compact(text)):
-                    current_scope = None
+                    current_scope = None;section_scope=None;section_rank=None
                     section = compact(text)
                     external = "增信" in text or "担保人" in text
                 if compact(text) in {"重大事项提示", "风险提示及说明", "释义"}:
                     section = compact(text)
                 if len(text) < 150 and "。" not in text and scope(text):
                     current_scope = scope(text)
+                    if financial_heading(text) and not re.search(r"资产负债表|利润表|现金流量表",text):
+                        section_scope=current_scope
+                        section_rank=rank if rank is not None else heading_rank(node,text)
                 elif financial_heading(text):
-                    current_scope = None
+                    current_scope = section_scope
                 preceding = (preceding + [text])[-8:]
             blocks.append({"kind": "p", "block": bi, "text": text,
                            "scope": current_scope, "external": external, "section": section})
@@ -237,10 +263,11 @@ def layout_document(body, headers="", issuer="", table_rows=None):
             leading=" ".join(c["text"] for row in rows[:5] for c in row)
             if unit(leading):current_unit=unit(leading)
             context = " ".join(preceding[-5:]) + " " + headers
+            table_scope=scope(title) or section_scope or ("consolidated" if "发行人" in title else current_scope)
             blocks.append({"kind": "t", "block": bi, "title": title, "context": context,
-                           "family": family(title), "unit":current_unit, "scope": scope(title) or ("consolidated" if "发行人" in title else current_scope),
+                           "family": family(title), "unit":current_unit, "scope": table_scope,
                            "external": external, "section":section, "rows": rows,
-                           "scope_evidence":"explicit" if scope(title) else "issuer_caption" if "发行人" in title else "context"})
+                           "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"})
             preceding=[]  # A preceding table caption must not identify a later table.
     return blocks
 
@@ -1040,8 +1067,42 @@ def reference_account(key):
     return key.split("/")[-1]
 
 
+def source_scope_conflicts(plan, matched, field_cache):
+    """Independent source evidence can veto a weak, inherited scope.
+
+    Do not change the frozen expected values to fit the model. Leave conflicting
+    positions unresolved, retaining the full denominator and the original Word.
+    Explicit captions/sections remain authoritative so genuine errors there
+    can still be repaired. Reuse parsed fields and main-statement facts.
+    """
+    facts=defaultdict(list)
+    for item in plan.get("source_facts",[]):
+        if item.get("priority")==100 and item.get("family") in {"balance","income","cash"}:
+            facts[(item["scope"],item["period"],item["account"])].append(item)
+    conflicts=set()
+    for spec in plan.get("tables",[]):
+        identity=spec["id"];table=matched.get(identity)
+        if table is None or spec.get("scope_evidence") in {"explicit","section","issuer_caption"}:
+            continue
+        for field in field_cache.get(identity,[]):
+            if field["account"] not in PRIMARY_ACCOUNTS or field["unit"] not in {"元","万元","亿元"} or field["value"] is None:
+                continue
+            observed=decimal(field["text"])
+            def fact_for(basis):
+                key=(basis,field["period"],field["account"])
+                return unique_fact(facts,(*key,field["start"])) if field.get("start") else unique_fact(facts,key)
+            own=fact_for(spec["scope"])
+            if own and observed==decimal(display(own["value"],field["unit"],field["precision"])):
+                continue
+            other=fact_for("parent" if spec["scope"]=="consolidated" else "consolidated")
+            if other and observed==decimal(display(other["value"],field["unit"],field["precision"])):
+                conflicts.add(identity);break
+    return conflicts
+
+
 def audit(plan, blocks, selection=None):
     matched,field_cache=selection or select_tables(plan,blocks)
+    scope_conflicts=source_scope_conflicts(plan,matched,field_cache)
     field_index={};label_index={}
     for identity,fs in field_cache.items():
         by_key=defaultdict(list);by_label=defaultdict(list)
@@ -1079,6 +1140,9 @@ def audit(plan, blocks, selection=None):
     items=[]
     for p in plan["positions"]:
         result={**p,"verdict":"uncovered","target":None}
+        if p.get("table") in scope_conflicts:
+            result.update(verdict="unresolved",reason="financial_scope_source_conflict")
+            items.append(result);continue
         if p["kind"]=="unlocated":items.append(result);continue
         if p["action"]=="retain_absence" and p["expected"] is None:
             result["verdict"]="unresolved";items.append(result);continue
@@ -1268,9 +1332,10 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
 def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None):
     body=root.find(q("body"));blocks=blocks if blocks is not None else layout_document(body);matched,cache=selection or select_tables(plan,blocks)
     corrections=[]
+    scope_conflicts=source_scope_conflicts(plan,matched,cache)
     for spec in plan.get("tables",[]):
         t=matched.get(spec["id"])
-        if t is None:continue
+        if t is None or spec["id"] in scope_conflicts:continue
         fs=cache[spec["id"]];old=sorted({f["period"] for f in fs},reverse=True)
         if old==spec["periods"] or len(old)!=len(spec["periods"]):continue
         ps=[p for p in plan["positions"] if p["kind"]=="cell" and p["table"]==spec["id"]]
@@ -1552,6 +1617,7 @@ def summary(report):
             "compared":report["covered"],"coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},
             "issues":[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],
                        "scope":p["scope"],"period":p["period"]} for p in report["positions"] if p["verdict"] in {"missing","wrong"}][:100],
-            "unchecked":(["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
-                (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:98],
+            "unchecked":(["financial_scope_source_conflict"] if any(p.get("reason")=="financial_scope_source_conflict" for p in report["positions"]) else [])+\
+                (["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
+                (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:97],
             "corrected":len(report.get("corrected",[]))}

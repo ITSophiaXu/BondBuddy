@@ -89,3 +89,25 @@ Python 财务位置反例、直接编辑和交付测试，以及 worker 来源�
 最终固定运行代码0fd2d7746冷缓存正反顺序对照，范围为读取材料、清单构建、财务补改：任丘平均11.88→9.01秒，浙江12.92→11.68秒，沧州17.63→10.60秒。三项目均未见宿主平均耗时回退；早期退步及受并发验证负载影响的样本保留。模型和Word渲染轮次不增加；变更的两个提示文本合计6175→6136 UTF-8字节。未重跑真实模型完整生成、API排队和成果发布，不声称所有项目端到端耗时已获证明。
 
 Fix PR #1816，base development/v1.0.2。73项财务反例、19项直接编辑/交付、13项相关worker测试通过，原63位置按财务源及明确期间复核通过；实际稿可拒绝还原。现有本地集成环境未切换，代码与自测完成，尚未部署，待统一发布及完整用户验收。GitHub仅登记脱敏机制、问题统计和测试结果，客户财务原值留私有验证目录。
+
+## 2026-12-07 priority scope safeguards
+
+The neutral-caption reset must distinguish an explicit financial **section** from
+the preceding statement caption. A parent-company financial section remains in
+force through its unnumbered summary tables; a peer/higher heading ends it.
+Statement captions alone do not establish a persistent section basis. Evidence
+is recorded separately as explicit, section, issuer caption, or weak context.
+
+Before rolling periods or repairing a table with a weak inherited basis, compare
+its observed monetary values against the independent main-statement source facts.
+If a value uniquely matches the opposite basis and not the planned basis, retain
+the Word and mark the table positions unresolved with
+`financial_scope_source_conflict`. Do not alter the frozen expected values to
+make the audit pass. Keep the denominator. Explicit section/caption evidence
+still allows correcting genuinely wrong values in that declared basis.
+
+This check reuses parsed fields and the existing source facts, with no extra
+model call, source parse, or Word rendering. New synthetic regressions cover
+parent sections, peer-section exits, an incorrect weak plan overwriting a correct
+value, an explicit parent caption with a genuinely wrong value, and an EBITDA
+calculation whose separate interest-coverage denominator is incomplete.
