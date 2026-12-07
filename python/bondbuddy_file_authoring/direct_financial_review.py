@@ -182,7 +182,9 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             qualifier=raw_label[:-len(label)]
             names_owner=isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
             qualifier=qualifier[len(owner):] if names_owner else qualifier
-            if qualifier and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier):label=raw_label
+            qualifier_residual=qualifier
+            for _,pattern,_,_ in (*MEASURES,*LIMITS):qualifier_residual=re.sub(pattern,'',qualifier_residual)
+            if qualifier_residual and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier_residual):label=raw_label
             stop=declarations[index+1].start() if index+1<len(declarations) else len(clause)
             matches=list(amounts.finditer(clause,declaration.end(),stop))
             local=[d for d in dates if d['span'][1]<=declaration.end() and not _event_date(clause,d,owner)]
@@ -206,14 +208,17 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 # Arithmetic/change clauses require their own derived identity;
                 # literal-reference review cannot certify them as balances.
                 derived=bool(re.search(REVIEW_RULES['derived_clause']['pattern'],tail))
-                key=_descriptor(owner,'主要财务指标',label,'',reference_scope,dt,match[2]) if dt and not derived else None
+                key=_descriptor(owner,'主要财务指标',label,qualifier,reference_scope,dt,match[2]) if dt and not derived else None
                 parsed=decimal(match[1])
                 if parsed is None:continue
                 observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],
                     'quantum':SCALES[match[2]]*Decimal(1).scaleb(parsed.as_tuple().exponent),'kind':'prose',
                     'span':(clause_match.start()+match.start(),clause_match.start()+match.end()),
                     'period_claim':(dt.get('start'),dt.get('end')),'unit':match[2]})
-    return observations
+    from .direct_financial_derived import observations as derived_observations
+    derived=derived_observations(text,bi,owner,current_scope,_descriptor)
+    replaced={r['span'] for r in derived}
+    return [r for r in observations if r['span'] not in replaced]+derived
 
 
 def scan(root,issuer,headers='',target=False,baseline_periods=()):
@@ -448,6 +453,9 @@ class OriginalReviewer:
         self.cold_seconds=time.perf_counter()-started
 
     def verdict(self,record):
+        if record.get('derivation'):
+            from .direct_financial_derived import review
+            return review(record,self)
         evidence=self.index.get(record['key'],[]) if record['key'] else []
         if not evidence:return 'independent_identity_or_source_unknown'
         if record['key'][2] in self.unknown_accounts:return 'independent_source_identity_incomplete'
@@ -489,7 +497,7 @@ class OriginalReviewer:
             return False,'independent_event_date_changed',0
         old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods)
         new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods)
-        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'))
+        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')))
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
         reviewed=0
         for r in new:
