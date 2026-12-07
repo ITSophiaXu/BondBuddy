@@ -1382,7 +1382,9 @@ def narrative_references(text, accounts):
         group=(a,full_hits[-1].start() if full_hits else -1,m["unit"],metric_type)
         lo,_=clause_span(text,m["span"][0])
         local_dates=[d for d in ps if d["span"][0]>=lo]
-        result.append({**m,"account":a,"period":ps[-1]["end"] if ps else None,"start":ps[-1]["start"] if ps else None,"metric_type":metric_type,"_group":group,"_dates":local_dates})
+        basis_text=compact(prefix)[max(0,hits[-1].start()-12):]
+        result.append({**m,"account":a,"period":ps[-1]["end"] if ps else None,"start":ps[-1]["start"] if ps else None,"metric_type":metric_type,
+                       "basis":fact_basis({"title":basis_text},a,a),"_group":group,"_dates":local_dates})
     groups=defaultdict(list)
     for entry in result:groups[entry["_group"]].append(entry)
     for entries in groups.values():
@@ -1581,7 +1583,8 @@ def audit(plan, blocks, selection=None):
                     if reference_key not in reference_cache:reference_cache[reference_key]=narrative_references(b["text"],[x["account"] for x in group])
                     refs=reference_cache[reference_key]
                     key=reference_account(p["account"])
-                    choices=[x for x in refs if x["account"]==key and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal") and x["period"] in {p["period"],p.get("old_period")}]
+                    choices=[x for x in refs if x["account"]==key and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal") and x["period"] in {p["period"],p.get("old_period")} and
+                             (p.get("metric_type","literal")!="literal" or not p.get("basis") or same_basis(x.get("basis"),p["basis"]))]
                     same=[x for x in group if x["account"]==p["account"] and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal")]
                     current_choices=[x for x in choices if x["period"]==p["period"]]
                     same_period=[x for x in same if x["period"]==p["period"]]
@@ -2002,6 +2005,7 @@ def _repair_document(root, plan, author, initial_blocks=None, initial_report=Non
                 if d["end"] in mapping:changes.append((*d["span"],period_text(mapping[d["end"]],bool(d["start"] or "年度" in d["raw"]),next((p.get("start") for p in group if p["old_period"]==d["end"] and p.get("start")),None))))
             for lo,hi,value in sorted(changes,reverse=True):clause=clause[:lo]+value+clause[hi:]
             clause=re.sub(r"^\s*\d+[、.]","",clause).rstrip("，,")+"。"
+            if clause in raw:continue
             if not try_replace(target,raw,raw+clause,patcher,author):continue
             corrected.extend(p["id"] for p in missing);continue
         if all(p["verdict"]=="correct" for p in group):continue

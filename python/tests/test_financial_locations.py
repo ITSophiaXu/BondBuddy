@@ -5,6 +5,10 @@ from bondbuddy_file_authoring.word_patch import Patcher, paragraph_text
 
 
 class FinancialLocationTests(unittest.TestCase):
+    def test_whole_and_restricted_references_have_distinct_bases(self):
+        refs=f.narrative_references("2037年9月末货币资金为20万元，其中受限货币资金为5万元。",["货币资金"])
+        self.assertEqual([r["basis"]["range"] for r in refs],["whole","restricted"])
+
     def test_equivalent_rewritten_ratio_uses_numerator_anchor_without_supplements(self):
         from docx import Document
         from bondbuddy_file_authoring.word_patch import serialized
