@@ -10,6 +10,33 @@ from bondbuddy_file_authoring.word_patch import q,xml,Patcher,paragraph_text,ser
 from bondbuddy_file_authoring.check import stories
 
 class FinancialOccurrenceTests(unittest.TestCase):
+    def test_poisoned_expected_cannot_overwrite_correct_source_value(self):
+        root,_,plan=self.fixture();self.model_table_only(root)
+        position=next(p for p in plan["positions"] if p["account"]=="货币资金" and p["period"]=="2025-06-30")
+        position["expected"]="987654321"
+        report=f.repair_document(root,plan,"BondBuddy-test")
+        self.assertTrue(report["write_guard"]["rejected"])
+        text="\n".join(paragraph_text(p) for p in root.iter(q("p")))
+        self.assertNotIn("98,765",text)
+        self.assertIn("30.00",text)
+        self.assertEqual(position["expected"],"987654321")  # frozen plan unchanged
+
+    def test_new_relation_failure_rolls_back_only_affected_block(self):
+        from unittest.mock import patch
+        root,_,plan=self.fixture();self.model_table_only(root)
+        original=f._repair_document
+        def faulty(candidate,locked,author):
+            report=original(candidate,locked,author)
+            cell=candidate.find(q("body")).find(q("tbl")).findall(q("tr"))[1].findall(q("tc"))[1]
+            p=cell.find(q("p"));patcher=Patcher(candidate,True,author)
+            f.try_replace(p,paragraph_text(p),"999.00",patcher,author)
+            return report
+        with patch.object(f,"_repair_document",faulty):report=f.repair_document(root,plan,"BondBuddy-test")
+        self.assertTrue(report["write_guard"]["rolled_back_blocks"])
+        text="\n".join(paragraph_text(p) for p in root.iter(q("p")))
+        self.assertIn("100.00万元",text)  # independent prose repair survives
+        self.assertNotIn("999.00",text)
+
     def fixture(self):
         issuer="锦禾机械制造有限公司"
         old=Document();old.add_paragraph(issuer);old.add_paragraph("第五节 财务信息")
@@ -470,7 +497,8 @@ class FinancialOccurrenceTests(unittest.TestCase):
         p["expected"]="900000"
         report=f.repair_document(root,plan,"BondBuddy-test")
         self.assertTrue(all(p["verdict"]=="correct" for p in report["positions"] if p["kind"]=="prose"))
-        self.assertTrue(any(p["verdict"]=="wrong" for p in report["positions"] if p["account"]=="货币资金"))
+        self.assertTrue(any(p["reason"]=="independent_source_disagrees" for p in report["write_guard"]["rejected"]))
+        self.assertIn("30.00",paragraph_text(node))
 
 
     def test_industry_investment_is_not_issuer_fixed_assets(self):
@@ -528,7 +556,10 @@ class FinancialOccurrenceTests(unittest.TestCase):
                             "source":{"original_label":"营业收入","mapping":"explicit_main_statement_revenue_total"}}],"unresolved":[]}
         plan["positions"].append({**plan["positions"][0],"id":"historical","period":"2024-12-31","action":"retain","source":None})
         report=f.repair_document(d._element,plan,"BondBuddy-test")
-        self.assertEqual(report["uncovered"],2);self.assertEqual(report["missing"],0)
+        # A legacy hand-written plan without source evidence cannot authorize a
+        # write. Its unsupported update is explicit; the retained row is unlocated.
+        self.assertEqual(report["uncovered"],1);self.assertEqual(report["unresolved"],1)
+        self.assertEqual(report["missing"],0)
         self.assertEqual(len(d.tables[0].rows),2)
 
 
