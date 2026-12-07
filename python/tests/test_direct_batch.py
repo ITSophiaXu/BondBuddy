@@ -193,10 +193,12 @@ class DirectBatchTests(unittest.TestCase):
     def test_worker_workspace_copy_runs_as_a_standalone_command(self):
         shutil.copyfile(Path(direct_batch.__file__), self.root / 'direct_batch.py')
         shutil.copyfile(Path(word_patch.__file__), self.root / 'word_patch.py')
-        completed = subprocess.run([sys.executable, 'direct_batch.py', 'index'], cwd=self.root,
+        from bondbuddy_file_authoring import financial_occurrences
+        shutil.copyfile(Path(financial_occurrences.__file__), self.root / 'financial_occurrences.py')
+        completed = subprocess.run([sys.executable, '-X', 'utf8', 'direct_batch.py', 'index'], cwd=self.root,
                                    capture_output=True, text=True, encoding='utf-8', check=True)
         self.assertGreater(json.loads(completed.stdout)['records'], 2)
-        completed = subprocess.run([sys.executable, 'direct_batch.py', 'search', '--terms', '["资产总额"]'],
+        completed = subprocess.run([sys.executable, '-X', 'utf8', 'direct_batch.py', 'search', '--terms', '["资产总额"]'],
                                    cwd=self.root, capture_output=True, text=True, encoding='utf-8', check=True)
         self.assertEqual(json.loads(completed.stdout)['results']['资产总额'][0]['location'], 'docx/p/0')
 

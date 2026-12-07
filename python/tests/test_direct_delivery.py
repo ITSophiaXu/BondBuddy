@@ -39,13 +39,13 @@ class DirectDeliveryTests(unittest.TestCase):
         self.parts['word/document.xml'] = serialized(root)
         self.save_tracked()
 
-    def checked(self, result_pages):
+    def checked(self, result_pages, **kwargs):
         with patch('bondbuddy_file_authoring.direct_delivery.shutil.which', return_value='libreoffice'), \
              patch('bondbuddy_file_authoring.direct_delivery.subprocess.run') as command, \
              patch('bondbuddy_file_authoring.direct_delivery.render_pages',
                    side_effect=lambda source, _area, _executable: 10 if source == self.baseline else result_pages):
             command.return_value.stdout = 'LibreOffice 7.4.7.2\n'
-            return deliver(self.tracked, self.baseline, self.clean, self.author, 0.7)
+            return deliver(self.tracked, self.baseline, self.clean, self.author, 0.7, **kwargs)
 
     def test_accepts_revision_and_generates_clean_copy(self):
         self.revise()
@@ -67,6 +67,35 @@ class DirectDeliveryTests(unittest.TestCase):
         self.save_tracked()
         with self.assertRaisesRegex(ValueError, 'WORD_NO_REVISIONS'):
             self.checked(10)
+
+
+    def test_financial_failure_rolls_back_without_an_extra_render(self):
+        import json,hashlib
+        self.revise()
+        plan=self.root/"financial-plan.json";audit=self.root/"audit.json"
+        plan.write_text(json.dumps({"version":"financial-occurrences-v1",
+            "baseline_sha256":hashlib.sha256(self.baseline.read_bytes()).hexdigest(),
+            "positions":[{"id":"original-position","kind":"unlocated","account":"资产总计",
+                          "scope":"consolidated","period":None,"expected":None,"action":"uncovered"}]}),encoding="utf-8")
+        original=self.tracked.read_bytes()
+        def unsafe_repair(root,*args):
+            root.find(q("body")).find(q("p")).find(".//"+q("t")).text="untracked incorrect change"
+            return {"version":"financial-occurrences-v1","total":1,"covered":1,"correct":1,"missing":0,
+                    "wrong":0,"uncovered":0,"unresolved":0,"positions":[],"corrected":[],"unresolved_sources":[]}
+        with patch("bondbuddy_file_authoring.financial_occurrences.repair_document",side_effect=unsafe_repair):
+            report=self.checked(10,financial_plan=plan,financial_audit=audit)
+        self.assertEqual(self.tracked.read_bytes(),original)
+        self.assertEqual(report["financial_check"]["status"],"not_checked")
+        self.assertEqual(report["financial_check"]["coverage"]["uncovered"],1)
+        self.assertEqual(stories(package(self.tracked),True),stories(package(self.clean),True))
+        self.assertIn("financial_repair_rolled_back",audit.read_text(encoding="utf-8"))
+
+    def test_financial_plan_with_wrong_baseline_is_rejected(self):
+        import json
+        self.revise();plan=self.root/"plan.json"
+        plan.write_text(json.dumps({"version":"financial-occurrences-v1","baseline_sha256":"other"}),encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"INPUT_REVISION_CONFLICT"):
+            self.checked(10,financial_plan=plan)
 
 
 if __name__ == '__main__':
