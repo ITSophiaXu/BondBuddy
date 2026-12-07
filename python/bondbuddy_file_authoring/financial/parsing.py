@@ -1,0 +1,236 @@
+"""Financial checker parsing; moved without behavior changes."""
+from __future__ import annotations
+from .primitives import *
+
+def table_layout(node):
+    rows = []
+    for ri, row in enumerate(node.findall(q("tr"))):
+        if row.find(q("trPr") + "/" + q("del")) is not None:
+            continue
+        cells = []; logical = 0
+        for ci, cell in enumerate(row.findall(q("tc"))):
+            span = cell.find(q("tcPr") + "/" + q("gridSpan"))
+            width = int(span.get(q("val"), "1")) if span is not None else 1
+            merge = cell.find(q("tcPr") + "/" + q("vMerge"))
+            cells.append({"row": ri, "cell": ci, "col": logical, "span": width,
+                          "vmerge": merge.get(q("val"), "continue") if merge is not None else None,
+                          "text": "\n".join(paragraph_text(p) for p in cell.findall(q("p")))})
+            logical += width
+        rows.append(cells)
+    return rows
+
+
+def heading_rank(node, text):
+    """Scope sections outlive table captions, but end at a peer heading."""
+    props=node.find(q("pPr"))
+    outline=props.find(q("outlineLvl")) if props is not None else None
+    if outline is not None:
+        value=outline.get(q("val"),"")
+        if value.isdigit() and int(value)<9:return int(value)+1
+    style=props.find(q("pStyle")) if props is not None else None
+    style_name=style.get(q("val"),"") if style is not None else ""
+    match=re.fullmatch(r"(?:Heading|标题)([1-9])",style_name,re.I)
+    if match:return int(match[1])
+    c=compact(text)
+    if re.match(r"第[一二三四五六七八九十]+[章节]",c):return 1
+    if re.match(r"[一二三四五六七八九十]+[、.]",c):return 2
+    if re.match(r"[（(][一二三四五六七八九十]+[）)]",c):return 3
+    if re.match(r"[0-9]+[、.]",c):return 4
+    return None
+
+
+def layout_document(body, headers="", issuer="", table_rows=None):
+    """Called on the already parsed XML during indexing/acceptance."""
+    blocks = []; preceding = []; current_scope = None; current_unit = None; external = False; section = "front"
+    section_scope=None; section_rank=None
+    for bi, node in enumerate(body):
+        if node.tag == q("p"):
+            text = paragraph_text(node)
+            if text.strip():
+                rank=heading_rank(node,text) if section_scope is not None else None
+                if rank is not None and section_scope is not None and section_rank is not None and rank<=section_rank:
+                    section_scope=None;section_rank=None;current_scope=None
+                if unit(text):current_unit=unit(text)
+                if re.match(r"第[一二三四五六七八九十]+[章节]", compact(text)):
+                    current_scope = None;section_scope=None;section_rank=None
+                    section = compact(text)
+                    external = "增信" in text or "担保人" in text
+                if compact(text) in {"重大事项提示", "风险提示及说明", "释义"}:
+                    section = compact(text)
+                if len(text) < 150 and "。" not in text and scope(text):
+                    current_scope = scope(text)
+                    if financial_heading(text) and not re.search(r"资产负债表|利润表|现金流量表",text):
+                        section_scope=current_scope
+                        section_rank=rank if rank is not None else heading_rank(node,text)
+                elif financial_heading(text):
+                    current_scope = section_scope
+                preceding = (preceding + [text])[-8:]
+            blocks.append({"kind": "p", "block": bi, "text": text,
+                           "scope": current_scope, "external": external, "section": section})
+        elif node.tag == q("tbl"):
+            title = next((s for s in reversed(preceding) if len(s) < 110 and "。" not in s and
+                          re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s)), "")
+            rows=table_rows.get(node) if table_rows is not None else None
+            if rows is None:rows=table_layout(node)
+            leading=" ".join(c["text"] for row in rows[:5] for c in row)
+            if unit(leading):current_unit=unit(leading)
+            context = " ".join(preceding[-5:]) + " " + headers
+            table_scope=scope(title) or section_scope or ("consolidated" if "发行人" in title else current_scope)
+            blocks.append({"kind": "t", "block": bi, "title": title, "context": context,
+                           "family": family(title), "unit":current_unit, "scope": table_scope,
+                           "external": external, "section":section, "rows": rows,
+                           "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"})
+            preceding=[]  # A preceding table caption must not identify a later table.
+    return blocks
+
+
+def numeric_columns(table, default_period=None, default_scope=None, default_unit=None):
+    cols = {}; header_rows = 0; started = False
+    for row in table["rows"]:
+        if not row:
+            continue
+        # Only consecutive header rows, not arbitrary later rows containing dates.
+        if started and account(row[0]["text"]) not in {"项目", "金额", "比例", "占比", "指标", "科目", "类别", ""} and (any(decimal(c["text"]) is not None for c in row) or account(row[0]["text"]) in PRIMARY_ACCOUNTS or len(row)>1 and all(compact(c["text"]) in {"","-","—","–"} for c in row[1:])):
+            break
+        if not started and not any(periods(c["text"]) or re.search(r"本期|本年|期末|年初|上期|期初", c["text"]) for c in row):
+            if header_rows>=12 or any(decimal(c["text"]) is not None for c in row[1:]):break
+            header_rows+=1;continue
+        started=True
+        for cell in row:
+            p = periods(cell["text"])
+            for col in range(cell["col"], cell["col"] + cell["span"]):
+                dest = cols.setdefault(col, {})
+                if p and len({x["end"] for x in p}) == 1 and len({x["start"] for x in p if x["start"]})<=1:
+                    dest["period"] = p[0]["end"]
+                    dest["start"] = next((x["start"] for x in p if x["start"]),None)
+                elif default_period:
+                    c = re.sub(r"[-—](?:母公司|合并)$","",compact(cell["text"]))
+                    if re.search(r"年初|期初", c):
+                        dest["period"] = f"{int(default_period[:4])-1}-12-31"
+                    elif re.search(r"上期|上年", c):
+                        dest["period"] = str(int(default_period[:4])-1) + default_period[4:]
+                    elif re.fullmatch(r"本期(?:金额|余额|数|发生额)?(?:[:：/](?:收入|成本))?|本年(?:金额|发生额)?|期末(?:余额|账面价值)?", c):
+                        dest["period"] = default_period
+                concept=re.search(r"(?:本期|本年|上期|上年|期末|期初).*?[:：/](收入|成本)$",compact(cell["text"]))
+                if concept:dest["concept"]="营业"+concept[1]
+                elif col>0 and compact(cell["text"]) in {"收入","成本","营业收入","营业成本"}:dest["concept"]="营业"+compact(cell["text"]).removeprefix("营业")
+                s = scope(cell["text"])
+                if compact(cell["text"])=="公司" and any(compact(c["text"])=="合并" for r in table["rows"][:3] for c in r):
+                    s="parent"
+                if s:
+                    dest["scope"] = s
+                if re.search(r"占比|比例|比重|%", cell["text"]):
+                    dest["unit"] = "%"
+                elif compact(cell["text"]) == "金额":
+                    dest["unit"] = default_unit
+        header_rows += 1
+    return {col: {**v, "scope": v.get("scope") or table.get("scope") or default_scope,
+                   "unit": v.get("unit") or default_unit}
+            for col, v in cols.items() if v.get("period")}, header_rows
+
+
+def transposed_book_fields(table, default_period, default_scope, default_unit):
+    if not default_period or not default_unit or table["family"] not in {"固定资产","无形资产","存货"}:
+        return []
+    header=table["rows"][0] if table["rows"] else []
+    result=[]
+    for row in table["rows"][1:]:
+        if not row:continue
+        label=compact(row[0]["text"])
+        if "账面价值" not in label or not re.search(r"期末|年初|期初",label):continue
+        p=f"{int(default_period[:4])-1}-12-31" if re.search(r"年初|期初",label) else default_period
+        for cell in row[1:]:
+            h=next((x for x in header if x["col"]==cell["col"]),None)
+            if h is None:continue
+            name=account(h["text"]);value=decimal(cell["text"])
+            if not name or name in {"项目","类别"}:continue
+            key=table["family"] if name=="合计" else table["family"]+"/"+name
+            result.append({**cell,"period":p,"scope":table.get("scope") or default_scope,
+                           "unit":default_unit,"account":key,"label":h["text"],
+                           "value":str(value*SCALES[default_unit]) if value is not None else None,
+                           "precision":2})
+    return result
+
+
+def fields(table, default_period=None, default_scope=None, default_unit=None, source=False):
+    cols, count = numeric_columns(table, default_period, default_scope, default_unit)
+    values = []
+    if source and not cols:
+        return transposed_book_fields(table,default_period,default_scope,default_unit)
+    section = "";parent_account=None
+    aggregate=aggregate_account(table)
+    split_payable = any(row and account(row[0]["text"])=="专项应付款" for row in table["rows"])
+    for row in table["rows"][count:]:
+        if not row:
+            continue
+        label = row[0]["text"]; a = account(label)
+        if a in PRIMARY_ACCOUNTS and not compact(label).startswith("其中"):parent_account=a
+        if source:
+            if a in {"项目","科目","类别"} and any(periods(c["text"]) or re.search(r"本期|上期|期末|期初",c["text"]) for c in row[1:]):
+                current,used=numeric_columns({**table,"rows":table["rows"][table["rows"].index(row):]},
+                                            default_period,default_scope,default_unit)
+                if current!=cols:
+                    table["_unresolved_sections"]=True;break
+                continue
+            joined=" ".join(c["text"] for c in row)
+            if (unit(joined) and unit(joined)!=default_unit) or (re.search(r"资产负债表|利润表|现金流量表",joined) and family(joined)!=table["family"]):
+                table["_unresolved_sections"]=True;break
+        if re.search(r"原价.*合计|原值.*合计|累计.*摊销|摊销.*合计|账面净值|折旧合计|减值准备.*合计|账面价值", label):
+            section = ("原价" if re.search(r"原价|原值",label) else "累计摊销" if re.search(r"累计.*摊销|摊销.*合计|折旧合计",label)
+                       else "减值准备" if "减值准备" in label else "折旧后净值" if "账面净值" in label else "book")
+        cat = table["family"] if table["family"] in {"固定资产", "无形资产", "存货"} else None
+
+        if not a or a in {"项目", "金额", "比例", "占比", "类别"} or decimal(label) is not None or compact(label).endswith((":", "：")):
+            continue
+        for cell in row[1:]:
+            col = cols.get(cell["col"])
+            if not col or not col.get("scope") or not col.get("unit"):
+                continue
+            col=dict(col)
+            row_unit=re.search(r"\((亿元|万元|元)\)",compact(label))
+            if row_unit:col["unit"]=row_unit[1]
+            if "%" in label:col["unit"]="%"
+            elif "倍" in label or a in {"流动比率","速动比率","EBITDA利息保障倍数"}:col["unit"]="倍"
+            elif a in RATIOS:col["unit"]="%"
+            elif "每股" in label:col["unit"]="元/股"
+            value = decimal(cell["text"])
+            key = (cat + "/" + a) if cat and a!="合计" else cat or (aggregate if a=="合计" and aggregate else a)
+            if cat and ("合计" in a or "账面价值" in label):
+                key = cat
+            if cat in {"固定资产","无形资产"} and section and section!="book":
+                key += "/" + section
+            if split_payable:
+                key = "长期应付款/明细/" + a if a!="合计" else "长期应付款"
+            if (source or table["family"] in {"balance","income","cash"}) and key not in PRIMARY_ACCOUNTS and not cat and not split_payable and a not in {"折旧","无形资产摊销","长期待摊费用摊销","利息支出"}:
+                key = table["family"] + "/" + a
+            if source and (re.search(r"受限原因|受到限制|受限资产",table.get("context","")+" "+" ".join(c["text"] for row in table["rows"][:2] for c in row))):key="restricted/"+key
+            if source and table["family"]=="balance" and parent_account in {"存货","固定资产","无形资产"} and a!=parent_account and (compact(label).startswith("其中") or len(label)-len(label.lstrip())>=4):key=parent_account+"/"+a
+            if col.get("concept"):
+                key="segment/"+segment_name(a)+"/"+col["concept"]
+            values.append({**cell, **col, "account": key, "label": label,
+                           "value": str(value * SCALES[col["unit"]]) if value is not None else None,
+                           "precision": max(0, -value.as_tuple().exponent) if value is not None else 2})
+    return values
+
+
+def unlocated_financial_cells(table, located, measure):
+    """Keep candidate money/ratio cells in the denominator when their column
+    period or basis could not be resolved. Sequence and area columns are not money."""
+    used={(f["row"],f["cell"]) for f in located}
+    _,headers=numeric_columns(table,default_scope=table.get("scope"),default_unit=measure)
+    headers=max(headers,1)
+    for row in table["rows"][headers:]:
+        if not row:continue
+        a=account(row[0]["text"])
+        for c in row[1:]:
+            if (c["row"],c["cell"]) in used:continue
+            if decimal(c["text"]) is None and not (table["family"] in {"balance","income","cash","metrics","solvency"}
+                and a in PRIMARY_ACCOUNTS and compact(c["text"]) in {"","-","—","–"}
+                and not compact(row[0]["text"]).endswith((":", "："))):continue
+            heading=" ".join(h["text"] for r in table["rows"][:headers] for h in r
+                             if h["col"]<=c["col"]<h["col"]+h["span"])
+            if re.search(r"附注|行次|序号|面积|平方米|㎡|数量",heading):continue
+            if not measure and not re.search(r"金额|余额|账面价值|占比|比例|利率|%",heading) and a not in PRIMARY_ACCOUNTS:continue
+            yield {"id":f"unlocated:{table['block']}:{c['row']}:{c['cell']}","kind":"unlocated",
+                   "account":a if a and decimal(a) is None else table["title"],"scope":table.get("scope"),"period":None,"expected":None,
+                   "action":"uncovered","reason":"financial_column_period_or_basis_unresolved"}
