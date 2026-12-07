@@ -130,6 +130,7 @@ class SourceStructureTests(unittest.TestCase):
                         for table in doc.tables:
                             for row in table.rows:
                                 for cell in row.cells:cell.text=cell.text.replace(old,name)
+                    target.cell(2,0).text='（一） '+target.cell(2,0).text
                     plan=plan_for(x);before=serialized(x.original._element)
                     report=f.repair_document(x.original._element,plan,'Synthetic structure',from_fixture(x))
                     if case=='update':

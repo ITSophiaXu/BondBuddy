@@ -329,7 +329,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
                     while stack and stack[-1][0][0]>=indent and stack[-1][2] is None:stack.pop()
                 if subset and last and level<=last[0]:level=(last[0][0],last[0][1]+1)
                 while stack and stack[-1][0]>=level:stack.pop()
-                token=entity_literal(label)[prefix:] if rank else entity_literal(label)
+                token=(entity_literal(label)[prefix:] if rank else entity_literal(label)).strip()
                 if subset:token=re.sub(r'^其中[:：]?','',token).strip()
                 if not named:token=account(token)
                 entities=tuple(entity_literal(value) for col,_,value in row if col in entity_cols and col!=label_item[0] and value.strip())

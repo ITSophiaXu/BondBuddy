@@ -160,7 +160,7 @@ def row_structure(table,columns,head):
         raw=entity_literal(label['text']);name=account(raw)
         if not raw or name in ('项目','科目','类别','金额'):continue
         indent=max(label.get('indent',0),len(label['text'])-len(label['text'].lstrip()))
-        rank,prefix=outline(raw,table.get('_identity_issuer',''));token=raw[prefix:] if rank else raw
+        rank,prefix=outline(raw,table.get('_identity_issuer',''));token=(raw[prefix:] if rank else raw).strip()
         named=identifier(token) or bool(re.search(VOCABULARY['named_entity']['pattern'],token))
         subset=compact(raw).startswith('其中') and (not named or bool(re.match(r'^其中[:：]',token)))
         if subset:token=re.sub(r'^其中[:：]?','',token).strip()
