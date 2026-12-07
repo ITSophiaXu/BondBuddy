@@ -66,12 +66,19 @@ def observe(args):
                 cell=cells[0];observed=value(cell['text'])
                 columns=[c for c in table['columns'] if c['index']==cell['col_start']]
                 if len(columns)==1:
-                    col=columns[0];period=(col.get('period') or {}).get('end');scope=align._column_scope(table,col);unit=col.get('unit')
+                    col=columns[0];period=(col.get('period') or {}).get('end');scope=align._column_scope(table,col)
+                    label=next(r['label'] for r in table['rows'] if cell in r['cells'])
+                    parsed=align._value_cell(cell,col,table,label,names);unit=parsed.get('unit') if parsed else None
         else:
             old=amounts(block.get('old') or '');new=amounts(block.get('new') or '');ordinal=None
             if expected['kind']=='narrative_number':
-                suffix=re.search(r'-N(\d+)$',expected['id'])
-                if suffix:ordinal=int(suffix[1])
+                # Bind to the reviewed reference only. Candidate values never
+                # choose their own matching requirement. An old-baseline N
+                # ordinal is not stable after a model has rewritten a paragraph.
+                reviewed_value=value(expected.get('output'))
+                if reviewed_value is None and expected['verdict']=='改对':reviewed_value=Decimal(expected['expected'])
+                indices=[i for i,n in enumerate(old) if n['value']==reviewed_value]
+                if len(indices)==1:ordinal=indices[0]
             elif locator.get('start') is not None:
                 matches=[i for i,n in enumerate(old) if n['span'][0]<=locator['start']<n['span'][1]]
                 if len(matches)==1:ordinal=matches[0]
@@ -81,11 +88,15 @@ def observe(args):
                 if paragraph:
                     mentions=align._narrative_tokens(paragraph['text'],{},names,unit=None,section=align.core_scope_context(paragraph),core_accounts=True)
                     found=[m for m in mentions if m['start']<=token['span'][0]<m['end']]
-                    if len(found)==1:period=found[0]['period'];scope=found[0]['scope']
+                    if len(found)==1:
+                        period=found[0]['period'];scope=found[0]['scope']
+                        if isinstance(period,dict):period=period.get('end')
         if observed is not None:
-            identity_ok=all(not expected.get(field) or observed_value==expected[field] for field,observed_value in [('period',period),('scope',scope),('unit',unit)])
+            identity=[(expected.get(field),observed_value) for field,observed_value in [('period',period),('scope',scope),('unit',unit)]]
+            identity_known=all(not wanted or actual is not None for wanted,actual in identity)
+            identity_ok=all(not wanted or wanted==actual for wanted,actual in identity)
             row.update(value=str(observed),period=period,scope=scope,unit=unit,locator=target,
-                       verdict='correct' if identity_ok and observed==Decimal(expected['expected']) else 'wrong',
+                       verdict='uncovered' if not identity_known else 'correct' if identity_ok and observed==Decimal(expected['expected']) else 'wrong',
                        reason='aligned_value_and_identity' if identity_ok else 'identity_mismatch_or_unresolved')
         rows.append(row)
     summary={'denominator':len(rows),'counts':dict(Counter(r['verdict'] for r in rows)),
