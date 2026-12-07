@@ -31,8 +31,10 @@ try{
  assert(Value.Check(schemas.ArtifactResponse,artifact));proof.financialDelivery=artifact.word_delivery?.financial_delivery??null;
  assert(proof.financialDelivery,'Financial delivery projection missing');assert.equal(proof.financialDelivery.audit_bound,true);
  await page.goto(`/#/artifacts/${run.artifact_id}`);await expect(page.getByText('用户验收：未记录。',{exact:false})).toBeVisible();
- proof.files=[];
- for(const [variant,label] of [['revision','下载修订版'],['clean','下载清洁版']]){
+ proof.files=[];proof.deliveryPolicy=artifact.word_delivery.delivery_policy;
+ const variants=[['revision','下载修订版'],...(artifact.word_delivery.clean_artifact_id?[['clean','下载清洁版']]:[])];
+ assert(variants.length===2||proof.deliveryPolicy==='generated_revision_v1','Missing clean file without an explicit single-revision policy');
+ for(const [variant,label] of variants){
   const id=artifact.word_delivery[`${variant}_artifact_id`];assert(id);
   const metadata=await (await page.request.get(`/api/v1/artifacts/${id}`)).json();assert(Value.Check(schemas.ArtifactResponse,metadata));
   const event=page.waitForEvent('download');await page.getByRole('button',{name:label,exact:true}).click();const download=await event;
@@ -41,7 +43,7 @@ try{
   proof.files.push({variant,id,path,bytes:bytes.length,sha256:hash});
  }
  await page.screenshot({path:join(directory,'results.png'),fullPage:true});
- await page.reload();await expect(page.getByRole('button',{name:'下载清洁版',exact:true})).toBeVisible();proof.refreshRestoresDownloads=true;
+ await page.reload();await expect(page.getByRole('button',{name:variants.at(-1)[1],exact:true})).toBeVisible();proof.refreshRestoresDownloads=true;
  const low=accounts.find(a=>a.username==='integration_low');const isolated=await browser.newContext({baseURL});
  try{
   const login=await isolated.request.post('/api/v1/auth/login',{data:{username:low.username,password:low.password},headers:{origin:baseURL}});assert.equal(login.status(),200);

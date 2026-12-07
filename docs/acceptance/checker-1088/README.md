@@ -59,6 +59,7 @@ python -X utf8 scripts/financial-cohort-observe.py --ledger REVIEWED_LEDGER --le
 
 原件、金额和位置账本、模型日志及认证文件不提交仓库。自动对齐的观察保留全部分母，
 定位失败为 uncovered；其结果仍需复核，不能把自动对齐当作独立人工签认。
+最新实测、已知限制及合成稿页面见 [integration-evidence.md](integration-evidence.md)。
 
 `validation-*` 本地实例必须显式指定独立 runtime root 和端口基数。
 启动脚本拒绝接管其他进程；数据库、对象存储、测试积分均为独立本地数据。
@@ -67,7 +68,7 @@ python -X utf8 scripts/financial-cohort-observe.py --ledger REVIEWED_LEDGER --le
 独立本地合成验证可用同一组隔离环境变量执行 `BB_LOCAL_CASE=synthetic-financial`
 及 `node scripts/local-integration/run-direct-sample.mjs`；得到 run ID 后设置
 `BB_LOCAL_RUN_ID` 执行 `node scripts/local-integration/verify-direct-sample.mjs`。
-它实际登录、上传、排队、调用模型、读取最终 DTO、下载并校验哈希、刷新恢复及检查另一测试用户权限。
+它实际登录、上传、排队、调用模型、读取最终 DTO、按单双稿策略下载并校验哈希、刷新恢复及检查另一测试用户权限。
 测试账号、数据目录和端口仅属于这个独立实例。最初脚本等待已删除的模板按钮而超时，
 已按当前页面修正；该失败没有当作产品或模型生成通过。
 
