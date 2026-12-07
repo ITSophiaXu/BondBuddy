@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import re
+import sys
 import unicodedata
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -28,6 +29,8 @@ NUM = re.compile(r"[-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?")
 DATE = re.compile(r"(20\d{2})年(?:(?:(\d{1,2})\s*[-—–至]\s*)?(\d{1,2})月(?:(\d{1,2})日|末)?|度|末|(?=[、，,和及]))")
 ALIASES = {
     "资产合计":"资产总计", "总资产":"资产总计", "资产总额":"资产总计",
+    "流动资产":"流动资产合计","非流动资产":"非流动资产合计","流动负债":"流动负债合计","非流动负债":"非流动负债合计",
+    "融资租赁款":"融资租赁","融资租赁总余额":"融资租赁余额",
     "股本":"实收资本",
     "总负债":"负债合计", "负债总额":"负债合计", "负债总计":"负债合计",
     "净资产":"所有者权益合计", "所有者权益":"所有者权益合计",
@@ -192,13 +195,17 @@ def aggregate_account(table):
     title=compact(table.get("title", ""))
     if "账龄" in title and "应付账款" not in title:return None
     if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|有息|期限|占比",title):return None
-    names=list({ALIASES.get(a,a) for a in PRIMARY_ACCOUNTS|set(ALIASES) if a in title and ALIASES.get(a,a) in PRIMARY_ACCOUNTS and ALIASES.get(a,a) not in RATIOS})
-    names=[a for a in names if not any(a!=b and a in b for b in names)]
-    return names[0] if len(names)==1 else None
+    return caption_account(title)
 
 
 def segment_name(text):
     return re.sub(r"(?:板块|业务)$", "", re.sub(r"小计$", "", account(text)))
+
+
+def explicit_currency(text):
+    codes={code for pattern,code in [(r"人民币|RMB|CNY","CNY"),(r"美元|美金|USD","USD"),(r"港元|港币|HKD","HKD"),
+          (r"欧元|EUR","EUR"),(r"日元|JPY","JPY"),(r"英镑|GBP","GBP")] if re.search(pattern,text,re.I)}
+    return next(iter(codes)) if len(codes)==1 else "unresolved" if codes else None
 
 
 def fact_basis(table, label, key, column=""):
@@ -209,30 +216,46 @@ def fact_basis(table, label, key, column=""):
     """
     title=compact(table.get("title",""));text=title+" "+compact(label)+" "+compact(column)
     measure="reported"
-    if re.search(r"账面余额|按性质|款项性质|性质分类",text):measure="gross"
-    if re.search(r"净额|账面价值|账面净值",text) or table.get("family")=="balance" and key in {"其他应收款","应收账款","固定资产","无形资产"}:measure="net"
+    if "账面余额" in text or re.search(r"按性质|款项性质|性质分类",text) and caption_account(title) in {"其他应收款","应收账款"}:measure="gross"
+    if re.search(r"净额|账面价值|账面净值",text) or measure=="reported" and key in {"其他应收款","应收账款","固定资产","无形资产"}:measure="net"
     if re.search(r"原价|原值",column or label) or key.endswith("/原价"):measure="original"
     elif re.search(r"累计.*摊销|累计折旧",column or label) or key.endswith("/累计摊销"):measure="accumulated"
     elif re.search(r"坏账准备|减值准备",column or label):measure="allowance"
-    extent="whole"
-    if "不含专项" in text or "不包括专项" in text:extent="excluding_special"
+    if "账面余额" in column:measure="gross"
+    elif re.search(r"坏账准备|减值准备",column):measure="allowance"
+    elif re.search(r"累计.*摊销|累计折旧",column):measure="accumulated"
+    elif re.search(r"原价|原值",column):measure="original"
+    elif re.search(r"净额|账面价值|账面净值",column):measure="net"
+    extent="whole";qualifiers=[]
+    ranked=re.search(r"前([0-9一二三四五六七八九十两]+)(?:名|大)",text)
+    if ranked:extent="ranked_subset";qualifiers=[["rank_limit",ranked[1]]]
+    elif "不含专项" in text or "不包括专项" in text:extent="excluding_special"
     elif "含专项" in text or "包括专项" in text:extent="including_special"
     elif re.search(r"有息|计息",text):extent="interest_bearing"
     elif re.search(r"受限|受到限制",text):extent="restricted"
     elif "融资租赁" in text:extent="finance_lease"
     elif re.search(r"关联方|关联交易|交易对手",title):extent="counterparty"
     parent=key.rsplit("/",1)[0] if "/" in key else (caption_account(title) or "") if key not in PRIMARY_ACCOUNTS and not re.search(r"合计|总计",label) else ""
-    return {"measure":measure,"range":extent,"parent":parent,
+    maturity="current_portion" if "一年内到期" in text+key+parent else "noncurrent" if "长期" in text+key+parent else "unclassified"
+    currency=explicit_currency(column) or explicit_currency(label) or explicit_currency(title) or table.get("currency") or "CNY"
+    return {"measure":measure,"range":extent,"parent":parent,"maturity":maturity,"qualifiers":qualifiers,"currency":currency,
             "role":"total" if key in PRIMARY_ACCOUNTS or re.search(r"合计|总计",label) else "component"}
 
 
 def same_basis(left, right):
-    return left is not None and right is not None and all(left.get(k)==right.get(k) for k in ("measure","range","parent","role"))
+    if left is None or right is None:return False
+    # Missing counterparty names cannot prove that two rows describe the same
+    # fact. Keep qualifiers JSON-native so persisted plans compare identically.
+    if any(value=="unresolved" for basis in (left,right) for _,value in basis.get("qualifiers",[])):return False
+    if any(basis.get("currency")=="unresolved" for basis in (left,right)):return False
+    return all(left.get(k)==right.get(k) for k in ("measure","range","parent","role","maturity","qualifiers","currency"))
 
 
+@lru_cache(maxsize=4096)
 def caption_account(title):
-    names={a for a in PRIMARY_ACCOUNTS if a in compact(title) and a not in RATIOS}
-    names={a for a in names if not any(a!=b and a in b for b in names)}
+    labels={a for a in PRIMARY_ACCOUNTS|set(ALIASES) if a in compact(title) and ALIASES.get(a,a) in PRIMARY_ACCOUNTS and ALIASES.get(a,a) not in RATIOS}
+    labels={a for a in labels if not any(a!=b and a in b for b in labels)}
+    names={ALIASES.get(a,a) for a in labels}
     return next(iter(names)) if len(names)==1 else None
 
 
@@ -286,15 +309,22 @@ def heading_rank(node, text):
 def layout_document(body, headers="", issuer="", table_rows=None):
     """Called on the already parsed XML during indexing/acceptance."""
     blocks = []; preceding = []; current_scope = None; current_unit = None; external = False; section = "front"
-    section_scope=None; section_rank=None;prior_table=None
+    section_scope=None; section_rank=None;prior_table=None;heading_path=[];current_currency=None
     for bi, node in enumerate(body):
         if node.tag == q("p"):
             text = paragraph_text(node)
             if text.strip():
+                heading_level=heading_rank(node,text) if len(text)<150 and "。" not in text else None
+                if heading_level is not None:
+                    key=text
+                    for dt in reversed(periods(key)):key=key[:dt["span"][0]]+key[dt["span"][1]:]
+                    key=caption_account(key) or account(key)
+                    heading_path=[entry for entry in heading_path if entry[0]<heading_level]+[(heading_level,key)]
                 rank=heading_rank(node,text) if section_scope is not None else None
                 if rank is not None and section_scope is not None and section_rank is not None and rank<=section_rank:
                     section_scope=None;section_rank=None;current_scope=None
                 if unit(text):current_unit=unit(text)
+                if len(text)<150 and "。" not in text and explicit_currency(text):current_currency=explicit_currency(text)
                 if re.match(r"第[一二三四五六七八九十]+[章节]", compact(text)):
                     current_scope = None;section_scope=None;section_rank=None
                     section = compact(text)
@@ -312,6 +342,7 @@ def layout_document(body, headers="", issuer="", table_rows=None):
             blocks.append({"kind": "p", "block": bi, "text": text,
                            "scope": current_scope, "external": external, "section": section,
                            "paragraph_id":node.get("{http://schemas.microsoft.com/office/word/2010/wordml}paraId"),
+                           "heading_path":[key for _,key in heading_path],
                            "deleted_text":"".join(n.text or "" for n in node.iter(q("delText")))})
         elif node.tag == q("tbl"):
             title = next((s for s in reversed(preceding) if len(s) < 110 and "。" not in s and
@@ -328,7 +359,7 @@ def layout_document(body, headers="", issuer="", table_rows=None):
             if continued:
                 title=prior_table["title"];table_scope=prior_table.get("scope")
             table={"kind": "t", "block": bi, "title": title, "context": context,
-                           "family": family(title), "unit":current_unit, "scope": table_scope,
+                           "family": family(title), "unit":current_unit, "scope": table_scope,"currency":current_currency,
                            "external": external, "section":section, "rows": rows,
                            "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"}
             if continued:
@@ -421,12 +452,32 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
     if source and not cols:
         return transposed_book_fields(table,default_period,default_scope,default_unit)
     section = table.get("_inherited_measure_section","");parent_account=None
+    headers=defaultdict(list)
+    for row in table["rows"][:count]:
+        for cell in row:
+            for col in range(cell["col"],cell["col"]+cell["span"]):headers[col].append(compact(cell["text"]))
+    account_column=next((col for col,labels in headers.items() if col not in cols and any(re.fullmatch(r"会计科目|科目|项目|明细项目|类别|性质",label) for label in labels)),0)
+    qualifier_columns={col:("business" if any(re.search(r"业务板块|项目名称",label) for label in labels) else "counterparty")
+        for col,labels in headers.items() if col!=account_column and any(re.search(r"主体|单位名称|交易对手|关联方名称|客户名称|供应商名称|债权人|债务人|公司名称|业务板块|项目名称",label) for label in labels)}
+    inherited_labels={}
     aggregate=aggregate_account(table)
     split_payable = any(row and account(row[0]["text"])=="专项应付款" for row in table["rows"])
     for row in table["rows"][count:]:
         if not row:
             continue
-        label = row[0]["text"]; a = account(label)
+        label_cell=next((cell for cell in row if cell["col"]==account_column),row[0])
+        label=label_cell["text"]
+        if not compact(label) and label_cell.get("vmerge")=="continue":label=inherited_labels.get(account_column,"")
+        elif compact(label):inherited_labels[account_column]=label
+        a = account(label)
+        qualifiers=[]
+        for col,role in qualifier_columns.items():
+            cell=next((cell for cell in row if cell["col"]==col),None)
+            if cell is None:continue
+            value=compact(cell["text"])
+            if not value and cell.get("vmerge")=="continue":value=inherited_labels.get(col,"")
+            elif value:inherited_labels[col]=value
+            qualifiers.append([role,value or "unresolved"])
         if a in PRIMARY_ACCOUNTS and not compact(label).startswith("其中"):parent_account=a
         if source:
             if a in {"项目","科目","类别"} and any(periods(c["text"]) or re.search(r"本期|上期|期末|期初",c["text"]) for c in row[1:]):
@@ -446,6 +497,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
         if not a or a in {"项目", "金额", "比例", "占比", "类别"} or decimal(label) is not None or compact(label).endswith((":", "：")):
             continue
         for cell in row[1:]:
+            if cell["col"] in qualifier_columns or cell["col"]==account_column:continue
             col = cols.get(cell["col"])
             if not col or not col.get("scope") or not col.get("unit"):
                 continue
@@ -474,7 +526,8 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if a in {"合计","总计"} and not aggregate and not cat and caption_account(table.get("title","")):
                 key=caption_account(table["title"])
             header=" ".join(c["text"] for r in table["rows"][:count] for c in r if c["col"]<=cell["col"]<c["col"]+c["span"])
-            values.append({**cell, **col, "account": key, "label": label,"basis":fact_basis(table,label,key,header),"statement_use":table["family"],
+            basis=fact_basis(table,label,key,header);basis["qualifiers"]=sorted(basis["qualifiers"]+qualifiers)
+            values.append({**cell, **col, "account": key, "label": label,"basis":basis,"statement_use":table["family"],
                            "value": str(value * SCALES[col["unit"]]) if value is not None else None,"value_state":value_state(cell["text"]),
                            "precision": max(0, -value.as_tuple().exponent) if value is not None else 2})
     return values
@@ -509,6 +562,7 @@ def source_facts(layouts, data):
     for layout in layouts:
         if not layout.get("financial"):
             continue
+        layout["_financial_value_states"]=[]
         extracted=0
         joined = " ".join(b.get("text", "") for b in layout["blocks"] if b["kind"] == "p")
         report_head=layout.get("headers","")+" "+joined[:2000]+" "+" ".join(c["text"] for b in layout["blocks"][:12] if b["kind"]=="t" for row in b["rows"][:5] for c in row)
@@ -572,7 +626,7 @@ def source_facts(layouts, data):
                                    "family": table["family"],"disclosure_account":caption_account(table.get("title","")),"main_statement":is_main,
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
-                                   "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
+                                   "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} or caption_account(table.get("title","")) in FLOW else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
         if not extracted:unresolved.append(layout["file"]+":financial_facts_unavailable")
     # Attach unscoped business notes only when both reported revenue and cost
     # totals corroborate the same explicitly scoped main statement. Never use
@@ -642,6 +696,11 @@ def formula_fact(facts, key, formulas, seen=None):
     found=unique_fact(facts,key)
     if found:return found
     if facts.get(tuple(key[:3])):return None  # Conflicting literals must never be bypassed by a formula.
+    if key[2]=="融资租赁余额":
+        target_basis=key[5] if len(key)>5 else None
+        permitted=target_basis is None or target_basis.get("range")=="finance_lease" and target_basis.get("maturity")=="unclassified"
+        composite=compose_maturity_facts(facts,key[0],key[1],"融资租赁") if permitted else None
+        if composite:return composite
     s,p,a=key[:3];seen=set(seen or ())
     if a in seen:return None
     seen.add(a)
@@ -739,6 +798,27 @@ def derived_fact(facts, operator, dependencies, formulas=None):
                 "calculation":{"operator":operator,"dependencies":[list(d) for d in dependencies]}}
 
 
+def compose_maturity_facts(facts, sc, period, business):
+    """Only explicitly identified long-term/current portions are nonoverlapping."""
+    parts=defaultdict(list)
+    for (scope_id,end,concept),records in facts.items():
+        if scope_id!=sc or end!=period or account(concept.split("/")[-1])!=business:continue
+        for record in records:
+            basis=record.get("basis") or {};maturity=basis.get("maturity")
+            if basis.get("range")!="finance_lease" or maturity not in {"noncurrent","current_portion"}:continue
+            dependency=(sc,period,concept,None,"元",basis)
+            if unique_fact(facts,dependency) is not None:parts[maturity].append(dependency)
+    for maturity in list(parts):
+        unique={json.dumps(dep,sort_keys=True):dep for dep in parts[maturity]};parts[maturity]=list(unique.values())
+    if set(parts)!={"noncurrent","current_portion"} or any(len(values)!=1 for values in parts.values()):return None
+    dependencies=[parts[maturity][0] for maturity in ("noncurrent","current_portion")]
+    first,second=[dep[5] for dep in dependencies]
+    if first.get("measure")!=second.get("measure"):return None
+    result=derived_fact(facts,"sum",dependencies)
+    if result:result["composition_business"]=business
+    return result
+
+
 def narrative_change(facts, account_name, measure, prior, suffix, wanted, declared, basis, sc):
     if not wanted or not re.search(r"增加|减少|增长|下降|上升|增幅|降幅",suffix):return None
     observed=[dt for dt in periods(prior) if dt["role"]=="data_period" and not re.search(r"(?:较|比)$",prior[max(0,dt["span"][0]-2):dt["span"][0]])]
@@ -805,6 +885,7 @@ def try_replace(node, old, new, patcher, author):
     # period vector or equal dates attached to different facts.
     new=re.sub(r"(截至20\d{2}年(?:\d{1,2}月末|末))[，,](?:截至)?([^，,。；;]+)[，,]",
                lambda m:m[1]+"，" if m[2]==m[1].removeprefix("截至") else m[0],new)
+    if old==new:return False
     try:
         replace_text(node,old,new,patcher,author)
         return True
@@ -897,7 +978,7 @@ def build_plan(data, layouts):
     if not wanted:
         cutoff = (data.get("target",{}).get("details") or {}).get("reporting_cutoff")
         wanted = sorted({cutoff, *[p for p in all_source if cutoff and p[:4] < cutoff[:4]]}, reverse=True) if cutoff else all_source
-    default_unit = None; positions=[]; table_specs=[]; known_accounts=set(CORE)|PRIMARY_ACCOUNTS|{a for (sc,pe,a),rs in facts.items() if any(x["priority"]==100 for x in rs) and not re.search(r"有限公司|有限责任公司|股份公司",a)}
+    default_unit = None; positions=[]; table_specs=[]; known_accounts=set(CORE)|PRIMARY_ACCOUNTS|{"融资租赁余额"}|{account(text.split("=",1)[0]) for text in formulas if "=" in text}|{a for (sc,pe,a),rs in facts.items() if any(x["priority"]==100 for x in rs) and not re.search(r"有限公司|有限责任公司|股份公司",a)}
     for t in (b for b in baseline["blocks"] if b["kind"]=="t"):
         if t["external"] or t["family"] == "proforma":
             continue
@@ -924,11 +1005,15 @@ def build_plan(data, layouts):
               "periods":active,"starts":target_starts,"unit":u,"scope":t["scope"] or "consolidated", "scope_evidence":t.get("scope_evidence"), "labels":sorted({f["account"] for f in fs})}
         table_specs.append(spec)
         grouped=defaultdict(list)
+        basis_variants=defaultdict(set)
         for f in fs:
-            grouped[(f["account"],f["unit"],f["scope"],f["row"])].append(f);known_accounts.add(f["account"])
+            basis_key=json.dumps(f.get("basis"),sort_keys=True)
+            grouped[(f["account"],f["unit"],f["scope"],f["row"],basis_key)].append(f);known_accounts.add(f["account"])
+            basis_variants[(f["account"],f["unit"],f["scope"])].add(basis_key)
         instances=defaultdict(int)
-        for (a,measure,sc,ri), originals in grouped.items():
-            occurrence=instances[(a,measure,sc)];instances[(a,measure,sc)]+=1
+        for (a,measure,sc,ri,basis_key), originals in grouped.items():
+            occurrence=instances[(a,measure,sc,basis_key)];instances[(a,measure,sc,basis_key)]+=1
+            basis_suffix=":"+hashlib.sha256(basis_key.encode()).hexdigest()[:10] if len(basis_variants[(a,measure,sc)])>1 else ""
             for p in active:
                 before=next((f for f in originals if f["period"]==p), None)
                 representative=before or originals[0]
@@ -947,7 +1032,7 @@ def build_plan(data, layouts):
                           if numerator and denominator and Decimal(denominator["value"])>0 else None)
                 conflict = bool(facts.get((representative["scope"],p,a))) and fact is None
                 expected = fact["value"] if fact else before["value"] if before and not conflict else None
-                positions.append({"id":f"t:{spec['id']}:{occurrence}:{sc}:{a}:{measure}:{p}","kind":"cell","table":spec["id"],
+                positions.append({"id":f"t:{spec['id']}:{occurrence}:{sc}:{a}:{measure}:{p}{basis_suffix}","kind":"cell","table":spec["id"],
                     "account":a,"occurrence":occurrence,"label":representative["label"],"scope":representative["scope"],"period":p,"start":expected_start,
                     "unit":measure,"precision":representative["precision"],"expected":expected,"basis":identity,
                     "action":"update" if fact else "unresolved" if conflict else "retain" if before else "retain_absence" if representative["value"] is None and all(f["value"] is None for f in originals if f["period"] in active) else "unresolved",
@@ -1001,7 +1086,7 @@ def build_plan(data, layouts):
                             "account":a,"label":a,"scope":spec["scope"],"period":p,"unit":measure,"precision":2,
                             "expected":value,"action":"insert","source":f,"old":None})
     # Match long labels first. Every original citation survives in the denominator.
-    labels=sorted({*(a.split("/")[-1] for a in known_accounts if len(a.split("/")[-1])>=3 and re.search(r"[\u4e00-\u9fff]|EBITDA",a.split("/")[-1])),*ALIASES},key=len,reverse=True)
+    labels=sorted({*(a.split("/")[-1] for a in known_accounts if len(a.split("/")[-1])>=2 and re.search(r"[\u4e00-\u9fff]|EBITDA",a.split("/")[-1])),*ALIASES},key=len,reverse=True)
     label_rx=re.compile("|".join(re.escape(a) for a in labels)) if labels else re.compile(r"(?!x)x")
     qualified_accounts=defaultdict(set);segment_scopes=defaultdict(set)
     segment_names={k[2].split("/")[1] for k in facts if k[2].startswith("segment/")}
@@ -1019,7 +1104,7 @@ def build_plan(data, layouts):
         occurrences=list(label_rx.finditer(compact(txt)))
         if not occurrences:
             continue
-        last_amount=None
+        last_amount=None;last_amount_basis=None
         actors=list(actor_rx.finditer(txt))
         candidates=prose_amounts(txt)
         grouped=defaultdict(list);amount_groups={}
@@ -1057,6 +1142,13 @@ def build_plan(data, layouts):
             group_labels=list(label_rx.finditer(prefix))
             contiguous=len(group)>1 and all(re.fullmatch(r"[、，,及和与\s]*",txt[candidates[left]["span"][1]:candidates[right]["span"][0]]) for left,right in zip(group,group[1:]))
             series=contiguous or bool(group_labels and ("分别" in prefix[group_labels[-1].end():] or re.search(r"分别(?:实现|取得|发生)?$",compact(prefix[:group_labels[-1].start()]))))
+            # Several components at one explicit date are not a time series,
+            # even if an earlier sentence mentions the reporting-period vector.
+            if group:
+                local_lo,_=clause_span(txt,candidates[group[0]]["span"][0])
+                local_prefix=txt[local_lo:candidates[group[0]]["span"][0]]
+                local_dates={d["end"] for d in periods(local_prefix) if d["role"]=="data_period"}
+                if len(local_dates)==1 and not re.search(r"最近|近[一二三四两0-9]+年|报告期",local_prefix):series=False
             implicit=bool(re.search(r"最近[一二三四两0-9]+年|近[一二三四两0-9]+年|报告期|20\d{2}[-—–]20\d{2}年度",txt))
             declared_group=bool(series and implicit and declared and len(group)==len(declared) and set(old_periods).issubset(set(declared)))
             if series and len(group)>1:
@@ -1102,17 +1194,20 @@ def build_plan(data, layouts):
             foreign_reference=not segment and bool(re.search(r"子公司|参股公司|标的公司|标的资产",clause_prior))
             if foreign_reference:other_entity=True;np=op
             expected_start=(target_starts.get(np) or (np[:4]+"-01-01" if np else None)) if a in FLOW or a.startswith(("cash/","income/","segment/")) else None
-            fact=resolve_fact((sc,np,a,expected_start,m["unit"])) if np and not other_entity and not constraint and not ambiguous else None
+            basis_lo,basis_hi=clause_span(txt,m["span"][0])
+            identity=fact_basis({"title":txt[basis_lo:basis_hi],"family":"income" if a in FLOW else "balance"},a,a)
+            fact=resolve_fact((sc,np,a,expected_start,m["unit"],identity)) if np and not other_entity and not constraint and not ambiguous else None
             if fact is None and np and a=="营业收入" and not segment and not other_entity and not ambiguous and not constraint and "发行人" in clause_prior and not re.search(r"其中|主营|部分",clause_prior):
                 mapped=unique_fact(facts,(sc,np,"营业总收入",expected_start))
                 if mapped and mapped.get("mapping")=="explicit_main_statement_revenue_total":fact=mapped
             if other_entity:ambiguous=False
-            if not ambiguous and not constraint and m["unit"]=="%" and last_amount and a=="资产总计" and re.search(r"占|比重|比例",prior):
-                denominator=unique_fact(facts,(sc,np,a));numerator=unique_fact(facts,(sc,np,last_amount))
-                a=last_amount+"/占资产总计比例"
+            if not ambiguous and not constraint and m["unit"]=="%" and last_amount and a in PRIMARY_ACCOUNTS and a not in FLOW and a!=last_amount and re.search(r"占|比重|比例",clause_prior):
+                denominator_name=a
+                denominator=unique_fact(facts,(sc,np,a,None,"元",identity));numerator=unique_fact(facts,(sc,np,last_amount,None,"元",last_amount_basis))
+                a=last_amount+"/占"+a+"比例"
                 fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
                        "source":"narrative_ratio","location":txt,"priority":100,
-                       "calculation":{"operator":"share","dependencies":[[sc,np,name,None,"元",record.get("basis")] for name,record in [(last_amount,numerator),("资产总计",denominator)]]}}
+                       "calculation":{"operator":"share","dependencies":[[sc,np,name,None,"元",record.get("basis")] for name,record in [(last_amount,numerator),(denominator_name,denominator)]]}}
                       if numerator and denominator and Decimal(denominator["value"])>0 else None)
             elif m["unit"]=="%" and raw_account=="营业收入" and re.search(r"占营业收入",clause_prior) and not other_entity:
                 clause_accounts=list(label_rx.finditer(compact(txt[lo:m["span"][0]])))
@@ -1125,10 +1220,13 @@ def build_plan(data, layouts):
                            "calculation":{"operator":"share","dependencies":[[sc,np,name,expected_start,"元",record.get("basis")] for name,record in [(numerator,n),("营业收入",d)]]}} if n and d and Decimal(d["value"]) else None)
             elif m["unit"] in {"元","万元","亿元"}:
                 last_amount=a if fact and not ambiguous and not constraint else None
+                last_amount_basis=identity if last_amount else None
             elif m["unit"]=="%" and a not in RATIOS and (not fact or fact.get("source") not in {"project_formula","narrative_ratio"}):
                 fact=None
             basis_lo,basis_hi=clause_span(txt,m["span"][0])
             identity=fact_basis({"title":txt[basis_lo:basis_hi],"family":"income" if a in FLOW else "balance"},a,a)
+            if fact and fact.get("composition_business") and (identity["range"]!="finance_lease" or identity["maturity"]!="unclassified"):
+                fact=None;ambiguous=True
             change=narrative_change(facts,a,m["unit"],clause_prior,financial_suffix,wanted,declared,identity,sc) if ambiguous and not other_entity and not constraint else None
             metric_type="literal";comparison_period=None
             if change:
@@ -1138,7 +1236,7 @@ def build_plan(data, layouts):
                 fact=unique_fact(facts,(sc,np,a,expected_start,m["unit"],identity))
             conflict=bool(facts.get((sc,np,a))) and fact is None and not other_entity and not constraint
             positions.append({"id":f"p:{b['block']}:{m['span'][0]}","kind":"prose","block":b["block"],
-                "text":txt,"section":b.get("section"),"paragraph_id":b.get("paragraph_id"),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
+                "text":txt,"section":b.get("section"),"paragraph_id":b.get("paragraph_id"),"heading_path":b.get("heading_path",[]),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
                 "precision":max(0,-value.as_tuple().exponent) if value is not None else 2,
                 "expected":None if related else fact["value"] if fact else str(value*SCALES[m["unit"]]) if value is not None and np==op and not ambiguous and not conflict and (op is not None or constraint) else None,
                 "action":"unresolved" if related else "update" if fact else "retain" if np==op and not ambiguous and not conflict and (op is not None or constraint) else "unresolved",
@@ -1261,8 +1359,8 @@ def select_tables(plan, blocks):
 def narrative_references(text, accounts):
     """Literal amount references for a stable paragraph anchor, independently
     of whether the model kept every original amount or rewrote other prose."""
-    labels={*ALIASES,*PRIMARY_ACCOUNTS,*(a.split("/")[-1] for a in accounts if "占资产总计比例" not in a)}
-    labels={a for a in labels if len(a)>=3 and re.search(r"[\u4e00-\u9fff]|EBITDA",a)}
+    labels={*ALIASES,*PRIMARY_ACCOUNTS,*(a.split("/")[-1] for a in accounts if "/占" not in a)}
+    labels={a for a in labels if len(a)>=2 and re.search(r"[\u4e00-\u9fff]|EBITDA",a)}
     rx=re.compile("|".join(re.escape(a) for a in sorted(labels,key=len,reverse=True)))
     result=[];previous=None
     for m in prose_amounts(text):
@@ -1276,16 +1374,30 @@ def narrative_references(text, accounts):
             decreasing=bool(re.search(r"减少|下降|降幅",suffix))
             metric_type=("decline" if decreasing else "growth") if m["unit"]=="%" else "decrease" if decreasing else "difference"
             ps=[d for d in ps if not re.search(r"(?:较|比)$",text[max(0,d["span"][0]-2):d["span"][0]])]
-        if m["unit"]=="%" and a=="资产总计" and previous:
-            a=previous+"/占资产总计比例"
+        if m["unit"]=="%" and a in PRIMARY_ACCOUNTS and previous and a!=previous and "占" in prefix:
+            a=previous+"/占"+a+"比例"
         elif m["unit"] in {"元","万元","亿元"}:
             previous=a
-        result.append({**m,"account":a,"period":ps[-1]["end"] if ps else None,"metric_type":metric_type})
+        full_hits=list(rx.finditer(compact(text[:m["span"][0]])))
+        group=(a,full_hits[-1].start() if full_hits else -1,m["unit"],metric_type)
+        lo,_=clause_span(text,m["span"][0])
+        local_dates=[d for d in ps if d["span"][0]>=lo]
+        basis_text=compact(prefix)[max(0,hits[-1].start()-12):]
+        result.append({**m,"account":a,"period":ps[-1]["end"] if ps else None,"start":ps[-1]["start"] if ps else None,"metric_type":metric_type,
+                       "basis":fact_basis({"title":basis_text},a,a),"_group":group,"_dates":local_dates})
+    groups=defaultdict(list)
+    for entry in result:groups[entry["_group"]].append(entry)
+    for entries in groups.values():
+        dates=entries[0]["_dates"]
+        unique=list(dict.fromkeys((d["end"],d["start"]) for d in dates))
+        if len(entries)>1 and len(unique)==len(entries):
+            for entry,(period,start) in zip(entries,unique):entry["period"]=period;entry["start"]=start
+    for entry in result:entry.pop("_group",None);entry.pop("_dates",None)
     return result
 
 def reference_account(key):
-    if key.endswith("/占资产总计比例"):
-        return key.split("/")[-2]+"/占资产总计比例"
+    if "/占" in key and key.endswith("比例"):
+        return "/".join(key.split("/")[-2:])
     return key.split("/")[-1]
 
 
@@ -1319,6 +1431,17 @@ def source_scope_conflicts(plan, matched, field_cache):
             other=fact_for("parent" if spec["scope"]=="consolidated" else "consolidated")
             if other and observed==decimal(display(other["value"],field["unit"],field["precision"])):
                 conflicts.add(identity);break
+    basis_requirements=defaultdict(list)
+    for position in plan["positions"]:
+        if position["kind"]=="cell" and position.get("basis") and position.get("expected") is not None:
+            basis_requirements[position["table"]].append(position)
+    for identity,positions in basis_requirements.items():
+        actual=defaultdict(list)
+        for field in field_cache.get(identity,[]):actual[(field["account"],field["scope"],field["unit"])].append(field.get("basis"))
+        for position in positions:
+            candidates=actual.get((position["account"],position["scope"],position["unit"]),[])
+            if candidates and not any(same_basis(basis,position["basis"]) for basis in candidates):
+                conflicts.add(identity);break
     return conflicts
 
 
@@ -1345,13 +1468,22 @@ def audit(plan, blocks, selection=None):
         suffix=REPORT_RELATIVE.sub("@report@",REPORT_SERIES.sub("@report@",suffix))
         return (marker[1]+":" if marker else "")+compact(NUM.sub("#",DATE.sub("@",suffix)))
     prose_index=defaultdict(list);anchor_index=defaultdict(list);amount_cache={};period_cache={};old_amount_cache={};shape_cache={}
+    paragraph_ids=defaultdict(list);deleted_index=defaultdict(list);semantic_index=defaultdict(list);reference_cache={}
+    semantic_keys={reference_account(p["account"]).split("/占",1)[0] for p in plan["positions"] if p["kind"]=="prose"}
+    semantic_labels=semantic_keys|{label for label in ALIASES if account(label) in semantic_keys}
+    semantic_rx=re.compile("|".join(re.escape(label) for label in sorted(semantic_labels,key=len,reverse=True))) if semantic_labels else None
     for b in paragraphs:
         prose_index[shape(b["text"])].append(b)
         marker=re.match(r"^\s*(\d+)[、.]",b["text"])
         if marker:anchor_index[(b.get("section"),marker[1])].append(b)
+        if b.get("paragraph_id"):paragraph_ids[(b.get("section"),b["paragraph_id"])].append(b)
+        if b.get("deleted_text"):deleted_index[(b.get("section"),b["deleted_text"])].append(b)
+        if semantic_rx and not b["external"] and ("。" in b["text"] or prose_amounts(b["text"])):
+            for name in {account(m[0]) for m in semantic_rx.finditer(compact(b["text"]))}:
+                semantic_index[(b.get("section"),name)].append(b)
     copies=defaultdict(set)
     for p in plan["positions"]:
-        if p["kind"]=="cell":copies[(p["table"],p["account"],p["unit"],p["scope"])].add(p.get("occurrence",0))
+        if p["kind"]=="cell":copies[(p["table"],p["account"],p["unit"],p["scope"],json.dumps(p.get("basis"),sort_keys=True))].add(p.get("occurrence",0))
     grouped_prose=defaultdict(list)
     for p in plan["positions"]:
         if p["kind"]=="prose":grouped_prose[p["block"]].append(p)
@@ -1373,11 +1505,11 @@ def audit(plan, blocks, selection=None):
                 if block.get("external") or block.get("section")!=p.get("section"):continue
                 if block["kind"]=="t" and caption_account(block["title"])==p["context_account"]:
                     for field in fields(block,default_scope=block.get("scope") or p["scope"],default_unit=block.get("unit")):
-                        if field["account"]==p["account"] and field["period"]==p["period"] and field["scope"]==p["scope"] and same_basis(field.get("basis"),p.get("basis")):
+                        if field["account"]==p["account"] and field["period"]==p["period"] and field["scope"]==p["scope"] and same_basis(field.get("basis"),p.get("basis")) and (not p.get("start") or (field.get("start") or field["period"][:4]+"-01-01")==p["start"]):
                             hits.append((field["value"],{"block":block["block"],"row":field["row"],"cell":field["cell"]}))
                 elif block["kind"]=="p" and p["context_account"] in block["text"] and (scope(block["text"]) or block.get("scope"))==p["scope"]:
                     for ref in narrative_references(block["text"],disclosure_accounts):
-                        if ref["account"]==p["account"] and ref["period"]==p["period"]:
+                        if ref["account"]==reference_account(p["account"]) and ref["period"]==p["period"] and (not p.get("start") or ref.get("start")==p["start"]):
                             hits.append((str(ref["value"]*SCALES[ref["unit"]]),{"block":block["block"],"span":ref["span"]}))
             result["verdict"]="missing"
             if len(hits)==1:
@@ -1399,8 +1531,8 @@ def audit(plan, blocks, selection=None):
             t=matched.get(p["table"])
             if t:
                 fs=field_cache[p["table"]]
-                candidates=[f for f in field_index[p["table"]].get((p["account"],p["scope"],p["period"],p["unit"]),[]) if not p.get("start") or (f.get("start") or f["period"][:4]+"-01-01")==p["start"]]
-                count=len(copies[(p["table"],p["account"],p["unit"],p["scope"])])
+                candidates=[f for f in field_index[p["table"]].get((p["account"],p["scope"],p["period"],p["unit"]),[]) if (not p.get("start") or (f.get("start") or f["period"][:4]+"-01-01")==p["start"]) and (not p.get("basis") or same_basis(f.get("basis"),p["basis"]))]
+                count=len(copies[(p["table"],p["account"],p["unit"],p["scope"],json.dumps(p.get("basis"),sort_keys=True))])
                 if len(candidates)==count and p.get("occurrence",0)<len(candidates):
                     f=sorted(candidates,key=lambda x:x["row"])[p.get("occurrence",0)]
                     result["target"]={"block":t["block"],"row":f["row"],"cell":f["cell"],"text":f["text"]}
@@ -1421,8 +1553,9 @@ def audit(plan, blocks, selection=None):
             candidates=[b for b in prose_index.get(shape_cache[p["text"]],[]) if not b["external"] and b.get("section")==p.get("section")]
             fallback=False
             if not candidates:
-                relevant=[b for b in paragraphs if not b["external"] and b.get("section")==p.get("section")]
-                linked=[b for b in relevant if p.get("paragraph_id") and b.get("paragraph_id")==p["paragraph_id"] or b.get("deleted_text")==p["text"]]
+                linked=paragraph_ids.get((p.get("section"),p.get("paragraph_id")),[]) if p.get("paragraph_id") else []
+                if not linked:linked=deleted_index.get((p.get("section"),p["text"]),[])
+                linked=[b for b in linked if not b["external"]]
                 if len(linked)==1:candidates=linked;fallback=True
             if not candidates:
                 marker=re.match(r"^\s*(\d+)[、.]",p["text"])
@@ -1432,24 +1565,31 @@ def audit(plan, blocks, selection=None):
                     candidates=[b for b in anchor_index.get((p.get("section"),marker[1]),[]) if token in compact(b["text"]) and not b["external"]]
                     fallback=bool(candidates)
             if not candidates:
-                token=reference_account(p["account"])
+                token=reference_account(p["account"]).split("/占",1)[0]
                 # Semantic fallback requires the same section and an explicit
                 # account. Same amounts and physical paragraph numbers are not anchors.
-                candidates=[b for b in paragraphs if not b["external"] and b.get("section")==p.get("section") and token in compact(b["text"]) and
-                            ("。" in b["text"] or prose_amounts(b["text"])) and
+                candidates=[b for b in semantic_index.get((p.get("section"),token),[]) if
                             (p.get("scope") in {None,"consolidated"} and scope(b["text"])!="parent" or scope(b["text"])==p.get("scope"))]
+                if len(candidates)>1 and p.get("heading_path"):
+                    scoped=[b for b in candidates if b.get("heading_path")==p["heading_path"]]
+                    if scoped:candidates=scoped
                 fallback=bool(candidates)
             if len(candidates)==1:
                 b=candidates[0]
                 if fallback:
                     group=grouped_prose[p["block"]]
                     result["target"]={"block":b["block"],"anchor_only":True}
-                    refs=narrative_references(b["text"],[x["account"] for x in group])
+                    reference_key=(b["block"],p["block"])
+                    if reference_key not in reference_cache:reference_cache[reference_key]=narrative_references(b["text"],[x["account"] for x in group])
+                    refs=reference_cache[reference_key]
                     key=reference_account(p["account"])
-                    choices=[x for x in refs if x["account"]==key and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal")]
+                    choices=[x for x in refs if x["account"]==key and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal") and x["period"] in {p["period"],p.get("old_period")} and
+                             (p.get("metric_type","literal")!="literal" or not p.get("basis") or same_basis(x.get("basis"),p["basis"]))]
                     same=[x for x in group if x["account"]==p["account"] and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal")]
                     current_choices=[x for x in choices if x["period"]==p["period"]]
-                    if len(current_choices)==1 and len(same)==1:choices=current_choices
+                    same_period=[x for x in same if x["period"]==p["period"]]
+                    if len(same_period)==1 and current_choices and (len(current_choices)==1 or all(x["value"]==decimal(display(p["expected"],p["unit"],p["precision"])) for x in current_choices)):
+                        choices=current_choices[:1];same=same_period
                     if len(choices)==len(same)==1:
                         m=choices[0]
                         result["target"]={"block":b["block"],"span":m["span"],"text":m["literal"]}
@@ -1690,7 +1830,7 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     if not labels:continue
                     at=lo+labels[-1].end();flow=label in FLOW or label.endswith(("收入","成本"))
                     text="（"+"、".join(period_text(pe,flow,first.get("source_starts",{}).get(pe)) for pe in dates)+"）"
-                    changes.append((at-lo,at-lo,text))
+                    if text not in raw[at:offset]:changes.append((at-lo,at-lo,text))
                 # A known series can have its own explicit dates while an unknown
                 # series in the same sentence keeps the original report dates.
                 for entries in series_groups.values():
@@ -1703,7 +1843,7 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     at=lo+labels[-1].end();dates=first.get("target_periods") or []
                     if not dates:continue
                     text="（"+"、".join(period_text(pe,all(e.get("start") for e in entries),next((e.get("start") for e in entries if e["period"]==pe),None)) for pe in dates)+"）"
-                    changes.append((at-lo,at-lo,text))
+                    if text not in raw[at:offset]:changes.append((at-lo,at-lo,text))
                     for entry in entries:
                         start,end=entry["target"]["span"]
                         changes.append((start-lo,end-lo,display(entry["expected"],entry["unit"],entry["precision"])+(entry["unit"] if entry.get("unit_suffix",True) else "")))
@@ -1766,17 +1906,41 @@ def minimal_fact_sentence(position):
 def repair_missing_facts(root,plan,report,patcher,author):
     from lxml import etree as E
     body=root.find(q("body"));corrected=[]
+    independent_amounts=defaultdict(list)
+    accounts={p["account"] for p in plan["positions"] if p["kind"]=="prose"}
+    for position in report["positions"]:
+        target=position.get("target") or {}
+        if position["kind"]!="prose" or position["verdict"]!="wrong" or not target.get("span") or position.get("expected") is None or not position.get("source"):continue
+        independent_amounts[target["block"]].append(position)
+    for block,positions in independent_amounts.items():
+        node=body[block];raw=paragraph_text(node);references=narrative_references(raw,accounts);operations=[];ids=[]
+        for position in positions:
+            target=position["target"]
+            proof=[ref for ref in references if ref["span"]==target["span"] and ref["account"]==reference_account(position["account"]) and
+                   ref["period"]==position["period"] and ref["unit"]==position["unit"] and ref.get("metric_type","literal")==position.get("metric_type","literal")]
+            if len(proof)!=1:continue
+            lo,hi=target["span"]
+            operations.append((lo,hi,display(position["expected"],position["unit"],position["precision"])+(position["unit"] if position.get("unit_suffix",True) else "")))
+            ids.append(position["id"])
+        operations=sorted(set(operations),reverse=True)
+        if any(operations[i][0]<operations[i+1][1] for i in range(len(operations)-1)):continue
+        for lo,hi,replacement in operations:raw=raw[:lo]+replacement+raw[hi:]
+        if operations and try_replace(node,paragraph_text(node),raw,patcher,author):corrected.extend(ids)
     # Prose supplements stay in their uniquely established paragraph; no text
     # is appended to an arbitrary chapter when alignment is ambiguous.
     for position in report["positions"]:
         if position["kind"]!="prose" or position["verdict"]!="uncovered" or not position.get("target") or not position["target"].get("anchor_only") or position.get("expected") is None or not position.get("source"):continue
         node=body[position["target"]["block"]];raw=paragraph_text(node)
-        if try_replace(node,raw,raw+minimal_fact_sentence(position),patcher,author):corrected.append(position["id"])
+        sentence=minimal_fact_sentence(position)
+        if sentence in raw:continue  # no accumulating supplements for an unlocated requirement
+        if try_replace(node,raw,raw+sentence,patcher,author):corrected.append(position["id"])
     blocks=layout_document(body);anchors={};anchor_nodes={b["block"]:body[b["block"]] for b in blocks if b["kind"]=="p"}
     for position in report["positions"]:
         if position["kind"]!="disclosure" or position["verdict"]!="missing" or position.get("expected") is None:continue
         candidates=[b for b in blocks if b["kind"]=="p" and b.get("section")==position.get("section") and
                     (b["text"]==position["anchor_text"] or len(b["text"])<80 and "。" not in b["text"] and caption_account(b["text"])==position["context_account"])]
+        exact=[b for b in candidates if b["text"]==position["anchor_text"]]
+        if exact:candidates=exact
         if len(candidates)!=1:continue
         anchor=anchors.get(candidates[0]["block"],anchor_nodes[candidates[0]["block"]])
         node=E.Element(q("p"));props=E.SubElement(node,q("pPr"));rprops=E.SubElement(props,q("rPr"))
@@ -1788,9 +1952,9 @@ def repair_missing_facts(root,plan,report,patcher,author):
     return corrected
 
 
-def _repair_document(root, plan, author):
+def _repair_document(root, plan, author, initial_blocks=None, initial_report=None):
     patcher=Patcher(root,True,author)
-    body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
+    body=root.find(q("body"));blocks=initial_blocks if initial_blocks is not None else layout_document(body);selection=select_tables(plan,blocks)
     row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
     corrected=roll_table_periods(root,plan,patcher,author,blocks,selection)
     if corrected:
@@ -1800,7 +1964,7 @@ def _repair_document(root, plan, author):
             if table:row_cache.pop(body[table["block"]],None)
         blocks=layout_document(body,table_rows=row_cache);selection=None
         row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
-    result=audit(plan,blocks,selection)
+    result=audit(plan,blocks,selection) if corrected or initial_report is None else copy.deepcopy(initial_report)
     local=repair_prose_clauses(root,plan,result,patcher,author)
     if local:
         corrected.extend(local)
@@ -1828,6 +1992,7 @@ def _repair_document(root, plan, author):
                 if not re.fullmatch(r"[，,、\s]*占[^。；;\d]{1,30}",prefix):continue
                 value=display(last["expected"],last["unit"],last["precision"])+last["unit"]
                 offset=first["target"]["span"][1]
+                if prefix+value in raw[offset:]:continue
                 if not try_replace(target,raw,raw[:offset]+prefix+value+raw[offset:],patcher,author):continue
                 corrected.append(last["id"]);continue
             if found:continue
@@ -1840,6 +2005,7 @@ def _repair_document(root, plan, author):
                 if d["end"] in mapping:changes.append((*d["span"],period_text(mapping[d["end"]],bool(d["start"] or "年度" in d["raw"]),next((p.get("start") for p in group if p["old_period"]==d["end"] and p.get("start")),None))))
             for lo,hi,value in sorted(changes,reverse=True):clause=clause[:lo]+value+clause[hi:]
             clause=re.sub(r"^\s*\d+[、.]","",clause).rstrip("，,")+"。"
+            if clause in raw:continue
             if not try_replace(target,raw,raw+clause,patcher,author):continue
             corrected.extend(p["id"] for p in missing);continue
         if all(p["verdict"]=="correct" for p in group):continue
@@ -1939,7 +2105,9 @@ def independent_plan(plan):
         source=p.get("source") or {}
         if source.get("calculation"):
             calculation=source.get("calculation",{})
-            independently_derived=derived_fact(indexed,calculation.get("operator"),calculation.get("dependencies",[]),plan.get("formula_definitions",[]))
+            independently_derived=compose_maturity_facts(indexed,p.get("scope"),p.get("period"),source["composition_business"]) if source.get("composition_business") else derived_fact(indexed,calculation.get("operator"),calculation.get("dependencies",[]),plan.get("formula_definitions",[]))
+            if source.get("composition_business") and ((p.get("basis") or {}).get("range")!="finance_lease" or (p.get("basis") or {}).get("maturity")!="unclassified"):
+                independently_derived=None
             if independently_derived is None or Decimal(independently_derived["value"])!=Decimal(p["expected"]):
                 rejected.append({"id":p["id"],"reason":"independent_derivation_disagrees"})
                 p.update(expected=None,action="unresolved",reason="independent_derivation_disagrees")
@@ -1998,7 +2166,7 @@ def repair_document(root, plan, author):
     before=audit(trusted,original_blocks)
     candidate=copy.deepcopy(root)
     for index,node in enumerate(candidate.find(q("body"))):node.set("data-bb-guard-origin",str(index))
-    report=_repair_document(candidate,trusted,author)
+    report=_repair_document(candidate,trusted,author,original_blocks,before)
     old_body=root.find(q("body"));new_body=candidate.find(q("body"))
     staged_origins={int(node.get("data-bb-guard-origin")):node for node in new_body if node.get("data-bb-guard-origin") is not None}
     def origin_of(block):
@@ -2021,6 +2189,19 @@ def repair_document(root, plan, author):
     for key,delta in relation_failures(candidate_blocks).items():
         origin=origin_of(key[0])
         if origin is not None and delta>prior_relations.get((origin,*key[1:]),Decimal(0)):rollback.add(origin)
+    try:
+        from .financial_relations import introduced_violations
+    except ImportError:
+        from financial_relations import introduced_violations
+    original_tables={b["block"]:b for b in original_blocks if b["kind"]=="t"}
+    independent_relations=[];relation_count=0
+    for table in (b for b in candidate_blocks if b["kind"]=="t"):
+        origin=origin_of(table["block"])
+        if origin not in original_tables:continue
+        violations,count=introduced_violations(original_tables[origin],table,sys.modules[__name__]);relation_count+=count
+        if violations:
+            rollback.add(origin)
+            independent_relations.extend({"block":origin,**violation} for violation in violations)
     if rollback and not all(index in staged_origins for index in rollback):
         new_body=copy.deepcopy(old_body);rollback=set(range(len(old_body)))
     else:
@@ -2033,11 +2214,12 @@ def repair_document(root, plan, author):
     # Keep the original body object: callers such as python-docx cache it.
     for node in list(old_body):old_body.remove(node)
     for node in list(new_body):old_body.append(node)
-    final=audit(trusted,layout_document(root.find(q("body"))))
+    final=audit(trusted,layout_document(root.find(q("body")))) if rollback else after
     before_verdicts={p["id"]:p["verdict"] for p in before["positions"]}
     final["corrected"]=[p["id"] for p in final["positions"] if p["verdict"]=="correct" and before_verdicts.get(p["id"])!="correct"]
     final["write_guard"]={"version":"financial-write-guard-v1","rejected":rejected,
-                          "rolled_back_blocks":sorted(rollback),"attempted":report.get("corrected",[])}
+                          "rolled_back_blocks":sorted(rollback),"attempted":report.get("corrected",[]),
+                          "independent_relation_count":relation_count,"relation_violations":independent_relations}
     return final
 
 

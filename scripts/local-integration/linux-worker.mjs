@@ -61,7 +61,7 @@ export function workerArgs(config){
     return [{...rest,names:names.filter(n=>n!=='mount')},{...rest,names:['mount'],args:[...(rule.args??[]),{index:3,value:14,op:'SCMP_CMP_NE'}]}];
   });
   const seccomp=join(runtime,'local-worker-seccomp.json');writeFileSync(seccomp,JSON.stringify(profile));
-  const env={BB_LOCAL_INSTANCE:instance,DATABASE_URL:databaseURL.replace('127.0.0.1','host.docker.internal'),
+  const env={BB_LOCAL_INSTANCE:instance,...(process.env.BB_LOCAL_PORT_BASE?{BB_LOCAL_PORT_BASE:process.env.BB_LOCAL_PORT_BASE}:{}),DATABASE_URL:databaseURL.replace('127.0.0.1','host.docker.internal'),
     AZURE_STORAGE_CONNECTION_STRING:blobConnection.replace('127.0.0.1','host.docker.internal'),
     BB_RUN_RUNTIME_ENABLED:'1',BB_PAID_AUTHORING_ENABLED:'1',BB_PAID_REVIEW_ENABLED:'1',
     BB_DEPLOYMENT_TIER:'local',BB_TRIAL_GUARD:'off',BB_WORKER_GROUP:'local-integration-linux',
