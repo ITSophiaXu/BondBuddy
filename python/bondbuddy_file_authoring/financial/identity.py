@@ -1,0 +1,202 @@
+"""Financial checker identity; moved without behavior changes."""
+from __future__ import annotations
+from .parsing import *
+
+def source_facts(layouts, data):
+    issuer = data.get("target", {}).get("issuer_name", "")
+    facts = defaultdict(list); unresolved = []; segment_tables=[]
+    for layout in layouts:
+        if not layout.get("financial"):
+            continue
+        extracted=0
+        joined = " ".join(b.get("text", "") for b in layout["blocks"] if b["kind"] == "p")
+        report_head=layout.get("headers","")+" "+joined[:2000]+" "+" ".join(c["text"] for b in layout["blocks"][:12] if b["kind"]=="t" for row in b["rows"][:5] for c in row)
+        if issuer and compact(issuer) not in compact(report_head):
+            unresolved.append(layout["file"] + ":issuer_unconfirmed"); continue
+        # A report heading/header defines its period, not company history dates.
+        heading = layout.get("headers", "") + " " + " ".join(b.get("text", "") for b in layout["blocks"][:12]
+                  if b["kind"] == "p" and (re.match(r"^(?:截至|截止)?20\d{2}年",compact(b.get("text","")))
+                  or ("财务" in b.get("text","") and len(b.get("text",""))<80)))
+        dp = periods(heading)
+        ends = set(p["end"] for p in dp)
+        default_period = next(iter(ends)) if len(ends) == 1 else None
+        default_start = next((p["start"] for p in dp if p["end"]==default_period and p["start"]),None)
+        default_unit = unit(joined)
+        ds = scope(heading) or ("consolidated" if "合并财务报表范围" in joined[:20000] else None)
+        prior_statement=None
+        for table in (b for b in layout["blocks"] if b["kind"] == "t"):
+            if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
+            if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
+            leading=" ".join(c["text"] for row in table["rows"][:5] for c in row)
+            table=dict(table)
+            if re.search(r"资产负债表|利润表|现金流量表",leading):
+                table["family"]=family(leading);table["scope"]=scope(leading) or table.get("scope")
+            elif not table["title"] and prior_statement:
+                table["family"]=prior_statement
+            prior_statement=table["family"] if table["family"] in {"balance","income","cash"} else None
+            u = unit(leading) or unit(table["context"]) or table.get("unit") or default_unit
+            local_periods=periods(table["context"]+" "+leading)
+            local_ends={p["end"] for p in local_periods}
+            table_period=default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
+            table_start=next((p["start"] for p in local_periods if p["end"]==table_period and p["start"]),None) or default_start
+            source_fields=fields(table, table_period, ds, u, True)
+            segment_columns,_=numeric_columns(table,table_period,ds or "unresolved",u)
+            if any(c.get("concept") for c in segment_columns.values()):
+                segment_fields=fields(table,table_period,ds or "unresolved",u,True)
+                segment_tables.append((layout,table,segment_fields,table_start))
+                source_fields=[f for f in source_fields if not f["account"].startswith("segment/")]
+            if table.get("_unresolved_sections"):unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
+            names={f["account"] for f in source_fields}
+            income_prefix=set()
+            for row in table["rows"]:
+                if not row:continue
+                label=account(row[0]["text"])
+                if label in {"营业成本","营业总成本"}:break
+                income_prefix.add(label)
+            is_main=(table["family"]=="balance" and bool(names & {"资产总计","负债合计"})) or (table["family"]=="income" and "净利润" in names and bool(names & {"营业收入","营业总收入"})) or (table["family"]=="cash" and "经营活动产生的现金流量净额" in names)
+            for f in source_fields:
+                if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
+                    continue
+                priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
+                key = (f["scope"], f["period"], f["account"])
+                if layout.get("sheet"):
+                    from openpyxl.utils import get_column_letter
+                    from urllib.parse import quote
+                    location=f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f['cell']+1)}{f['row']+1}"
+                else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
+                extracted+=1
+                facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
+                                   "family": table["family"],
+                                   "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
+                                   "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
+                                   "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
+        if not extracted:unresolved.append(layout["file"]+":financial_facts_unavailable")
+    # Attach unscoped business notes only when both reported revenue and cost
+    # totals corroborate the same explicitly scoped main statement. Never use
+    # an inherited parent heading, or a matching individual amount, as proof.
+    for layout,table,fs,start in segment_tables:
+        recovered=not fs;resolved_periods=set();added_records=[]
+        if not fs:
+            # A note's "本期" has no literal date. Corroborate its displayed
+            # totals with an explicitly dated main statement in this same file.
+            possible=sorted({pe for (sc,pe,a),rs in facts.items() if a in {"营业收入","营业总收入","营业成本"}
+                             and any(r.get("family")=="income" and r["source"]==layout["file"] for r in rs)})
+            fs=[f for pe in possible for f in fields(table,pe,"unresolved",table.get("unit"),True)]
+        periods_in_table=sorted({f["period"] for f in fs})
+        for pe in periods_in_table:
+            totals={f["account"].rsplit("/",1)[-1]:f for f in fs if f["period"]==pe
+                    and f["account"].split("/")[1] in {"合计","总计"} and f["value"] is not None}
+            if set(totals)!={"营业收入","营业成本"}:continue
+            corroborated=[]
+            for sc in ("consolidated","parent"):
+                income=[r for a in ("营业收入","营业总收入") for r in facts.get((sc,pe,a),[]) if r.get("family")=="income"]
+                costs=[r for r in facts.get((sc,pe,"营业成本"),[]) if r.get("family")=="income"]
+                step=SCALES[totals["营业收入"]["unit"]]*Decimal(1).scaleb(-totals["营业收入"]["precision"])
+                agrees=lambda rs,f: any((Decimal(r["value"])/step).quantize(Decimal(1),rounding=ROUND_HALF_UP)==(Decimal(f["value"])/step).quantize(Decimal(1),rounding=ROUND_HALF_UP) for r in rs if r["source"]==layout["file"])
+                if agrees(income,totals["营业收入"]) and agrees(costs,totals["营业成本"]):corroborated.append(sc)
+            if len(corroborated)!=1:
+                unresolved.append(layout["file"]+":segment_scope_unresolved");continue
+            sc=corroborated[0]
+            main_starts={r.get("start") for r in facts.get((sc,pe,"营业收入"),[])+facts.get((sc,pe,"营业总收入"),[]) if r["source"]==layout["file"] and r.get("start")}
+            if len(main_starts)!=1:
+                unresolved.append(layout["file"]+":segment_start_unresolved");continue
+            resolved_periods.add(pe)
+            if table.get("scope_evidence")=="explicit" and table.get("scope") not in {None,sc}:
+                unresolved.append(layout["file"]+":segment_scope_conflict");continue
+            for f in fs:
+                if f["period"]!=pe or f["value"] is None or not f["account"].startswith("segment/"):continue
+                added_records.append((sc,pe,f["account"]))
+                facts[(sc,pe,f["account"])].append({"value":f["value"],"priority":50,"source":layout["file"],
+                    "family":"segment","start":start or next(iter(main_starts)),
+                    "location":f"docx/t/{table['block']}/{f['row']}/{f['cell']}","scope_evidence":"main_statement_totals"})
+        if recovered and len(resolved_periods)>1:
+            prefix=f"docx/t/{table['block']}/"
+            for key in set(added_records):
+                facts[key]=[r for r in facts[key] if not (r["source"]==layout["file"] and r["location"].startswith(prefix))]
+                if not facts[key]:facts.pop(key)
+            unresolved.append(layout["file"]+":segment_period_ambiguous")
+    return facts, unresolved
+
+
+def unique_fact(facts, key):
+    records = facts.get(tuple(key[:3]), [])
+    expected_start=key[3] if len(key)>3 else key[1][:4]+"-01-01" if key[2] in FLOW and key[1] else None
+    if expected_start:
+        records=[r for r in records if r.get("start") in {None,expected_start}]
+    if not records:
+        return None
+    quantum=max(Decimal(r.get("quantum",".01")) for r in records)
+    if len({(Decimal(r["value"])/quantum).quantize(Decimal(1),rounding=ROUND_HALF_UP) for r in records}) != 1:
+        return None
+    records=[r for r in records if r["priority"]==max(x["priority"] for x in records)]
+    return records[0]
+
+
+def formula_fact(facts, key, formulas, seen=None):
+    found=unique_fact(facts,key)
+    if found:return found
+    if facts.get(tuple(key[:3])):return None  # Conflicting literals must never be bypassed by a formula.
+    s,p,a=key[:3];seen=set(seen or ())
+    if a in seen:return None
+    seen.add(a)
+    if a.startswith("segment/") and a.rsplit("/",1)[-1] in {"营业毛利润","营业毛利率"}:
+        prefix=a.rsplit("/",1)[0]
+        revenue=unique_fact(facts,(s,p,prefix+"/营业收入",key[3] if len(key)>3 else p[:4]+"-01-01"))
+        cost=unique_fact(facts,(s,p,prefix+"/营业成本",key[3] if len(key)>3 else p[:4]+"-01-01"))
+        if not revenue or not cost:return None
+        income=Decimal(revenue["value"]);value=income-Decimal(cost["value"])
+        if a.endswith("营业毛利率"):
+            if not income:return None
+            value=value/income*100
+        return {"value":str(value),"source":"project_formula","priority":50,
+                "location":revenue["location"]+";"+cost["location"],"start":revenue.get("start")}
+    expression=None
+    for text in formulas:
+        normalized=compact(text).replace("＝","=")
+        if "=" not in normalized:continue
+        lhs,rhs=normalized.split("=",1)
+        lhs=lhs.split(",")[0].split("，")[0]
+        if account(lhs)==a:
+            expression=(text,rhs.rstrip("。；;"));break
+    if expression is None and a in DEFAULT_FORMULAS:expression=(a+"="+DEFAULT_FORMULAS[a],DEFAULT_FORMULAS[a])
+    if expression is None:return None
+    text,rhs=expression
+    rhs=rhs.replace("×","*").replace("÷","/").replace("－","-").replace("−","-")
+    explicit_percent=bool(re.search(r"\*100%?",rhs))
+    rhs=rhs.replace("%","")
+    names={};pieces=[]
+    for token in re.split(r"([+*/()\-])",rhs):
+        if not token:continue
+        if token in "+-*/()":pieces.append(token);continue
+        if decimal(token) is not None:pieces.append(token);continue
+        name=account(token)
+        if name=="息税折旧摊销前利润":name="EBITDA"
+        # Display aliases for standard total lines, never total-revenue aliases.
+        name={"流动资产":"流动资产合计","流动负债":"流动负债合计"}.get(name,name)
+        dependency_key=(s,p,name,key[3]) if len(key)>3 and name in FLOW else (s,p,name)
+        f=formula_fact(facts,dependency_key,formulas,seen)
+        if f is None:return None
+        identifier=f"v{len(names)}";names[identifier]=Decimal(f["value"]);pieces.append(identifier)
+    try:
+        import ast
+        tree=ast.parse("".join(pieces),mode="eval")
+        def calc(n):
+            if isinstance(n,ast.Expression):return calc(n.body)
+            if isinstance(n,ast.Name):return names[n.id]
+            if isinstance(n,ast.Constant) and isinstance(n.value,(int,float)):return Decimal(str(n.value))
+            if isinstance(n,ast.UnaryOp) and isinstance(n.op,(ast.UAdd,ast.USub)):
+                return calc(n.operand) if isinstance(n.op,ast.UAdd) else -calc(n.operand)
+            if isinstance(n,ast.BinOp):
+                left,right=calc(n.left),calc(n.right)
+                if isinstance(n.op,ast.Add):return left+right
+                if isinstance(n.op,ast.Sub):return left-right
+                if isinstance(n.op,ast.Mult):return left*right
+                if isinstance(n.op,ast.Div):return left/right
+            raise ValueError("unsupported_project_formula")
+        value=calc(tree)
+        if (a in RATIOS or len(key)>4 and key[4]=="%") and a not in {"流动比率","速动比率","EBITDA利息保障倍数"} and not explicit_percent:value*=100
+        return {"value":str(value),"priority":100,"source":"project_formula","location":text}
+    except (ValueError,KeyError,SyntaxError,ZeroDivisionError,InvalidOperation):
+        return None
+
+

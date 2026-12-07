@@ -184,6 +184,11 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       originals.set('task.md',digest(taskInstructions));
       for(const name of ['read_material.py','word_patch.py','pdf_pages.py',...(direct?['direct_batch.py','financial_occurrences.py']:[])])
         await copyFile(join(helpers,name),join(cwd,name));
+      if(direct){
+        await mkdir(join(cwd,'financial'),{recursive:true});
+        for(const name of ['__init__.py','primitives.py','parsing.py','identity.py','plan.py','auditing.py','repair.py'])
+          await copyFile(join(helpers,'financial',name),join(cwd,'financial',name));
+      }
       if(controlled){
         await writeFile(join(cwd,'fixed-edit.md'),fixedEditInstructions!,{mode:0o400});
         originals.set('fixed-edit.md',digest(await checkedFile(cwd,'fixed-edit.md')));
