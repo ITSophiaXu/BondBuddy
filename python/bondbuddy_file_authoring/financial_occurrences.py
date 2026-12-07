@@ -220,13 +220,19 @@ def fact_basis(table, label, key, column=""):
     elif re.search(r"受限|受到限制",text):extent="restricted"
     elif "融资租赁" in text:extent="finance_lease"
     elif re.search(r"关联方|关联交易|交易对手",title):extent="counterparty"
-    parent=key.rsplit("/",1)[0] if "/" in key else ""
+    parent=key.rsplit("/",1)[0] if "/" in key else (caption_account(title) or "") if key not in PRIMARY_ACCOUNTS and not re.search(r"合计|总计",label) else ""
     return {"measure":measure,"range":extent,"parent":parent,
             "role":"total" if key in PRIMARY_ACCOUNTS or re.search(r"合计|总计",label) else "component"}
 
 
 def same_basis(left, right):
     return left is not None and right is not None and all(left.get(k)==right.get(k) for k in ("measure","range","parent","role"))
+
+
+def caption_account(title):
+    names={a for a in PRIMARY_ACCOUNTS if a in compact(title) and a not in RATIOS}
+    names={a for a in names if not any(a!=b and a in b for b in names)}
+    return next(iter(names)) if len(names)==1 else None
 
 
 def value_state(text):
@@ -306,7 +312,7 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                            "scope": current_scope, "external": external, "section": section})
         elif node.tag == q("tbl"):
             title = next((s for s in reversed(preceding) if len(s) < 110 and "。" not in s and
-                          re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s)), "")
+                          (re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s) or caption_account(s))), "")
             rows=table_rows.get(node) if table_rows is not None else None
             if rows is None:rows=table_layout(node)
             leading=" ".join(c["text"] for row in rows[:5] for c in row)
@@ -462,6 +468,8 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
             key=canonical_concept(key)
+            if a in {"合计","总计"} and not aggregate and not cat and caption_account(table.get("title","")):
+                key=caption_account(table["title"])
             header=" ".join(c["text"] for r in table["rows"][:count] for c in r if c["col"]<=cell["col"]<c["col"]+c["span"])
             values.append({**cell, **col, "account": key, "label": label,"basis":fact_basis(table,label,key,header),"statement_use":table["family"],
                            "value": str(value * SCALES[col["unit"]]) if value is not None else None,"value_state":value_state(cell["text"]),
@@ -558,7 +566,7 @@ def source_facts(layouts, data):
                 else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],"basis":f["basis"],"entity":issuer,"value_state":f["value_state"],
-                                   "family": table["family"],
+                                   "family": table["family"],"disclosure_account":caption_account(table.get("title","")),"main_statement":is_main,
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
                                    "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
@@ -1082,7 +1090,10 @@ def build_plan(data, layouts):
                 positions.append({"id":f"aux:{auxiliary['part']}:{amount['span'][0]}","kind":"unlocated",
                     "account":account(hits[-1][0]),"scope":scope(auxiliary["text"]),"period":None,
                     "expected":None,"action":"uncovered","reason":"auxiliary_financial_reference_unlocated"})
-    return {"version":VERSION,"identity_version":"financial-identity-v2","input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+    positions.extend(disclosure_requirements(baseline,facts,wanted,positions))
+    for position in positions:
+        position.setdefault("requirement_type","retain" if position.get("action") in {"retain","retain_absence"} else "add" if position.get("action")=="insert" or position["kind"]=="disclosure" else "update")
+    return {"version":VERSION,"identity_version":"financial-identity-v2","requirements_version":"financial-requirements-v1","input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
             "source_value_states":[r for layout in layouts for r in layout.get("_financial_value_states",[])],
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
@@ -1091,6 +1102,54 @@ def write_plan(data, layouts, path):
     plan=build_plan(data,layouts)
     Path(path).write_text(json.dumps(plan,ensure_ascii=False,separators=(",",":")),encoding="utf-8")
     return plan
+
+
+def disclosure_requirements(baseline, facts, wanted, positions):
+    """An existing account analysis establishes applicability, not every note."""
+    headings={}
+    for block in baseline["blocks"]:
+        if block["kind"]!="p" or block.get("external"):continue
+        text=compact(block["text"])
+        if len(text)>80 or "。" in text:continue
+        label=account(re.sub(r"(?:情况|构成|变动|明细)?分析$","",text))
+        if label in PRIMARY_ACCOUNTS:headings[label]=block
+    result=[]
+    existing={(p.get("account"),p.get("scope"),p.get("period"),p.get("basis",{}).get("parent")) for p in positions if p.get("kind")=="cell"}
+    for (sc,period,concept),records in facts.items():
+        if wanted and period!=wanted[0]:continue
+        eligible=[r for r in records if r.get("disclosure_account") in headings and not r.get("main_statement")]
+        for parent in sorted({r["disclosure_account"] for r in eligible}):
+            choices=[r for r in eligible if r["disclosure_account"]==parent]
+            if (concept,sc,period,choices[0].get("basis",{}).get("parent")) in existing:continue
+            sample=unique_fact({(sc,period,concept):choices},(sc,period,concept))
+            if not sample:continue
+            heading=headings[parent]
+            ident=hashlib.sha256(json.dumps([parent,concept,sc,period,sample.get("basis")],ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:20]
+            result.append({"id":"disclosure:"+ident,"kind":"disclosure","account":concept,"scope":sc,"period":period,
+                "start":sample.get("start"),"expected":sample["value"],"unit":"万元","precision":2,"action":"insert",
+                "basis":sample.get("basis"),"source":sample,"context_account":parent,"section":heading.get("section"),
+                "anchor_block":heading["block"],"anchor_text":heading["text"],"applicability":"existing_account_analysis"})
+    return result
+
+
+def classification_successor(position, fields_in_table, plan):
+    """Explicit enumeration plus separately sourced members, never equal sums."""
+    members=classification_parts(position.get("label",position["account"]))
+    if not members:return None
+    found=[]
+    for member in members:
+        choices=[v for v in fields_in_table if v["account"]==member and v["period"]==position["period"] and v["scope"]==position["scope"] and v["value"] is not None]
+        evidence=[r for r in plan.get("source_facts",[]) if r["account"]==member and r["period"]==position["period"] and r["scope"]==position["scope"]]
+        if len(choices)!=1 or not evidence:return None
+        field=choices[0]
+        if not any(same_basis(field.get("basis"),r.get("basis")) and Decimal(field["value"])==Decimal(r["value"]) for r in evidence):return None
+        found.append(member)
+    return found
+
+
+def classification_parts(label):
+    members=[account(x) for x in re.split(r"[、及和与]",label)]
+    return members if len(members)>=2 and len(set(members))==len(members) and all(len(m)>=2 and "其他" not in m for m in members) else []
 
 def display(value, measure, precision):
     n=(Decimal(value)/SCALES[measure]).quantize(Decimal(1).scaleb(-precision),rounding=ROUND_HALF_UP)
@@ -1112,7 +1171,8 @@ def select_tables(plan, blocks):
             fs=parsed[key]
             account_set=t.setdefault("_account_cache",{}).get(key)
             if account_set is None:account_set={f["account"] for f in fs};t["_account_cache"][key]=account_set
-            score=len(expected & account_set)/max(1,len(expected))
+            inherited={a for a in expected-account_set if classification_parts(a) and set(classification_parts(a))<=account_set}
+            score=len((expected & account_set)|inherited)/max(1,len(expected))
             scored.append((score,t,fs))
         best=max((n for n,t,fs in scored),default=0)
         chosen=[(t,fs) for n,t,fs in scored if n==best and n>=.9]
@@ -1191,6 +1251,7 @@ def source_scope_conflicts(plan, matched, field_cache):
 
 def audit(plan, blocks, selection=None):
     matched,field_cache=selection or select_tables(plan,blocks)
+    disclosure_accounts={p["account"] for p in plan["positions"] if p["kind"]=="disclosure"}
     scope_conflicts=source_scope_conflicts(plan,matched,field_cache)
     field_index={};label_index={}
     for identity,fs in field_cache.items():
@@ -1233,6 +1294,29 @@ def audit(plan, blocks, selection=None):
             result.update(verdict="unresolved",reason="financial_scope_source_conflict")
             items.append(result);continue
         if p["kind"]=="unlocated":items.append(result);continue
+        if p["kind"]=="disclosure":
+            hits=[]
+            for block in blocks:
+                if block.get("external") or block.get("section")!=p.get("section"):continue
+                if block["kind"]=="t" and caption_account(block["title"])==p["context_account"]:
+                    for field in fields(block,default_scope=block.get("scope") or p["scope"],default_unit=block.get("unit")):
+                        if field["account"]==p["account"] and field["period"]==p["period"] and field["scope"]==p["scope"] and same_basis(field.get("basis"),p.get("basis")):
+                            hits.append((field["value"],{"block":block["block"],"row":field["row"],"cell":field["cell"]}))
+                elif block["kind"]=="p" and p["context_account"] in block["text"] and (scope(block["text"]) or block.get("scope"))==p["scope"]:
+                    for ref in narrative_references(block["text"],disclosure_accounts):
+                        if ref["account"]==p["account"] and ref["period"]==p["period"]:
+                            hits.append((str(ref["value"]*SCALES[ref["unit"]]),{"block":block["block"],"span":ref["span"]}))
+            result["verdict"]="missing"
+            if len(hits)==1:
+                value,target=hits[0];result["target"]=target
+                result["verdict"]="correct" if value is not None and display(value,p["unit"],p["precision"])==display(p["expected"],p["unit"],p["precision"]) else "wrong"
+            elif len(hits)>1:result.update(verdict="unresolved",reason="disclosure_alignment_ambiguous")
+            items.append(result);continue
+        if p["kind"]=="cell" and matched.get(p["table"]):
+            successor=classification_successor(p,field_cache[p["table"]],plan)
+            if successor:
+                result.update(verdict="correct",reason="classification_succeeded",satisfied_by=successor)
+                items.append(result);continue
         if p["action"]=="retain_absence" and p["expected"] is None:
             result["verdict"]="unresolved";items.append(result);continue
         absence=p["expected"] is None and p["action"]=="retain"
