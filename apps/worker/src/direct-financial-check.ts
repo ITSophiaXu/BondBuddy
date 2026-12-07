@@ -9,10 +9,10 @@ import {withPerformanceSpan} from '@bondbuddy/api/performance-trace';
 import {loadUnifiedInput} from './unified-input.js';
 import {runDocumentParser} from './document-parser.js';
 import type {StageContext} from './run-pipeline.js';
+import type {DirectFinancialCheck} from '@bondbuddy/contracts';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
-export type DirectFinancialReport={version:'direct-financial-v1';status:'passed'|'not_checked'|'mismatch';compared:number;coverage?:{total:number;covered:number;correct:number;missing:number;wrong:number;uncovered:number;unresolved:number};corrected?:number;
-  issues:{code:string;scope?:string;period?:string;metric?:string;source?:string;document?:string}[];unchecked:string[]};
+export type DirectFinancialReport=DirectFinancialCheck;
 
 export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):Promise<DirectFinancialReport>{
   const input=await withPerformanceSpan('direct_financial.source.load',{},()=>loadUnifiedInput(ctx,{originalFiles:true}));
@@ -59,6 +59,6 @@ export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):
     if(report.version!=='direct-financial-v1'||!['passed','not_checked','mismatch'].includes(report.status)||
       !Number.isInteger(report.compared)||report.compared<0||!Array.isArray(report.issues)||!Array.isArray(report.unchecked))
       throw Error('DIRECT_FINANCIAL_REPORT_INVALID');
-    return report;
+    return {...report,artifact_sha256:createHash('sha256').update(manuscript).digest('hex')};
   }finally{await rm(root,{recursive:true,force:true});}
 }

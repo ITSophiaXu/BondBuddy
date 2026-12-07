@@ -139,6 +139,10 @@ class DirectDeliveryTests(unittest.TestCase):
         self.assertEqual(stories(package(self.tracked),False,'BondBuddy-test'),stories(package(self.baseline),True))
         self.assertNotEqual(stories(package(self.tracked),True),stories(package(self.baseline),True))
         self.assertTrue(audit.exists())
+        evidence=json.loads(audit.read_text(encoding='utf8'))
+        self.assertEqual(evidence['final_artifact_sha256'],hashlib.sha256(self.tracked.read_bytes()).hexdigest())
+        self.assertEqual(report['financial_check']['artifact_sha256'],evidence['final_artifact_sha256'])
+        self.assertEqual(len(report['financial_check']['accepted_view_sha256']),64)
 
 if __name__ == '__main__':
     unittest.main()

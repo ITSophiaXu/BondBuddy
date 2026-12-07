@@ -24,6 +24,7 @@ import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-d
 import {verifyDirectFinancial} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
 import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
+import {financialDeliveryEvidence,financialIssueMessage} from './financial-delivery-evidence.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -465,6 +466,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         }
       }
       const {tracked,rendered,finance,tables}=assessed;
+      const financialDelivery=financialDeliveryEvidence(finance,tracked,rendered.clean);
       let trackedRef=candidate.files['tracked.docx'];
       if(digest(tracked)!==trackedRef.sha256){
         const sha256=digest(tracked),key=prefix(ctx)+'financial-corrected/'+sha256+'/tracked.docx';
@@ -487,12 +489,15 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const result={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
         tracked:trackedRef,page_check:rendered.pages,financial_check:finance,table_coverage:tables,...(financialAudit?{financial_audit:financialAudit}:{}),
         format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
-      if(finance.status==='mismatch'&&!financialPlan)return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
+      if(finance.status==='mismatch'&&!finance.coverage)return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
+      const financialPending=financialDelivery.financial_status!=='passed';
+      const financialDetails=finance.issues.map((issue,i)=>({record_id:issue.position_id??'financial-position-'+(i+1),
+        message:financialIssueMessage(issue)}));
       return {kind:'deliver',deliveryPolicy:revisionOnly?'generated_revision_v1':'generated_pair_v1',bytes:tracked,...(revisionOnly?{}:{cleanBytes:rendered.clean!}),
         wordSummary:{...candidate.summary,writer_version:'bondbuddy-direct-docx-v1',delivery_policy:revisionOnly?'generated_revision_v1':'generated_pair_v1',
-          content_review:'not_performed',direct_checks:result,format_diagnostic:result.format_diagnostic,
+          content_review:'not_performed',direct_checks:result,financial_delivery:financialDelivery,format_diagnostic:result.format_diagnostic,
           authoring_summary:authoringSummary,effective_baseline_sha256:digest(baseline),replacements:null,columns:null,
-          pending:tables.issues.length+(finance.status==='passed'?0:1),pending_review:[...(finance.status==='passed'?[]:[{record_id:'financial-coverage',message:financeSummary}]),...tables.issues.map((issue,i)=>({record_id:'table-coverage-'+(i+1),message:'历史稿表格 '+issue.source_table_id+' 的删除需人工核对：'+issue.reason}))]}};
+          pending:tables.issues.length+(financialPending?Math.max(1,financialDetails.length+1):0),pending_review:[...(financialPending?[{record_id:'financial-coverage',message:financeSummary+(financialDelivery.audit_bound?'':' 最终交付文件的财务核验绑定尚未完成。')},...financialDetails]:[]),...tables.issues.map((issue,i)=>({record_id:'table-coverage-'+(i+1),message:'历史稿表格 '+issue.source_table_id+' 的删除需人工核对：'+issue.reason}))]}};
     }
     if(validControlledInputs(value,ctx)){
       const lockedInput=await read('input.json'), baselineBytes=await read('baseline.docx'), operations=await read('operations.json');

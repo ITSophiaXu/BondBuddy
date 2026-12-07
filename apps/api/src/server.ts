@@ -1,4 +1,5 @@
 import { DIRECT_UPLOAD_TRANSPORT, UPLOAD_TRANSPORT_HEADER } from '@bondbuddy/contracts';
+import {FinancialDeliveryEvidenceSchema} from '@bondbuddy/contracts';
 import { refreshUploadTicket, uploadTicket } from './upload-session.js';
 import { appendProjectMaterialEvent } from './project-material-events.js';import { registerProjectQa } from './project-qa.js';
 import { requestUploadConfirmation } from './upload-confirmation.js';
@@ -1660,6 +1661,7 @@ export function createServer(settings: Settings = {}) {
     const pairRow=await db().query("SELECT checkpoint->'stages'->'word_delivery_pair' AS pair FROM bb_jobs WHERE owner_user_id=$1 AND run_id=$2",[user,a.run_id]);
     const pair=pairRow.rows[0]?.pair as Record<string,unknown>|undefined;
     const directChecks=pair?.direct_checks as {page_check:unknown;financial_check:unknown}|undefined;
+    if(pair?.financial_delivery&&!Value.Check(FinancialDeliveryEvidenceSchema,pair.financial_delivery))throw new Problem(503,'DATA_UNAVAILABLE','Financial delivery snapshot is invalid');
     if (pair?.revision_handling && (!Value.Check(ReviewRevisionHandlingSchema,pair.revision_handling) || pair.review_passed !== false)) throw new Problem(503,'DATA_UNAVAILABLE','Revision handling snapshot is invalid');
     const variant=pair?.revision_artifact_id===a.id?'revision':pair?.clean_artifact_id===a.id?'clean':pair?.baseline_artifact_id===a.id?'baseline':null;
     const wordDelivery=variant ? {variant,revision_artifact_id:pair!.revision_artifact_id,clean_artifact_id:pair!.clean_artifact_id,
@@ -1670,6 +1672,7 @@ export function createServer(settings: Settings = {}) {
       pending_review:pair!.pending_review,
       ...(['generated_pair_v1','generated_revision_v1'].includes(String(pair!.delivery_policy)) ? {delivery_policy:pair!.delivery_policy,content_review:'not_performed'} : {}),
       ...(directChecks ? {direct_checks:{page_check:directChecks.page_check,financial_check:directChecks.financial_check}} : {}),
+      ...(pair!.financial_delivery ? {financial_delivery:pair!.financial_delivery} : {}),
       ...(pair!.revision_handling ? {revision_handling:pair!.revision_handling,review_passed:false} : {}),
       ...(pair!.baseline_kind ? {baseline_kind:pair!.baseline_kind, source_issuer:pair!.source_issuer ?? null, authoring_summary:pair!.authoring_summary ?? []} : {})} : undefined;
     const grant=uid(),expires=new Date(Date.now()+5*60_000);

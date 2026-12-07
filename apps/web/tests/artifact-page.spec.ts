@@ -548,3 +548,20 @@ test('new update result offers only the canonical revision and downloads no clea
   await download;
   expect(data.metadataReads[ids.clean]??0).toBe(0);
 });
+
+test('downloadable working draft displays financial mismatch separately from user acceptance',async({page})=>{
+  const data=state();data.deliveryOverride={
+    financial_delivery:{version:'financial-delivery-v1',file_availability:'available',financial_status:'mismatch',
+      artifact_sha256:createHash('sha256').update(bytes).digest('hex'),audit_bound:true,user_acceptance:'not_recorded'},
+    direct_checks:{page_check:{version:'direct-docx-page-v1',status:'passed',baseline_pages:10,result_pages:10,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'},
+      financial_check:{version:'direct-financial-v1',status:'mismatch',compared:2,issues:[{code:'FINANCIAL_WRONG',position_id:'synthetic-position',metric:'长期借款',reason:'same_basis_source_disagrees'}],unchecked:[]}}
+  };
+  await installApi(page,data);await page.goto(`/#/artifacts/${ids.revision}`);
+  await expect(page.getByText(/文件：可下载；财务核对：存在不一致，须逐项处理；用户验收：未记录/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'下载修订版',exact:true})).toBeVisible();
+  for(const viewport of [{width:1440,height:960},{width:390,height:844}]){
+    await page.setViewportSize(viewport);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    if(process.env.BB_RESULTS_EVIDENCE){await mkdir(process.env.BB_RESULTS_EVIDENCE,{recursive:true});await page.screenshot({path:join(process.env.BB_RESULTS_EVIDENCE,`financial-status-${viewport.width}.png`),fullPage:true});}
+  }
+});
