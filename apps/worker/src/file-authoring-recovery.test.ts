@@ -41,6 +41,23 @@ async function workspace(root: string) {
   return input;
 }
 
+test('recovery pins the original host preparation, soft stop and immutable worklist bytes', async () => {
+  const f=fixture(),root=await mkdtemp(join(tmpdir(),'bb-direct-host-recovery-'));
+  try{
+    await workspace(root);
+    const at='2030-07-01T10:00:00.000Z',hard='2030-07-01T11:00:00.000Z';
+    const clock='{"tier":"T1"}';
+    await writeFile(join(root,'scratch/.clock'),clock);
+    const directHost={preparation:{ok:true,soft_stop_at:at},softStopAt:at,pinned:{'scratch/.clock':digest(Buffer.from(clock))}};
+    const opts={checkpoint:f.checkpoint,deadlineAt:hard,directHost};
+    const saved=await saveFileAuthoringRecovery(f.ctx,root,intent,opts);
+    f.authorize(saved);
+    assert.deepEqual((authorizedFileAuthoringRecovery(f.ctx,intent.logical_call_id) as unknown as {direct_host:unknown}).direct_host,directHost);
+    await writeFile(join(root,'scratch/.clock'),clock+' ');
+    await assert.rejects(saveFileAuthoringRecovery(f.ctx,root,intent,opts),/AUTHORING_RECOVERY_UNSAFE/);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
 test('large recovery captures files concurrently and publishes only the complete ordered snapshot', async () => {
   const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-file-recovery-concurrent-'));
   try {

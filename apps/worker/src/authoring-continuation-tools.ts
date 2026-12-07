@@ -25,6 +25,7 @@ export function parseContinuationStatus(text:string):Record<string,unknown> {
   text=text.endsWith('\r\n')?text.slice(0,-2):text.endsWith('\n')?text.slice(0,-1):text;
   if(Buffer.byteLength(text)>CONTINUATION_MAX_BYTES)throw Error('CONTINUATION_LIMIT');
   const value=JSON.parse(text);
+  if(value?.card==='direct-resume-v1' && typeof value.next==='string' && Array.isArray(value.commands) && Buffer.byteLength(text)<=2000)return value;
   if(!value||Array.isArray(value)||value.version!=='file-authoring-continuation-v1')throw Error('CONTINUATION_INVALID');
   return value;
 }

@@ -2,6 +2,20 @@ import { DIRECT_DOCX_BUDGET_THRESHOLDS as thresholds, type DirectDocxBudgetCount
   type DirectDocxBudgetHistory, type DirectDocxBudgetRuntime, type FileAuthoringCapture } from '@bondbuddy/contracts';
 import type { ModelGatewayRecord } from './model-gateway.js';
 
+import { DirectCommandMetrics } from './direct-command-metrics.js';
+
+export function directCompaction(record: Pick<ModelGatewayRecord,'path'|'request'>) {
+  const path = record.path.split('?')[0];
+  return path.endsWith('/responses/compact') || path.endsWith('/responses') &&
+    record.request?.analysis === 'parsed' && record.request.tool_count === 0;
+}
+
+export function directToolOutputBytes(item:Record<string,unknown>) {
+  const output = item.type === 'command_execution' ? item.aggregated_output
+    : item.type === 'mcp_tool_call' ? item.result ?? item.error : undefined;
+  return output == null ? 0 : Buffer.byteLength(typeof output === 'string' ? output : JSON.stringify(output));
+}
+
 type Metric = 'model_requests' | 'tool_calls' | 'tool_output_bytes';
 const zero: DirectDocxBudgetCounts = {model_requests:0, tool_calls:0, tool_output_bytes:0, compactions:0};
 
@@ -26,7 +40,7 @@ export class DirectDocxBudget {
   private counts = {...zero};
   private crossings: DirectDocxBudgetRuntime['crossings'] = {};
   constructor(private time: DirectDocxTimeBudget, private emit: (fields: Record<string,unknown>) => void,
-    private prior: DirectDocxBudgetHistory = {...zero, time_warned:false}) {}
+    private prior: DirectDocxBudgetHistory = {...zero, time_warned:false}, readonly commands = new DirectCommandMetrics()) {}
 
   private mark(key: string) {
     if (this.crossings[key]) return;
@@ -45,29 +59,27 @@ export class DirectDocxBudget {
     }
   }
 
-  request(record: Pick<ModelGatewayRecord,'path'|'request'>) {
-    // The pinned file-authoring CLI always advertises tools on ordinary responses.
-    // Its in-band compaction request has no tools. The dedicated endpoint is also supported.
-    const path = record.path.split('?')[0];
-    if (path.endsWith('/responses/compact') || path.endsWith('/responses') &&
-        record.request?.analysis === 'parsed' && record.request.tool_count === 0) this.counts.compactions++;
+  request(record: Pick<ModelGatewayRecord,'path'|'request'> & {duration_ms?:number}) {
+    if (directCompaction(record)) {
+      this.counts.compactions++;
+      this.commands.compact(record.duration_ms ?? 0);
+    }
     this.add('model_requests', 1);
   }
 
   toolStarted() { this.add('tool_calls', 1); }
 
   toolCompleted(item: Record<string,unknown>) {
-    const output = item.type === 'command_execution' ? item.aggregated_output
-      : item.type === 'mcp_tool_call' ? item.result ?? item.error : undefined;
-    if (output !== undefined && output !== null)
-      this.add('tool_output_bytes', Buffer.byteLength(typeof output === 'string' ? output : JSON.stringify(output)));
+    const bytes = directToolOutputBytes(item);
+    this.commands.record(item,bytes);
+    this.add('tool_output_bytes', bytes);
   }
 
   warningAt(deadlineMs:number) { return deadlineMs - Math.round(this.time.limitMs * (1 - thresholds.time_warning_fraction)); }
   timeWarning() { if (!this.prior.time_warned) this.mark('time_warning'); }
 
-  snapshot(durationMs: number): DirectDocxBudgetRuntime {
-    return {...this.counts, mode:'measure', time_limit_ms:this.time.limitMs, time_limit_source:this.time.source,
+  snapshot(durationMs: number): DirectDocxBudgetRuntime & {windows:ReturnType<DirectCommandMetrics['snapshot']>} {
+    return {...this.counts, windows:this.commands.snapshot(), mode:'measure', time_limit_ms:this.time.limitMs, time_limit_source:this.time.source,
       thresholds, crossings:{...this.crossings},
       average_step_ms:this.counts.model_requests ? Math.round(durationMs / this.counts.model_requests) : null};
   }

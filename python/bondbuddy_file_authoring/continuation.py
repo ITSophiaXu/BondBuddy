@@ -468,6 +468,16 @@ def save(input_path, progress_path):
     return status(input_path)
 
 
+def tool_status(input_path):
+    root = Path(input_path).absolute().parent
+    if (root/"scratch/.clock").is_file() and (root/"scratch/update-inventory.json").is_file():
+        root, data, _ = locked_input(input_path)
+        if not data.get("format_tools") and json_object(regular_bytes(root,"scratch/.clock")).get("resume_card"):
+            from .resume_card import resume_card
+            return resume_card(root)
+    return status(input_path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -478,7 +488,7 @@ def main(argv=None):
             command.add_argument('--progress', required=True)
     args = parser.parse_args(argv)
     try:
-        result = save(args.input, args.progress) if args.command == 'save' else status(args.input)
+        result = save(args.input, args.progress) if args.command == 'save' else tool_status(args.input)
         print(encoded(result).decode('utf-8'))
         return 0
     except (OSError, ValueError, TypeError, AttributeError) as exc:

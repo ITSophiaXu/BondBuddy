@@ -120,7 +120,10 @@ export class ProjectAssistant {
   private viewConflict=false;
   private conversationRequest?:{projectId?:string;key:string};
   private projects:Dto<'ProjectListResponse'>['items']=[];
-  private event=(event:Event)=>{const d=(event as CustomEvent<{projectId:string;artifactId?:string}>).detail;void this.work(async()=>{await this.newConversation(d.projectId);if(d.artifactId){const result=this.data?.results.find(r=>r.pin.artifact_id===d.artifactId);if(result)this.workspace!.view.unsent_context.reading_artifact=result.pin;}
+  private event=(event:Event)=>{const d=(event as CustomEvent<{projectId:string;artifactId?:string;continueWorklist?:boolean}>).detail;void this.work(async()=>{await this.newConversation(d.projectId);if(d.artifactId){const result=this.data?.results.find(r=>r.pin.artifact_id===d.artifactId);if(result){
+      this.workspace!.view.unsent_context.reading_artifact=result.pin;
+      if(d.continueWorklist)this.text='请基于选中的部分完成稿继续补全上轮未处理的清单项，沿用相同的原材料和报告期间。';
+    }}
     this.open=true;this.formOpen=false;this.changed();},'submit');};
   constructor(private api:ApiClient,private owner:string){
     this.m4=new M4Api(api,this.controller.signal);this.materialUploads=new AssistantUploadRecovery(api,this.m4,owner,()=>this.live,{coordinatePrepare:topic=>{if(this.workspace?.topic.topic_id===topic&&(this.templatePreparing||this.copyPreparing||this.copyReading||this.copyProblem||this.viewConflict||this.cacheProblem||this.actionUncertain))throw new AssistantInputError('请先核对原模板、材料复用及完整会话草稿，再添加材料。');}});this.viewCache=new AssistantViewCache(api,owner,()=>this.live);this.host.className='bb-assistant';document.body.append(this.host);

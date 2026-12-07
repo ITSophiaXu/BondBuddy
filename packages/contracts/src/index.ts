@@ -1,5 +1,5 @@
 export * from './recovery-capture.js';
-import {DirectDocxChecksSchema} from './direct-docx.js';
+import {DirectCompletionSchema,DirectDocxChecksSchema,DirectManualItemSchema} from './direct-docx.js';
 export * from './direct-docx.js';
 import { PdfQualitySchema, AuditPdfQualityCheckRequestSchema } from './pdf-quality.js';
 export * from './pdf-quality.js';
@@ -368,6 +368,9 @@ export const schemas = {
       revision_artifact_id: id, clean_artifact_id: id, baseline_artifact_id: Type.Optional(id),
       writer_version: Type.Union([Type.Literal('bondbuddy-word-delivery-1.0.0'), Type.Literal('bondbuddy-unified-word-1.0.0'), Type.Literal('bondbuddy-file-word-1.0.0'), Type.Literal('bondbuddy-direct-docx-v1')]), source_sha256: nullable(hash), baseline_hash: nullable(hash), effective_baseline_sha256: nullable(hash), plan_hash: nullable(hash),
       direct_checks: Type.Optional(DirectDocxChecksSchema),
+      completion: Type.Optional(DirectCompletionSchema), degraded: Type.Optional(Type.Literal('model_budget_stop')),
+      manual_review: Type.Optional(Type.Array(DirectManualItemSchema)),
+      direct_worklist: Type.Optional(obj({total:Type.Integer({minimum:0}),resolved:Type.Integer({minimum:0}),pending:Type.Integer({minimum:0})})),
       delivery_policy: Type.Optional(Type.Literal('generated_pair_v1')), content_review: Type.Optional(Type.Literal('not_performed')),
       baseline_kind: Type.Optional(Type.Union([Type.Literal('none'), Type.Literal('uploaded_source'), Type.Literal('reconstructed_pdf'), Type.Literal('project_output')])),
       source_issuer: Type.Optional(nullable(Type.String())), authoring_summary: Type.Optional(Type.Array(Type.String())),

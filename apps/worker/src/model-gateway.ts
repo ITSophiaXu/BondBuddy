@@ -50,6 +50,7 @@ export type ModelGatewayRequestShape = {
   content_encoding: string | null;
   json_bytes: number | null;
   model: string | null;
+  reasoning_effort?:string;
   stream: boolean | null;
   /** The explicit top-level wire parameter, not inferred from usage. */
   max_output_tokens: number | null;
@@ -79,6 +80,7 @@ export type ModelGatewayResponseShape = {
   bytes: number;
   upstream_request_id: string | null;
   response_id: string | null;
+  response_model?:string;
   sse_events: number;
   terminal_event: string | null;
   incomplete_reason: 'max_output_tokens' | 'content_filter' | null;
@@ -214,6 +216,9 @@ export function analyzeModelRequest(body: Buffer, contentEncoding?: string | nul
   const p = parsed as Record<string, unknown>;
   shape.analysis = 'parsed';
   shape.model = safeToken(p.model) ? p.model : null;
+  const effort=(p.reasoning as {effort?:unknown}|undefined)?.effort;
+  if(isReasoningEffort(effort))
+    shape.reasoning_effort=effort;
   shape.stream = typeof p.stream === 'boolean' ? p.stream : null;
   shape.max_output_tokens = count(p.max_output_tokens);
   shape.instructions_bytes = typeof p.instructions === 'string' ? Buffer.byteLength(p.instructions) : 0;
@@ -328,7 +333,9 @@ export class ModelGatewayResponseMeter {
     const o = e as Record<string, unknown>;
     const response = o.response && typeof o.response === 'object' ? o.response as Record<string, unknown> : o.object === 'response' ? o : null;
     if (response && safeToken(response.id)) this.shape.response_id = response.id;
-    const type = typeof o.type === 'string' ? o.type : null;
+    if (response && safeToken(response.model)) this.shape.response_model = response.model;
+    const type = typeof o.type === 'string' ? o.type :
+      this.mode === 'body' && response === o && o.status === 'completed' && o.error == null ? 'response.completed' : null;
     if (type && ['response.completed', 'response.failed', 'response.incomplete', 'response.cancelled', 'error'].includes(type)) {
       // Conflicting terminal records cannot corroborate a CLI failure, even
       // if the latest event by itself would qualify.
@@ -720,5 +727,9 @@ export function modelGatewayRequestLog(record: ModelGatewayRecord, trace?: Model
     status, request_bytes: record.request_bytes, input_items: r?.input_items ?? null, image_count: r?.image_count ?? null,
     image_data_url_bytes: r?.image_data_url_bytes ?? null, max_image_data_url_bytes: r?.max_image_data_url_bytes ?? null,
     largest_item: r?.largest_item ?? null, upstream_request_id: record.response?.upstream_request_id ?? null, duration_ms: record.duration_ms };
+}
+
+export function isReasoningEffort(value:unknown):value is string {
+  return typeof value==='string' && ['none','minimal','low','medium','high','xhigh','max','ultra'].includes(value);
 }
 

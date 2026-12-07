@@ -142,9 +142,13 @@ class Patcher:
                             if n.isdigit()] + [0]) + 1) if revision else 1
         self.date = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
 
-    def revision_node(self, run, kind):
-        wrapper = ET.Element(q(kind), {q('id'): str(self.next_id), q('author'): self.author, q('date'): self.date})
+    def allocate_revision_id(self):
+        value = self.next_id
         self.next_id += 1
+        return value
+
+    def revision_node(self, run, kind):
+        wrapper = ET.Element(q(kind), {q('id'): str(self.allocate_revision_id()), q('author'): self.author, q('date'): self.date})
         wrapper.append(run)
         return wrapper
 

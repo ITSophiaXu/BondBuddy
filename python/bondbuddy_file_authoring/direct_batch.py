@@ -6,6 +6,7 @@ locations; the author must inspect the relevant original material before editing
 from __future__ import annotations
 
 import argparse
+import sys
 import json
 import re
 from pathlib import Path
@@ -244,26 +245,89 @@ def apply(root: Path, plan_path: str):
 
 
 def main():
+    if {"-h", "--help"}.intersection(sys.argv[1:]):
+        check = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        check.add_argument("--root", type=Path, default=Path.cwd())
+        options, rest = check.parse_known_args()
+        inventory = options.root / "scratch/update-inventory.json"
+        if inventory.is_file():
+            from bondbuddy_file_authoring.direct_worklist import load
+            if load(options.root.resolve(),"scratch/update-inventory.json").get("version") == "direct-inventory-summary-v1":
+                from bondbuddy_file_authoring.prepared_commands import HELP
+                action = next((arg for arg in rest if arg in HELP),None)
+                print(HELP[action] if action else "\n".join(HELP.values()))
+                return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['index', 'search', 'apply'])
+    parser.add_argument('action', choices=['index', 'search', 'read', 'decide', 'check', 'apply', 'status'])
+    parser.add_argument('--card', action='store_true')
+    parser.add_argument('--full', action='store_true')
     parser.add_argument('--root', default='.')
     parser.add_argument('--terms', help='JSON array of search terms')
     parser.add_argument('--per-term', type=int, default=3)
     parser.add_argument('--plan', default='scratch/edit-plan.json')
+    parser.add_argument('--plans', nargs='+')
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--post')
+    parser.add_argument('--item')
+    parser.add_argument('--table')
+    parser.add_argument('--section')
+    parser.add_argument('--loc')
+    parser.add_argument('--material')
+    parser.add_argument('--sheet')
+    parser.add_argument('--cursor', type=int, default=0)
+    parser.add_argument('--next-batch', action='store_true')
+    parser.add_argument('--max-items', type=int, choices=range(1,61), default=30)
+    parser.add_argument('--file', default='scratch/decisions.json')
+    parser.add_argument('--rest',choices=['pending'])
+    parser.add_argument('--reason')
     args = parser.parse_args()
     root = Path(args.root).resolve()
-    if args.action == 'index':
+    if (root / 'scratch/update-inventory.json').is_file() and args.action not in ('index','search'):
+        from bondbuddy_file_authoring.direct_worklist import Workspace, locked, status
+        from bondbuddy_file_authoring.direct_batch import InvalidPlan as PreparedPlanError
+        import subprocess
+        try:
+            with locked(root):
+                work = Workspace(root)
+                if work.read_guard or work.resume_enabled:
+                    from bondbuddy_file_authoring.prepared_commands import execute
+                    value = execute(work,args)
+                elif args.action == 'status':
+                    raise ValueError('RESUME_CARD_DISABLED')
+                elif args.action == 'apply':
+                    value = work.apply(args.plans or [args.plan], args.dry_run, args.post)
+                elif args.action == 'decide':
+                    value = work.decide(args.file,args.rest,args.reason)
+                elif args.action == 'read':
+                    value = work.read(args)
+                else:
+                    from bondbuddy_file_authoring.direct_guard import inspect_work
+                    value = inspect_work(work)
+                if not (work.read_guard or work.resume_enabled):
+                    value['_status'] = status(root,work.items.values(),work.state)
+            print(json.dumps(value,ensure_ascii=False,separators=(',',':')))
+            if value.get('ok') is False:
+                raise SystemExit(1)
+        except PreparedPlanError as error:
+            print(json.dumps(error.report,ensure_ascii=False))
+            raise SystemExit(1)
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+            print(json.dumps({'ok':False,'errors':[{'code':str(error)[:200]}]},ensure_ascii=False))
+            raise SystemExit(1)
+    elif args.action == 'index':
         index(root)
     elif args.action == 'search':
         if not 1 <= args.per_term <= 10:
             parser.error('--per-term must be 1–10')
         search(root, json.loads(args.terms or '[]'), args.per_term)
-    else:
+    elif args.action == 'apply':
         try:
             apply(root, args.plan)
         except InvalidPlan as exc:
             print(json.dumps(exc.report, ensure_ascii=False))
             raise SystemExit(1)
+    else:
+        parser.error('此操作需要宿主先准备直接更新清单。')
 
 
 if __name__ == '__main__':

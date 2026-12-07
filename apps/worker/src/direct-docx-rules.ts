@@ -19,13 +19,19 @@ const offeringRules:Record<Offering,string>={
   dfi:'DFI：区分注册框架和本期具体发行条款；不得把历史批次信息当作本期事实。'
 };
 
-/** Fixed trusted text: the model never chooses its own market or offering. */
-export function directDocxRuleList(market:Market|null,offering:Offering|null,
+/** Project-pinned market and offering, shared by the legacy and prepared tasks. */
+export function directDocxMarketInstructions(market:Market|null,offering:Offering|null,
   version:string=DIRECT_DOCX_RULE_LIST_VERSION):string|null {
   if(!market||!offering||!isMarketOffering(market,offering))return null;
   if(version!==DIRECT_DOCX_RULE_LIST_VERSION&&version!==DIRECT_DOCX_LEGACY_RULE_LIST_VERSION)return null;
-  const base=`规则清单 ${version}｜${MARKET_LABELS[market]}｜${OFFERING_LABELS[offering]}\n`+
-    `${marketRules[market]}\n${offeringRules[offering]}\n`+
+  return `规则清单 ${version}｜${MARKET_LABELS[market]}｜${OFFERING_LABELS[offering]}\n${marketRules[market]}\n${offeringRules[offering]}`;
+}
+
+export function directDocxRuleList(market:Market|null,offering:Offering|null,
+  version:string=DIRECT_DOCX_RULE_LIST_VERSION):string|null {
+  const marketText=directDocxMarketInstructions(market,offering,version);
+  if(!marketText)return null;
+  const base=marketText+'\n'+
     (version===DIRECT_DOCX_LEGACY_RULE_LIST_VERSION
       ? '逐项落实用户本次明确要求，保留其原意和范围。财务期间、单位、合并及母公司口径分开核对；没有可靠材料的事实标注待人工确认。只在有证据时更新数字，不猜测监管适用性。'
       : '逐项落实用户本次明确要求，保留其原意和范围。财务期间、单位、合并及母公司口径分开核对；没有可靠材料的事实不得写成已核实的本期事实，待人工确认事项集中写入 output/delivery.md。只在有证据时更新数字，不猜测监管适用性。');

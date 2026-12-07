@@ -1,0 +1,76 @@
+[
+  {
+    "type": "account_rows",
+    "detect": {
+      "row_match_ratio": 0.8
+    },
+    "rules": [
+      "F1",
+      "F2",
+      "F3",
+      "F5"
+    ]
+  },
+  {
+    "type": "indicators",
+    "detect": {
+      "row_match": "indicators"
+    },
+    "rules": [
+      "F4",
+      "F2"
+    ]
+  },
+  {
+    "type": "share_structure",
+    "detect": {
+      "sub_columns": [
+        "amount",
+        "ratio"
+      ]
+    },
+    "rules": [
+      "F1",
+      "F3",
+      "F2"
+    ]
+  },
+  {
+    "type": "change_analysis",
+    "detect": {
+      "header_any": [
+        "变动",
+        "增减",
+        "变化",
+        "较上年末",
+        "同比"
+      ]
+    },
+    "rules": [
+      "F1",
+      "F5"
+    ]
+  },
+  {
+    "type": "keyed_detail",
+    "detect": {
+      "caption_any_of_notes_yaml": true
+    },
+    "rules": [
+      "F6",
+      "F2"
+    ]
+  },
+  {
+    "type": "derived_structure",
+    "rules": [
+      "prefill"
+    ]
+  },
+  {
+    "type": "top_n",
+    "rules": [
+      "prefill"
+    ]
+  }
+]

@@ -45,7 +45,49 @@ def unwrap(node):
         node.remove(child);parent.insert(index,child);index+=1
     parent.remove(node)
 
-def resolve_revisions(root, accept, only_new=False):
+
+def _resolve_runs(root, accept, only_new, only, allocate_id):
+    """Resolve selected child runs while retaining siblings in their revision."""
+    for run in only:
+        wrapper = run.getparent()
+        if (run.tag != Q("r") or wrapper is None or wrapper.tag not in {Q("ins"), Q("del")}
+                or (only_new and wrapper.get(Q("author")) != only_new)
+                or root not in run.iterancestors()):
+            fail("WORD_REVISION_SELECTION_INVALID")
+        parent = wrapper.getparent()
+        if parent is None:
+            fail("WORD_REVISION_SELECTION_INVALID")
+        keep = (wrapper.tag == Q("ins")) == accept
+        if keep:
+            after = list(wrapper)[wrapper.index(run) + 1:]
+            if after:
+                suffix = ET.Element(wrapper.tag, dict(wrapper.attrib))
+                if wrapper.index(run):
+                    # An interior restored run leaves two distinct changes.
+                    # Detached trials use their document patcher's allocator.
+                    if allocate_id is None:
+                        tree = root.getroottree().getroot()
+                        revision_id = 1 + max((int(n.get(Q("id"))) for n in tree.iter()
+                                               if (n.get(Q("id")) or "").isdigit()),default=0)
+                    else:
+                        revision_id = allocate_id()
+                    suffix.set(Q("id"),str(revision_id))
+                for sibling in after:
+                    suffix.append(sibling)
+                wrapper.addnext(suffix)
+            for leaf in run.iter(Q("delText")):
+                leaf.tag = Q("t")
+            wrapper.addnext(run)
+        else:
+            wrapper.remove(run)
+        if not len(wrapper):
+            parent.remove(wrapper)
+    return root
+
+
+def resolve_revisions(root, accept, only_new=False, *, only=None, allocate_id=None):
+    if only is not None:
+        return _resolve_runs(root, accept, only_new, only, allocate_id)
     def selected(n):return not only_new or n.get(Q('author'))==only_new
     # Grid changes have no author in OOXML. For author-filtered resolution,
     # associate them with that table's inserted-cell markers before removing cells.

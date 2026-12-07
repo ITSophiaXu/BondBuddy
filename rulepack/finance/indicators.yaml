@@ -1,0 +1,174 @@
+{
+  "current_ratio": {
+    "names": [
+      "流动比率"
+    ],
+    "unit": "倍",
+    "f": [
+      "BS.ca_total / BS.cl_total"
+    ]
+  },
+  "quick_ratio": {
+    "names": [
+      "速动比率"
+    ],
+    "unit": "倍",
+    "f": [
+      "(BS.ca_total - BS.inventory) / BS.cl_total",
+      "(BS.ca_total - BS.inventory - BS.prepay) / BS.cl_total",
+      "(BS.ca_total - BS.inventory - BS.contract_assets) / BS.cl_total",
+      "(BS.ca_total - BS.inventory - BS.prepay - BS.nca_due_1y - BS.other_ca) / BS.cl_total"
+    ]
+  },
+  "debt_to_asset": {
+    "names": [
+      "资产负债率"
+    ],
+    "unit": "%",
+    "f": [
+      "BS.liab_total / BS.assets_total * 100"
+    ]
+  },
+  "debt_to_asset_sec": {
+    "names": [
+      "资产负债率",
+      "扣除代理买卖证券款后的资产负债率"
+    ],
+    "unit": "%",
+    "format": "securities",
+    "f": [
+      "(BS.liab_total - SBS.agency_trading - SBS.agency_underwriting) / (BS.assets_total - SBS.agency_trading - SBS.agency_underwriting) * 100",
+      "(BS.liab_total - SBS.agency_trading) / (BS.assets_total - SBS.agency_trading) * 100"
+    ]
+  },
+  "debt_capital": {
+    "names": [
+      "债务资本比率"
+    ],
+    "unit": "%",
+    "f": [
+      "DEBT / (DEBT + BS.equity_total) * 100"
+    ],
+    "DEBT": [
+      "BS.st_loan + BS.notes_pay + BS.ncl_due_1y + BS.lt_loan + BS.bonds",
+      "BS.st_loan + BS.trading_fl + BS.notes_pay + BS.ncl_due_1y + BS.lt_loan + BS.bonds + BS.lease_liab",
+      "BS.st_loan + BS.ncl_due_1y + BS.lt_loan + BS.bonds"
+    ]
+  },
+  "gross_margin": {
+    "names": [
+      "营业毛利率",
+      "毛利率",
+      "销售毛利率"
+    ],
+    "unit": "%",
+    "f": [
+      "(IS.revenue - IS.cost) / IS.revenue * 100"
+    ]
+  },
+  "net_margin": {
+    "names": [
+      "营业净利率",
+      "销售净利率"
+    ],
+    "unit": "%",
+    "f": [
+      "IS.net_profit / IS.revenue * 100"
+    ]
+  },
+  "roa": {
+    "names": [
+      "平均总资产回报率",
+      "总资产报酬率"
+    ],
+    "unit": "%",
+    "annualize": [
+      "none",
+      "months"
+    ],
+    "average": [
+      "avg",
+      "end"
+    ],
+    "f": [
+      "(IS.profit_total + IS.interest_exp) / ASSETS * 100"
+    ],
+    "ASSETS": [
+      "BS.assets_total"
+    ]
+  },
+  "ar_turnover": {
+    "names": [
+      "应收账款周转率"
+    ],
+    "unit": "次",
+    "annualize": [
+      "none",
+      "months"
+    ],
+    "average": [
+      "avg",
+      "end"
+    ],
+    "f": [
+      "IS.revenue / BS.ar",
+      "IS.revenue / (BS.ar + BS.notes_rec)"
+    ]
+  },
+  "inv_turnover": {
+    "names": [
+      "存货周转率"
+    ],
+    "unit": "次",
+    "annualize": [
+      "none",
+      "months"
+    ],
+    "average": [
+      "avg",
+      "end"
+    ],
+    "f": [
+      "IS.cost / BS.inventory"
+    ]
+  },
+  "asset_turnover": {
+    "names": [
+      "总资产周转率"
+    ],
+    "unit": "次",
+    "annualize": [
+      "none",
+      "months"
+    ],
+    "average": [
+      "avg",
+      "end"
+    ],
+    "f": [
+      "IS.revenue / BS.assets_total"
+    ]
+  },
+  "interest_cover": {
+    "names": [
+      "利息保障倍数"
+    ],
+    "unit": "倍",
+    "f": [
+      "(IS.profit_total + IS.interest_exp) / IS.interest_exp"
+    ]
+  },
+  "excluded": [
+    "加权平均净资产收益率",
+    "扣除非经常性损益后的净资产收益率",
+    "EBITDA",
+    "EBITDA全部债务比",
+    "EBITDA利息保障倍数",
+    "贷款偿还率",
+    "利息偿付率",
+    "净资本",
+    "风险覆盖率",
+    "资本充足率",
+    "不良贷款率"
+  ]
+}

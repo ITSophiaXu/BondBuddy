@@ -68,6 +68,47 @@ test('direct Word delivery keeps a low page ratio as a warning when financial ch
   assert.equal((outcome.wordSummary!.direct_checks as {page_check:{status:string}}).page_check.status,'mismatch');
 });
 
+test('guarded delivery persists the reviewed note and exposes all unit rows on retry',async t=>{
+  const before=process.env.BB_DIRECT_DELIVERY_GATES;
+  process.env.BB_DIRECT_DELIVERY_GATES='1';
+  t.after(()=>{if(before===undefined)delete process.env.BB_DIRECT_DELIVERY_GATES;else process.env.BB_DIRECT_DELIVERY_GATES=before;});
+  const f=fixture(),base='owners/owner/projects/project/runs/run/file-authoring/';
+  const locked=Buffer.from(JSON.stringify({input_hash:f.ctx.run.input_hash,baseline_sha256:digest(f.source),revision_author:'BondBuddy'}));
+  const sourceNote='## 一轮自查\n\n已核对。\n\n## 待人工确认\n\n'+('原说明。'.repeat(3600));
+  const inputs:Record<string,Buffer>={'tracked.docx':f.source,'baseline.docx':f.source,'input.json':locked,
+    'direct-state.json':Buffer.from('{}'),'delivery.md':Buffer.from(sourceNote)};
+  const files=Object.fromEntries(Object.entries(inputs).map(([name,data])=>{
+    const key=base+name;f.objects.set(key,data);return [name,{key,sha256:digest(data),byte_size:data.length}];
+  }));
+  f.ctx.values.set('model_generation',{version:'codex-file-word-v1',input_hash:f.ctx.run.input_hash,files,
+    summary:{format_execution:'direct-docx-v1',rule_list_version:DIRECT_DOCX_RULE_LIST_VERSION,authoring_summary:[sourceNote]}});
+  const b4={candidates:1,states:{model_changed:0,explicitized:0,unprocessed:0,excluded:{},refused:{PROTECTED_CONTENT:1}}};
+  const stage=f.delivery({
+    guardDirect:async tracked=>({tracked:Buffer.from(tracked),report:{completion:'complete',invariants:{ok:true,failed:[]},manual_review:[],
+      b4,worklist:{total:1,resolved:1,pending:0},reverted_deletions:[],reverted_edits:[],host_corrections:[],explicitized:[],
+      unit_deletion_review:[{unit_id:'docx/p/4#s2',loc:'docx/p/4',kind:'number',slot_idx:2,section:'s2',section_title:'货币资金',
+        original:'其中受限资金为2亿元。',original_period:'2025年6月末',value:'2',group:'unrestored',basis:null,basis_detail:null,
+        restoration:null,period_check:null,priority:'H',position_uncertain:false,period_changed_column:false}]}}),
+    renderDirect:async()=>({clean:f.source,pages:{version:'direct-docx-page-v1',status:'passed',baseline_pages:4,
+      result_pages:4,ratio:1,minimum_ratio:.7,libreoffice_version:'synthetic'}}),
+    financialCheck:async()=>({version:'direct-financial-v1',status:'passed',compared:1,issues:[],unchecked:[]})});
+  for(let retry=0;retry<2;retry++){
+    const outcome=await stage.run(f.ctx);
+    assert.equal(outcome.kind,'deliver');
+    if(outcome.kind!=='deliver')throw Error('expected delivery');
+    const summary=outcome.wordSummary!;
+    assert.deepEqual(summary.b4,b4);
+    const note=summary.delivery_note as {key:string;sha256:string};
+    const bytes=f.objects.get(note.key)!;
+    assert.equal(digest(bytes),note.sha256);
+    assert.ok(bytes.toString('utf8').includes(sourceNote));
+    assert.deepEqual((summary.authoring_summary as string[]).join('\n').match(/docx\/p\/4#s2/g),['docx/p/4#s2']);
+    assert.ok(!(summary.authoring_summary as string[]).join('').includes('<!--'));
+    assert.equal((summary.direct_checks as {unit_deletion_review?:unknown}).unit_deletion_review,undefined);
+  }
+  assert.equal([...f.objects.keys()].filter(k=>k.startsWith(base+'finalized/')).length,1);
+});
+
 test('real first, repair and recovery prompts retain full instructions within the byte budget', async () => {
   const task = await readFile(new URL('../../../python/bondbuddy_file_authoring/task.md', import.meta.url), 'utf8');
   const fixed = await readFile(new URL('../../../python/bondbuddy_file_authoring/fixed-edit.md', import.meta.url), 'utf8');

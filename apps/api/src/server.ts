@@ -1669,6 +1669,8 @@ export function createServer(settings: Settings = {}) {
       pending_review:pair!.pending_review,
       ...(pair!.delivery_policy==='generated_pair_v1' ? {delivery_policy:'generated_pair_v1',content_review:'not_performed'} : {}),
       ...(directChecks ? {direct_checks:{page_check:directChecks.page_check,financial_check:directChecks.financial_check}} : {}),
+      ...(directChecks && pair!.completion ? {completion:pair!.completion,manual_review:pair!.manual_review??[],
+        direct_worklist:pair!.direct_worklist,...(pair!.degraded==='model_budget_stop'?{degraded:pair!.degraded}:{})}:{}),
       ...(pair!.revision_handling ? {revision_handling:pair!.revision_handling,review_passed:false} : {}),
       ...(pair!.baseline_kind ? {baseline_kind:pair!.baseline_kind, source_issuer:pair!.source_issuer ?? null, authoring_summary:pair!.authoring_summary ?? []} : {})} : undefined;
     const grant=uid(),expires=new Date(Date.now()+5*60_000);

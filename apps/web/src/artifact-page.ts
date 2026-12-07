@@ -55,6 +55,9 @@ export class ArtifactPage {
   private show(artifact: Artifact, run: Dto<'RunResponse'>, project: Dto<'ProjectResponse'>, generation: number) {
     const delivery = artifact.word_delivery;
     const directChecks=delivery?.direct_checks;
+    const grade=delivery?.completion;
+    const gradeText=grade==='partial'?'部分完成':grade==='complete_after_soft_stop'?'已完成（到达模型时间预算后交付）':'已完成';
+    const review=delivery?.manual_review??[];
     const pending = delivery ? Math.max(delivery.pending_review_count ?? 0, delivery.pending_review.length) : 0;
     const generatedPair = delivery?.delivery_policy === 'generated_pair_v1';
     const files = delivery
@@ -64,8 +67,10 @@ export class ArtifactPage {
     const back=returnId?projectWorkHref('files',returnId):'#/projects/'+encodeURIComponent(project.project_id);
     const consistency=withProjectContext(new URLSearchParams({project:project.source_project_id??project.project_id}));
     this.shell(`<a class="back-link" href="${esc(back)}">← ${returnId?'返回本项目文件':'返回项目工作区'}</a>
-      <div class="page-heading"><div><p class="eyebrow">成果与下载</p><h1>${esc(project.name)}</h1><p class="muted">第 ${artifact.display_version ?? artifact.version} 版 · ${esc(date(run.updated_at))}</p></div><button class="button secondary" id="refresh-artifact">重新读取成果</button>${artifact.delivery_status==='available'&&delivery?'<button class="button secondary" id="assistant-artifact">与 BondBuddy 讨论／继续修改</button>':''}</div>
+      <div class="page-heading"><div><p class="eyebrow">成果与下载</p><h1>${esc(project.name)}</h1><p class="muted">第 ${artifact.display_version ?? artifact.version} 版 · ${esc(date(run.updated_at))}</p></div><button class="button secondary" id="refresh-artifact">重新读取成果</button>${artifact.delivery_status==='available'&&delivery?`<button class="button secondary" id="assistant-artifact">${grade==='partial'?'继续补全':'与 BondBuddy 讨论／继续修改'}</button>`:''}</div>
       <section class="panel artifact-page artifact-download-panel" aria-labelledby="artifact-downloads"><h2 id="artifact-downloads" tabindex="-1">下载募集书</h2>
+        ${grade?`<p><strong>${gradeText}</strong></p>${delivery?.direct_worklist?`<p>清单已处理 ${delivery.direct_worklist.resolved} / ${delivery.direct_worklist.total} 项。</p>`:''}
+          ${review.length?`<details><summary>待人工核对（${review.length} 项）</summary><ul>${review.map(m=>`<li>${esc(m.loc)} · ${esc(m.reason)}</li>`).join('')}</ul></details>`:''}`:''}
         <p class="muted" data-artifact-result-context hidden>本轮成果 · ${artifact.display_version ? `第 ${artifact.display_version} 版` : '显示版本未提供'} · 任务记录时间 <time datetime="${esc(run.updated_at)}">${esc(date(run.updated_at))}</time></p>
         ${artifact.delivery_status === 'test_only' ? '<p>内部测试工作稿·未经专业审核·不得对外使用</p>' : ''}
         <div class="artifact-files">${files.map((file, index) => `<article class="artifact-file ${index === 0 ? 'artifact-file-primary' : ''}"><h3>${file.label}${file.variant === 'clean' ? '<span class="artifact-recommended">推荐阅读</span>' : ''}</h3><p>${file.description}</p><button class="button ${index === 0 ? 'primary' : 'secondary'}" data-artifact-file="${index}">下载${file.label}</button><p class="artifact-download-status" data-download-status="${index}" role="status"></p></article>`).join('')}</div>
@@ -82,7 +87,7 @@ export class ArtifactPage {
       </section>
       ${delivery?.authoring_summary?.length ? `<section class="panel artifact-page" aria-labelledby="authoring-summary-title"><h2 id="authoring-summary-title">本次更新说明</h2><div class="authoring-summary">${authoringSummary(delivery.authoring_summary)}</div></section>` : ''}`, 'projects');
     const resultContext=document.querySelector<HTMLElement>('[data-artifact-result-context]');if(resultContext)resultContext.hidden=!resultContext.closest('.embedded-artifact');
-    document.querySelector('#assistant-artifact')?.addEventListener('click',()=>window.dispatchEvent(new CustomEvent('bondbuddy:assistant',{detail:{projectId:project.project_id,artifactId:delivery?.clean_artifact_id}})));
+    document.querySelector('#assistant-artifact')?.addEventListener('click',()=>window.dispatchEvent(new CustomEvent('bondbuddy:assistant',{detail:{projectId:project.project_id,artifactId:delivery?.clean_artifact_id,continueWorklist:grade==='partial'}})));
     document.querySelector('#refresh-artifact')!.addEventListener('click', () => { void this.render(artifact.artifact_id); });
     document.querySelectorAll<HTMLButtonElement>('[data-artifact-file]').forEach(button => {
       const index = Number(button.dataset.artifactFile);

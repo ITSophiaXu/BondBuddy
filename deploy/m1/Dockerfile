@@ -44,6 +44,7 @@ RUN npm run build && node apps/worker/dist/verify-sse-private-candidate-assets.j
 COPY db db
 COPY deploy/m1/config/review-prices-20261009.json deploy/m1/config/review-prices-20261009.json
 COPY python python
+COPY rulepack rulepack
 COPY deploy/m1/scripts/blob-snapshot.mjs deploy/m1/scripts/backup-offhost.mjs deploy/m1/scripts/backup-stream.mjs deploy/m1/scripts/
 COPY deploy/m1/nginx/default.conf deploy/m1/nginx/security-headers.conf deploy/m1/nginx/
 # Normalise permissions regardless of the build host's umask; the runtime user only reads.
@@ -155,6 +156,8 @@ COPY --chmod=0644 deploy/m1/codex-copilot-file-authoring-model-catalog.json /opt
 COPY --chmod=0644 deploy/m1/codex-deepseek-model-catalog.json /opt/bondbuddy/codex-deepseek-model-catalog.json
 COPY --chmod=0644 deploy/m1/codex-deepseek-LICENSE.txt /opt/bondbuddy/codex-deepseek-LICENSE.txt
 COPY --from=build --chown=root:root /app/python python
+COPY --from=build --chown=root:root /app/rulepack python/rulepack
+RUN rm -rf /app/python/tests
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r python/requirements.txt
 COPY --chmod=0755 deploy/m1/scripts/verify-ocr-runtime.sh /usr/local/bin/bb-verify-ocr-runtime
 COPY --chmod=0644 deploy/m1/scripts/ocr-worker-image-smoke.py /opt/bondbuddy/ocr-worker-image-smoke.py

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { digest } from '@bondbuddy/api/data';
 import { checkpointStage, recordFileAuthoringCaptureOutcome } from '@bondbuddy/api/queue';
 import type { StageContext } from './run-pipeline.js';
+import type { HostPreparation } from './direct-host-stage.js';
 import { FILE_AUTHORING_RECOVERY_LIMITS, isFileAuthoringDeadline, type FileAuthoringCaptureFailure, type FileAuthoringCaptureOutcome } from '@bondbuddy/contracts';
 export { FILE_AUTHORING_RECOVERY_LIMITS } from '@bondbuddy/contracts';
 
@@ -13,6 +14,7 @@ export const FILE_AUTHORING_RECOVERY_STAGE = 'file_authoring_recovery';
 export type FileAuthoringRecovery = {
   version: 'file-authoring-recovery-v1'; input_hash: string; attempt_id: string; logical_call_id: string;
   deadline_at?: string;
+  direct_host?: {preparation:HostPreparation;softStopAt?:string;pinned:Record<string,string>};
   files: { path: string; key: string; sha256: string; byte_size: number }[];
 };
 type Limits = { files: number; fileBytes: number; totalBytes: number };
@@ -57,6 +59,16 @@ function validate(ctx: StageContext, value: unknown, logicalCallId: string): ass
     seen.add(f.path); total += f.byte_size;
   }
   if (!seen.has('input.json') || total > FILE_AUTHORING_RECOVERY_LIMITS.totalBytes) throw unsafe();
+  if(s.direct_host){
+    const {preparation,softStopAt,pinned}=s.direct_host;
+    if(preparation?.ok!==true||!pinned||!hash.test(pinned['scratch/.clock']??'')||
+      !isFileAuthoringDeadline(preparation.soft_stop_at)||
+      softStopAt!==undefined&&(softStopAt!==preparation.soft_stop_at||!s.deadline_at||Date.parse(softStopAt)>Date.parse(s.deadline_at)))throw unsafe();
+    const files=new Map(s.files.map(f=>[f.path,f.sha256]));
+    for(const [path,sha] of Object.entries(pinned)){
+      if(!path.startsWith('scratch/')||!hash.test(sha)||files.get(path)!==sha)throw unsafe();
+    }
+  }
   // A file cannot also be the parent directory of another restored file.
   for (const path of seen) for (let parent = path.substring(0, path.lastIndexOf('/')); parent.includes('/'); parent = parent.substring(0, parent.lastIndexOf('/')))
     if (seen.has(parent)) throw unsafe();
@@ -127,6 +139,7 @@ async function regularBytes(root: string, path: string, max: number, signal: Abo
  * A failed or oversized snapshot cannot silently authorize a partial continuation. */
 export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, intent: { call_id: string; logical_call_id: string }, options: {
   checkpoint?: typeof checkpointStage; limits?: Limits; capture?:CaptureWriter; deadlineAt?:string; captureTimeoutMs?:number;
+  directHost?:FileAuthoringRecovery['direct_host'];
 } = {}): Promise<FileAuthoringRecovery> {
   if (!id.test(intent.call_id) || !logical.test(intent.logical_call_id)) throw unsafe();
   const limits = options.limits ?? FILE_AUTHORING_RECOVERY_LIMITS;
@@ -157,7 +170,8 @@ export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, 
   // below still independently verify identity, size, links and unchanged bytes.
   for (const path of ['input.json','scratch', 'output']) await walk(path);
   const snapshot: FileAuthoringRecovery = { version: 'file-authoring-recovery-v1', input_hash: ctx.run.input_hash.trim(),
-    attempt_id: intent.call_id, logical_call_id: intent.logical_call_id, ...(deadlineAt?{deadline_at:deadlineAt}:{}), files: [] };
+    attempt_id: intent.call_id, logical_call_id: intent.logical_call_id, ...(deadlineAt?{deadline_at:deadlineAt}:{}),
+    ...(options.directHost?{direct_host:options.directHost}:{}),files: [] };
   let total = 0;
   const files: FileAuthoringRecovery['files'] = new Array(paths.length);
   // Blob round trips dominate large interrupted authoring jobs. Bound concurrency

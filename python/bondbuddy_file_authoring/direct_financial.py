@@ -9,6 +9,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .check import package, parse_xml
+from . import numfmt
+from .period_terms import strip_years
+from .read_material import _physical_cells
 from bondbuddy_word_delivery.writer import Q
 
 VERSION = 'direct-financial-v1'
@@ -18,18 +21,14 @@ METRICS = {'资产总计': 'assets', '资产合计': 'assets', '负债合计': '
 REQUIRED = set(METRICS.values())
 NUMBER = re.compile(r'^[-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?$')
 INLINE_NUMBER = re.compile(r'(?<![\d,.，．])[-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?(?![\d,.，．])')
+AMOUNT_WITH_UNIT = re.compile(r'(?<![\d,.，．])(-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)\s*(百万元|亿元|万元|千元|元)')
 PERIOD = re.compile(r'(20\d{2})年(?:(?:\d{1,2}\s*[-—–至]\s*)?(\d{1,2})月|度|末)')
 CELL = re.compile(r'^([A-Z]+)([1-9]\d*)$')
 
 
 def number(text):
-    value = str(text).strip().replace('，', ',').replace('．', '.').replace('−', '-')
-    if not NUMBER.fullmatch(value):
-        return None
-    try:
-        return Decimal(value.replace(',', ''))
-    except InvalidOperation:
-        return None
+    result = numfmt.parse(text)
+    return result[0] if result and result[0] != 'DASH' and not result[1].pct else None
 
 
 def metric(text):
@@ -46,13 +45,13 @@ def period(text):
 def context(text):
     text = str(text)
     scope = 'consolidated' if '合并' in text and '母公司' not in text else 'parent' if '母公司' in text and '合并' not in text else None
-    units = [name for name in ('亿元', '万元', '元') if re.search(r'(?:单位|金额单位)[：:]?\s*(?:人民币)?' + name, text)]
+    units = [name for name in numfmt.POW if re.search(r'(?:单位|金额单位)[：:]?\s*(?:人民币)?' + name, text)]
     unit = units[0] if len(units) == 1 else None
     return scope, unit
 
 
 def multiplier(unit):
-    return {'元': Decimal(1), '万元': Decimal(10000), '亿元': Decimal(100000000)}[unit]
+    return numfmt.convert(Decimal(1), unit, '元')
 
 
 def amount(text, unit):
@@ -134,6 +133,36 @@ def text(node):
     return ''.join(node.itertext()).strip()
 
 
+def grouped_amount_columns(table):
+    """Resolve true Word grid spans. Empty, unmerged headings imply no mapping."""
+    dates, subs = {}, {}
+    for row in table.findall(Q('tr'))[:4]:
+        for _, gc, span, _, cell in _physical_cells(row):
+            label = re.sub(r'\s+', '', text(cell))
+            found = period(label)
+            sub = None
+            if re.fullmatch(r'(?:占比|比例|比重)(?:[（(]%[)）])?|%', label):
+                sub = 'ratio'
+            elif re.fullmatch(r'金额(?:[（(](?:百万元|亿元|万元|千元|元)[)）])?', label):
+                sub = 'amount'
+            if found:
+                for col in range(gc, gc + span):
+                    if col in dates and dates[col] != found:
+                        return None
+                    dates[col] = found
+            if sub:
+                if span != 1 or gc in subs and subs[gc] != sub:
+                    return None
+                subs[gc] = sub
+        if 'ratio' in subs.values():
+            break
+    if not subs or 'amount' not in subs.values() or any(col not in dates for col in subs):
+        return None
+    if any(col not in subs for col in dates):
+        return None
+    return {col: dates[col] for col, sub in subs.items() if sub == 'amount'}
+
+
 def docx_facts(path, issuer):
     root = parse_xml(package(path)['word/document.xml'])
     body = root.find(Q('body'))
@@ -152,41 +181,46 @@ def docx_facts(path, issuer):
                 key = next((name for label, name in METRICS.items() if label in value), None)
                 report_period = period(value)
                 scope, unit = context(' '.join(preceding))
-                # The cell validator is anchored; prose needs an unanchored matcher.
-                numbers = INLINE_NUMBER.findall(PERIOD.sub('', value))
-                if key and report_period and scope and unit and len(numbers) == 1:
-                    parsed = amount(numbers[0], unit)
+                numbers = AMOUNT_WITH_UNIT.findall(strip_years(value))
+                distinct_periods = set(PERIOD.findall(value))
+                if key and report_period and scope and len(numbers) == 1 and len(distinct_periods) == 1:
+                    parsed = amount(*numbers[0])
                     if parsed is not None:
                         citations[(scope, report_period, key)].append(parsed)
+                elif key and len(distinct_periods) > 1:
+                    unchecked.append('multi_period_sentence')
         elif child.tag == Q('tbl'):
             rows = [[text(cell) for cell in row.findall(Q('tc'))] for row in child.findall(Q('tr'))]
-            # A year spanning "金额/占比" subcolumns cannot be mapped by the
-            # physical cell index. Comparing those cells would treat a ratio as
-            # money or attach the next year's amount to the previous year.
-            if any(re.search(r'占比|比例|比重|%', value) for row in rows[:2] for value in row):
-                unchecked.append('grouped_amount_ratio_header_unchecked')
-                continue
+            grouped = any(re.search(r'占比|比例|比重|%', value) for row in rows[:2] for value in row)
+            if grouped:
+                columns = grouped_amount_columns(child)
+                if columns is None:
+                    unchecked.append('grouped_amount_ratio_header_unchecked')
+                    continue
             caption = ' '.join(preceding[-5:]) + ' ' + ' '.join(' '.join(row) for row in rows[:3])
             scope, unit = context(caption)
             if not scope or not unit:
                 continue
-            columns = {}
-            for row in rows[:4]:
-                for col, value in enumerate(row):
-                    if (found := period(value)):
-                        columns[col] = found
-            for row in rows:
+            if not grouped:
+                columns = {}
+                for row_xml in child.findall(Q('tr'))[:4]:
+                    for _, gc, _, _, cell in _physical_cells(row_xml):
+                        if found := period(text(cell)):
+                            columns[gc] = found
+            for row, row_xml in zip(rows, child.findall(Q('tr'))):
                 key = next((metric(value) for value in row[:2] if metric(value)), None)
                 if not key:
                     continue
+                amounts = {gc: text(cell) for _, gc, span, merge, cell in _physical_cells(row_xml)
+                           if span == 1 and merge != 'continue'}
                 for col, report_period in columns.items():
-                    parsed = amount(row[col], unit) if col < len(row) else None
+                    parsed = amount(amounts.get(col, ''), unit)
                     if parsed is not None:
                         facts[(scope, report_period, key)].append(parsed)
     return facts, citations, unchecked
 
 
-def verify(path, data):
+def verify(path, data, baseline_path=None, notes=()):
     issuer = data.get('issuer_name')
     if not isinstance(issuer, str) or not issuer.strip():
         return {'version': VERSION, 'status': 'not_checked', 'compared': 0, 'issues': [], 'unchecked': ['issuer_unconfirmed']}
@@ -230,16 +264,60 @@ def verify(path, data):
         for scope, report_period in contexts for metric_name in REQUIRED)
     if not complete:
         unchecked.append('main_statement_coverage_incomplete')
-    return {'version': VERSION, 'status': 'mismatch' if issues else 'passed' if complete and not unchecked else 'not_checked',
-            'compared': compared, 'issues': issues[:100], 'unchecked': sorted(set(unchecked))}
+    note_coverage = {"note_tables":0,"note_cells":0,"note_compared":0}
+    if notes:
+        from .direct_evidence import amount_notes
+        from .direct_prepare import parse_profile
+        from .finance_labels import compact, normalize_label
+        from .finance_ledger import _read_notes
+        from . import numfmt
+        ledger={"notes":[],"preparers":set(),"unchecked":[]}
+        for note in notes:
+            _read_notes(note,note.stem,compact(issuer),ledger)
+        note_coverage["note_tables"]=len(ledger["notes"])
+        rows=defaultdict(list)
+        for t in ledger["notes"]:
+            for record in amount_notes(t):
+                note_coverage["note_cells"]+=1
+                if record["issuer_verified"] and record["unit"] and record["scope"] and record["period"]:
+                    rows[record["label"],record["period"],record["scope"]].append(record)
+        for t in parse_profile(package(path),None)[2]:
+            if not t["unit"] or not t["scope"]: continue
+            for row in t["rows"][t["header_rows"]:]:
+                if not row: continue
+                for col in t["columns"]:
+                    entries=[r for r in rows.get((normalize_label(row[0]["text"]),col["period"],t["scope"]),())
+                             if r["account"] and r["account"] in compact(t["caption"]) and r["kind"]==col["kind"]]
+                    cell=next((c for c in row if c["gc"]==col["gc"] and c["span"]==1),None)
+                    if len(entries)!=1 or not cell or col["sub"]!="amount": continue
+                    p=numfmt.parse(cell["text"])
+                    if not p or p[0]=="DASH" or p[1].pct: continue
+                    entry=entries[0]
+                    expected=numfmt.convert(Decimal(entry["value"]),entry["unit"],t["unit"])
+                    note_coverage["note_compared"]+=1
+                    compared+=1
+                    if not numfmt.close(p[0],expected,p[1].places):
+                        issues.append({"code":"NOTE_VALUE_MISMATCH","scope":t["scope"],"period":col["period"],
+                                       "metric":entry["label"],"source":entry["loc"],"document":cell["loc"]})
+        if not note_coverage["note_compared"]:
+            unchecked.append("notes_no_unique_comparable_cells")
+    blocking = {'issuer_unconfirmed', 'target_issuer_unconfirmed', 'main_statement_coverage_incomplete',
+                'statement_context_unconfirmed', 'financial_source_format_unchecked', 'financial_source_parse_unchecked'}
+    incomplete = any(code.partition(':')[0] in blocking for code in unchecked)
+    return {'version': VERSION, 'status': 'mismatch' if issues else 'passed' if complete and not incomplete else 'not_checked',
+            'compared': compared, 'issues': issues[:100], 'unchecked': sorted(set(unchecked)),
+            'coverage': {'compared': compared, 'main_metrics': len(unique), **note_coverage,
+                         'tables_skipped': unchecked.count('grouped_amount_ratio_header_unchecked')}}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--clean', type=Path, required=True)
     parser.add_argument('--input', type=Path, required=True)
+    parser.add_argument('--baseline',type=Path)
+    parser.add_argument('--notes',type=Path,action='append',default=[])
     args = parser.parse_args()
-    print(json.dumps(verify(args.clean, json.loads(args.input.read_text(encoding='utf-8'))), ensure_ascii=False))
+    print(json.dumps(verify(args.clean, json.loads(args.input.read_text(encoding='utf-8')),args.baseline,args.notes), ensure_ascii=False))
 
 
 if __name__ == '__main__':

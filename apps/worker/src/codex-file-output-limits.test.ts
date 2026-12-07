@@ -8,7 +8,8 @@ import type { AddressInfo } from 'node:net';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runCodexProcess, runContainedModelCall, classifyCodexResult, loadCodexAdapterConfig, buildCodexArgs,
   assertCodexConfig, type CodexAdapterConfig, type ContainedCallInput } from './codex-adapter.js';
@@ -21,10 +22,11 @@ const complete = { type: 'turn.completed', usage: { input_tokens: 10, output_tok
 const message = (text: string) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
 const tool = (text: string) => ({ type: 'item.completed', item: { id: 'tool', type: 'command_execution', status: 'completed', exit_code: 0, command: 'synthetic', aggregated_output: text } });
 type Step = { event?: unknown; raw?: string; chunks?: string[]; repeat?: number; delay?: number; path?: string; text?: string; hang?: boolean;
-  request?: string; stderr?: string; exitCode?: number; waitFor?: string };
+  request?: string; stderr?: string; exitCode?: number; waitFor?: string; resumeBatch?:{python:string;modules:string} };
 async function setup(overrides: Partial<CodexAdapterConfig> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'bb-file-output-limits-')), executable = join(root, 'synthetic.mjs');
   await writeFile(executable, `import {existsSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 if (process.argv.includes('sandbox')) {
   writeFileSync('scratch/permission-result','ok'); console.log('BB_FILE_PERMISSIONS_OK');
 } else {
@@ -40,6 +42,20 @@ if (process.argv.includes('sandbox')) {
       const base=JSON.parse(arg.slice(arg.indexOf('=')+1));
       const res=await fetch(base+step.request,{method:'POST',headers:{'content-type':'application/json'},body:'{"stream":true,"max_output_tokens":400}'});
       await res.arrayBuffer();
+    }
+    if(step.resumeBatch) {
+      const policy=process.argv.find(v=>v.startsWith('developer_instructions='))??'';
+      const first=policy.match(/先运行 [^，]*?direct_batch[.]py ([a-z -]+)/)?.[1]?.trim()??'check';
+      const run=(action)=>{
+        if(!['status --card','check','read --next-batch','apply --dry-run','apply'].includes(action))throw Error('unexpected synthetic batch action');
+        const result=spawnSync(step.resumeBatch.python,['-B','-m','bondbuddy_file_authoring.direct_batch',...action.split(' ')],
+          {encoding:'utf8',env:{...process.env,PYTHONPATH:step.resumeBatch.modules,PYTHONUTF8:'1'}});
+        console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'python direct_batch.py '+action,
+          exit_code:result.status,aggregated_output:result.stdout}}));
+        return JSON.parse(result.stdout);
+      };
+      const card=run(first);
+      if(card.next)run(card.next);
     }
     if(step.stderr)process.stderr.write(step.stderr+'\\n');
     if(step.exitCode!==undefined)process.exitCode=step.exitCode;
@@ -116,6 +132,44 @@ test('file mode completes beyond 32 MiB cumulative stdout while retained log, me
     assert(result.file_diagnostics!.tools.every(x => String(x.output).length <= 4096));
     assert.equal(result.exec_log!.truncated, true); assert.equal(result.exec_log!.bytes.length, 1024);
   } finally { await s.cleanup(); }
+});
+
+test('fake Codex resumes an opened direct batch within two commands after compaction', async t => {
+  const prior=process.env.BB_DIRECT_RESUME_CARD;
+  process.env.BB_DIRECT_RESUME_CARD='1';
+  t.after(()=>{if(prior===undefined)delete process.env.BB_DIRECT_RESUME_CARD;else process.env.BB_DIRECT_RESUME_CARD=prior;});
+  const base_url=await outputLimitProvider(t);
+  const s=await setup({base_url,model_gateway:'measure',direct_docx_fix_hooks:true,direct_docx_budget_mode:'measure'});
+  t.after(s.cleanup);
+  const modules=fileURLToPath(new URL('../../../python/',import.meta.url));
+  const python=process.env.BONDBUDDY_WORD_PYTHON??'python3';
+  const env={...process.env,PYTHONPATH:[modules,join(modules,'tests')].join(delimiter),PYTHONUTF8:'1'};
+  execFileSync(python,['-B','-c',[
+    'import shutil,sys',
+    'from pathlib import Path',
+    'from test_direct_worklist_safety import PreparedBatchTests',
+    'from bondbuddy_file_authoring.direct_prepare import save',
+    'from bondbuddy_file_authoring.direct_worklist import load',
+    'fixture=PreparedBatchTests()',
+    'fixture.setUp()',
+    "old=next(p['text'] for p in load(fixture.root,'scratch/direct-content.json')['paragraphs'] if p['loc']=='docx/p/2')",
+    "save(fixture.root/'scratch/edit-plan.json',{'version':'direct-batch-v1','operations':[{'location':'docx/p/2','old':old,'new':'截至2032年6月末，营业收入为19万元。'}]})",
+    'shutil.copytree(fixture.root,Path(sys.argv[1]),dirs_exist_ok=True)',
+    'fixture.doCleanups()',
+  ].join('\n'),s.root],{env});
+  execFileSync(python,['-B','-m','bondbuddy_file_authoring.direct_batch','read','--next-batch'],{cwd:s.root,env});
+  const result=await s.run([{request:'/responses/compact'},{resumeBatch:{python,modules}},{event:complete}],
+    {directDocx:true,fileRecovery:true,gatewayLog:()=>{}});
+  assert.equal(result.exit_code,0);
+  assert.equal(result.direct_docx_budget?.windows?.length,2);
+  const resumed=result.direct_docx_budget!.windows![1]!;
+  assert.deepEqual(resumed.commands.map(c=>[c.category,c.exit_code]),[['bb_status',0],['bb_dry_run',0]]);
+  assert.ok(resumed.recovery_bytes<=2000);
+  assert.equal(resumed.recovery_commands,1);
+  const args=JSON.parse(await readFile(join(s.root,'synthetic-args.json'),'utf8')) as string[];
+  assert.ok(args.some(v=>v.includes('BB_DIRECT_DOCX_HANDOFF_V3')));
+  assert.ok(args.includes('model_auto_compact_token_limit=140000'));
+  assert.ok(args.includes('tool_output_token_limit=10000'));
 });
 
 test('non-file mode retains cumulative stdout semantics even when individual events fit', async () => {

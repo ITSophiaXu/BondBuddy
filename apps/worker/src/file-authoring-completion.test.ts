@@ -6,6 +6,23 @@ import { tmpdir } from 'node:os';
 import { completionFeedback } from './file-authoring-completion.js';
 import { buildCodexArgs, loadCodexAdapterConfig } from './codex-adapter.js';
 import { spawnSync } from 'node:child_process';
+
+test('a direct worklist stops once, preserves explicit pending and reports wrap-up', async () => {
+  const root=await mkdtemp(join(tmpdir(),'bb-direct-worklist-stop-'));
+  try{
+    await mkdir(join(root,'scratch'));await mkdir(join(root,'output'));
+    for(const n of ['tracked.docx','delivery.md'])await writeFile(join(root,'output',n),'saved');
+    await writeFile(join(root,'input.json'),JSON.stringify({version:'codex-file-input-v1'}));
+    await writeFile(join(root,'scratch/update-inventory.json'),JSON.stringify({items:[{id:'I1',type:'obligation'}]}));
+    await writeFile(join(root,'scratch/worklist-state.json'),JSON.stringify({items:{}}));
+    await writeFile(join(root,'scratch/.clock'),JSON.stringify({wrapup_at:'2000-01-01T10:00:00Z'}));
+    const first=await completionFeedback(root,false,true);
+    assert.equal(first.decision,'block');assert.match(String(first.reason),/收尾时间/);
+    assert.deepEqual(await completionFeedback(root,true,true),{});
+    await writeFile(join(root,'scratch/worklist-state.json'),JSON.stringify({items:{I1:{disposition:'pending',reason:'missing'}}}));
+    assert.deepEqual(await completionFeedback(root,false,true),{});
+  }finally{await rm(root,{recursive:true,force:true});}
+});
 import { fileURLToPath } from 'node:url';
 
 test('phase one direct Stop accepts tracked and delivery and reports either missing file', async () => {
