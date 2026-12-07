@@ -91,7 +91,7 @@ class EvalFinancialRegressions(unittest.TestCase):
 
  def test_unknown_component_does_not_block_known_series_in_same_sentence(self):
   old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('最近两年及一期，发行人营业收入分别为10万元、20万元和30万元，其中主营业务收入分别为8万元、16万元和24万元。');source=doc();table(source,'合并利润表 单位：万元',[['项目','2025年1—9月','2024年度','2023年度'],['一、营业收入','40','20','10']]);locked=plan(old,source,('2023-12-31','2024-12-31','2025-06-30'),('2023-12-31','2024-12-31','2025-09-30'));baseline=copy.deepcopy(old._element)
-  f.repair_document(old._element,locked,AUTHOR);text=paragraph_text(old.paragraphs[-1]._element);self.assertIn('40万元',text);self.assertIn('24万元',text);self.assertIn('2025年1—9月',text);self.assertTrue(any(p['verdict']=='correct'and p['account']=='营业收入'and p['period']=='2025-09-30'for p in f.audit(locked,f.layout_document(old._element.body))['positions']));assert_reject(self,baseline,old._element)
+  f.repair_document(old._element,locked,AUTHOR);text=paragraph_text(old.paragraphs[-1]._element);self.assertIn('40万元',text);self.assertIn('24万元',text);self.assertIn('2025年1—6月',text);self.assertIn('2025年1—9月',text);self.assertTrue(any(p['verdict']=='correct'and p['account']=='营业收入'and p['period']=='2025-09-30'for p in f.audit(locked,f.layout_document(old._element.body))['positions']));assert_reject(self,baseline,old._element)
 
  def test_period_expense_formula_requires_original_amount_corroboration(self):
   old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('2024年度发行人期间费用为10万元。');source=doc();table(source,'合并利润表 单位：万元',[['项目','2025年1—6月','2024年度'],['销售费用','2','1'],['管理费用','6','4'],['研发费用','2','0.5'],['财务费用','7','5']]);locked=plan(old,source,('2024-12-31',),('2025-06-30',));p=next(p for p in locked['positions']if p['kind']=='prose');self.assertEqual(p['expected'],'150000')
@@ -113,5 +113,11 @@ class EvalFinancialRegressions(unittest.TestCase):
 
  def test_payable_aging_total_and_current_liability_alias_are_whole_accounts(self):
   self.assertEqual(f.aggregate_account({'title':'发行人应付账款账龄结构'}),'应付账款');self.assertIsNone(f.aggregate_account({'title':'发行人应收账款账龄结构'}));self.assertEqual(f.aggregate_account({'title':'发行人一年到期的非流动负债构成'}),'一年内到期的非流动负债')
+
+ def test_live_capital_risk_keeps_annual_snapshot_granularity(self):
+  old=doc();old.add_paragraph('第二节 风险因素');old.add_paragraph('截至2022年末，发行人实收资本为5万元，注册资本尚未缴足。');source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2024年6月末','2023年末'],['实收资本','30','25'],['资产总计','100','90']]);locked=plan(old,source,('2022-12-31','2023-06-30'),('2022-12-31','2023-12-31','2024-06-30'));p=next(p for p in locked['positions']if p['kind']=='prose');self.assertEqual(p['period'],'2023-12-31');self.assertEqual(p['expected'],'250000');baseline=copy.deepcopy(old._element);f.repair_document(old._element,locked,AUTHOR);self.assertIn('截至2023年末',paragraph_text(old.paragraphs[-1]._element));self.assertIn('25万元',paragraph_text(old.paragraphs[-1]._element));assert_reject(self,baseline,old._element)
+
+ def test_historical_capital_risk_is_not_blindly_rebased_to_latest_year(self):
+  old=doc();old.add_paragraph('第二节 风险因素');old.add_paragraph('截至2010年末，发行人实收资本为5万元，注册资本尚未缴足。');source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2024年6月末','2023年末'],['实收资本','30','25'],['资产总计','100','90']]);locked=plan(old,source,('2022-12-31','2023-06-30'),('2023-12-31','2024-06-30'));p=next(p for p in locked['positions']if p['kind']=='prose');self.assertEqual(p['period'],'2010-12-31');self.assertIsNone(p['expected']);f.repair_document(old._element,locked,AUTHOR);self.assertIn('截至2010年末',paragraph_text(old.paragraphs[-1]._element));self.assertIn('5万元',paragraph_text(old.paragraphs[-1]._element))
 
 if __name__=='__main__':unittest.main()

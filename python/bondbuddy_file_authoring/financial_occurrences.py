@@ -830,6 +830,10 @@ def build_plan(data, layouts):
     for key in facts:
         if key[2].startswith("segment/"):segment_scopes[(key[1],key[2])].add(key[0])
         if "/" in key[2]:qualified_accounts[key[2].split("/")[-1]].add(key[2])
+    declared=sorted({x.get("end") for x in data.get("source_reporting_periods",[]) if x.get("end")})
+    baseline_cutoff=max(declared or [pe for t in table_specs for pe in t["baseline_periods"]],default=None)
+    baseline_annual=max((pe for pe in {*declared,*(pe for t in table_specs for pe in t["baseline_periods"])} if pe.endswith("-12-31") and (not baseline_cutoff or pe<=baseline_cutoff)),default=None)
+    source_starts={x["end"]:x["start"] for x in data.get("source_reporting_periods",[]) if x.get("end") and x.get("start")}
     for b in baseline["blocks"]:
         if b["kind"]!="p" or b["external"]:
             continue
@@ -851,8 +855,6 @@ def build_plan(data, layouts):
                 key=(account(hits[-1][0]),all_hits[-1].start(),m["unit"])
                 grouped[key].append(i);amount_groups[i]=key
         old_periods=sorted({x["end"] for x in ps})
-        declared=sorted({x.get("end") for x in data.get("source_reporting_periods",[]) if x.get("end")})
-        baseline_cutoff=max(declared or [p for t in table_specs for p in t["baseline_periods"]],default=None)
         for index,m in enumerate(candidates):
             if any(a<=m["span"][0]<z for a,z in spans):
                 continue
@@ -911,7 +913,10 @@ def build_plan(data, layouts):
             if constraint:np=op
             sc=b["scope"] or "consolidated";value=m["value"]
             if a=="实收资本" and wanted and "风险" in str(b.get("section", "")) and "发行人" in clause_prior and re.search(r"尚未|未缴|未到位|不能及时实缴",txt) and not re.search(r"历史|当年|重组|增幅|增长|比较",clause_prior):
-                np=wanted[0]
+                if op in {baseline_cutoff,baseline_annual}:
+                    annual=[pe for pe in wanted if pe.endswith("-12-31")]
+                    np=max(annual) if op and op.endswith("-12-31") and annual else wanted[0]
+                else:ambiguous=True  # An older historical snapshot is not a proven current-period reference.
             if segment:
                 matching=segment_scopes.get((np,a),set())
                 if not matching:matching=segment_scopes.get((np,a.rsplit("/",1)[0]+"/营业收入"),set())
@@ -953,7 +958,8 @@ def build_plan(data, layouts):
                 "period_index":group.index(index) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
                 "period_count":len(group) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
                 "implicit_periods":declared_group,"group":amount_groups.get(index),
-                "source_periods":declared if declared_group else old_periods,"target_periods":sorted(wanted) if declared_group else None})
+                "source_periods":declared if declared_group else old_periods,"target_periods":sorted(wanted) if declared_group else None,
+                "source_starts":{**source_starts,**{dt["end"]:dt["start"] for dt in ps if dt.get("start")}}})
     for auxiliary in baseline.get("auxiliary",[]):
         for amount in prose_amounts(auxiliary["text"]):
             hits=list(label_rx.finditer(compact(auxiliary["text"][:amount["span"][0]])))
@@ -1331,6 +1337,31 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                 series_groups=defaultdict(list)
                 for entry in group:series_groups[tuple(entry.get("group") or ())].append(entry)
                 changes=[];local_ids=[]
+                # Keep an unknown series' original periods explicit when its
+                # neighbour acquires a new period; relative report wording alone
+                # would otherwise make its old values look like current values.
+                unknown_groups=defaultdict(list)
+                for entry in blocked:unknown_groups[tuple(entry.get("group") or ())].append(entry)
+                for entries in unknown_groups.values():
+                    if not entries or not all(e.get("implicit_periods") and e.get("source_periods") for e in entries):continue
+                    first=min(entries,key=lambda e:e["span"][0]);dates=first["source_periods"]
+                    known=next((e for e in group if e["block"]==first["block"]),None)
+                    if not known:continue
+                    original_amounts=prose_amounts(first["text"]);index=next((i for i,m in enumerate(original_amounts) if m["span"][0]==first["span"][0]),None)
+                    observed_amounts=prose_amounts(raw)
+                    if index is None or index>=len(observed_amounts):continue
+                    original=original_amounts[index];actual=observed_amounts[index]
+                    if actual["value"]!=original["value"] or actual["unit"]!=original["unit"]:continue
+                    old_ends=set(dates)
+                    if any(dt["end"] in set(first.get("target_periods") or ())-old_ends for dt in periods(raw[lo:hi])):continue
+                    offset=actual["span"][0]
+                    label=reference_account(first["account"])
+                    aliases=[a for a in {*ALIASES,label} if account(a)==label]
+                    labels=list(re.finditer("|".join(re.escape(a) for a in sorted(aliases,key=len,reverse=True)),raw[lo:offset]))
+                    if not labels:continue
+                    at=lo+labels[-1].end();flow=label in FLOW or label.endswith(("收入","成本"))
+                    text="（"+"、".join(period_text(pe,flow,first.get("source_starts",{}).get(pe)) for pe in dates)+"）"
+                    changes.append((at-lo,at-lo,text))
                 # A known series can have its own explicit dates while an unknown
                 # series in the same sentence keeps the original report dates.
                 for entries in series_groups.values():
