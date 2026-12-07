@@ -1,3 +1,4 @@
+import type { DirectDocxBudgetRuntime } from '@bondbuddy/contracts';
 import { inputManifestHash } from './production-rule-pin.js';
 import { syncAuthoringProgress } from './authoring-progress.js';
 import { Pool, type PoolClient } from 'pg';
@@ -506,6 +507,7 @@ export async function readCheckpointedProviderResult(input: {
 }
 
 export type ModelAttemptRuntime = {
+  direct_docx_budget?: DirectDocxBudgetRuntime;
   adapter: 'codex_exec';
   adapter_version: string;
   model_provider: string;
@@ -545,15 +547,16 @@ export async function recordModelAttemptRuntime(pool: Pool, lease: Lease, intent
     if (!job || !a || a.id!==intent.call_id) throw missing();
     // Written before the observation, which may pause the job and release the lease.
     if (job.state!=='running' || job.lease_token!==lease.token || !job.lease_until || new Date(job.lease_until).getTime()<=Date.now()) throw new Problem(409,'CAPABILITY_NOT_READY','Model attempt runtime lease is no longer active');
-    const existing=(await client.query('SELECT * FROM bb_model_call_attempt_runtime WHERE attempt_id=$1',[a.id])).rows[0];
+    const budget = runtime.direct_docx_budget ? JSON.stringify(runtime.direct_docx_budget) : null;
+    const existing=(await client.query('SELECT *, direct_docx_budget IS NOT DISTINCT FROM $2::jsonb AS same_budget FROM bb_model_call_attempt_runtime WHERE attempt_id=$1',[a.id,budget])).rows[0];
     if (existing) {
-      const same=existing.adapter_version===runtime.adapter_version && existing.duration_ms===runtime.duration_ms && existing.error_code===runtime.error_code && existing.framework_thread_id===runtime.framework_thread_id && existing.tool_attempts===runtime.tool_attempts;
+      const same=existing.same_budget && existing.adapter_version===runtime.adapter_version && existing.duration_ms===runtime.duration_ms && existing.error_code===runtime.error_code && existing.framework_thread_id===runtime.framework_thread_id && existing.tool_attempts===runtime.tool_attempts;
       if (!same) throw new Problem(409,'IDEMPOTENCY_CONFLICT','Model attempt already has different runtime evidence');
       return {idempotent:true};
     }
-    await client.query('INSERT INTO bb_model_call_attempt_runtime(id,owner_user_id,project_id,job_id,run_id,trace_id,attempt_id,logical_call_id,attempt_no,adapter,adapter_version,model_provider,model_config_version,provider_request_id_status,framework_thread_id,started_at,duration_ms,exit_code,exit_signal,finish_reason,error_code,tool_attempts,pricing_status,exit_capture_status,finish_reason_capture_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)',
+    await client.query('INSERT INTO bb_model_call_attempt_runtime(id,owner_user_id,project_id,job_id,run_id,trace_id,attempt_id,logical_call_id,attempt_no,adapter,adapter_version,model_provider,model_config_version,provider_request_id_status,framework_thread_id,started_at,duration_ms,exit_code,exit_signal,finish_reason,error_code,tool_attempts,pricing_status,exit_capture_status,finish_reason_capture_status,direct_docx_budget) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26::jsonb)',
       [uid(),intent.owner_user_id,intent.project_id,intent.job_id,intent.run_id,intent.trace_id,a.id,intent.logical_call_id,intent.attempt_no,runtime.adapter,runtime.adapter_version,runtime.model_provider,runtime.model_config_version,runtime.provider_request_id_status,runtime.framework_thread_id,runtime.started_at,runtime.duration_ms,runtime.exit_code,runtime.exit_signal,runtime.finish_reason,runtime.error_code,runtime.tool_attempts,runtime.pricing_status,
-        runtime.exit_code!==null||runtime.exit_signal!==null?'captured':'unavailable',runtime.finish_reason!==null?'captured':'unavailable']);
+        runtime.exit_code!==null||runtime.exit_signal!==null?'captured':'unavailable',runtime.finish_reason!==null?'captured':'unavailable',budget]);
     return {idempotent:false};
   });
 }

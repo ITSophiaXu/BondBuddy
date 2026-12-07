@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { buildFileAuthoringInstructions, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FileAuthoringInstructionsError } from './file-authoring-instructions.js';
+import { buildFileAuthoringInstructions, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FileAuthoringInstructionsError, selectFileAuthoringDeliveryInstructions } from './file-authoring-instructions.js';
 
 const errorCode = (code: FileAuthoringInstructionsError['code']) => (error: unknown) =>
   error instanceof FileAuthoringInstructionsError && error.code === code;
 
 test('the actual trusted instructions fit in one bounded prompt with every byte preserved', async () => {
-  const taskInstructions = await readFile(new URL('../../../python/bondbuddy_file_authoring/task.md', import.meta.url), 'utf8');
-  const fixedEditInstructions = await readFile(new URL('../../../python/bondbuddy_file_authoring/fixed-edit.md', import.meta.url), 'utf8');
+  const taskInstructions = selectFileAuthoringDeliveryInstructions(await readFile(new URL('../../../python/bondbuddy_file_authoring/task.md', import.meta.url), 'utf8'));
+  const fixedEditInstructions = selectFileAuthoringDeliveryInstructions(await readFile(new URL('../../../python/bondbuddy_file_authoring/fixed-edit.md', import.meta.url), 'utf8'));
   const prompt = buildFileAuthoringInstructions({ taskInstructions, fixedEditInstructions, controlled: true,
     trustedPreamble: 'Synthetic trusted progress and input-lock preamble.', continuationInstructions: 'Synthetic authorized recovery instruction.' });
   for (const text of [taskInstructions, fixedEditInstructions]) {
@@ -66,4 +66,29 @@ test('the byte budget includes preamble, continuation and the complete controlle
   ]) {
     assert.throws(() => buildFileAuthoringInstructions({ taskInstructions: 'task', controlled: false, ...extra }), errorCode('AUTHORING_INSTRUCTIONS_TOO_LARGE'));
   }
+});
+
+test('actual single-revision templates preserve independent-check and anti-forgery requirements without old pair instructions',async()=>{
+  const guard='质量检查由 worker 独立执行；不能修改检查输入、删除失败证据或把未执行的内容、事实与兼容性检查写成通过。';
+  const selected:string[]=[];
+  for(const name of ['task.md','fixed-edit.md','direct-task.md']){
+    const source=await readFile(new URL('../../../python/bondbuddy_file_authoring/'+name,import.meta.url),'utf8');
+    const single=selectFileAuthoringDeliveryInstructions(source,'generated_revision_v1');selected.push(single);
+    assert.ok(single.includes(guard),name+' retains the complete anti-forgery sentence');
+    assert.doesNotMatch(single,/clean\.docx|清洁版为|生成两个文件|修订和清洁版|“清洁版 Word”/u);
+    assert.doesNotMatch(single,/BB_DELIVERY:/);
+    const legacy=selectFileAuthoringDeliveryInstructions(source);
+    if(name!=='direct-task.md')assert.match(legacy,/清洁版|clean\.docx/u);
+  }
+  const prompt=buildFileAuthoringInstructions({taskInstructions:selected[0],fixedEditInstructions:selected[1],controlled:true});
+  assert.ok(prompt.includes(guard));assert.doesNotMatch(prompt,/clean\.docx|清洁版为/u);
+});
+
+test('delivery selection keeps common and selected CRLF bytes and rejects invalid block structure',()=>{
+  const source='common before\r\n<!-- BB_DELIVERY:revision-only -->\r\nsingle; keep entire safety sentence.\r\n<!-- BB_DELIVERY:end -->\r\n<!-- BB_DELIVERY:legacy-pair -->\r\npair\r\n<!-- BB_DELIVERY:end -->\r\ncommon after';
+  assert.equal(selectFileAuthoringDeliveryInstructions(source,'generated_revision_v1'),'common before\r\nsingle; keep entire safety sentence.\r\ncommon after');
+  assert.equal(selectFileAuthoringDeliveryInstructions(source),'common before\r\npair\r\ncommon after');
+  for(const invalid of [source+'\n<!-- BB_DELIVERY:unknown -->',source+'\n<!-- BB_DELIVERY:end -->',source.replace('<!-- BB_DELIVERY:end -->','<!-- BB_DELIVERY:revision-only -->'),source.slice(0,source.indexOf('<!-- BB_DELIVERY:legacy-pair -->'))])
+    assert.throws(()=>selectFileAuthoringDeliveryInstructions(invalid,'generated_revision_v1'),errorCode('AUTHORING_INSTRUCTIONS_INVALID'));
+  assert.throws(()=>selectFileAuthoringDeliveryInstructions(source,'unknown-policy'),errorCode('AUTHORING_INSTRUCTIONS_INVALID'));
 });

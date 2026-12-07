@@ -13,7 +13,7 @@ export type WordQualityReport = {
   issues: unknown[]; metrics: Record<string, unknown>; limitations: unknown[];
 };
 export type WordQualityInput = {
-  data: Record<string, unknown>; tracked: Buffer; clean: Buffer;
+  data: Record<string, unknown>; tracked: Buffer; clean?: Buffer;
   baseline?: Buffer; originalPdf?: Buffer; operations?: Buffer; signal?: AbortSignal;
 };
 
@@ -33,7 +33,7 @@ export async function verifyWordQuality(input: WordQualityInput): Promise<WordQu
   const root = await mkdtemp(join(tmpdir(), 'bb-word-quality-'));
   try {
     await writeFile(join(root, 'tracked.docx'), input.tracked);
-    await writeFile(join(root, 'clean.docx'), input.clean);
+    if(input.clean)await writeFile(join(root, 'clean.docx'), input.clean);
     if (input.baseline) await writeFile(join(root, 'baseline.docx'), input.baseline);
     if (input.originalPdf) await writeFile(join(root, 'original-source.pdf'), input.originalPdf);
     if (input.operations) await writeFile(join(root, 'operations.json'), input.operations);
@@ -45,7 +45,7 @@ export async function verifyWordQuality(input: WordQualityInput): Promise<WordQu
       original_pdf_sha256: input.originalPdf ? digest(input.originalPdf) : null,
       materials: input.baseline ? [{ path: 'baseline.docx', sha256: digest(input.baseline) }] : [],
       operations_path: input.operations ? 'operations.json' : null,
-      output: { tracked: 'tracked.docx', clean: 'clean.docx', ...(input.baseline ? { baseline: 'baseline.docx' } : {}) } };
+      output: { tracked: 'tracked.docx', ...(input.clean?{clean:'clean.docx'}:{}), ...(input.baseline ? { baseline: 'baseline.docx' } : {}) } };
     await writeFile(join(root, 'input.json'), JSON.stringify(data));
     let stdout: string;
     let rejected = false;

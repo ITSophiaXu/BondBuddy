@@ -16,6 +16,49 @@ async function setup(){
       collect:async cwd=>{collected++;return {file:await readFile(join(cwd,'output/fixture.txt'),'utf8')};}}};
   return {root,config,input,counts:()=>({prepared,collected})};
 }
+test('direct file process records the direct limit, observes thresholds, and obeys earlier deadlines', {skip:process.platform!=='linux'}, async()=>{
+  const s=await setup();
+  try {
+    const config={...s.config, direct_docx_budget_mode:'measure' as const};
+    const input={...s.input,prompt:'SCENARIO:file_measured',fileWorkspace:{...s.input.fileWorkspace!,directDocx:true}};
+    const journal=new MemoryCodexJournal();
+    const initial=await runContainedModelCall(input,journal,config);
+    assert.equal(initial.status,'completed');
+    assert.equal(journal.executionConfigs[0].effective_timeout_ms,9_000_000);
+    const usage=journal.runtimes[0].direct_docx_budget!;
+    assert.equal(usage.time_limit_ms,9_000_000);
+    assert.equal(usage.tool_calls,journal.runtimes[0].tool_attempts);
+    assert.equal(usage.tool_calls,401);
+    assert.equal(usage.tool_output_bytes,401*Buffer.byteLength('已完成'));
+    assert.ok(usage.crossings.tool_calls_would_stop);
+    const recovery=new MemoryCodexJournal();
+    const deadlineAt=new Date(Date.now()+20_000).toISOString();
+    const resumed=await runContainedModelCall({...input,remainingExecutionMs:async()=>40_000,
+      fileWorkspace:{...input.fileWorkspace,recovery:true,deadlineAt}},recovery,config);
+    assert.equal(resumed.status,'completed');
+    assert.ok(recovery.executionConfigs[0].effective_timeout_ms>0 && recovery.executionConfigs[0].effective_timeout_ms<=20_000);
+    assert.ok(recovery.runtimes[0].direct_docx_budget?.crossings.time_warning);
+    assert.deepEqual(recovery.runtimes[0].adapter_version,journal.runtimes[0].adapter_version);
+  } finally {await rm(s.root,{recursive:true,force:true});}
+});
+test('direct process uses the original clock when recovering a 90-minute workspace', {skip:process.platform!=='linux'}, async()=>{
+  const s = await setup();
+  try {
+    const config = {...s.config,direct_docx_budget_mode:'measure' as const};
+    // At minute 50 of a locked 90-minute window, the 63-minute warning is still in the future.
+    const legacy = new MemoryCodexJournal();
+    const workspace = {...s.input.fileWorkspace!, directDocx:true, recovery:true,
+      deadlineAt:new Date(Date.now()+40*60_000).toISOString(),
+      timeBudget:{limitMs:90*60_000,source:'legacy_capture' as const}};
+    const restored = await runContainedModelCall({...s.input,remainingExecutionMs:async()=>100*60_000,
+      fileWorkspace:workspace},legacy,config);
+    assert.equal(restored.status,'completed');
+    const restoredUsage = legacy.runtimes[0].direct_docx_budget!;
+    assert.equal(restoredUsage.time_limit_ms,90*60_000);
+    assert.ok('time_limit_source' in restoredUsage && restoredUsage.time_limit_source === 'legacy_capture');
+    assert.equal(restoredUsage.crossings.time_warning,undefined);
+  } finally {await rm(s.root,{recursive:true,force:true});}
+});
 test('file mode accepts prose, stores actual file result and replays without a second CLI', {skip:process.platform!=='linux'},async()=>{
   const s=await setup();try{
     const journal=new MemoryCodexJournal();const r=await runContainedModelCall(s.input,journal,s.config);

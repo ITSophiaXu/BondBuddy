@@ -3,6 +3,8 @@ import { MARKETS, OFFERINGS, MARKET_OFFERINGS } from './public-enums.js';
 import type { ProjectMessageSetPin } from './project-message-set-pin.js';
 
 export type UnifiedAuthoringInput = {
+  /** New update runs deliver one canonical tracked manuscript; absent = legacy pair. */
+  word_delivery_policy?: 'revision_only_v1';
   /** Absent on existing input revisions: those runs retain their original authoring path. */
   format_policy?: SourceFormatPolicy;
   /** Present only for direct DOCX editing; selected and pinned by the API. */

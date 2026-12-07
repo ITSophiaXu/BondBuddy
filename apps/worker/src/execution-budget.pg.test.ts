@@ -9,8 +9,50 @@ import {uploadSyntheticAudit,uploadSyntheticReference} from '@bondbuddy/api/test
 import {runPipelineOnce,wordDeliveryStage,type RunStage} from './run-pipeline.js';
 import {makeWorkerDocxFixture} from './docx-test-fixture.js';
 import {isolatedTestDatabase} from './test-database.js';
+import {WorkerRuntime} from './runtime.js';
 
 const database=await isolatedTestDatabase(undefined,'execution-budget');
+
+test('a busy direct slot leaves an ordinary update slot available', {skip:!database,timeout:30_000}, async()=>{
+  const pool=new Pool({connectionString:database}), owner=uid(), origin='http://bondbuddy.test';
+  const app=createServer({pool,allowedOrigin:origin,principal:async()=>({userId:owner,csrfVerified:true}),enableSyntheticQueue:true});
+  const post=async(url:string,payload:object,status:number)=>{
+    const r=await app.inject({method:'POST',url,headers:{origin},payload});
+    assert.equal(r.statusCode,status,r.body);
+    return r.json();
+  };
+  const submit=async(direct:boolean)=>{
+    const {project_id}=await post('/api/v1/projects',{name:'Synthetic direct slot',kind:'update',issuer_name:null,market:null,offering:null},201);
+    const {input_hash}=await post(`/api/v1/projects/${project_id}/input-revisions`,
+      {draft_revision:1,material_versions:[],requirement_message_ids:[]},201);
+    const {run_id}=await post('/api/v1/runs/execute',{execution_request_id:uid(),project_id,input_revision:1,input_hash,
+      task_kind:'update',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'},202);
+    if(direct) await pool.query("UPDATE bb_jobs SET job_type='update_direct' WHERE run_id=$1",[run_id]);
+    return run_id as string;
+  };
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const entered=new Set<string>();
+  const waitFor=async(id:string)=>{
+    const end=Date.now()+10_000;
+    while(!entered.has(id) && Date.now()<end) await new Promise(resolve=>setTimeout(resolve,25));
+    assert.ok(entered.has(id),'slot should claim the submitted run');
+  };
+  let worker:WorkerRuntime|undefined;
+  try {
+    const busy=await submit(true), queued=await submit(true), ordinary=await submit(false);
+    worker=new WorkerRuntime({pool,blobs:{} as PrivateBlobs,kinds:['run'],runKinds:['update','update_direct'],concurrency:2,
+      directUpdateSlots:1,interactiveSlots:0,parseSlots:0,pollMs:25,drainMs:1000,runStages:[{name:'input_lock',run:async ctx=>{
+        entered.add(ctx.run.id);
+        if(ctx.run.id===busy) await held;
+        return {kind:'pause',stage:'capability_not_ready',reason:'synthetic_slot_check'};
+      }}]}).start();
+    await Promise.all([waitFor(busy),waitFor(ordinary)]);
+    assert.equal(entered.has(queued),false);
+    release();
+    await waitFor(queued);
+  } finally {release();await worker?.stop();await app.close();await pool.end();}
+});
 
 test('120-minute execution budget excludes waiting, rejects new calls and permits completed delivery',
   {skip:!database,timeout:60000},async()=>{
@@ -36,6 +78,13 @@ test('120-minute execution budget excludes waiting, rejects new calls and permit
       const first=await claim(pool);
       assert.equal(first?.runId,runId);
       assert.ok(await remainingRunExecutionMs(pool,first!)>119*60*1000);
+      // Both workers have the same lease clock. Only direct jobs get the larger budget.
+      await pool.query("UPDATE bb_jobs SET job_type='update_direct', active_execution_ms=$2 WHERE id=$1",
+        [first!.jobId, 120 * 60_000]);
+      const directRemaining = await remainingRunExecutionMs(pool, first!);
+      assert.ok(directRemaining > 29 * 60_000 && directRemaining <= 30 * 60_000,
+        `direct update should have 30 minutes remaining after 120 minutes, got ${directRemaining} ms`);
+      await pool.query("UPDATE bb_jobs SET job_type='update', active_execution_ms=0 WHERE id=$1", [first!.jobId]);
       await pool.query('UPDATE bb_jobs SET active_started_at=now()-interval \'20 minutes\' WHERE id=$1',[first!.jobId]);
       const beforePause=await remainingRunExecutionMs(pool,first!);
       assert.ok(beforePause<=100*60*1000 && beforePause>99*60*1000);

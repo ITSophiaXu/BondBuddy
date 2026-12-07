@@ -87,3 +87,19 @@ test('missing or changed stored bytes are never a successful download',async()=>
     await assert.rejects(fileAuthoringDeliveryStage().run(ctx),/WORD_OUTPUT_BLOB_MISMATCH/);
   }
 });
+
+test('single revision delivery checks only tracked bytes and keeps failed quality fail-closed',async()=>{
+  for(const rejected of [false,true]){
+    const {ctx,result,objects,bytes}=fixture();
+    const input=Buffer.from(JSON.stringify({input_hash:ctx.run.input_hash,delivery_policy:'generated_revision_v1',baseline_kind:'none'}));
+    const key='owners/owner/projects/project/runs/run/file-authoring/call/input.json';objects.set(key,input);
+    result.files['input.json']={key,sha256:digest(input),byte_size:input.length};delete result.files['clean.docx'];
+    result.summary.delivery_policy='generated_revision_v1';
+    const outcome=await fileAuthoringDeliveryStage({quality:async input=>{
+      assert.deepEqual(input.tracked,bytes);assert.equal(input.clean,undefined);
+      return rejected?{...passed,status:'failed',issues:[{code:'WORD_SOURCE_CONTENT_LOSS'}]}:passed;
+    }}).run(ctx);
+    assert.equal(outcome.kind,rejected?'fail':'deliver');
+    if(outcome.kind==='deliver'){assert.equal(outcome.deliveryPolicy,'generated_revision_v1');assert.equal(outcome.cleanBytes,undefined);}
+  }
+});

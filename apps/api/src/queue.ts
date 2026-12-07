@@ -7,7 +7,7 @@ import {withPerformanceSpan} from './performance-trace.js';
 import { Value } from '@sinclair/typebox/value';
 import { date, missing, Problem, run, runDto, transaction, uid, type PrivateBlobs, digest } from './data.js';
 import { emitInternal, internalEvent, recordOperation } from './observability.js';
-import { AuthoringActivitySchema, type AuthoringActivity, ERROR_CODES, RUN_PAUSE_STAGES, TASK_KINDS, ReviewActionSchema, type ReviewAction, type M4AssistantReply, type ERROR_CATEGORIES, type ErrorCode } from '@bondbuddy/contracts';
+import { directDocxTimeLimitMs, STANDARD_AUTHORING_LIMIT_MS, AuthoringActivitySchema, type AuthoringActivity, ERROR_CODES, RUN_PAUSE_STAGES, TASK_KINDS, ReviewActionSchema, type ReviewAction, type M4AssistantReply, type ERROR_CATEGORIES, type ErrorCode } from '@bondbuddy/contracts';
 import { assertGateOpen, ensureExternalCallsAllowed, guardEvidenceWrite } from './evidence-gate.js';
 import { assertModelCallAllowed, reportTrialRejection, trialGuardConfig } from './trial-guard.js';
 import { DOCX_LIMITS, inspectDocx, inspectGeneratedWord, GENERATED_WORD_DELIVERY_VERSION, WORD_MEDIA_TYPE, type DocxInspection } from './docx-inspector.js';
@@ -53,16 +53,18 @@ async function billingContractRecoverable(client:PoolClient,r:any,j:any){
   return false;
 }
 export type Lease = { jobId:string; runId:string; owner:string; token:string; checkpoint:Record<string,unknown>; attempts:number };
-export const RUN_ACTIVE_EXECUTION_LIMIT_MS = 120 * 60 * 1000;
+export const RUN_ACTIVE_EXECUTION_LIMIT_MS = STANDARD_AUTHORING_LIMIT_MS;
+const directExecutionLimitMs = directDocxTimeLimitMs(process.env.BB_DIRECT_DOCX_TIME_LIMIT_MS);
 
 /** Remaining execution time for a leased job; queued and paused time never enters the sum. */
 export async function remainingJobExecutionMs(pool:Pool|PoolClient, jobId:string, token:string):Promise<number> {
-  const row=(await pool.query(`SELECT active_execution_ms + CASE WHEN state='running' AND active_started_at IS NOT NULL
+  const row=(await pool.query(`SELECT job_type, active_execution_ms + CASE WHEN state='running' AND active_started_at IS NOT NULL
       THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (LEAST(clock_timestamp(),COALESCE(lease_until,clock_timestamp()))-active_started_at))*1000)::bigint)
       ELSE 0 END AS used_ms
     FROM bb_jobs WHERE id=$1 AND lease_token=$2`,[jobId,token])).rows[0];
   if(!row)throw new Problem(409,'ALREADY_TERMINAL','Worker lease is no longer active');
-  return Math.max(0,RUN_ACTIVE_EXECUTION_LIMIT_MS-Number(row.used_ms));
+  const limit = row.job_type === 'update_direct' ? directExecutionLimitMs : RUN_ACTIVE_EXECUTION_LIMIT_MS;
+  return Math.max(0,limit-Number(row.used_ms));
 }
 export const remainingRunExecutionMs=(pool:Pool,lease:Lease)=>remainingJobExecutionMs(pool,lease.jobId,lease.token);
 /** Internal job kind. It is intentionally absent from the public task-kind contract. */
@@ -271,9 +273,9 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
     await assertGateOpen(client);
     const {r,j}=await lockedLease(client,lease);
     // The limit gates a NEW provider attempt only. Completed results, checkpoints and
-    // document delivery remain usable after the 120-minute mark.
+    // document delivery remain usable after the job's active execution limit.
     if(await remainingJobExecutionMs(client,j.id,lease.token)<=0)
-      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached 120 minutes');
+      throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached its time limit');
     // The first host intent binds this logical call even across ordinary operator
     // retries. A later attempt cannot remove, extend, or replace its deadline.
     const deadlines=Object.values(j.checkpoint?.file_authoring_recovery_captures??{}) as FileAuthoringCapture[];
@@ -304,7 +306,9 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
       const capture:FileAuthoringCapture={version:FILE_AUTHORING_CAPTURE_VERSION,owner_user_id:lease.owner,project_id:r.project_id,run_id:r.id,job_id:j.id,
         input_revision:Number(r.input_revision),input_hash:String(r.input_hash).trim(),attempt_id:attemptId,logical_call_id:logicalCallId,
         prepared_at:new Date().toISOString(),state:'prepared',failure_code:null,
-        ...(metadata.fileAuthoringDeadlineAt!==undefined?{deadline_at:metadata.fileAuthoringDeadlineAt}:{})};
+        ...(metadata.fileAuthoringDeadlineAt!==undefined?{deadline_at:metadata.fileAuthoringDeadlineAt}:{}),
+        ...(metadata.fileAuthoringDeadlineAt!==undefined && j.job_type==='update_direct' && attemptNo===1
+          ? {time_limit_ms:directExecutionLimitMs} : {})};
       recordedCheckpoint={...j.checkpoint,file_authoring_recovery_captures:{...j.checkpoint?.file_authoring_recovery_captures,[attemptId]:capture}};
       await client.query('UPDATE bb_jobs SET checkpoint=$2::jsonb,updated_at=now() WHERE id=$1',[j.id,JSON.stringify(recordedCheckpoint)]);
     }
@@ -555,7 +559,7 @@ async function persistAvailableWord(pool:Pool,lease:Lease,inspection:DocxInspect
 // Generated pairs use file availability only; legacy processors retain their inspector.
 // Both policies require owned private storage and byte-for-byte readback.
 export async function promoteWordArtifact(pool:Pool,lease:Lease,candidate:Buffer,blobs:PrivateBlobs,policy?:import('@bondbuddy/contracts').GeneratedWordDeliveryPolicy):Promise<WordPromotionResult> {
-  const inspection=await withPerformanceSpan('document.inspect',{input_bytes:candidate.length},()=>(policy==='generated_pair_v1'||policy==='generated_review_v1')?inspectGeneratedWord(candidate):inspectDocx(candidate));
+  const inspection=await withPerformanceSpan('document.inspect',{input_bytes:candidate.length},()=>(policy==='generated_pair_v1'||policy==='generated_review_v1'||policy==='generated_revision_v1')?inspectGeneratedWord(candidate):inspectDocx(candidate));
   const identity=wordArtifactIdentity(lease,inspection);
   if(inspection.quality_status!=='passed')return persistRejectedWord(pool,lease,inspection,identity);
   await withPerformanceSpan('artifact.prepare_registration',{},()=>transaction(pool,async client=>{
@@ -692,6 +696,13 @@ export async function finish(pool:Pool,lease:Lease,outcome:'failed'|'succeeded'|
   }
   return withPerformanceSpan('run.terminal_persist',{outcome},()=>transaction(pool,async client=>{
     const {r,j}=await lockedLease(client,lease);
+    const lockedManifest=(await client.query('SELECT manifest FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND revision=$3',[r.owner_user_id,r.project_id,r.input_revision])).rows[0]?.manifest;
+    const revisionOnly=r.task_kind==='update'&&lockedManifest?.authoring?.word_delivery_policy==='revision_only_v1';
+    if(outcome==='succeeded'||outcome==='test_completed'){
+      const delivery=j.checkpoint?.stages?.word_delivery_pair;
+      if(revisionOnly ? delivery?.delivery_policy!=='generated_revision_v1'||delivery.revision_artifact_id!==artifact.id||!!delivery.clean_artifact_id
+        : delivery?.delivery_policy==='generated_revision_v1')throw new Problem(422,'DELIVERY_FAILED','Locked Word delivery policy not satisfied');
+    }
     // Charge the remaining locked price only when delivery is ready. Insufficient funds preserve the pair.
     if(outcome==='succeeded'&&!j.user_pause_requested){
       const coveredZero=(await client.query(`SELECT (EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage
@@ -729,9 +740,11 @@ export async function finish(pool:Pool,lease:Lease,outcome:'failed'|'succeeded'|
         if(!ready?.ready)throw new Problem(422,'DELIVERY_FAILED','Delivered immutable consistency report required');
       }else if((r.billing_mode==='fixed_credits'||coveredZero)&&r.task_kind!=='review'){
         const pair=j.checkpoint?.stages?.word_delivery_pair;
-        if(!pair?.revision_artifact_id||!pair?.clean_artifact_id||pair.revision_artifact_id!==artifact.id)
-          throw new Problem(422,'DELIVERY_FAILED','Both generated Word files required for settlement');
-        for(const id of [pair.revision_artifact_id,pair.clean_artifact_id]){
+        const single=revisionOnly;
+        if(!pair?.revision_artifact_id||pair.revision_artifact_id!==artifact.id||
+          (single ? pair.delivery_policy!=='generated_revision_v1'||!!pair.clean_artifact_id : !pair.clean_artifact_id))
+          throw new Problem(422,'DELIVERY_FAILED','Locked Word delivery policy not satisfied');
+        for(const id of single?[pair.revision_artifact_id]:[pair.revision_artifact_id,pair.clean_artifact_id]){
           const ready=await client.query(`SELECT 1 FROM bb_artifact_versions a JOIN bb_word_delivery_evidence e ON e.id=a.word_delivery_evidence_id
             WHERE a.id=$1 AND a.owner_user_id=$2 AND a.run_id=$3 AND a.delivery_status='available'
               AND e.owner_user_id=a.owner_user_id AND e.run_id=a.run_id AND e.artifact_id=a.id AND e.artifact_version=a.version

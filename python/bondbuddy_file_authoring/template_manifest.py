@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lxml import etree as ET
 
-from .check import STORY, package
+from .check import STORY, package, resolve_revisions
 from .source_outline import outline
 from .word_patch import paragraph_text, q, xml
 
@@ -141,11 +141,28 @@ def describe_nodes(nodes, formats=None, selected=None):
     return [describe_node(node_id, part, node, ids, formats) for node_id, (part, node) in selected.items()]
 
 
-def build_manifest(source: Path):
+def editing_model(parts, accept_existing=False):
+    """Keep source-bound node IDs while resolving previous revisions in memory.
+
+    IDs are assigned before resolving, so accepted-view ordinals are never used
+    as physical source coordinates. Removed source nodes are not editable.
+    """
+    parts=dict(parts)
+    roots={part:xml(raw) for part,raw in parts.items() if STORY.fullmatch(part)}
+    nodes=build_nodes(roots)
+    if accept_existing:
+        for part,root in roots.items():
+            resolve_revisions(root,True)
+            parts[part]=ET.tostring(root,encoding='UTF-8',xml_declaration=True,standalone=True)
+        live={node for root in roots.values() for node in root.iter()}
+        nodes={key:value for key,value in nodes.items() if value[1] in live}
+    return parts,roots,nodes
+
+
+def build_manifest(source: Path, accept_existing=False):
     source = Path(source)
     parts = package(source)
-    roots = {part: xml(raw) for part, raw in parts.items() if STORY.fullmatch(part)}
-    nodes = build_nodes(roots)
+    parts,roots,nodes=editing_model(parts,accept_existing)
     styles = {}
     defaults = None
     if 'word/styles.xml' in parts:
