@@ -11,6 +11,10 @@ import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
+try:
+    from .financial_occurrences import layout_document, write_plan, q as financial_q
+except ImportError:
+    from financial_occurrences import layout_document, write_plan, q as financial_q
 
 try:  # workspace copy and package test both use this module
     from .word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
@@ -43,10 +47,16 @@ def _records(root: Path):
                 if sum(member.file_size for member in package.infolist()) > 250_000_000:
                     raise ValueError(f'Office 文件展开后超出读取限制：{material["path"]}')
                 document = xml(package.read('word/document.xml'))
+                auxiliary=[{'part':n,'text':' '.join(xml(package.read(n)).itertext())}
+                           for n in package.namelist() if re.fullmatch(r'word/(?:header\d+|footer\d+|footnotes|endnotes)\.xml',n)]
+                headers=' '.join(a['text'] for a in auxiliary if re.fullmatch(r'word/header\d+\.xml',a['part']))
                 if any(member.filename.startswith('word/media/') for member in package.infolist()):
                     yield {'file': material['path'], 'location': 'embedded-images', 'text': '',
                            'note': '含内嵌图片，须检查图中信息'}
             body = document.find(q('body'))
+            yield {'file':material['path'],'location':'financial-layout','text':'',
+                   'financial_layout':{'file':material['path'],'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
+                                       'headers':headers,'auxiliary':auxiliary,'blocks':layout_document(body,headers)}}
             for body_index, node in enumerate(body):
                 if node.tag == q('p'):
                     value = paragraph_text(node)
@@ -71,10 +81,30 @@ def _records(root: Path):
             workbook = load_workbook(path, read_only=True, data_only=True)
             try:
                 for sheet in workbook:
+                    financial_rows=[]; preamble=[]; start=None
                     for row_no, row in enumerate(sheet, 1):
                         cells = [f'{cell.coordinate}={cell.value}' for cell in row if cell.value is not None]
+                        if start is None:
+                            preamble.extend(str(c.value) for c in row if c.value is not None)
+                            if any(re.sub(r'\s','',str(c.value or ''))=='项目' for c in row):start=row_no
+                        if start is not None:
+                            financial_rows.append([{'row':row_no-1,'cell':i,'col':i,'span':1,'vmerge':None,
+                                                    'text':str(c.value) if c.value is not None else ''}
+                                                   for i,c in enumerate(row)])
                         if cells:
                             yield {'file': material['path'], 'location': f'xlsx/{quote(sheet.title, safe="")}/{row_no}', 'text': ' | '.join(cells)}
+                    if start is not None:
+                        try:
+                            from .financial_occurrences import family, scope
+                        except ImportError:
+                            from financial_occurrences import family, scope
+                        context=' '.join(preamble)
+                        yield {'file':material['path'],'location':'financial-layout','text':'',
+                               'financial_layout':{'file':material['path'],'sheet':sheet.title,
+                                   'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
+                                   'headers':context,'blocks':[{'kind':'t','block':0,'title':sheet.title,'context':context,
+                                   'family':family(sheet.title),'scope':scope(sheet.title+' '+context),'external':False,
+                                   'rows':financial_rows}]}}
             finally:
                 workbook.close()
         elif suffix in {'.txt', '.md', '.csv'}:
@@ -92,11 +122,15 @@ def index(root: Path):
     target.parent.mkdir(exist_ok=True)
     temporary = target.with_suffix('.tmp')
     count = size = 0
+    layouts=[]
     needs_original = []
     needs_original_count = 0
     try:
         with temporary.open('w', encoding='utf-8') as out:
             for record in _records(root):
+                if record.get('financial_layout'):
+                    layouts.append(record['financial_layout'])
+                    continue  # Host-only inventory: never duplicate the layout in model search.
                 if record.get('note'):
                     needs_original_count += 1
                     if len(needs_original) < 30:
@@ -108,6 +142,8 @@ def index(root: Path):
                 out.write(line)
                 count += 1
         temporary.replace(target)
+        data=json.loads((root/'input.json').read_text(encoding='utf-8'))
+        write_plan(data,layouts,root/'scratch/.host-financial-occurrences.json')
     finally:
         temporary.unlink(missing_ok=True)
     print(json.dumps({'index': str(target.relative_to(root)), 'records': count, 'bytes': size,

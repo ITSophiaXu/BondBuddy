@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+from zipfile import ZipFile
 import json
 import shutil
 import subprocess
@@ -29,13 +31,49 @@ def render_pages(source: Path, area: Path, executable: str) -> int:
     return count
 
 
-def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float):
+def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None):
     tracked, baseline = package(tracked_path), package(baseline_path)
     revisions = [node for name, raw in tracked.items() if STORY.fullmatch(name)
                  for node in parse_xml(raw).iter() if node.tag in REV and node.get(Q('author')) == author]
     if not revisions:
         raise ValueError('WORD_NO_REVISIONS')
-    if stories(tracked, False, author) != stories(baseline, True):
+    finance=None
+    rejection_checked=False
+    if financial_plan is not None:
+        from .financial_occurrences import repair_document,summary,VERSION
+        from .word_patch import serialized
+        plan=json.loads(Path(financial_plan).read_text(encoding='utf-8'))
+        if plan.get('version')!=VERSION or plan.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest():
+            raise ValueError('INPUT_REVISION_CONFLICT')
+        root=parse_xml(tracked['word/document.xml'])
+        try:
+            report=repair_document(root,plan,author)
+            revised=serialized(root)
+            candidate={**tracked,'word/document.xml':revised}
+            if stories(candidate,False,author)!=stories(baseline,True):
+                raise ValueError("financial_repair_rejection_mismatch")
+            rejection_checked=True
+        except (ValueError,KeyError,IndexError,TypeError,ArithmeticError):
+            # Local checker failure must preserve a deliverable model artifact.
+            # Coverage stays attached to the frozen denominator, never passed.
+            report={"version":VERSION,"total":len(plan.get("positions",[])),"covered":0,
+                    "correct":0,"missing":0,"wrong":0,"uncovered":len(plan.get("positions",[])),
+                    "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
+                    "unresolved_sources":["financial_repair_rolled_back"]}
+            candidate=tracked;revised=tracked['word/document.xml']
+        if financial_audit is not None:
+            Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
+        finance=summary(report)
+        if revised!=tracked['word/document.xml']:
+            temporary=tracked_path.with_suffix('.financial.tmp')
+            try:
+                with ZipFile(tracked_path) as source,ZipFile(temporary,'w') as output:
+                    for member in source.infolist():output.writestr(member,candidate[member.filename])
+                temporary.replace(tracked_path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            tracked=candidate
+    if not rejection_checked and stories(tracked, False, author) != stories(baseline, True):
         raise ValueError('WORD_REJECT_MISMATCH')
     if clean_path is not None:
         clean(tracked_path, clean_path)
@@ -62,7 +100,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
     ratio = after / before
     return {'version': 'direct-docx-page-v1', 'status': 'passed' if ratio >= minimum else 'mismatch',
             'baseline_pages': before, 'result_pages': after, 'ratio': round(ratio, 6),
-            'minimum_ratio': minimum, 'libreoffice_version': version}
+            'minimum_ratio': minimum, 'libreoffice_version': version, **({'financial_check':finance} if finance else {})}
 
 
 def main():
@@ -72,12 +110,14 @@ def main():
     parser.add_argument('--clean')
     parser.add_argument('--revision-only', action='store_true')
     parser.add_argument('--minimum-ratio', type=float, required=True)
+    parser.add_argument('--financial-plan')
+    parser.add_argument('--financial-audit')
     args = parser.parse_args()
     if not 0 < args.minimum_ratio <= 1:
         raise ValueError('WORD_PAGE_THRESHOLD_INVALID')
     if args.revision_only == bool(args.clean):
         raise ValueError('WORD_DELIVERY_POLICY_INVALID')
-    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio)
+    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit)
     print(json.dumps(report, ensure_ascii=False))
 
 
