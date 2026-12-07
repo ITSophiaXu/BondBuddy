@@ -3,6 +3,7 @@ from decimal import Decimal
 import json
 import unittest
 from .fixtures import generate
+from .raw_sources import from_fixture
 from bondbuddy_file_authoring import financial_occurrences as f
 from bondbuddy_file_authoring.financial.fact_identity import compatible, complete, make_identity, with_entity, UNKNOWN
 from bondbuddy_file_authoring.financial.semantic_rules import VOCABULARY,MEASURES,LIMITS,ROLE_EQUIVALENCE
@@ -85,7 +86,7 @@ class FactIdentityTests(unittest.TestCase):
                     else:
                         self.assertEqual(p['action'],'update')
                         self.assertEqual(Decimal(f.display(p['expected'],'万元',2).replace(',','')),expected.quantize(Decimal('.01')))
-                    report=f.repair_document(fixture.original._element,plan,'Synthetic identity')
+                    report=f.repair_document(fixture.original._element,plan,'Synthetic identity',from_fixture(fixture))
                     result=Decimal(f.table_layout(target._tbl)[2][1]['text'].replace(',',''))
                     self.assertEqual(result,(expected if mode in ('update','correct') else old).quantize(Decimal('.01')))
                     self.assertEqual(len(report['positions']),len(plan['positions']))
@@ -160,7 +161,7 @@ class FactIdentityTests(unittest.TestCase):
                 node=row._tr;source._tbl.remove(node);source._tbl.insert(source._tbl.index(source.rows[2]._tr),node)
             plan=f.build_plan(fixture.data,[{'file':'original.docx','blocks':f.layout_document(fixture.original._element.body)},
                 {'file':'notes.docx','financial':True,'blocks':f.layout_document(fixture.source._element.body)}])
-            f.repair_document(fixture.original._element,plan,'Synthetic identity')
+            f.repair_document(fixture.original._element,plan,'Synthetic identity',from_fixture(fixture))
             value=Decimal(f.table_layout(target._tbl)[2][1]['text'].replace(',',''))
             self.assertEqual(value,expected.quantize(Decimal('.01')))
 

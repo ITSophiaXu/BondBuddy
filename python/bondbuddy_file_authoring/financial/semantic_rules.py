@@ -6,6 +6,24 @@ components. Restrictions and maturity subsets do not change the whole-account
 fact. Every rule includes a counterexample to its tempting overgeneralization.
 """
 VERSION = 'financial-semantic-rules-v1'
+REVIEW_VERSION = 'financial-independent-review-v1'
+REVIEW_RULES = {
+    'report_entity_title': {'pattern':r'^([^:：；;]*(?:有限责任公司|股份有限公司|有限公司|股份公司))(?=(?:\d{4}年[^:：；;]*?)?(?:合并|母公司)?(?:资产负债表|利润表|现金流量表|财务报表|财务报告|审计报告))',
+        'basis':'A legal entity prefix on a report title identifies that table/report owner',
+        'counterexample':'A counterparty mention in a sentence or a scope-only 母公司 caption does not identify a legal owner.'},
+    'derived_clause': {'pattern':r'增加|减少|增长|下降|变动|差额',
+        'basis':'Changes and differences are derived amounts with a comparison basis',
+        'counterexample':'A changed amount is not a reported end balance.'},
+    'reference_prefix': {'pattern':r'(?:发行人|本公司|合并|母公司)*',
+        'basis':'Explicit owner and scope prefixes qualify an ordinary account citation',
+        'counterexample':'An unknown business/category prefix is retained rather than stripped.'},
+    'statement_equations': {
+        'equations':(('资产总计',('负债合计','所有者权益合计')),
+                     ('净利润',('归属于母公司所有者的净利润','少数股东损益')),
+                     ('净利润',('持续经营净利润','终止经营净利润'))),
+        'basis':'Financial statement presentation: accounting equation and mutually exclusive profit attribution/operation components',
+        'counterexample':'Do not mix entity, scope, interval, measurement or restricted perimeters; missing components are unknown.'},
+}
 VOCABULARY = {
     'publisher_declaration': {'pattern':r'(?:编制单位|单位名称)[:：]([^\s:：；;\n]*(?:有限责任公司|股份有限公司|有限公司|股份公司|公司))', 'basis':'The financial statement names its reporting entity', 'counterexample':'A counterparty mention does not bind the publisher.'},
     'report_title': {'pattern':r'财务报表附注|财务报表|会计报表|财务报告|审计报告|半年度|年度|季度|\d{4}年', 'basis':'An issuer-prefixed report title identifies the reporting entity', 'counterexample':'A sentence mentioning the issuer and another entity does not.'},

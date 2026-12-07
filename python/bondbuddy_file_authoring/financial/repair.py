@@ -285,7 +285,7 @@ def repair_prose_clauses(root,plan,report,patcher,author):
     return corrected
 
 
-def repair_document(root, plan, author):
+def _repair_candidate(root, plan, author):
     patcher=Patcher(root,True,author)
     body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
     row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
@@ -414,3 +414,66 @@ def repair_document(root, plan, author):
         corrected.extend(p["id"] for p in items)
     final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
     return final
+
+
+def repair_document(root,plan,author,review_sources=None):
+    """Prepare privately, then commit independently reviewed dependency groups.
+
+    review_sources comes from immutable original input bytes, outside the plan.
+    A legacy caller without originals can inspect coverage but cannot write.
+    """
+    import time
+    from ..direct_financial import OriginalReviewer
+    from ..direct_financial_transactions import commit_groups,outcome_at
+    from .semantic_rules import REVIEW_VERSION
+    started=time.perf_counter()
+    candidate=copy.deepcopy(root)
+    initial=audit(plan,layout_document(root.find(q('body'))))
+    if not review_sources:
+        for position in initial['positions']:
+            if position['verdict'] in ('correct','missing','wrong') and position.get('action') not in ('retain','retain_absence'):
+                position.update(verdict='unresolved',reason='independent_original_sources_missing')
+        for key in ('correct','missing','wrong','uncovered','unresolved'):
+            initial[key]=sum(p['verdict']==key for p in initial['positions'])
+        initial['covered']=initial['correct']+initial['missing']+initial['wrong']
+        initial['corrected']=[];initial['groups']=[{'status':'unresolved','reason':'independent_original_sources_missing'}]
+        initial['unresolved_sources']=list(initial.get('unresolved_sources',[]))+['independent_original_sources_missing']
+        return initial
+    reviewer=OriginalReviewer(review_sources.get('materials',[]),review_sources.get('issuer_name',''),
+                              review_sources.get('baseline_periods',()))
+    reviewer.errors.extend(review_sources.get('unchecked',[]))
+    proposed=_repair_candidate(candidate,plan,author)
+    warm_started=time.perf_counter()
+    transactions,outcomes=commit_groups(root,candidate,reviewer,author)
+    body=root.find(q('body'))
+    report=audit(plan,layout_document(body))
+    report['unresolved_sources']=list(report.get('unresolved_sources',[]))+list(dict.fromkeys(reviewer.errors))
+    independent=reviewer.certify(root)
+    # A self-audit may not overrule an independent veto, including a poisoned
+    # expected that coincidentally equals the model's original output.
+    for position in report['positions']:
+        target=position.get('target') or {};block=target.get('block',position.get('block'))
+        if outcome_at(position,outcomes,root)=='rolled_back':
+            position.update(verdict='unresolved',reason='independent_group_rolled_back')
+        elif position['verdict']=='correct' and position.get('action') not in ('retain','retain_absence'):
+            records=[r for r in independent if r['block']==block and r['kind']==position['kind'] and
+                     ((r['kind']=='prose' and r.get('span',())[0:1]==tuple(target.get('span',()))[0:1]) or
+                      (r['kind']=='cell' and (r.get('row'),r.get('cell'))==(target.get('row'),target.get('cell'))))]
+            if not records or any(r['review']!='independently_verified' for r in records):
+                position.update(verdict='unresolved',reason='independent_final_fact_unconfirmed')
+    for key in ('correct','missing','wrong','uncovered','unresolved'):
+        report[key]=sum(p['verdict']==key for p in report['positions'])
+    report['covered']=report['correct']+report['missing']+report['wrong']
+    report['corrected']=[p['id'] for p in report['positions'] if p['verdict']=='correct' and
+                         p['id'] in proposed.get('corrected',[]) and outcome_at(p,outcomes,root)=='committed']
+    if 'rolled_back' in outcomes.values():
+        report['repair_status']='rolled_back'
+        report['unresolved_sources']=list(report.get('unresolved_sources',[]))+['independent_group_rolled_back']
+    report['groups']=transactions+[{'status':'unresolved','position_id':p['id'],'reason':p.get('reason','unresolved')}
+                                   for p in report['positions'] if p['verdict']=='unresolved' and
+                                   outcome_at(p,outcomes,root)!='rolled_back']
+    report['independent_review_version']=REVIEW_VERSION
+    report['repair_timing']={'source_cold_seconds':round(reviewer.cold_seconds,6),
+                             'review_warm_seconds':round(time.perf_counter()-warm_started,6),
+                             'total_seconds':round(time.perf_counter()-started,6)}
+    return report

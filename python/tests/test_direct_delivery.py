@@ -145,11 +145,16 @@ class DirectDeliveryTests(unittest.TestCase):
         plan['baseline_sha256']=hashlib.sha256(self.baseline.read_bytes()).hexdigest()
         plan_path=self.root/'plan.json';audit=self.root/'audit.json'
         plan_path.write_text(json.dumps(plan,ensure_ascii=False),encoding='utf8')
+        source_manifest=self.root/'sources.json'
+        material=fixture.review_sources['materials'][0]
+        (self.root/'source.docx').write_bytes(material['content'])
+        source_manifest.write_text(json.dumps({'issuer_name':fixture.review_sources['issuer_name'],
+            'materials':[{'path':'source.docx','sha256':hashlib.sha256(material['content']).hexdigest()}]}),encoding='utf8')
         with patch('bondbuddy_file_authoring.direct_delivery.shutil.which',return_value='libreoffice'), \
              patch('bondbuddy_file_authoring.direct_delivery.subprocess.run') as command, \
              patch('bondbuddy_file_authoring.direct_delivery.render_pages',return_value=10):
             command.return_value.stdout='LibreOffice synthetic'
-            report=deliver(self.tracked,self.baseline,None,'BondBuddy-test',0.7,plan_path,audit)
+            report=deliver(self.tracked,self.baseline,None,'BondBuddy-test',0.7,plan_path,audit,source_manifest)
         self.assertFalse(self.clean.exists())
         self.assertGreater(report['financial_check']['corrected'],0)
         self.assertEqual(stories(package(self.tracked),False,'BondBuddy-test'),stories(package(self.baseline),True))
