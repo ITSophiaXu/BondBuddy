@@ -29,6 +29,20 @@ class FinancialRequirementTests(unittest.TestCase):
         _,plan=self.fixture(applicable=False)
         self.assertEqual(plan["positions"],[])
 
+    def test_missing_disclosure_is_written_once_and_rejects_to_baseline(self):
+        import copy
+        from bondbuddy_file_authoring.check import stories
+        from bondbuddy_file_authoring.word_patch import serialized
+        old,plan=self.fixture();baseline=copy.deepcopy(old._element)
+        first=f.repair_document(old._element,plan,"Synthetic")
+        self.assertEqual(first["missing"],0);self.assertEqual(first["correct"],3)
+        count=len(old.paragraphs)
+        second=f.repair_document(old._element,plan,"Synthetic")
+        self.assertEqual(len(old.paragraphs),count);self.assertEqual(second["corrected"],[])
+        self.assertEqual(stories({"word/document.xml":serialized(old._element)},False,"Synthetic"),
+                         stories({"word/document.xml":serialized(baseline)},True))
+        self.assertNotIn(b"data-bb-guard",serialized(old._element))
+
     def test_complete_equivalent_prose_satisfies_without_table(self):
         old,plan=self.fixture()
         for label,value in [("补助甲",3),("补助乙",5),("其他收益",8)]:
