@@ -220,12 +220,15 @@ def audit(plan, blocks, selection=None):
 
 
 def summary(report):
-    return {"version":"direct-financial-v1","status":"mismatch" if report["missing"]+report["wrong"] else
+    return {"version":"direct-financial-v1","status":"rolled_back" if report.get("repair_status")=="rolled_back" else "mismatch" if report["missing"]+report["wrong"] else
             "not_checked" if not report["total"] or report["uncovered"]+report["unresolved"] or report["unresolved_sources"] else "passed",
             "compared":report["covered"],"coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},
             "issues":[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],
-                       "scope":p["scope"],"period":p["period"]} for p in report["positions"] if p["verdict"] in {"missing","wrong"}][:100],
+                       **({"scope":p["scope"]} if p.get("scope") else {}),
+                       **({"period":p["period"]} if p.get("period") else {}),
+                       **({"reason":p["reason"]} if p.get("reason") else {})}
+                      for p in report["positions"] if p["verdict"]!="correct"],
             "unchecked":(["financial_scope_source_conflict"] if any(p.get("reason")=="financial_scope_source_conflict" for p in report["positions"]) else [])+\
                 (["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
-                (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:97],
+                (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[]),
             "corrected":len(report.get("corrected",[]))}

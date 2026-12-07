@@ -8,11 +8,12 @@ import {promisify} from 'node:util';
 import {withPerformanceSpan} from '@bondbuddy/api/performance-trace';
 import {loadUnifiedInput} from './unified-input.js';
 import {runDocumentParser} from './document-parser.js';
+import type {Static} from '@sinclair/typebox';
+import type {DirectFinancialCheckSchema} from '@bondbuddy/contracts';
 import type {StageContext} from './run-pipeline.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
-export type DirectFinancialReport={version:'direct-financial-v1';status:'passed'|'not_checked'|'mismatch';compared:number;coverage?:{total:number;covered:number;correct:number;missing:number;wrong:number;uncovered:number;unresolved:number};corrected?:number;
-  issues:{code:string;scope?:string;period?:string;metric?:string;source?:string;document?:string}[];unchecked:string[]};
+export type DirectFinancialReport=Static<typeof DirectFinancialCheckSchema>;
 
 export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):Promise<DirectFinancialReport>{
   const input=await withPerformanceSpan('direct_financial.source.load',{},()=>loadUnifiedInput(ctx,{originalFiles:true}));
@@ -56,7 +57,7 @@ export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):
       ['-B','-s','-m','bondbuddy_file_authoring.direct_financial','--clean',doc,'--input',data],
       {cwd:repo,env:{...process.env,PYTHONPATH:join(repo,'python'),PYTHONIOENCODING:'utf-8'},timeout:300000,maxBuffer:1024*1024,signal:ctx.signal}));
     const report=JSON.parse(stdout.trim()) as DirectFinancialReport;
-    if(report.version!=='direct-financial-v1'||!['passed','not_checked','mismatch'].includes(report.status)||
+    if(report.version!=='direct-financial-v1'||!['passed','not_checked','mismatch','rolled_back'].includes(report.status)||
       !Number.isInteger(report.compared)||report.compared<0||!Array.isArray(report.issues)||!Array.isArray(report.unchecked))
       throw Error('DIRECT_FINANCIAL_REPORT_INVALID');
     return report;

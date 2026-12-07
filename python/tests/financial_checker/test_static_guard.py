@@ -20,6 +20,7 @@ STANDARD = {
     '1024': 'KiB conversion', '12000': 'bounded summary character count',
     '32768': 'bounded diagnostic character count',
     '300000': 'Python worker subprocess timeout in milliseconds',
+    '660000': 'bounded dual Word rendering timeout in milliseconds',
 }
 
 
@@ -28,7 +29,7 @@ def files():
     found = set(folder.glob('*financial*.py')) | {folder / 'direct_delivery.py'}
     found |= set((folder / 'financial').glob('*.py'))
     worker = ROOT.parent / 'apps/worker/src'
-    found |= set(worker.glob('*financial*.ts')) | {worker / 'file-authoring-stage.ts', worker / 'direct-docx.ts'}
+    found |= set(worker.glob('*financial*.ts')) | {worker / 'file-authoring-stage.ts', worker / 'direct-docx-delivery.ts'}
     return sorted(p for p in found if p.is_file() and '.test.' not in p.name)
 
 

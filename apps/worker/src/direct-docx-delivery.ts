@@ -30,14 +30,16 @@ async function renderDirect(input:DirectInput,single:boolean):Promise<RenderResu
       process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',
       ['-B','-s','-m','bondbuddy_file_authoring.direct_delivery','--tracked',tracked,'--baseline',baseline,...(single?['--revision-only']:['--clean',clean]),
         '--author',input.author,'--minimum-ratio',String(minimum),...(input.financialPlan?['--financial-plan',join(root,'financial-plan.json'),'--financial-audit',join(root,'financial-audit.json')]:[])],
-      {cwd:repo,env:{...process.env,PYTHONPATH:join(repo,'python'),PYTHONIOENCODING:'utf-8'},timeout:660000,maxBuffer:1024*1024,signal:input.signal}));
+      {cwd:repo,env:{...process.env,PYTHONPATH:join(repo,'python'),PYTHONIOENCODING:'utf-8'},timeout:660000,maxBuffer:64*1024*1024,signal:input.signal}));
     const {pages,financialCheck}=parseDirectRenderReport(stdout,minimum);
     return {...(single?{}:{clean:await readFile(clean)}),pages,...(input.financialPlan?{tracked:await readFile(tracked),financialCheck,financialAudit:await readFile(join(root,'financial-audit.json'))}:{})};
   }finally{await rm(root,{recursive:true,force:true});}
 }
 
 export function parseDirectRenderReport(stdout:string,minimum:number):{pages:DirectPageReport;financialCheck?:DirectFinancialReport}{
-  const {financial_check:financialCheck,...pages}=JSON.parse(stdout.trim()) as DirectPageReport & {financial_check?:DirectFinancialReport};
+  const raw=JSON.parse(stdout.trim());
+  const {financial_check:financialCheck,...legacy}=raw as DirectPageReport & {financial_check?:DirectFinancialReport};
+  const pages=raw.version==='direct-docx-delivery-v2'?raw.page_check as DirectPageReport:legacy;
     if(pages.version!=='direct-docx-page-v1'||!['passed','mismatch'].includes(pages.status)||
       !Number.isInteger(pages.baseline_pages)||pages.baseline_pages<1||!Number.isInteger(pages.result_pages)||pages.result_pages<1||
       !Number.isFinite(pages.ratio)||pages.minimum_ratio!==minimum||typeof pages.libreoffice_version!=='string')
