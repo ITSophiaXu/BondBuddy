@@ -199,6 +199,10 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
 
 def read_original(source):
     content=source['content'];name=source['name']
+    # Match the bounded Office-read policy before expanding any XML or sheet.
+    with ZipFile(BytesIO(content)) as archive:
+        if sum(item.file_size for item in archive.infolist())>256*1024*1024:
+            raise ValueError('independent_source_expanded_limit')
     if name.lower().endswith('.docx'):
         with ZipFile(BytesIO(content)) as archive:
             headers=' '.join(''.join(parse_xml(archive.read(n)).itertext()) for n in archive.namelist() if re.fullmatch(r'word/header\d+\.xml',n))
