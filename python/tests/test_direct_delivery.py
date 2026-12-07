@@ -109,6 +109,21 @@ class DirectDeliveryTests(unittest.TestCase):
         self.assertEqual(stories(package(self.tracked),True),stories(package(self.clean),True))
         self.assertIn("financial_repair_rolled_back",audit.read_text(encoding="utf-8"))
 
+    def test_truncated_intermediate_plan_still_reports_every_frozen_id(self):
+        import json,hashlib
+        from bondbuddy_file_authoring.financial.narrative_types import inventory
+        self.revise();plan=self.root/'truncated-plan.json';audit=self.root/'frozen-audit.json'
+        ids=['first-synthetic-position','second-synthetic-position']
+        frozen=inventory([{'id':ident} for ident in ids])
+        plan.write_text(json.dumps({'version':VERSION,'baseline_sha256':hashlib.sha256(self.baseline.read_bytes()).hexdigest(),
+            'positions':[],'inventory':frozen}),encoding='utf-8')
+        original=self.tracked.read_bytes();report=self.checked(10,financial_plan=plan,financial_audit=audit)
+        self.assertEqual(self.tracked.read_bytes(),original)
+        self.assertEqual(report['financial_check']['coverage']['total'],len(ids))
+        details=json.loads(audit.read_text(encoding='utf-8'))
+        self.assertEqual({p['id'] for p in details['positions']},set(ids))
+        self.assertTrue(all(p['verdict']=='uncovered' for p in details['positions']))
+
     def test_financial_plan_with_wrong_baseline_is_rejected(self):
         import json
         self.revise();plan=self.root/"plan.json"

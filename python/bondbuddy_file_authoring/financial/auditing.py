@@ -2,6 +2,7 @@
 from __future__ import annotations
 from .identity import *
 from .fact_identity import compatible, with_entity, identity_key
+from .narrative_types import annotate_audit,reason_counts,reason_code
 
 def select_tables(plan, blocks):
     tables=[t for t in blocks if t["kind"]=="t"];matched={};cache={}
@@ -221,16 +222,19 @@ def audit(plan, blocks, selection=None):
         items.append(result)
     from .period_binding import annotate_report
     annotate_report(items,blocks,plan.get('tables',[]))
+    frozen_inventory=annotate_audit(plan,items)
     counts={k:sum(i["verdict"]==k for i in items) for k in ["correct","missing","wrong","uncovered","unresolved"]}
     return {"version":VERSION,"total":len(items),"covered":sum(counts[k] for k in ["correct","missing","wrong"]),
-            **counts,"positions":items,"unresolved_sources":plan.get("unresolved",[])}
+            **counts,"positions":items,"inventory":frozen_inventory,"reason_counts":reason_counts(items),"unresolved_sources":plan.get("unresolved",[])}
 
 
 def summary(report):
     return {"version":"direct-financial-v1","status":"rolled_back" if report.get("repair_status")=="rolled_back" else "mismatch" if report["missing"]+report["wrong"] else
             "not_checked" if not report["total"] or report["uncovered"]+report["unresolved"] or report["unresolved_sources"] else "passed",
             "compared":report["covered"],"coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},
-            "issues":[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],
+            "reason_counts":reason_counts(report['positions']),
+            "issues":[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],"reason_code":reason_code(p),
+                       **({"value_type":p['value_type']} if p.get('value_type') else {}),
                        **({"scope":p["scope"]} if p.get("scope") else {}),
                        **({"period":p["period"]} if p.get("period") else {}),
                        **({"reason":p["reason"]} if p.get("reason") else {})}
