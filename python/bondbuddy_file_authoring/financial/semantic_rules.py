@@ -43,12 +43,30 @@ STRUCTURE_RULES={
         'basis':'An accounting dash is an explicit nonnumeric presentation state',
         'counterexample':'A dash or blank does not prove a numerical zero.'},
 }
+DERIVED_RULES={
+    'version':'financial-derived-rules-v1',
+    'formulas':{'delta':'current-comparison','rate':'(current-comparison)/comparison*100',
+                'share':'numerator/denominator*100','sum':'sum(disjoint_components)'},
+    'direction':{'pattern':r'变动率|变动额|增长率|下降率|增幅|减幅|增加|减少|增长|下降|上升|变动|差额',
+        'signed_tokens':('变动率','变动额','差额'),
+        'families':(('增加','减少','变动'),('增长','下降','变动'),('上升','下降','变动'),
+                    ('增幅','减幅','变动率'),('增长率','下降率','变动率'),('变动额','变动额','变动额'),('差额','差额','差额')),
+        'basis':'A named direction and a nonnegative magnitude jointly express a signed change',
+        'counterexample':'Do not infer a reason for a change or edit an unrelated predicate.'},
+    'rate_link':{'pattern':r'^[\s，,]*(?:增幅|减幅|变动率|增长率|下降率)(?:为|是)?\s*$',
+        'basis':'An immediately adjacent rate inherits the explicit preceding comparison',
+        'counterexample':'An intervening account or comparison breaks anaphora.'},
+    'sum':{'pattern':r'([^，,。；;：:\s=＝]+)[=＝]([^，,。；;]+)',
+        'disjoint_sets':(('销售费用','管理费用','财务费用','研发费用'),),
+        'basis':'The enterprise income-statement period expense categories are mutually exclusive; an explicit project formula selects the applicable categories',
+        'counterexample':'A total and one of its members, duplicate terms, or an unspecified expense category do not prove an exhaustive combination.'},
+}
 NARRATIVE_VERSION='financial-narrative-types-v1'
 NARRATIVE_RULES={
     'constraint':{'pattern':r'不(?:得)?超过|不低于|不得低于|高于|低于|超过|达到.*条件',
         'basis':'A bound or condition is a normative predicate, not an observed amount',
         'counterexample':'A reported balance is not a threshold.'},
-    'delta':{'pattern':r'增加|减少|增长|下降|上升|变动额|差额|增减',
+    'delta':{'pattern':r'增加|减少|增长|下降|上升|变动(?!率)|差额|增减',
         'basis':'A change amount needs two comparable observations and an explicit base',
         'counterexample':'An end balance is a single observation.'},
     'rate':{'pattern':r'增幅|减幅|变动率|增长率|下降率|同比|环比|增加|减少|增长|下降|上升',

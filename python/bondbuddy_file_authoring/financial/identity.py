@@ -189,6 +189,24 @@ def unique_fact(facts, key):
 
 
 def formula_fact(facts, key, formulas, seen=None):
+    if isinstance(key,dict):
+        from .derived import calculate,comparable
+        from .fact_identity import complete
+        from .semantic_rules import DERIVED_RULES
+        requested=key.get('inputs',[]);kind=key.get('kind');inputs=[]
+        for item in requested:
+            if not complete(item.get('identity',{})):return None
+            matches=[r for rows in facts.values() for r in rows if r.get('identity') and
+                     identity_key(r['identity'])==identity_key(item['identity'])]
+            if not matches or len({Decimal(r['value']) for r in matches})!=1:return None
+            inputs.append(matches[0])
+        if not comparable(inputs,kind):return None
+        if kind in ('delta','rate') and Decimal(inputs[1]['value'])<=0:return None
+        if kind=='sum':
+            names=[r['identity']['account'] for r in inputs]
+            if len(set(names))!=len(names) or not any(set(names)<=set(g) for g in DERIVED_RULES['sum']['disjoint_sets']):return None
+        value=calculate(kind,[Decimal(r['value']) for r in inputs])
+        return {'value':str(value),'source':'explicit_derived_formula','inputs':inputs} if value is not None else None
     found=unique_fact(facts,key)
     if found:return found
     if facts.get(tuple(key[:3])):return None  # Conflicting literals must never be bypassed by a formula.

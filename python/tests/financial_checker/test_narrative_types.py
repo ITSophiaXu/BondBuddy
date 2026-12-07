@@ -40,7 +40,7 @@ class NarrativeTypeTests(unittest.TestCase):
                         self.assertFalse(any(p.get('reason')=='narrative_delta_or_subset' for p in prose))
                         for p in prose:
                             if p['value_type'] in ('delta','rate','share'):
-                                self.assertEqual(p['calculation_status'],'pending_pr8')
+                                self.assertIn(p['calculation_status'],('calculated','unresolved'))
                             if p['dependency_status']=='unresolved':self.assertTrue(p['dependency_reasons'])
                         report=f.audit(plan,f.layout_document(x.original._element.body))
                         self.assertEqual({p['id'] for p in plan['positions']},{p['id'] for p in report['positions']})

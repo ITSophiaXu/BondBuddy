@@ -289,6 +289,13 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     prefix=(match.start(),match.end(),"、".join(period_text(pe,flow,next((p.get("start") for p in implicit if p["period"]==pe),None)) for pe in dates))
                     changes.append(prefix)
             local_positions=[{**p,'target':{**p['target'],'span':[x-lo for x in p['target']['span']]}} for p in group]
+            from .derived import direction_edits
+            for entry in local_positions:
+                edits,direction_reason=direction_edits(clause,entry,entry['target']['span'])
+                if direction_reason:break
+                changes.extend(edits)
+            else:direction_reason=None
+            if direction_reason:continue
             period_edits,reason=bound_period_edits(clause,local_positions,allow_implicit=bool(prefix),skip=prefix)
             if reason:continue
             changes.extend(period_edits)
@@ -360,7 +367,13 @@ def _repair_candidate(root, plan, author):
         for p in group:
             literal=display(p["expected"],p["unit"],p["precision"])+(p["unit"] if p.get("unit_suffix",True) else "")
             operations.append((*p["target"]["span"],literal))
+            from .derived import direction_edits
+            edits,direction_reason=direction_edits(source,p,p['target']['span'])
+            if direction_reason:break
+            operations.extend(edits)
             if p["old_period"]:period_map[p["old_period"]].add(p["period"])
+        else:direction_reason=None
+        if direction_reason:continue
         if any(len(v)>1 for v in period_map.values()):continue
         period_edits,reason=bound_period_edits(source,group)
         if reason:continue

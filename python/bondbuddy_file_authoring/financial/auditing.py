@@ -110,6 +110,8 @@ def audit(plan, blocks, selection=None):
         field_index[identity]=by_key;label_index[identity]=by_label
     paragraphs=[p for p in blocks if p["kind"]=="p"]
     def shape(txt):
+        from .derived import normalize_directions
+        txt=normalize_directions(txt)
         marker=re.match(r"^\s*(\d+)[、.]",txt)
         suffix=txt[marker.end():] if marker else txt
         def annotation(match):
@@ -219,6 +221,10 @@ def audit(plan, blocks, selection=None):
                         result["target"]={"block":b["block"],"span":m["span"],"text":m["literal"]}
                         correct=m["unit"]==p["unit"] and m["value"]==decimal(display(p["expected"],p["unit"],p["precision"])) and period==p["period"]
                         result["verdict"]="uncovered" if period is None else "correct" if correct else "missing" if p["action"]=="update" and period==p["old_period"] else "wrong"
+        if p.get('derivation') and (result.get('target') or {}).get('span') and result['verdict']=='correct':
+            from .derived import direction_edits
+            edits,reason=direction_edits(b['text'],p,result['target']['span'])
+            if edits or reason:result.update(verdict='wrong' if edits else 'unresolved',reason=reason)
         items.append(result)
     from .period_binding import annotate_report
     annotate_report(items,blocks,plan.get('tables',[]))
