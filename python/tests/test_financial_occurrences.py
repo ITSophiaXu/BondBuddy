@@ -403,7 +403,8 @@ class FinancialOccurrenceTests(unittest.TestCase):
         table={"family":"cash","scope":"consolidated","rows":f.table_layout(t._element)}
         old=f.fields(table,default_unit="元",source=False);source=f.fields(table,default_unit="元",source=True)
         self.assertEqual(old[0]["account"],source[0]["account"])
-        self.assertEqual(old[0]["account"],"cash/收到其他与经营活动有关的现金")
+        self.assertEqual(old[0]["account"],"收到其他与经营活动有关的现金")
+        self.assertEqual(old[0]["statement_use"],"cash")
 
     def test_new_standard_line_is_expected_even_if_it_was_previously_nonzero(self):
         issuer="合成公司";old=Document();old.add_paragraph(issuer);old.add_paragraph("第五节 财务信息")

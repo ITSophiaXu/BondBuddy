@@ -220,6 +220,17 @@ def same_basis(left, right):
     return left is not None and right is not None and all(left.get(k)==right.get(k) for k in ("measure","range","parent","role"))
 
 
+def value_state(text):
+    raw=compact(text)
+    number=decimal(text)
+    return "zero" if number==0 else "value" if number is not None else "blank" if not raw else "dash" if raw in {"-","—","–"} else "unparsed"
+
+
+def canonical_concept(key):
+    prefix,separator,remainder=key.partition("/")
+    return remainder if separator and (prefix in {"balance","income","cash"} or prefix.startswith("analysis:")) else key
+
+
 def table_layout(node):
     rows = []
     for ri, row in enumerate(node.findall(q("tr"))):
@@ -259,7 +270,7 @@ def heading_rank(node, text):
 def layout_document(body, headers="", issuer="", table_rows=None):
     """Called on the already parsed XML during indexing/acceptance."""
     blocks = []; preceding = []; current_scope = None; current_unit = None; external = False; section = "front"
-    section_scope=None; section_rank=None
+    section_scope=None; section_rank=None;prior_table=None
     for bi, node in enumerate(body):
         if node.tag == q("p"):
             text = paragraph_text(node)
@@ -293,10 +304,25 @@ def layout_document(body, headers="", issuer="", table_rows=None):
             if unit(leading):current_unit=unit(leading)
             context = " ".join(preceding[-5:]) + " " + headers
             table_scope=scope(title) or section_scope or ("consolidated" if "发行人" in title else current_scope)
-            blocks.append({"kind": "t", "block": bi, "title": title, "context": context,
+            continued=bool(not title and prior_table and prior_table["section"]==section and
+                           all(re.fullmatch(r"(?:续表|续上表|单位[:：]?.*)",compact(s)) for s in preceding) and
+                           (any("续" in s for s in preceding) or not any(periods(c["text"]) for r in rows[:2] for c in r)))
+            if continued:
+                title=prior_table["title"];table_scope=prior_table.get("scope")
+            table={"kind": "t", "block": bi, "title": title, "context": context,
                            "family": family(title), "unit":current_unit, "scope": table_scope,
                            "external": external, "section":section, "rows": rows,
-                           "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"})
+                           "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"}
+            if continued:
+                table["continuation_of"]=prior_table["block"]
+                table["_continuation_columns"]=numeric_columns(prior_table,default_scope=table_scope,default_unit=current_unit)[0]
+                table["_inherited_measure_section"]=prior_table.get("_inherited_measure_section","")
+                for row in prior_table["rows"]:
+                    label=row[0]["text"] if row else ""
+                    if re.search(r"原价.*合计|原值.*合计",label):table["_inherited_measure_section"]="原价"
+                    elif re.search(r"累计.*摊销|摊销.*合计|折旧合计",label):table["_inherited_measure_section"]="累计摊销"
+                    elif re.search(r"账面价值|账面净值",label):table["_inherited_measure_section"]="book"
+            blocks.append(table);prior_table=table
             preceding=[]  # A preceding table caption must not identify a later table.
     return blocks
 
@@ -340,6 +366,11 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                 elif compact(cell["text"]) == "金额":
                     dest["unit"] = default_unit
         header_rows += 1
+    if not cols and table.get("_continuation_columns"):
+        inherited=table["_continuation_columns"]
+        width=max((c["col"]+c["span"] for r in table["rows"] for c in r),default=0)
+        if width==max(inherited,default=-1)+1:
+            return copy.deepcopy(inherited),0
     return {col: {**v, "scope": v.get("scope") or table.get("scope") or default_scope,
                    "unit": v.get("unit") or default_unit}
             for col, v in cols.items() if v.get("period")}, header_rows
@@ -371,7 +402,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
     values = []
     if source and not cols:
         return transposed_book_fields(table,default_period,default_scope,default_unit)
-    section = "";parent_account=None
+    section = table.get("_inherited_measure_section","");parent_account=None
     aggregate=aggregate_account(table)
     split_payable = any(row and account(row[0]["text"])=="专项应付款" for row in table["rows"])
     for row in table["rows"][count:]:
@@ -421,9 +452,10 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if source and table["family"]=="balance" and parent_account in {"存货","固定资产","无形资产"} and a!=parent_account and (compact(label).startswith("其中") or len(label)-len(label.lstrip())>=4):key=parent_account+"/"+a
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
+            key=canonical_concept(key)
             header=" ".join(c["text"] for r in table["rows"][:count] for c in r if c["col"]<=cell["col"]<c["col"]+c["span"])
-            values.append({**cell, **col, "account": key, "label": label,"basis":fact_basis(table,label,key,header),
-                           "value": str(value * SCALES[col["unit"]]) if value is not None else None,
+            values.append({**cell, **col, "account": key, "label": label,"basis":fact_basis(table,label,key,header),"statement_use":table["family"],
+                           "value": str(value * SCALES[col["unit"]]) if value is not None else None,"value_state":value_state(cell["text"]),
                            "precision": max(0, -value.as_tuple().exponent) if value is not None else 2})
     return values
 
@@ -505,6 +537,8 @@ def source_facts(layouts, data):
             is_main=(table["family"]=="balance" and bool(names & {"资产总计","负债合计"})) or (table["family"]=="income" and "净利润" in names and bool(names & {"营业收入","营业总收入"})) or (table["family"]=="cash" and "经营活动产生的现金流量净额" in names)
             for f in source_fields:
                 if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
+                    if f["value"] is None:
+                        layout.setdefault("_financial_value_states",[]).append({"source":layout["file"],"account":f["account"],"period":f["period"],"state":f["value_state"],"text":f["text"],"block":table["block"],"row":f["row"],"cell":f["cell"]})
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
                 key = (f["scope"], f["period"], f["account"])
@@ -514,7 +548,7 @@ def source_facts(layouts, data):
                     location=f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f['cell']+1)}{f['row']+1}"
                 else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
                 extracted+=1
-                facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],"basis":f["basis"],"entity":issuer,
+                facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],"basis":f["basis"],"entity":issuer,"value_state":f["value_state"],
                                    "family": table["family"],
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
@@ -1034,8 +1068,9 @@ def build_plan(data, layouts):
                 positions.append({"id":f"aux:{auxiliary['part']}:{amount['span'][0]}","kind":"unlocated",
                     "account":account(hits[-1][0]),"scope":scope(auxiliary["text"]),"period":None,
                     "expected":None,"action":"uncovered","reason":"auxiliary_financial_reference_unlocated"})
-    return {"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+    return {"version":VERSION,"identity_version":"financial-identity-v2","input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
+            "source_value_states":[r for layout in layouts for r in layout.get("_financial_value_states",[])],
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
 
 def write_plan(data, layouts, path):
