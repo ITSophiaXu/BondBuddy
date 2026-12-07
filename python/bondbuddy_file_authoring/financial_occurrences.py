@@ -81,6 +81,7 @@ FLOW = {"净利润", "营业收入", "营业总收入", "营业总成本", "营�
         "投资收益", "归属于母公司所有者的净利润", "其他综合收益的税后净额", "综合收益总额",
         "折旧", "无形资产摊销", "长期待摊费用摊销", "利息支出", "EBITDA", "营业毛利率",
         "EBITDA利息保障倍数", "研发费用", "营业毛利润", "期间费用"}
+FLOW |= {"其他收益","营业外收入","营业外支出","主营业务收入","主营业务成本","其他业务收入","其他业务成本","所得税费用","少数股东损益","持续经营净利润","终止经营净利润"}
 RATIOS = {"资产负债率", "流动比率", "速动比率", "营业毛利率", "债务资本比率",
           "EBITDA利息保障倍数", "应付债券占非流动负债比例"}
 
@@ -309,7 +310,9 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                     current_scope = section_scope
                 preceding = (preceding + [text])[-8:]
             blocks.append({"kind": "p", "block": bi, "text": text,
-                           "scope": current_scope, "external": external, "section": section})
+                           "scope": current_scope, "external": external, "section": section,
+                           "paragraph_id":node.get("{http://schemas.microsoft.com/office/word/2010/wordml}paraId"),
+                           "deleted_text":"".join(n.text or "" for n in node.iter(q("delText")))})
         elif node.tag == q("tbl"):
             title = next((s for s in reversed(preceding) if len(s) < 110 and "。" not in s and
                           (re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s) or caption_account(s))), "")
@@ -1135,7 +1138,7 @@ def build_plan(data, layouts):
                 fact=unique_fact(facts,(sc,np,a,expected_start,m["unit"],identity))
             conflict=bool(facts.get((sc,np,a))) and fact is None and not other_entity and not constraint
             positions.append({"id":f"p:{b['block']}:{m['span'][0]}","kind":"prose","block":b["block"],
-                "text":txt,"section":b.get("section"),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
+                "text":txt,"section":b.get("section"),"paragraph_id":b.get("paragraph_id"),"clause_span":list(clause_span(txt,m["span"][0])),"account":a,"scope":sc,"period":np,"start":expected_start,"old_period":op,"unit":m["unit"],
                 "precision":max(0,-value.as_tuple().exponent) if value is not None else 2,
                 "expected":None if related else fact["value"] if fact else str(value*SCALES[m["unit"]]) if value is not None and np==op and not ambiguous and not conflict and (op is not None or constraint) else None,
                 "action":"unresolved" if related else "update" if fact else "retain" if np==op and not ambiguous and not conflict and (op is not None or constraint) else "unresolved",
@@ -1267,11 +1270,17 @@ def narrative_references(text, accounts):
         hits=list(rx.finditer(compact(prefix)))
         if not hits:continue
         a=account(hits[-1][0]);ps=[d for d in periods(text) if d["role"]=="data_period" and d["span"][1]<=m["span"][0]]
+        suffix=compact(prefix)[hits[-1].end():]
+        metric_type="literal"
+        if re.search(r"增加|减少|增长|下降|上升|增幅|降幅",suffix):
+            decreasing=bool(re.search(r"减少|下降|降幅",suffix))
+            metric_type=("decline" if decreasing else "growth") if m["unit"]=="%" else "decrease" if decreasing else "difference"
+            ps=[d for d in ps if not re.search(r"(?:较|比)$",text[max(0,d["span"][0]-2):d["span"][0]])]
         if m["unit"]=="%" and a=="资产总计" and previous:
             a=previous+"/占资产总计比例"
         elif m["unit"] in {"元","万元","亿元"}:
             previous=a
-        result.append({**m,"account":a,"period":ps[-1]["end"] if ps else None})
+        result.append({**m,"account":a,"period":ps[-1]["end"] if ps else None,"metric_type":metric_type})
     return result
 
 def reference_account(key):
@@ -1412,12 +1421,24 @@ def audit(plan, blocks, selection=None):
             candidates=[b for b in prose_index.get(shape_cache[p["text"]],[]) if not b["external"] and b.get("section")==p.get("section")]
             fallback=False
             if not candidates:
+                relevant=[b for b in paragraphs if not b["external"] and b.get("section")==p.get("section")]
+                linked=[b for b in relevant if p.get("paragraph_id") and b.get("paragraph_id")==p["paragraph_id"] or b.get("deleted_text")==p["text"]]
+                if len(linked)==1:candidates=linked;fallback=True
+            if not candidates:
                 marker=re.match(r"^\s*(\d+)[、.]",p["text"])
                 group=grouped_prose[p["block"]]
-                if marker and all(x["expected"] is not None for x in group):
+                if marker:
                     token=p["account"].split("/")[1] if "/" in p["account"] else p["account"]
                     candidates=[b for b in anchor_index.get((p.get("section"),marker[1]),[]) if token in compact(b["text"]) and not b["external"]]
                     fallback=bool(candidates)
+            if not candidates:
+                token=reference_account(p["account"])
+                # Semantic fallback requires the same section and an explicit
+                # account. Same amounts and physical paragraph numbers are not anchors.
+                candidates=[b for b in paragraphs if not b["external"] and b.get("section")==p.get("section") and token in compact(b["text"]) and
+                            ("。" in b["text"] or prose_amounts(b["text"])) and
+                            (p.get("scope") in {None,"consolidated"} and scope(b["text"])!="parent" or scope(b["text"])==p.get("scope"))]
+                fallback=bool(candidates)
             if len(candidates)==1:
                 b=candidates[0]
                 if fallback:
@@ -1425,8 +1446,10 @@ def audit(plan, blocks, selection=None):
                     result["target"]={"block":b["block"],"anchor_only":True}
                     refs=narrative_references(b["text"],[x["account"] for x in group])
                     key=reference_account(p["account"])
-                    choices=[x for x in refs if x["account"]==key and x["unit"]==p["unit"]]
-                    same=[x for x in group if x["account"]==p["account"] and x["unit"]==p["unit"]]
+                    choices=[x for x in refs if x["account"]==key and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal")]
+                    same=[x for x in group if x["account"]==p["account"] and x["unit"]==p["unit"] and x.get("metric_type","literal")==p.get("metric_type","literal")]
+                    current_choices=[x for x in choices if x["period"]==p["period"]]
+                    if len(current_choices)==1 and len(same)==1:choices=current_choices
                     if len(choices)==len(same)==1:
                         m=choices[0]
                         result["target"]={"block":b["block"],"span":m["span"],"text":m["literal"]}
@@ -1723,6 +1746,48 @@ def repair_prose_clauses(root,plan,report,patcher,author):
     return corrected
 
 
+def minimal_fact_sentence(position):
+    period=period_text(position["period"],bool(position.get("start")),position.get("start"))
+    prefix=("" if position.get("start") else "截至")+period+"，发行人"+("母公司" if position["scope"]=="parent" else "合并")
+    name=reference_account(position["account"])
+    extent=(position.get("basis") or {}).get("range")
+    qualifier={"interest_bearing":"有息部分","restricted":"受限部分","finance_lease":"融资租赁部分","excluding_special":"不含专项应付款部分","including_special":"含专项应付款部分"}.get(extent,"")
+    value=display(position["expected"],position["unit"],position["precision"])+position["unit"]
+    metric=position.get("metric_type","literal")
+    if metric in {"difference","decrease","growth","decline"}:
+        comparison=period_text(position["comparison_period"],bool(position.get("start")))
+        label={"difference":"增加","decrease":"减少","growth":"增幅为","decline":"降幅为"}[metric]
+        return prefix+name+qualifier+"较"+comparison+label+value+"。"
+    if position["kind"]=="disclosure" and name!=position["context_account"]:
+        name=position["context_account"]+"中"+name
+    return prefix+name+qualifier+"为"+value+"。"
+
+
+def repair_missing_facts(root,plan,report,patcher,author):
+    from lxml import etree as E
+    body=root.find(q("body"));corrected=[]
+    # Prose supplements stay in their uniquely established paragraph; no text
+    # is appended to an arbitrary chapter when alignment is ambiguous.
+    for position in report["positions"]:
+        if position["kind"]!="prose" or position["verdict"]!="uncovered" or not position.get("target") or not position["target"].get("anchor_only") or position.get("expected") is None or not position.get("source"):continue
+        node=body[position["target"]["block"]];raw=paragraph_text(node)
+        if try_replace(node,raw,raw+minimal_fact_sentence(position),patcher,author):corrected.append(position["id"])
+    blocks=layout_document(body);anchors={};anchor_nodes={b["block"]:body[b["block"]] for b in blocks if b["kind"]=="p"}
+    for position in report["positions"]:
+        if position["kind"]!="disclosure" or position["verdict"]!="missing" or position.get("expected") is None:continue
+        candidates=[b for b in blocks if b["kind"]=="p" and b.get("section")==position.get("section") and
+                    (b["text"]==position["anchor_text"] or len(b["text"])<80 and "。" not in b["text"] and caption_account(b["text"])==position["context_account"])]
+        if len(candidates)!=1:continue
+        anchor=anchors.get(candidates[0]["block"],anchor_nodes[candidates[0]["block"]])
+        node=E.Element(q("p"));props=E.SubElement(node,q("pPr"));rprops=E.SubElement(props,q("rPr"))
+        E.SubElement(rprops,q("ins"),{q("author"):author,q("id"):str(patcher.next_id),q("date"):patcher.date});patcher.next_id+=1
+        origin=anchor_nodes[candidates[0]["block"]].get("data-bb-guard-origin")
+        if origin is not None:node.set("data-bb-guard-owner",origin)
+        patcher.replace(node,0,0,minimal_fact_sentence(position))
+        anchor.addnext(node);anchors[candidates[0]["block"]]=node;corrected.append(position["id"])
+    return corrected
+
+
 def _repair_document(root, plan, author):
     patcher=Patcher(root,True,author)
     body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
@@ -1852,7 +1917,11 @@ def _repair_document(root, plan, author):
             _,ri=min(next_rows);table.insert(table.index(table.findall(q("tr"))[ri]),row)
         else:table.append(row)
         corrected.extend(p["id"] for p in items)
-    final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
+    final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result
+    supplements=repair_missing_facts(root,plan,final,patcher,author)
+    if supplements:
+        corrected.extend(supplements);final=audit(plan,layout_document(body))
+    final["corrected"]=corrected
     return final
 
 def independent_plan(plan):
@@ -1928,7 +1997,13 @@ def repair_document(root, plan, author):
     original_blocks=layout_document(root.find(q("body")))
     before=audit(trusted,original_blocks)
     candidate=copy.deepcopy(root)
+    for index,node in enumerate(candidate.find(q("body"))):node.set("data-bb-guard-origin",str(index))
     report=_repair_document(candidate,trusted,author)
+    old_body=root.find(q("body"));new_body=candidate.find(q("body"))
+    staged_origins={int(node.get("data-bb-guard-origin")):node for node in new_body if node.get("data-bb-guard-origin") is not None}
+    def origin_of(block):
+        node=new_body[block];value=node.get("data-bb-guard-origin",node.get("data-bb-guard-owner"))
+        return int(value) if value is not None else None
     candidate_blocks=layout_document(candidate.find(q("body")))
     after=audit(trusted,candidate_blocks)
     previously_correct={p["id"]:p for p in before["positions"] if p["verdict"]=="correct"}
@@ -1939,18 +2014,22 @@ def repair_document(root, plan, author):
             if p["kind"]=="prose" and target.get("span") and "block" in target:
                 original_text=next((b["text"] for b in original_blocks if b["block"]==target["block"]),"")
                 lo,hi=clause_span(original_text,target["span"][0]);clause=original_text[lo:hi]
-                current=next((b.get("text","") for b in candidate_blocks if b["block"]==target["block"]),"")
+                current=paragraph_text(staged_origins[target["block"]]) if target["block"] in staged_origins else ""
                 if clause and current.count(clause)==1:continue  # unchanged proven fact; shape matching alone was lost
             if "block" in target:rollback.add(target["block"])
     prior_relations=relation_failures(original_blocks)
-    rollback.update(key[0] for key,delta in relation_failures(candidate_blocks).items() if delta>prior_relations.get(key,Decimal(0)))
-    old_body=root.find(q("body"));new_body=candidate.find(q("body"))
-    # Current repairs preserve top-level nodes. Any future structural repair must
-    # provide a stable mapping before it can enter this transaction boundary.
-    if rollback and len(old_body)!=len(new_body):
+    for key,delta in relation_failures(candidate_blocks).items():
+        origin=origin_of(key[0])
+        if origin is not None and delta>prior_relations.get((origin,*key[1:]),Decimal(0)):rollback.add(origin)
+    if rollback and not all(index in staged_origins for index in rollback):
         new_body=copy.deepcopy(old_body);rollback=set(range(len(old_body)))
     else:
-        for bi in rollback:new_body.replace(new_body[bi],copy.deepcopy(old_body[bi]))
+        for node in list(new_body):
+            owner=node.get("data-bb-guard-owner")
+            if owner is not None and int(owner) in rollback:new_body.remove(node)
+        for bi in rollback:new_body.replace(staged_origins[bi],copy.deepcopy(old_body[bi]))
+    for node in new_body:
+        node.attrib.pop("data-bb-guard-origin",None);node.attrib.pop("data-bb-guard-owner",None)
     # Keep the original body object: callers such as python-docx cache it.
     for node in list(old_body):old_body.remove(node)
     for node in list(new_body):old_body.append(node)
