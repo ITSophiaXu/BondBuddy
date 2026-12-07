@@ -38,6 +38,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
     if not revisions:
         raise ValueError('WORD_NO_REVISIONS')
     finance=None
+    report=None
     rejection_checked=False
     if financial_plan is not None:
         from .financial_occurrences import repair_document,summary,VERSION
@@ -59,10 +60,8 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
             report={"version":VERSION,"total":len(plan.get("positions",[])),"covered":0,
                     "correct":0,"missing":0,"wrong":0,"uncovered":len(plan.get("positions",[])),
                     "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
-                    "unresolved_sources":["financial_repair_rolled_back"]}
+                    "unresolved_sources":["financial_repair_rolled_back"],"repair_status":"rolled_back"}
             candidate=tracked;revised=tracked['word/document.xml']
-        if financial_audit is not None:
-            Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
         finance=summary(report)
         if revised!=tracked['word/document.xml']:
             temporary=tracked_path.with_suffix('.financial.tmp')
@@ -98,9 +97,21 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
             result = executor.submit(render_pages, render_source, root / 'result', executable)
             before, after = original.result(), result.result()
     ratio = after / before
-    return {'version': 'direct-docx-page-v1', 'status': 'passed' if ratio >= minimum else 'mismatch',
+    pages={'version': 'direct-docx-page-v1', 'status': 'passed' if ratio >= minimum else 'mismatch',
             'baseline_pages': before, 'result_pages': after, 'ratio': round(ratio, 6),
-            'minimum_ratio': minimum, 'libreoffice_version': version, **({'financial_check':finance} if finance else {})}
+            'minimum_ratio': minimum, 'libreoffice_version': version}
+    hashes={'tracked':hashlib.sha256(tracked_path.read_bytes()).hexdigest()}
+    if clean_path is not None:
+        hashes['clean']=hashlib.sha256(clean_path.read_bytes()).hexdigest()
+    if report is not None:
+        report['delivered_sha256']=hashes
+        finance['delivered_sha256']=hashes
+        if financial_audit is not None:
+            Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
+    return {'version':'direct-docx-delivery-v2',
+            'status':'work_draft',
+            'page_check':pages,'financial_status':finance['status'] if finance else 'not_checked',
+            'delivered_sha256':hashes,**({'financial_check':finance} if finance else {})}
 
 
 def main():

@@ -21,7 +21,8 @@ class DirectDeliveryTests(unittest.TestCase):
         self.tracked = self.root / 'tracked.docx'
         self.clean = self.root / 'clean.docx'
         doc = Document()
-        doc.add_paragraph('任丘市建设投资集团有限公司2024年净资产100万元。')
+        self.issuer='虚构'+self.root.name+'有限公司'
+        doc.add_paragraph(self.issuer+'2024年净资产100万元。')
         doc.add_paragraph('保留的发行条款。')
         doc.save(self.baseline)
         self.parts = package(self.baseline)
@@ -35,7 +36,7 @@ class DirectDeliveryTests(unittest.TestCase):
         root = parse_xml(self.parts['word/document.xml'])
         paragraph = root.find(q('body')).find(q('p'))
         Patcher(root, True, self.author).patch(paragraph, paragraph_text(paragraph),
-                                              '任丘市建设投资集团有限公司2025年净资产120万元。')
+                                              self.issuer+'2025年净资产120万元。')
         self.parts['word/document.xml'] = serialized(root)
         self.save_tracked()
 
@@ -59,7 +60,7 @@ class DirectDeliveryTests(unittest.TestCase):
              patch('bondbuddy_file_authoring.direct_delivery.render_pages',side_effect=pages):
             command.return_value.stdout='LibreOffice test'
             report=deliver(self.tracked,self.baseline,None,self.author,0.7)
-        self.assertEqual(report['status'],'passed')
+        self.assertEqual(report['page_check']['status'],'passed')
         self.assertFalse(self.clean.exists())
         self.assertEqual(self.tracked.read_bytes(),original)
         self.assertFalse(rendered[1].exists())
@@ -67,14 +68,14 @@ class DirectDeliveryTests(unittest.TestCase):
     def test_accepts_revision_and_generates_clean_copy(self):
         self.revise()
         report = self.checked(8)
-        self.assertEqual(report['status'], 'passed')
-        self.assertEqual(report['baseline_pages'], 10)
-        self.assertEqual(report['result_pages'], 8)
+        self.assertEqual(report['page_check']['status'], 'passed')
+        self.assertEqual(report['page_check']['baseline_pages'], 10)
+        self.assertEqual(report['page_check']['result_pages'], 8)
         self.assertEqual(stories(package(self.tracked), True), stories(package(self.clean)))
 
     def test_page_loss_returns_mismatch_without_changing_content(self):
         self.revise()
-        self.assertEqual(self.checked(6)['status'], 'mismatch')
+        self.assertEqual(self.checked(6)['page_check']['status'], 'mismatch')
         self.assertTrue(self.clean.exists())
 
     def test_untracked_change_cannot_be_delivered(self):
@@ -102,7 +103,7 @@ class DirectDeliveryTests(unittest.TestCase):
         with patch("bondbuddy_file_authoring.financial_occurrences.repair_document",side_effect=unsafe_repair):
             report=self.checked(10,financial_plan=plan,financial_audit=audit)
         self.assertEqual(self.tracked.read_bytes(),original)
-        self.assertEqual(report["financial_check"]["status"],"not_checked")
+        self.assertEqual(report["financial_check"]["status"],"rolled_back")
         self.assertEqual(report["financial_check"]["coverage"]["uncovered"],1)
         self.assertEqual(stories(package(self.tracked),True),stories(package(self.clean),True))
         self.assertIn("financial_repair_rolled_back",audit.read_text(encoding="utf-8"))
