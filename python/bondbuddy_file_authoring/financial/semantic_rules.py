@@ -6,6 +6,39 @@ components. Restrictions and maturity subsets do not change the whole-account
 fact. Every rule includes a counterexample to its tempting overgeneralization.
 """
 VERSION = 'financial-semantic-rules-v1'
+NARRATIVE_VERSION='financial-narrative-types-v1'
+NARRATIVE_RULES={
+    'constraint':{'pattern':r'不(?:得)?超过|不低于|不得低于|高于|低于|超过|达到.*条件',
+        'basis':'A bound or condition is a normative predicate, not an observed amount',
+        'counterexample':'A reported balance is not a threshold.'},
+    'delta':{'pattern':r'增加|减少|增长|下降|上升|变动额|差额|增减',
+        'basis':'A change amount needs two comparable observations and an explicit base',
+        'counterexample':'An end balance is a single observation.'},
+    'rate':{'pattern':r'增幅|减幅|变动率|增长率|下降率|同比|环比|增加|减少|增长|下降|上升',
+        'basis':'A percentage change divides a change by its explicitly named comparison base',
+        'counterexample':'A proportion divides simultaneous numerator and denominator.'},
+    'rate_anaphora':{'pattern':r'^[\s，,]*(?:增幅|减幅|变动率|增长率|下降率)(?:为|是)?\s*$',
+        'basis':'An immediately following named rate can reference the same preceding explicit change',
+        'counterexample':'An intervening account, period or unrelated clause breaks the reference.'},
+    'share':{'pattern':r'占|比重|比例',
+        'basis':'A composition proportion binds a numerator and a denominator',
+        'counterexample':'A change percentage has a comparison period.'},
+    'subset':{'pattern':r'其中|不含|扣除|剔除|受限|关联方|前[零一二三四五六七八九十百\d]+大|长期部分|短期部分',
+        'basis':'A restricted population needs explicit membership/perimeter evidence',
+        'counterexample':'An unqualified whole-account balance has no restriction.'},
+    'historical':{'pattern':r'历史|当年|原时点|历史快照',
+        'basis':'An explicitly retained snapshot keeps its historical period',
+        'counterexample':'An ordinary current-report comparison is not a retained snapshot.'},
+    'year_end_base':{'pattern':r'较(?:上年末|上年年底|年初)|比(?:上年末|年初)',
+        'basis':'Year-beginning and prior year-end refer to the preceding closing balance',
+        'counterexample':'Year-on-year interim flows use the same interval one year earlier.'},
+    'year_on_year_base':{'pattern':r'同比|较上年同期|比上年同期',
+        'basis':'Year-on-year compares matching intervals in adjacent years',
+        'counterexample':'Prior year-end is not the previous interim flow.'},
+    'explicit_base':{'pattern':r'(?:较|相比于|比)\s*',
+        'basis':'An explicitly dated comparison can identify its base without column order',
+        'counterexample':'The nearest source column is not an implicit comparison basis.'},
+}
 PERIOD_VERSION = 'financial-period-binding-v1'
 PERIOD_RULES = {
     'entity_identifier': {'pattern':r'^[^。；;\n:：]*(?:有限责任公司|股份有限公司|有限公司|股份公司|公司|(?i:Ltd\.?|Limited|Inc\.?|LLC|Corporation|Corp\.?|Plc))$',

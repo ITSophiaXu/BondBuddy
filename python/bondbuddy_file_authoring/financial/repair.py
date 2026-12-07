@@ -318,8 +318,7 @@ def _repair_candidate(root, plan, author):
     if local:
         corrected.extend(local)
         updated=[{**b,"text":paragraph_text(body[b["block"]])} if b["kind"]=="p" else b for b in blocks]
-        prose_plan={**plan,"tables":[],"positions":[p for p in plan["positions"] if p["kind"]=="prose"]}
-        refreshed={p["id"]:p for p in audit(prose_plan,updated)["positions"]}
+        refreshed={p["id"]:p for p in audit(plan,updated)["positions"] if p['kind']=='prose'}
         result["positions"]=[refreshed.get(p["id"],p) for p in result["positions"]]
     inserts=defaultdict(list);paragraphs=defaultdict(list)
     for p in result["positions"]:
@@ -452,6 +451,8 @@ def repair_document(root,plan,author,review_sources=None):
         initial['covered']=initial['correct']+initial['missing']+initial['wrong']
         initial['corrected']=[];initial['groups']=[{'status':'unresolved','reason':'independent_original_sources_missing'}]
         initial['unresolved_sources']=list(initial.get('unresolved_sources',[]))+['independent_original_sources_missing']
+        from .narrative_types import annotate_audit,reason_counts
+        initial['inventory']=annotate_audit(plan,initial['positions']);initial['reason_counts']=reason_counts(initial['positions'])
         return initial
     reviewer=OriginalReviewer(review_sources.get('materials',[]),review_sources.get('issuer_name',''),
                               review_sources.get('baseline_periods',()))
@@ -490,4 +491,6 @@ def repair_document(root,plan,author,review_sources=None):
     report['repair_timing']={'source_cold_seconds':round(reviewer.cold_seconds,6),
                              'review_warm_seconds':round(time.perf_counter()-warm_started,6),
                              'total_seconds':round(time.perf_counter()-started,6)}
+    from .narrative_types import annotate_audit,reason_counts
+    report['inventory']=annotate_audit(plan,report['positions']);report['reason_counts']=reason_counts(report['positions'])
     return report

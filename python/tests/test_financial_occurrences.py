@@ -285,6 +285,10 @@ class FinancialOccurrenceTests(unittest.TestCase):
         for x in originals:
             y=copy.deepcopy(x);y["id"]=x["id"]+":second";y["block"]=bi+1;y["text"]="2、"+old
             plan["positions"].append(y)
+        # This test constructs a new generation-time original with two copies.
+        # Freeze that complete synthetic inventory before the model edits it.
+        from bondbuddy_file_authoring.financial.narrative_types import inventory
+        plan['inventory']=inventory(plan['positions'])
         self.model_table_only(root)
         report=f.audit(plan,f.layout_document(body))
         refs=[x for x in report["positions"] if x["kind"]=="prose"]

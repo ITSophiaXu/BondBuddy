@@ -4,6 +4,7 @@ from .identity import *
 from .fact_identity import identity_key, identity_token
 from .identity_plan import finalize_identity_plan
 from .period_binding import annotate_plan,date_roles
+from .narrative_types import annotate as annotate_types
 
 def requested_periods(data):
     details = data.get("target", {}).get("details") or {}
@@ -106,9 +107,9 @@ def build_plan(data, layouts):
     source_starts={x["end"]:x["start"] for x in data.get("source_reporting_periods",[]) if x.get("end") and x.get("start")}
     _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted,data.get('target',{}).get('issuer_name'))
     _auxiliary_positions(baseline, label_rx, positions)
-    return annotate_plan(finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+    return annotate_types(annotate_plan(finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
-            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline),baseline,data.get('target',{}).get('issuer_name'))
+            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline),baseline,data.get('target',{}).get('issuer_name')))
 
 
 def write_plan(data, layouts, path):

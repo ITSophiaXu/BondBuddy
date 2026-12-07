@@ -78,9 +78,11 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
         except (ValueError,KeyError,IndexError,TypeError,ArithmeticError):
             # Local checker failure must preserve a deliverable model artifact.
             # Coverage stays attached to the frozen denominator, never passed.
-            report={"version":VERSION,"total":len(plan.get("positions",[])),"covered":0,
-                    "correct":0,"missing":0,"wrong":0,"uncovered":len(plan.get("positions",[])),
-                    "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
+            from .financial.narrative_types import frozen_pending
+            pending=[{**p,'verdict':'uncovered'} for p in frozen_pending(plan,'financial_repair_rolled_back')]
+            report={"version":VERSION,"total":len(pending),"covered":0,
+                    "correct":0,"missing":0,"wrong":0,"uncovered":len(pending),
+                    "unresolved":0,"positions":pending,"corrected":[],
                     "unresolved_sources":["financial_repair_rolled_back"],"repair_status":"rolled_back"}
             candidate=tracked;revised=tracked['word/document.xml']
         finance=summary(report)
