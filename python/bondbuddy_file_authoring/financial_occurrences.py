@@ -1481,7 +1481,7 @@ def repair_prose_clauses(root,plan,report,patcher,author):
     return corrected
 
 
-def repair_document(root, plan, author):
+def _repair_document(root, plan, author):
     patcher=Patcher(root,True,author)
     body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
     row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
@@ -1610,6 +1610,82 @@ def repair_document(root, plan, author):
         corrected.extend(p["id"] for p in items)
     final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
     return final
+
+def independent_plan(plan):
+    """Rebind direct requirements to immutable extracted evidence, never expected.
+
+    Legacy plans retain their bytes. The adaptation is explicit and records
+    unsupported evidence rather than treating an unknown range as a wildcard.
+    """
+    trusted=copy.deepcopy(plan);rejected=[]
+    indexed=defaultdict(list)
+    for record in plan.get("source_facts",[]):
+        indexed[(record.get("scope"),record.get("period"),record.get("account"))].append(record)
+    for p in trusted.get("positions",[]):
+        if p.get("action") not in {"update","insert"} or p.get("expected") is None:continue
+        source=p.get("source") or {}
+        if source.get("source") in {"project_formula","composition_ratio","narrative_ratio"}:
+            continue  # Derived dependencies are verified by the typed formula adapter.
+        evidence=unique_fact(indexed,(p.get("scope"),p.get("period"),p.get("account"),p.get("start")))
+        if evidence is None or Decimal(evidence["value"])!=Decimal(p["expected"]):
+            rejected.append({"id":p["id"],"reason":"independent_source_disagrees"})
+            p.update(expected=None,action="unresolved",reason="independent_source_disagrees")
+    return trusted,rejected
+
+
+def relation_failures(blocks):
+    """Only complete, explicitly applicable statement identities are summed."""
+    failures={}
+    relations=[("资产总计",("负债合计","所有者权益合计")),
+               ("净利润",("归属于母公司所有者的净利润","少数股东损益")),
+               ("净利润",("持续经营净利润","终止经营净利润"))]
+    for table in (b for b in blocks if b["kind"]=="t" and b["family"] in {"balance","income"}):
+        groups=defaultdict(dict)
+        for field in fields(table,default_scope=table.get("scope"),default_unit=table.get("unit")):
+            if field["value"] is not None:
+                groups[(field.get("scope"),field["period"],field.get("start"))].setdefault(field["account"],[]).append(field)
+        for basis,entries in groups.items():
+            for total,members in relations:
+                if not all(len(entries.get(a,[]))==1 for a in (total,*members)):continue
+                terms=[entries[a][0] for a in (total,*members)]
+                tolerance=sum((SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])/2 for f in terms),Decimal(0))
+                if abs(Decimal(terms[0]["value"])-sum((Decimal(f["value"]) for f in terms[1:]),Decimal(0)))>tolerance:
+                    failures[(table["block"],basis,total)]=abs(Decimal(terms[0]["value"])-sum((Decimal(f["value"]) for f in terms[1:]),Decimal(0)))
+    return failures
+
+
+def repair_document(root, plan, author):
+    """Stage host changes and reject groups that introduce a proven regression."""
+    trusted,rejected=independent_plan(plan)
+    original_blocks=layout_document(root.find(q("body")))
+    before=audit(trusted,original_blocks)
+    candidate=copy.deepcopy(root)
+    report=_repair_document(candidate,trusted,author)
+    candidate_blocks=layout_document(candidate.find(q("body")))
+    after=audit(trusted,candidate_blocks)
+    previously_correct={p["id"]:p for p in before["positions"] if p["verdict"]=="correct"}
+    rollback=set()
+    for p in after["positions"]:
+        if p["id"] in previously_correct and p["verdict"]!="correct":
+            target=(previously_correct[p["id"]].get("target") or {})
+            if "block" in target:rollback.add(target["block"])
+    prior_relations=relation_failures(original_blocks)
+    rollback.update(key[0] for key,delta in relation_failures(candidate_blocks).items() if delta>prior_relations.get(key,Decimal(0)))
+    old_body=root.find(q("body"));new_body=candidate.find(q("body"))
+    # Current repairs preserve top-level nodes. Any future structural repair must
+    # provide a stable mapping before it can enter this transaction boundary.
+    if rollback and len(old_body)!=len(new_body):
+        new_body=copy.deepcopy(old_body);rollback=set(range(len(old_body)))
+    else:
+        for bi in rollback:new_body.replace(new_body[bi],copy.deepcopy(old_body[bi]))
+    root.replace(old_body,new_body)
+    final=audit(trusted,layout_document(root.find(q("body"))))
+    before_verdicts={p["id"]:p["verdict"] for p in before["positions"]}
+    final["corrected"]=[p["id"] for p in final["positions"] if p["verdict"]=="correct" and before_verdicts.get(p["id"])!="correct"]
+    final["write_guard"]={"version":"financial-write-guard-v1","rejected":rejected,
+                          "rolled_back_blocks":sorted(rollback),"attempted":report.get("corrected",[])}
+    return final
+
 
 def summary(report):
     return {"version":"direct-financial-v1","status":"mismatch" if report["missing"]+report["wrong"] else
