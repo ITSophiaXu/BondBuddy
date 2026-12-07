@@ -16,7 +16,7 @@ function fixture(){
   const prefix='owners/owner/projects/project/runs/run/file-authoring/';
   const objects=new Map<string,Buffer>();
   const file=(name:string,bytes:Buffer)=>{const key=prefix+digest(bytes)+'/'+name;objects.set(key,bytes);return {key,sha256:digest(bytes),byte_size:bytes.length};};
-  const plan=Buffer.from(JSON.stringify({version:'financial-occurrences-v1',input_hash:hash,baseline_sha256:digest(base),positions:[]}));
+  const plan=Buffer.from(JSON.stringify({version:'financial-occurrences-v2',input_hash:hash,baseline_sha256:digest(base),positions:[]}));
   const value:FileAuthoringResult={version:'codex-file-word-v1',input_hash:hash,
     files:{'baseline.docx':file('baseline.docx',base),'tracked.docx':file('tracked.docx',tracked),
       'input.json':file('input.json',Buffer.from(JSON.stringify({input_hash:hash,baseline_sha256:digest(base),revision_author:'BondBuddy-test'}))),

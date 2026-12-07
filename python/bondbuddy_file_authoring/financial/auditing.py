@@ -1,6 +1,7 @@
 """Financial checker auditing; moved without behavior changes."""
 from __future__ import annotations
 from .identity import *
+from .fact_identity import compatible, with_entity, identity_key
 
 def select_tables(plan, blocks):
     tables=[t for t in blocks if t["kind"]=="t"];matched={};cache={}
@@ -12,9 +13,9 @@ def select_tables(plan, blocks):
             same_identity=bool(identifier and candidate_id and compact(identifier[0])==compact(candidate_id[0]))
             compatible=t["family"]==spec["family"] or (same_identity and t["family"].startswith("analysis:") and spec["family"].startswith("analysis:"))
             if not compatible or (t["scope"] or "consolidated")!=spec["scope"] or t["external"]:continue
-            key=(spec["scope"],spec["unit"])
+            key=(spec["scope"],spec["unit"],plan.get('issuer_name'))
             parsed=t.setdefault("_field_cache",{})
-            if key not in parsed:parsed[key]=fields(t,default_scope=spec["scope"],default_unit=spec["unit"])
+            if key not in parsed:parsed[key]=fields({**t,'_identity_issuer':plan.get('issuer_name')},default_scope=spec["scope"],default_unit=spec["unit"])
             fs=parsed[key]
             account_set=t.setdefault("_account_cache",{}).get(key)
             if account_set is None:account_set={f["account"] for f in fs};t["_account_cache"][key]=account_set
@@ -124,7 +125,7 @@ def audit(plan, blocks, selection=None):
         if marker:anchor_index[(b.get("section"),marker[1])].append(b)
     copies=defaultdict(set)
     for p in plan["positions"]:
-        if p["kind"]=="cell":copies[(p["table"],p["account"],p["unit"],p["scope"])].add(p.get("occurrence",0))
+        if p["kind"]=="cell":copies[(p["table"],p["account"],p["unit"],p["scope"],identity_key(p.get("identity",{}),False))].add(p.get("occurrence",0))
     grouped_prose=defaultdict(list)
     for p in plan["positions"]:
         if p["kind"]=="prose":grouped_prose[p["block"]].append(p)
@@ -150,7 +151,9 @@ def audit(plan, blocks, selection=None):
             if t:
                 fs=field_cache[p["table"]]
                 candidates=[f for f in field_index[p["table"]].get((p["account"],p["scope"],p["period"],p["unit"]),[]) if not p.get("start") or (f.get("start") or f["period"][:4]+"-01-01")==p["start"]]
-                count=len(copies[(p["table"],p["account"],p["unit"],p["scope"])])
+                if p.get("identity"):
+                    candidates=[entry for entry in candidates if compatible(p["identity"],with_entity(entry.get("identity",{}),plan.get("issuer_name")))]
+                count=len(copies[(p["table"],p["account"],p["unit"],p["scope"],identity_key(p.get("identity",{}),False))])
                 if len(candidates)==count and p.get("occurrence",0)<len(candidates):
                     f=sorted(candidates,key=lambda x:x["row"])[p.get("occurrence",0)]
                     result["target"]={"block":t["block"],"row":f["row"],"cell":f["cell"],"text":f["text"]}

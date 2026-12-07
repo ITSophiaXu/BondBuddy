@@ -1,6 +1,7 @@
 """Financial checker parsing; moved without behavior changes."""
 from __future__ import annotations
 from .primitives import *
+from .fact_identity import make_identity
 
 def table_layout(node):
     rows = []
@@ -207,9 +208,13 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if source and table["family"]=="balance" and parent_account in {"存货","固定资产","无形资产"} and a!=parent_account and (compact(label).startswith("其中") or len(label)-len(label.lstrip())>=4):key=parent_account+"/"+a
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
-            values.append({**cell, **col, "account": key, "label": label,
-                           "value": str(value * SCALES[col["unit"]]) if value is not None else None,
-                           "precision": max(0, -value.as_tuple().exponent) if value is not None else 2})
+            value_field={**cell, **col, "account": key, "label": label,
+                         "value": str(value * SCALES[col["unit"]]) if value is not None else None,
+                         "precision": max(0, -value.as_tuple().exponent) if value is not None else 2}
+            header=" ".join(h["text"] for rr in table["rows"][:count] for h in rr
+                            if h["col"]<=cell["col"]<h["col"]+h["span"])
+            value_field["identity"]=make_identity(table,value_field,header)
+            values.append(value_field)
     return values
 
 

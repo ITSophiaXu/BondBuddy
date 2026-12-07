@@ -7,6 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from docx import Document
 from bondbuddy_file_authoring.check import package, parse_xml, stories
 from bondbuddy_file_authoring.direct_delivery import deliver
+from bondbuddy_file_authoring.financial_occurrences import VERSION
 from bondbuddy_file_authoring.word_patch import Patcher, paragraph_text, q, serialized
 
 
@@ -91,7 +92,7 @@ class DirectDeliveryTests(unittest.TestCase):
         import json,hashlib
         self.revise()
         plan=self.root/"financial-plan.json";audit=self.root/"audit.json"
-        plan.write_text(json.dumps({"version":"financial-occurrences-v1",
+        plan.write_text(json.dumps({"version":VERSION,
             "baseline_sha256":hashlib.sha256(self.baseline.read_bytes()).hexdigest(),
             "positions":[{"id":"original-position","kind":"unlocated","account":"资产总计",
                           "scope":"consolidated","period":None,"expected":None,"action":"uncovered"}]}),encoding="utf-8")
@@ -111,9 +112,23 @@ class DirectDeliveryTests(unittest.TestCase):
     def test_financial_plan_with_wrong_baseline_is_rejected(self):
         import json
         self.revise();plan=self.root/"plan.json"
-        plan.write_text(json.dumps({"version":"financial-occurrences-v1","baseline_sha256":"other"}),encoding="utf-8")
+        plan.write_text(json.dumps({"version":VERSION,"baseline_sha256":"other"}),encoding="utf-8")
         with self.assertRaisesRegex(ValueError,"INPUT_REVISION_CONFLICT"):
             self.checked(10,financial_plan=plan)
+
+    def test_legacy_plan_keeps_denominator_but_never_authorizes_a_financial_write(self):
+        import hashlib,json
+        self.revise();original=self.tracked.read_bytes();plan=self.root/'legacy.json';audit=self.root/'audit.json'
+        plan.write_text(json.dumps({'version':'financial-occurrences-v1',
+            'baseline_sha256':hashlib.sha256(self.baseline.read_bytes()).hexdigest(),
+            'positions':[{'id':'legacy-position','kind':'cell','account':'资产总计','scope':'consolidated','period':None}]}),encoding='utf-8')
+        with patch('bondbuddy_file_authoring.financial_occurrences.repair_document') as repair:
+            report=self.checked(10,financial_plan=plan,financial_audit=audit)
+        repair.assert_not_called();self.assertEqual(original,self.tracked.read_bytes())
+        self.assertEqual(report['financial_check']['status'],'not_checked')
+        self.assertEqual(report['financial_check']['coverage']['total'],1)
+        self.assertEqual(report['financial_check']['coverage']['unresolved'],1)
+        self.assertIn('legacy_plan_identity_rebuild_required',audit.read_text(encoding='utf-8'))
 
 
     def test_single_revision_financial_repair_preserves_rejection_and_creates_no_clean_artifact(self):

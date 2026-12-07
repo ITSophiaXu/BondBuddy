@@ -44,11 +44,19 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
         from .financial_occurrences import repair_document,summary,VERSION
         from .word_patch import serialized
         plan=json.loads(Path(financial_plan).read_text(encoding='utf-8'))
-        if plan.get('version')!=VERSION or plan.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest():
+        if plan.get('version') not in (VERSION,'financial-occurrences-v1') or plan.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest():
             raise ValueError('INPUT_REVISION_CONFLICT')
         root=parse_xml(tracked['word/document.xml'])
         try:
-            report=repair_document(root,plan,author)
+            if plan.get('version')!=VERSION:
+                # Compatibility read preserves the frozen legacy denominator,
+                # but its coarse identities never authorize another write.
+                report={"version":VERSION,"total":len(plan.get("positions",[])),"covered":0,"correct":0,
+                        "missing":0,"wrong":0,"uncovered":0,"unresolved":len(plan.get("positions",[])),
+                        "positions":[{**p,"expected":None,"verdict":"unresolved","reason":"legacy_plan_identity_rebuild_required"} for p in plan.get("positions",[])],
+                        "corrected":[],"unresolved_sources":["legacy_plan_identity_rebuild_required"]}
+            else:
+                report=repair_document(root,plan,author)
             revised=serialized(root)
             candidate={**tracked,'word/document.xml':revised}
             if stories(candidate,False,author)!=stories(baseline,True):

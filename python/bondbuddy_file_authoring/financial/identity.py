@@ -1,10 +1,13 @@
 """Financial checker identity; moved without behavior changes."""
 from __future__ import annotations
 from .parsing import *
+from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN
+from .semantic_rules import VOCABULARY
 
 def source_facts(layouts, data):
     issuer = data.get("target", {}).get("issuer_name", "")
     facts = defaultdict(list); unresolved = []; segment_tables=[]
+    incomplete_source_accounts=set()
     for layout in layouts:
         if not layout.get("financial"):
             continue
@@ -13,6 +16,10 @@ def source_facts(layouts, data):
         report_head=layout.get("headers","")+" "+joined[:2000]+" "+" ".join(c["text"] for b in layout["blocks"][:12] if b["kind"]=="t" for row in b["rows"][:5] for c in row)
         if issuer and compact(issuer) not in compact(report_head):
             unresolved.append(layout["file"] + ":issuer_unconfirmed"); continue
+        publisher_texts=[layout.get('headers',''),*(b.get('text','') for b in layout['blocks'] if b['kind']=='p')]
+        publisher_texts.extend(c['text'] for b in layout['blocks'] if b['kind']=='t' and b['family'] in ('balance','income','cash')
+                               for row in b['rows'][:5] for c in row)
+        report_owner,_=declared_entity(publisher_texts,issuer)
         # A report heading/header defines its period, not company history dates.
         heading = layout.get("headers", "") + " " + " ".join(b.get("text", "") for b in layout["blocks"][:12]
                   if b["kind"] == "p" and (re.match(r"^(?:截至|截止)?20\d{2}年",compact(b.get("text","")))
@@ -29,6 +36,9 @@ def source_facts(layouts, data):
             if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
             leading=" ".join(c["text"] for row in table["rows"][:5] for c in row)
             table=dict(table)
+            local_owner,declared=declared_entity([table.get('context',''),
+                *(c['text'] for row in table['rows'][:5] for c in row)])
+            table['_identity_issuer']=local_owner if declared else report_owner
             if re.search(r"资产负债表|利润表|现金流量表",leading):
                 table["family"]=family(leading);table["scope"]=scope(leading) or table.get("scope")
             elif not table["title"] and prior_statement:
@@ -40,6 +50,16 @@ def source_facts(layouts, data):
             table_period=default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
             table_start=next((p["start"] for p in local_periods if p["end"]==table_period and p["start"]),None) or default_start
             source_fields=fields(table, table_period, ds, u, True)
+            parsed={(f['row'],f['cell']) for f in source_fields}
+            _,header_count=numeric_columns(table,table_period,ds,u)
+            for row in table['rows']:
+                if not row or account(row[0]['text']) not in PRIMARY_ACCOUNTS:continue
+                for cell in row[1:]:
+                    if (cell['row'],cell['cell']) in parsed or decimal(cell['text']) is None:continue
+                    header=' '.join(h['text'] for rr in table['rows'][:header_count] for h in rr
+                                    if h['col']<=cell['col']<h['col']+h['span'])
+                    if re.search(VOCABULARY['structural_column']['pattern'],header):continue
+                    incomplete_source_accounts.add(account(row[0]['text']))
             segment_columns,_=numeric_columns(table,table_period,ds or "unresolved",u)
             if any(c.get("concept") for c in segment_columns.values()):
                 segment_fields=fields(table,table_period,ds or "unresolved",u,True)
@@ -66,7 +86,7 @@ def source_facts(layouts, data):
                 else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
-                                   "family": table["family"],
+                                   "family": table["family"], "identity":with_entity(f.get("identity",{}),table['_identity_issuer']),
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
                                    "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
@@ -115,6 +135,11 @@ def source_facts(layouts, data):
                 facts[key]=[r for r in facts[key] if not (r["source"]==layout["file"] and r["location"].startswith(prefix))]
                 if not facts[key]:facts.pop(key)
             unresolved.append(layout["file"]+":segment_period_ambiguous")
+    for records in facts.values():
+        for record in records:
+            if record.get("identity",{}).get("measure")=="flow":record["identity"]["start"]=record.get("start")
+            if record.get('identity',{}).get('account') in incomplete_source_accounts:
+                record['identity_incomplete_peer']=True
     return facts, unresolved
 
 
@@ -125,6 +150,9 @@ def unique_fact(facts, key):
         records=[r for r in records if r.get("start") in {None,expected_start}]
     if not records:
         return None
+    identities={identity_key(r["identity"]) for r in records if r.get("identity")}
+    if len(identities)>1:
+        return None  # Priorities cannot collapse distinct identities.
     quantum=max(Decimal(r.get("quantum",".01")) for r in records)
     if len({(Decimal(r["value"])/quantum).quantize(Decimal(1),rounding=ROUND_HALF_UP) for r in records}) != 1:
         return None

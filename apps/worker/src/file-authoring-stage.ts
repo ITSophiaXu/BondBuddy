@@ -187,7 +187,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         await copyFile(join(helpers,name),join(cwd,name));
       if(direct){
         await mkdir(join(cwd,'financial'),{recursive:true});
-        for(const name of ['__init__.py','primitives.py','parsing.py','identity.py','plan.py','auditing.py','repair.py'])
+        for(const name of ['__init__.py','primitives.py','parsing.py','identity.py','plan.py','auditing.py','repair.py','semantic_rules.py','fact_identity.py','identity_plan.py'])
           await copyFile(join(helpers,'financial',name),join(cwd,'financial',name));
       }
       if(controlled){
@@ -233,7 +233,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         try{
           const plan=await checkedFile(cwd,'scratch/.host-financial-occurrences.json',64*1024*1024);
           const parsed=JSON.parse(plan.toString('utf8'));
-          if(parsed.version!=='financial-occurrences-v1'||parsed.input_hash!==ctx.run.input_hash.trim()
+          if(!['financial-occurrences-v1','financial-occurrences-v2'].includes(parsed.version)||parsed.input_hash!==ctx.run.input_hash.trim()
               ||parsed.baseline_sha256!==source?.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
           frozenFinancialPlan=plan;
         }catch(error){
@@ -403,7 +403,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         if(!ref.key.startsWith(prefix(ctx))||ref.key.includes('..')||ref.byte_size>64*1024*1024)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
         financialPlan=await readAuthoringFile(ctx,ref,64*1024*1024);
         const data=JSON.parse(financialPlan.toString('utf8'));
-        if(data.version!=='financial-occurrences-v1'||data.input_hash!==ctx.run.input_hash.trim()
+        if(!['financial-occurrences-v1','financial-occurrences-v2'].includes(data.version)||data.input_hash!==ctx.run.input_hash.trim()
           ||data.baseline_sha256!==digest(baseline))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
       }
       const priorTable=ctx.checkpoint.direct_table_repair_v1 as FileAuthoringResult|undefined;
