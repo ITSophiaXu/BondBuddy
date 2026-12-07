@@ -77,6 +77,7 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                     current_scope = section_scope
                 preceding = (preceding + [text])[-8:]
             blocks.append({"kind": "p", "block": bi, "text": text,
+                           "heading_rank":heading_rank(node,text) if text.strip()!=issuer and '。' not in text and not prose_amounts(evidence) else None,
                            "page_break":any(n.tag==q('lastRenderedPageBreak') or n.tag==q('br') and n.get(q('type'))=='page' for n in node.iter()),
                            "scope": current_scope, "external": external, "section": section})
         elif node.tag == q("tbl"):

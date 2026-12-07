@@ -24,6 +24,7 @@ def date_roles(text,context='prose',entities=()):
         event=(re.search(PERIOD_RULES['event_before']['pattern'],prefix) or
                re.search(PERIOD_RULES['event_after']['pattern'],suffix))
         if event:role='event'
+        elif re.search(r'(?:较|比)\s*$',prefix):role='comparison'
         elif context in ('caption','column_header','report_heading'):role='coverage'
         elif re.search(PERIOD_RULES['data_before']['pattern'],prefix):role='data'
         elif prose_amounts(suffix):role='interval' if date.get('start') or '年度' in date['raw'] else 'data'

@@ -156,4 +156,10 @@ class DerivedTests(unittest.TestCase):
             if case=='update':
                 self.assertIn(f'{delta:,.2f}万元',f.paragraph_text(x.original.paragraphs[-1]._p))
                 self.assertTrue(all(v['verdict']=='correct' for v in r['positions'] if v.get('derivation')))
+            elif case=='ambiguous':
+                # The current balance is independently known even if the
+                # comparative inputs conflict; only derived values stay put.
+                before_text=f.paragraph_text(f.xml(before).find(f.q('body'))[-2])
+                self.assertEqual([v['value'] for v in f.prose_amounts(before_text)][1:],
+                                 [v['value'] for v in f.prose_amounts(f.paragraph_text(x.original.paragraphs[-1]._p))][1:])
             else:self.assertEqual(before,serialized(root))

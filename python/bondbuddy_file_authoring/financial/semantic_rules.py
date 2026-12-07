@@ -43,6 +43,12 @@ STRUCTURE_RULES={
         'basis':'An accounting dash is an explicit nonnumeric presentation state',
         'counterexample':'A dash or blank does not prove a numerical zero.'},
 }
+LOCATOR_RULES={
+    'version':'financial-prose-locator-v1','minimum_similarity':.18,'tie_margin':.08,'relative_window':.6,
+    'purposes':(('risk',r'风险'),('summary',r'重大事项|摘要|概览'),('financial',r'财务|偿债|资产负债|经营成果|现金流')),
+    'foreign':r'担保人|担保方|子公司|参股公司|全国|全省|全市|全行业',
+    'basis':'Section hierarchy/purpose, complete financial qualifiers and nearby lexical evidence locate each citation; numeric equality is never a location signal',
+    'counterexample':'Two equally supported citations remain ambiguous; a missing section does not prove a deleted fact.'}
 DERIVED_RULES={
     'version':'financial-derived-rules-v1',
     'formulas':{'delta':'current-comparison','rate':'(current-comparison)/comparison*100',
@@ -126,9 +132,12 @@ REVIEW_RULES = {
     'derived_clause': {'pattern':r'增加|减少|增长|下降|变动|差额',
         'basis':'Changes and differences are derived amounts with a comparison basis',
         'counterexample':'A changed amount is not a reported end balance.'},
-    'reference_prefix': {'pattern':r'(?:发行人|本公司|合并|母公司)*',
+    'reference_prefix': {'pattern':r'(?:发行人|本公司|合并|母公司|披露的|披露|所列|报告的)*',
         'basis':'Explicit owner and scope prefixes qualify an ordinary account citation',
         'counterexample':'An unknown business/category prefix is retained rather than stripped.'},
+    'reference_amount_suffix':{'pattern':r'(?:金额|数值)$',
+        'basis':'A grammatical amount/value suffix does not change the named account measurement',
+        'counterexample':'余额、原值、净额 and other measurement claims cannot be stripped.'},
     'statement_equations': {
         'equations':(('资产总计',('负债合计','所有者权益合计')),
                      ('净利润',('归属于母公司所有者的净利润','少数股东损益')),

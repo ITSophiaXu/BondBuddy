@@ -73,13 +73,13 @@ class FinancialOccurrenceTests(unittest.TestCase):
         self.assertEqual(stories(final,False,"BondBuddy-test"),stories(base,True))
         self.assertIn("100.00万元",paragraph_text(root.find(q("body"))[-2]))
 
-    def test_missing_paragraph_is_uncovered_not_removed_from_denominator(self):
+    def test_missing_paragraph_is_deleted_and_not_removed_from_denominator(self):
         root,_,plan=self.fixture();body=root.find(q("body"))
         for node in list(body):
             if node.tag==q("p") and "资产总计为" in paragraph_text(node):body.remove(node)
         report=f.audit(plan,f.layout_document(body))
         self.assertEqual(report["total"],len(plan["positions"]))
-        self.assertEqual(sum(p["verdict"]=="uncovered" for p in report["positions"] if p["kind"]=="prose"),2)
+        self.assertEqual(sum(p["verdict"]=="missing" and p.get('location_status')=='deleted' for p in report["positions"] if p["kind"]=="prose"),2)
 
     def test_statement_account_aliases_preserve_distinct_concepts(self):
         self.assertNotEqual(f.account("营业总收入"),f.account("营业收入"))
