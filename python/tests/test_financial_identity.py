@@ -5,6 +5,25 @@ from bondbuddy_file_authoring import financial_occurrences as f
 
 
 class FinancialIdentityTests(unittest.TestCase):
+    def test_prose_uses_net_identity_before_resolving_sources_and_current_asset_ratio(self):
+        issuer="合成运输有限公司";old=Document();old.add_paragraph(issuer);old.add_paragraph("第五节 财务信息")
+        old.add_paragraph("2034年末，发行人其他应收款为80.00万元，占流动资产的40.00%。")
+        source=Document();source.add_paragraph(issuer)
+        for title,rows in [("发行人合并资产负债表 单位：万元",[["项目","2035年9月末"],["其他应收款","90.00"],["流动资产合计","200.00"]]),
+                           ("发行人其他应收款款项性质 单位：万元",[["项目","2035年9月末"],["其他应收款","120.00"]]),
+                           ("发行人其他应收款前五名 单位：万元",[["项目","2035年9月末"],["其他应收款","30.00"]])]:
+            source.add_paragraph(title);table=source.add_table(rows=len(rows),cols=2)
+            for row,values in zip(table.rows,rows):
+                for cell,text in zip(row.cells,values):cell.text=text
+        plan=f.build_plan({"baseline_path":"old","source_reporting_periods":[{"end":"2034-12-31"}],
+            "target":{"issuer_name":issuer,"details":{"target_reporting_periods":[{"end":"2035-09-30"}]}}},
+            [{"file":"old","blocks":f.layout_document(old._element.body)},{"file":"source","financial":True,"blocks":f.layout_document(source._element.body)}])
+        prose=[p for p in plan["positions"] if p["kind"]=="prose"]
+        self.assertEqual(len(prose),2);self.assertEqual(float(prose[0]["expected"]),900000);self.assertEqual(float(prose[1]["expected"]),45)
+        self.assertEqual(prose[1]["account"],"其他应收款/占流动资产合计比例")
+        report=f.repair_document(old._element,plan,"Synthetic");self.assertEqual(report["correct"],2)
+        text=f.paragraph_text(old._element.body.findall(f.q("p"))[-1]);self.assertIn("2035年9月末",text);self.assertIn("45.00%",text)
+
     def test_equal_replacement_does_not_claim_a_write(self):
         doc=Document();node=doc.add_paragraph("已核对的文字")._element
         self.assertFalse(f.try_replace(node,"已核对的文字","已核对的文字",f.Patcher(doc._element,True,"Synthetic"),"Synthetic"))

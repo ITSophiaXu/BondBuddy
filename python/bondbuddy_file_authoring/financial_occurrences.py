@@ -226,8 +226,10 @@ def fact_basis(table, label, key, column=""):
     elif re.search(r"累计.*摊销|累计折旧",column):measure="accumulated"
     elif re.search(r"原价|原值",column):measure="original"
     elif re.search(r"净额|账面价值|账面净值",column):measure="net"
-    extent="whole"
-    if "不含专项" in text or "不包括专项" in text:extent="excluding_special"
+    extent="whole";qualifiers=[]
+    ranked=re.search(r"前([0-9一二三四五六七八九十两]+)(?:名|大)",text)
+    if ranked:extent="ranked_subset";qualifiers=[["rank_limit",ranked[1]]]
+    elif "不含专项" in text or "不包括专项" in text:extent="excluding_special"
     elif "含专项" in text or "包括专项" in text:extent="including_special"
     elif re.search(r"有息|计息",text):extent="interest_bearing"
     elif re.search(r"受限|受到限制",text):extent="restricted"
@@ -236,7 +238,7 @@ def fact_basis(table, label, key, column=""):
     parent=key.rsplit("/",1)[0] if "/" in key else (caption_account(title) or "") if key not in PRIMARY_ACCOUNTS and not re.search(r"合计|总计",label) else ""
     maturity="current_portion" if "一年内到期" in text+key+parent else "noncurrent" if "长期" in text+key+parent else "unclassified"
     currency=explicit_currency(column) or explicit_currency(label) or explicit_currency(title) or table.get("currency") or "CNY"
-    return {"measure":measure,"range":extent,"parent":parent,"maturity":maturity,"qualifiers":[],"currency":currency,
+    return {"measure":measure,"range":extent,"parent":parent,"maturity":maturity,"qualifiers":qualifiers,"currency":currency,
             "role":"total" if key in PRIMARY_ACCOUNTS or re.search(r"合计|总计",label) else "component"}
 
 
@@ -524,7 +526,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if a in {"合计","总计"} and not aggregate and not cat and caption_account(table.get("title","")):
                 key=caption_account(table["title"])
             header=" ".join(c["text"] for r in table["rows"][:count] for c in r if c["col"]<=cell["col"]<c["col"]+c["span"])
-            basis=fact_basis(table,label,key,header);basis["qualifiers"]=sorted(qualifiers)
+            basis=fact_basis(table,label,key,header);basis["qualifiers"]=sorted(basis["qualifiers"]+qualifiers)
             values.append({**cell, **col, "account": key, "label": label,"basis":basis,"statement_use":table["family"],
                            "value": str(value * SCALES[col["unit"]]) if value is not None else None,"value_state":value_state(cell["text"]),
                            "precision": max(0, -value.as_tuple().exponent) if value is not None else 2})
@@ -1102,7 +1104,7 @@ def build_plan(data, layouts):
         occurrences=list(label_rx.finditer(compact(txt)))
         if not occurrences:
             continue
-        last_amount=None
+        last_amount=None;last_amount_basis=None
         actors=list(actor_rx.finditer(txt))
         candidates=prose_amounts(txt)
         grouped=defaultdict(list);amount_groups={}
@@ -1192,17 +1194,20 @@ def build_plan(data, layouts):
             foreign_reference=not segment and bool(re.search(r"子公司|参股公司|标的公司|标的资产",clause_prior))
             if foreign_reference:other_entity=True;np=op
             expected_start=(target_starts.get(np) or (np[:4]+"-01-01" if np else None)) if a in FLOW or a.startswith(("cash/","income/","segment/")) else None
-            fact=resolve_fact((sc,np,a,expected_start,m["unit"])) if np and not other_entity and not constraint and not ambiguous else None
+            basis_lo,basis_hi=clause_span(txt,m["span"][0])
+            identity=fact_basis({"title":txt[basis_lo:basis_hi],"family":"income" if a in FLOW else "balance"},a,a)
+            fact=resolve_fact((sc,np,a,expected_start,m["unit"],identity)) if np and not other_entity and not constraint and not ambiguous else None
             if fact is None and np and a=="营业收入" and not segment and not other_entity and not ambiguous and not constraint and "发行人" in clause_prior and not re.search(r"其中|主营|部分",clause_prior):
                 mapped=unique_fact(facts,(sc,np,"营业总收入",expected_start))
                 if mapped and mapped.get("mapping")=="explicit_main_statement_revenue_total":fact=mapped
             if other_entity:ambiguous=False
-            if not ambiguous and not constraint and m["unit"]=="%" and last_amount and a=="资产总计" and re.search(r"占|比重|比例",prior):
-                denominator=unique_fact(facts,(sc,np,a));numerator=unique_fact(facts,(sc,np,last_amount))
-                a=last_amount+"/占资产总计比例"
+            if not ambiguous and not constraint and m["unit"]=="%" and last_amount and a in PRIMARY_ACCOUNTS and a not in FLOW and a!=last_amount and re.search(r"占|比重|比例",clause_prior):
+                denominator_name=a
+                denominator=unique_fact(facts,(sc,np,a,None,"元",identity));numerator=unique_fact(facts,(sc,np,last_amount,None,"元",last_amount_basis))
+                a=last_amount+"/占"+a+"比例"
                 fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
                        "source":"narrative_ratio","location":txt,"priority":100,
-                       "calculation":{"operator":"share","dependencies":[[sc,np,name,None,"元",record.get("basis")] for name,record in [(last_amount,numerator),("资产总计",denominator)]]}}
+                       "calculation":{"operator":"share","dependencies":[[sc,np,name,None,"元",record.get("basis")] for name,record in [(last_amount,numerator),(denominator_name,denominator)]]}}
                       if numerator and denominator and Decimal(denominator["value"])>0 else None)
             elif m["unit"]=="%" and raw_account=="营业收入" and re.search(r"占营业收入",clause_prior) and not other_entity:
                 clause_accounts=list(label_rx.finditer(compact(txt[lo:m["span"][0]])))
@@ -1215,6 +1220,7 @@ def build_plan(data, layouts):
                            "calculation":{"operator":"share","dependencies":[[sc,np,name,expected_start,"元",record.get("basis")] for name,record in [(numerator,n),("营业收入",d)]]}} if n and d and Decimal(d["value"]) else None)
             elif m["unit"] in {"元","万元","亿元"}:
                 last_amount=a if fact and not ambiguous and not constraint else None
+                last_amount_basis=identity if last_amount else None
             elif m["unit"]=="%" and a not in RATIOS and (not fact or fact.get("source") not in {"project_formula","narrative_ratio"}):
                 fact=None
             basis_lo,basis_hi=clause_span(txt,m["span"][0])
@@ -1353,7 +1359,7 @@ def select_tables(plan, blocks):
 def narrative_references(text, accounts):
     """Literal amount references for a stable paragraph anchor, independently
     of whether the model kept every original amount or rewrote other prose."""
-    labels={*ALIASES,*PRIMARY_ACCOUNTS,*(a.split("/")[-1] for a in accounts if "占资产总计比例" not in a)}
+    labels={*ALIASES,*PRIMARY_ACCOUNTS,*(a.split("/")[-1] for a in accounts if "/占" not in a)}
     labels={a for a in labels if len(a)>=2 and re.search(r"[\u4e00-\u9fff]|EBITDA",a)}
     rx=re.compile("|".join(re.escape(a) for a in sorted(labels,key=len,reverse=True)))
     result=[];previous=None
@@ -1368,8 +1374,8 @@ def narrative_references(text, accounts):
             decreasing=bool(re.search(r"减少|下降|降幅",suffix))
             metric_type=("decline" if decreasing else "growth") if m["unit"]=="%" else "decrease" if decreasing else "difference"
             ps=[d for d in ps if not re.search(r"(?:较|比)$",text[max(0,d["span"][0]-2):d["span"][0]])]
-        if m["unit"]=="%" and a=="资产总计" and previous:
-            a=previous+"/占资产总计比例"
+        if m["unit"]=="%" and a in PRIMARY_ACCOUNTS and previous and a!=previous and "占" in prefix:
+            a=previous+"/占"+a+"比例"
         elif m["unit"] in {"元","万元","亿元"}:
             previous=a
         full_hits=list(rx.finditer(compact(text[:m["span"][0]])))
@@ -1388,8 +1394,8 @@ def narrative_references(text, accounts):
     return result
 
 def reference_account(key):
-    if key.endswith("/占资产总计比例"):
-        return key.split("/")[-2]+"/占资产总计比例"
+    if "/占" in key and key.endswith("比例"):
+        return "/".join(key.split("/")[-2:])
     return key.split("/")[-1]
 
 

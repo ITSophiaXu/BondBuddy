@@ -109,7 +109,9 @@ def observe(args):
     scorer_hashes={str(p.relative_to(args.scorer)):sha(p) for p in (args.scorer/'scripts/eval/scorers/update').glob('*.py')}
     (args.output/'binding.json').write_text(json.dumps({'ledger_sha256':sha(args.ledger),'reference_sha256':sha(args.reference_document),
         'candidate_sha256':sha(args.candidate),'scorer_files_sha256':scorer_hashes},indent=2),encoding='utf8')
-    print(json.dumps(summary,ensure_ascii=False))
+    print(json.dumps({**{k:v for k,v in summary.items() if not isinstance(v,list)},
+        'previously_correct_now_wrong_count':len(summary['previously_correct_now_wrong']),
+        'previously_correct_uncovered_count':len(summary['previously_correct_uncovered'])},ensure_ascii=False))
 
 
 if __name__=='__main__':

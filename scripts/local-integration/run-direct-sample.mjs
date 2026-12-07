@@ -3,15 +3,16 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import {Pool} from 'pg';
-import {baseURL,databaseURL,instance,repo,runtime,directInstance} from './config.mjs';
+import {baseURL,databaseURL,instance,repo,runtime,directInstance,environment} from './config.mjs';
+import {financialSyntheticFixture} from './financial-synthetic-fixture.mjs';
 
 if(!directInstance)throw Error('Use only an isolated direct DOCX instance');
 const caseId=process.env.BB_LOCAL_CASE??process.env.BB_LOCAL_RQ_CASE??'rq-202509';
 const existingProjectId=process.env.BB_LOCAL_PROJECT_ID??process.env.BB_LOCAL_RQ_PROJECT_ID??'';
 if(existingProjectId&&!/^[0-9a-f-]{36}$/.test(existingProjectId))throw Error('Invalid local project ID');
-if(!['rq-202506','rq-202509','zq-202312','qx-202606'].includes(caseId))throw Error('Unknown authorized prospectus sample');
+if(!['rq-202506','rq-202509','zq-202312','qx-202606','synthetic-financial'].includes(caseId))throw Error('Unknown authorized prospectus sample');
 const manifest=JSON.parse(readFileSync(join(repo,'tests/samples/2026-09-25/manifest.json'),'utf8'));
-const sample=manifest.cases.find(item=>item.case_id===caseId);
+const sample=caseId==='synthetic-financial'?financialSyntheticFixture(runtime,environment().BB_PYTHON):manifest.cases.find(item=>item.case_id===caseId);
 if(!sample)throw Error('Sample manifest missing');
 if(sample.target_confirmation?.status!=='confirmed'||sample.market!=='sse'||sample.offering!=='private')
   throw Error('Sample target or offering is not confirmed');
@@ -20,7 +21,7 @@ const quarterLabel={'03-31':'3月末','06-30':'6月末','09-30':'9月末','12-31
 if(!/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(target)||!/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(source))
   throw Error('Sample cutoff is not a supported reporting period');
 const files=sample.files.map(item=>{
-  const path=join(repo,'tests/samples/2026-09-25',item.path);
+  const path=sample.synthetic?item.path:join(repo,'tests/samples/2026-09-25',item.path);
   const hash=createHash('sha256').update(readFileSync(path)).digest('hex');
   if(hash!==item.sha256)throw Error('Sample hash mismatch: '+item.file_id);
   return {...item,path};
@@ -87,6 +88,10 @@ try{
   await expect(page.locator('[data-format-template-details]')).toContainText('格式模板');
   for(const item of files.filter(item=>item.upload_role!=='historical'))await upload(page.locator('#upload-audit'),item.path);
   await expect(page.locator('#save-state')).toHaveText('已保存',{timeout:120000});
+  if(sample.synthetic){
+    await page.getByLabel('补充募集书更新说明',{exact:true}).fill('仅更新这份合成原稿已有的财务表和正文，目标为2026年6月末。数值以本次合成财务来源为准，保留原稿结构和测试声明，不扩写发行安排，不编造缺失事实。');
+    await page.getByLabel('补充募集书更新说明',{exact:true}).blur();
+  }
   evidence.projectURL=page.url();save();
   const response=await submit();
   evidence.runId=response.run_id;
