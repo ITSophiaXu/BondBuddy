@@ -5,6 +5,7 @@ account identity. The source inventory, not the model's edits, owns coverage.
 This module is copied into the direct workspace with word_patch.py.
 """
 from __future__ import annotations
+from functools import lru_cache
 import calendar
 import copy
 import hashlib
@@ -86,6 +87,7 @@ RATIOS = {"资产负债率", "流动比率", "速动比率", "营业毛利率", 
 def compact(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")))
 
+@lru_cache(maxsize=4096)
 def account(text):
     value = compact(text)
     value = re.sub(r"^(?:[一二三四五六七八九十]+[、.]|\(?[一二三四五六七八九十]+\)|\(?\d+\)?[、.]|其中[:：]?|加[:：]|减[:：]|△)+", "", value)
@@ -134,6 +136,7 @@ def unit(text):
     matches = list(re.finditer(r"(?:金额单位(?:为)?|单位)[:：]?(?:为)?(?:人民币)?(亿元|万元|元)", c))
     return matches[-1][1] if matches else None
 
+@lru_cache(maxsize=4096)
 def family(text):
     c = compact(text)
     if "备考" in c or re.search(r"假设.*(?:发行|本期|债券|募集资金)",c):
@@ -167,6 +170,7 @@ def clause_span(text,offset):
     upper=min([v+1 for ch in "。；;" if (v:=text.find(ch,offset))>=0]+[len(text)])
     return lower,upper
 
+@lru_cache(maxsize=4096)
 def financial_heading(text):
     c=compact(text)
     return len(c)<110 and "。" not in c and bool(re.search(
