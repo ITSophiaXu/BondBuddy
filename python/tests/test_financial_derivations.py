@@ -5,6 +5,28 @@ from bondbuddy_file_authoring.word_patch import paragraph_text
 
 
 class FinancialDerivationTests(unittest.TestCase):
+    def test_explicit_maturity_parts_form_lease_balance_without_special_payables(self):
+        for unit,scale in [("万元",1),("元",10000)]:
+            issuer="合成运输有限公司";old=Document();old.add_paragraph(issuer);old.add_paragraph("第五节 财务信息")
+            old.add_paragraph("截至2034年末，发行人融资租赁余额为10万元。")
+            source=Document();source.add_paragraph(issuer)
+            for title,rows in [("合并长期应付款按性质",[("融资租赁款",12),("专项应付款",3),("合计",15)]),
+                               ("合并一年内到期的非流动负债",[("融资租赁款",8),("其他",2),("合计",10)])]:
+                source.add_paragraph(title+" 单位："+unit);table=source.add_table(rows=4,cols=2)
+                for row,values in zip(table.rows,[["项目","2035年9月末"],*[[label,str(value*scale)] for label,value in rows]]):
+                    for cell,value in zip(row.cells,values):cell.text=value
+            data={"baseline_path":"old","source_reporting_periods":[{"end":"2034-12-31"}],
+                  "target":{"issuer_name":issuer,"details":{"target_reporting_periods":[{"end":"2035-09-30"}]}}}
+            layouts=[{"file":"old","blocks":f.layout_document(old._element.body)},{"file":"source","financial":True,"blocks":f.layout_document(source._element.body)}]
+            plan=f.build_plan(data,layouts);position=next(p for p in plan["positions"] if p["kind"]=="prose")
+            self.assertEqual(position["expected"],"200000")
+            result=f.repair_document(old._element,plan,"Synthetic")
+            self.assertIn("20万元",paragraph_text(old.paragraphs[-1]._element));self.assertEqual(result["wrong"],0)
+            # A narrower target is not automatically equivalent to the full balance.
+            bad={**position,"basis":{**position["basis"],"range":"interest_bearing"}}
+            _,rejected=f.independent_plan({**plan,"positions":[bad]})
+            self.assertTrue(rejected)
+
     def test_change_and_share_have_different_definitions(self):
         self.assertEqual(f.calculate_relation("difference",[160,80]),80)
         self.assertEqual(f.calculate_relation("growth",[160,80]),100)

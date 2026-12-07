@@ -3,9 +3,9 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import {Pool} from 'pg';
-import {baseURL,databaseURL,instance,repo,runtime} from './config.mjs';
+import {baseURL,databaseURL,instance,repo,runtime,directInstance} from './config.mjs';
 
-if(!['direct-20261125','batch-20261130'].includes(instance))throw Error('Use only an isolated direct DOCX instance');
+if(!directInstance)throw Error('Use only an isolated direct DOCX instance');
 const caseId=process.env.BB_LOCAL_CASE??process.env.BB_LOCAL_RQ_CASE??'rq-202509';
 const existingProjectId=process.env.BB_LOCAL_PROJECT_ID??process.env.BB_LOCAL_RQ_PROJECT_ID??'';
 if(existingProjectId&&!/^[0-9a-f-]{36}$/.test(existingProjectId))throw Error('Invalid local project ID');

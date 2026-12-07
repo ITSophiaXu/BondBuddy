@@ -25,8 +25,8 @@ class FinancialOccurrenceTests(unittest.TestCase):
         from unittest.mock import patch
         root,_,plan=self.fixture();self.model_table_only(root)
         original=f._repair_document
-        def faulty(candidate,locked,author):
-            report=original(candidate,locked,author)
+        def faulty(candidate,locked,author,*initial):
+            report=original(candidate,locked,author,*initial)
             cell=candidate.find(q("body")).find(q("tbl")).findall(q("tr"))[1].findall(q("tc"))[1]
             p=cell.find(q("p"));patcher=Patcher(candidate,True,author)
             f.try_replace(p,paragraph_text(p),"999.00",patcher,author)

@@ -4,12 +4,12 @@ from bondbuddy_file_authoring import financial_occurrences as f
 
 
 class FinancialRequirementTests(unittest.TestCase):
-    def fixture(self,concept="其他收益",applicable=True):
+    def fixture(self,concept="其他收益",applicable=True,labels=("补助甲","补助乙")):
         issuer="合成制造有限公司";old=Document();old.add_paragraph(issuer);old.add_paragraph("第五节 财务信息")
         if applicable:old.add_paragraph("1、"+concept+"分析")
         source=Document();source.add_paragraph(issuer);source.add_paragraph("合并"+concept+"明细 单位：万元")
         table=source.add_table(rows=4,cols=2)
-        for row,values in zip(table.rows,[["项目","2035年9月末"],["补助甲","3"],["补助乙","5"],["合计","8"]]):
+        for row,values in zip(table.rows,[["项目","2035年9月末"],[labels[0],"3"],[labels[1],"5"],["合计","8"]]):
             for cell,value in zip(row.cells,values):cell.text=value
         data={"baseline_path":"old","target":{"issuer_name":issuer,"details":{"target_reporting_periods":[{"end":"2035-09-30"}]}}}
         plan=f.build_plan(data,[{"file":"old","blocks":f.layout_document(old._element.body)},
@@ -43,10 +43,18 @@ class FinancialRequirementTests(unittest.TestCase):
                          stories({"word/document.xml":serialized(baseline)},True))
         self.assertNotIn(b"data-bb-guard",serialized(old._element))
 
+    def test_two_character_detail_labels_are_not_reinserted(self):
+        from bondbuddy_file_authoring.word_patch import serialized
+        old,plan=self.fixture(labels=("现金","其他"))
+        f.repair_document(old._element,plan,"Synthetic");saved=serialized(old._element)
+        second=f.repair_document(old._element,plan,"Synthetic")
+        self.assertEqual(second["correct"],3);self.assertEqual(second["corrected"],[])
+        self.assertEqual(serialized(old._element),saved)
+
     def test_complete_equivalent_prose_satisfies_without_table(self):
         old,plan=self.fixture()
         for label,value in [("补助甲",3),("补助乙",5),("其他收益",8)]:
-            old.add_paragraph(f"截至2035年9月末，合并其他收益中{label}为{value}万元。")
+            old.add_paragraph(f"2035年1—9月，合并其他收益中{label}为{value}万元。")
         report=f.audit(plan,f.layout_document(old._element.body))
         self.assertEqual(report["correct"],3)
 

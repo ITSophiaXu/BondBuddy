@@ -93,6 +93,22 @@ class EvalFinancialRegressions(unittest.TestCase):
   old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('最近两年及一期，发行人营业收入分别为10万元、20万元和30万元，其中主营业务收入分别为8万元、16万元和24万元。');source=doc();table(source,'合并利润表 单位：万元',[['项目','2025年1—9月','2024年度','2023年度'],['一、营业收入','40','20','10']]);locked=plan(old,source,('2023-12-31','2024-12-31','2025-06-30'),('2023-12-31','2024-12-31','2025-09-30'));baseline=copy.deepcopy(old._element)
   f.repair_document(old._element,locked,AUTHOR);text=paragraph_text(old.paragraphs[-1]._element);self.assertIn('40万元',text);self.assertIn('24万元',text);self.assertIn('2025年1—6月',text);self.assertIn('2025年1—9月',text);self.assertTrue(any(p['verdict']=='correct'and p['account']=='营业收入'and p['period']=='2025-09-30'for p in f.audit(locked,f.layout_document(old._element.body))['positions']));assert_reject(self,baseline,old._element)
 
+  once=serialized(old._element);again=f.repair_document(old._element,locked,AUTHOR);self.assertEqual(serialized(old._element),once);self.assertFalse(again['corrected'])
+
+ def test_single_date_component_ratios_are_not_a_period_vector(self):
+  old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('最近两年及一期，发行人负债以非流动负债为主。2034年6月末，长期借款、应付债券和长期应付款分别占非流动负债的40%、30%和20%。')
+  source=doc();table(source,'发行人合并资产负债表 单位：万元',[['项目','2034年9月末'],['非流动负债合计','100'],['长期借款','50'],['应付债券','25'],['长期应付款','20']])
+  locked=plan(old,source,('2032-12-31','2033-12-31','2034-06-30'),('2032-12-31','2033-12-31','2034-09-30'))
+  ratios=[p for p in locked['positions'] if p.get('unit')=='%'];self.assertEqual(len(ratios),3)
+  self.assertTrue(all(p['old_period']=='2034-06-30' and not p['implicit_periods'] and p['expected'] is None for p in ratios))
+
+ def test_missing_current_decrease_never_overwrites_a_historical_decrease(self):
+  old=doc();old.add_paragraph('第五节 财务信息');paragraph=old.add_paragraph('2033年末，发行人其他非流动资产较2032年末减少10万元。2034年6月末，发行人其他非流动资产较2033年末减少20万元。')
+  source=doc();table(source,'发行人合并资产负债表 单位：万元',[['项目','2034年9月末','2033年末','2032年末'],['其他非流动资产','50','80','90']])
+  locked=plan(old,source,('2033-12-31','2034-06-30'),('2033-12-31','2034-09-30'))
+  paragraph.text='2033年末，发行人其他非流动资产较2032年末减少10万元。原稿中的本期比较信息已省略。'
+  f.repair_document(old._element,locked,AUTHOR);text=paragraph_text(old._element.body.findall(q('p'))[-1]);self.assertIn('较2032年末减少10万元',text);self.assertIn('较2033年末减少30万元',text)
+
  def test_period_expense_formula_requires_original_amount_corroboration(self):
   old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('2024年度发行人期间费用为10万元。');source=doc();table(source,'合并利润表 单位：万元',[['项目','2025年1—6月','2024年度'],['销售费用','2','1'],['管理费用','6','4'],['研发费用','2','0.5'],['财务费用','7','5']]);locked=plan(old,source,('2024-12-31',),('2025-06-30',));p=next(p for p in locked['positions']if p['kind']=='prose');self.assertEqual(p['expected'],'150000')
   old.paragraphs[-1].text='2024年度发行人期间费用为12万元。';locked=plan(old,source,('2024-12-31',),('2025-06-30',));p=next(p for p in locked['positions']if p['kind']=='prose');self.assertIsNone(p['expected'])
