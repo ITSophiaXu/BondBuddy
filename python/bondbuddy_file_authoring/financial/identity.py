@@ -4,6 +4,7 @@ from .parsing import *
 from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN
 from .semantic_rules import VOCABULARY
 from .period_binding import date_roles
+from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location
 
 def source_facts(layouts, data):
     issuer = data.get("target", {}).get("issuer_name", "")
@@ -30,34 +31,38 @@ def source_facts(layouts, data):
         default_period = next(iter(ends)) if len(ends) == 1 else None
         default_start = next((p["start"] for p in dp if p["end"]==default_period and p["start"]),None)
         semantic=lambda value:semantic_text(value,(issuer,report_owner))
-        default_unit = unit(semantic(joined))
+        front=[]
+        for block in layout['blocks']:
+            if block['kind']=='t':break
+            front.append(block.get('text',''))
+        default_unit = unit(semantic(' '.join(front)+' '+layout.get('headers','')))
         ds = scope(semantic(heading)) or ("consolidated" if "合并财务报表范围" in semantic(joined[:20000]) else None)
-        prior_statement=None
-        for table in (b for b in layout["blocks"] if b["kind"] == "t"):
-            if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
-            if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
-            leading=semantic(" ".join(c["text"] for row in table["rows"][:5] for c in row))
+        layout['source_value_states']=[]
+        for table in logical_tables(layout,numeric_columns,default_period,ds,default_unit):
+            if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",semantic(table["title"])):continue
+            if issuer and not literal_spans(table['title'],(issuer,)) and "发行人" not in semantic(table["title"]) and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
+            leading=semantic(" ".join(c["text"] for row in table["rows"][:5] for c in row if not identifier(c['text'])))
             table=dict(table)
             local_owner,declared=declared_entity([table.get('context',''),
                 *(c['text'] for row in table['rows'][:5] for c in row)])
             table['_identity_issuer']=local_owner if declared else report_owner
-            if re.search(r"资产负债表|利润表|现金流量表",leading):
-                table["family"]=family(leading);table["scope"]=scope(leading) or table.get("scope")
-            elif not table["title"] and prior_statement:
-                table["family"]=prior_statement
-            prior_statement=table["family"] if table["family"] in {"balance","income","cash"} else None
-            u = unit(leading) or unit(semantic(table["context"])) or table.get("unit") or default_unit
+            report_title=statement_heading(table['rows'],issuer)
+            if report_title:
+                table["family"]=family(report_title);table["scope"]=scope(report_title) or table.get("scope")
+            u,unit_reason=table_unit(table,default_unit)
+            if unit_reason or table.get('_structure_unresolved'):
+                unresolved.append(layout['file']+':'+(unit_reason or table['_structure_unresolved']));continue
             local_periods=[d for d in date_roles(table["context"]+" "+leading,'report_heading',(issuer,report_owner)) if d['role']=='coverage']
             local_ends={p["end"] for p in local_periods}
             table_period=default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
             table_start=next((p["start"] for p in local_periods if p["end"]==table_period and p["start"]),None) or default_start
             source_fields=fields(table, table_period, ds, u, True)
-            parsed={(f['row'],f['cell']) for f in source_fields}
+            parsed={(f.get('_source_block',table['block']),f['row'],f['cell']) for f in source_fields}
             _,header_count=numeric_columns(table,table_period,ds,u)
             for row in table['rows']:
                 if not row or account(row[0]['text']) not in PRIMARY_ACCOUNTS:continue
                 for cell in row[1:]:
-                    if (cell['row'],cell['cell']) in parsed or decimal(cell['text']) is None:continue
+                    if (cell.get('_source_block',table['block']),cell['row'],cell['cell']) in parsed or decimal(cell['text']) is None:continue
                     header=' '.join(h['text'] for rr in table['rows'][:header_count] for h in rr
                                     if h['col']<=cell['col']<h['col']+h['span'])
                     if re.search(VOCABULARY['structural_column']['pattern'],header):continue
@@ -67,7 +72,9 @@ def source_facts(layouts, data):
                 segment_fields=fields(table,table_period,ds or "unresolved",u,True)
                 segment_tables.append((layout,table,segment_fields,table_start))
                 source_fields=[f for f in source_fields if not f["account"].startswith("segment/")]
-            if table.get("_unresolved_sections"):unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
+            if table.get("_unresolved_sections"):
+                unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
+                incomplete_source_accounts.update(f.get('identity',{}).get('account') for f in source_fields)
             names={f["account"] for f in source_fields}
             income_prefix=set()
             for row in table["rows"]:
@@ -77,21 +84,24 @@ def source_facts(layouts, data):
                 income_prefix.add(label)
             is_main=(table["family"]=="balance" and bool(names & {"资产总计","负债合计"})) or (table["family"]=="income" and "净利润" in names and bool(names & {"营业收入","营业总收入"})) or (table["family"]=="cash" and "经营活动产生的现金流量净额" in names)
             for f in source_fields:
+                layout['source_value_states'].append({'state':f.get('value_state',value_state(f.get('text',''))),
+                    'identity':f.get('identity'),'source':layout['file'],
+                    'location':source_location(layout,table,f)})
                 if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
                 key = (f["scope"], f["period"], f["account"])
-                if layout.get("sheet"):
-                    from openpyxl.utils import get_column_letter
-                    from urllib.parse import quote
-                    location=f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f['cell']+1)}{f['row']+1}"
-                else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
+                location=source_location(layout,table,f)
+                is_flow=f['account'] in FLOW or table['family'] in {'income','cash'} or f.get('identity',{}).get('measure')=='flow'
+                source_start=(f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
+                    f['period'][4:]==table_period[4:] else f['period'][:4]+'-01-01')) if is_flow else None
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
-                                   "family": table["family"], "identity":with_entity(f.get("identity",{}),table['_identity_issuer']),
+                                   "family": table["family"], "value_state":f.get('value_state','known'),"identity":with_entity(f.get("identity",{}),table['_identity_issuer']),
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
-                                   "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
+                                   "start":source_start,"order":f['row'],"table_context":layout.get('sheet',str(table['block'])),"location":location})
+        unresolved.extend(layout['file']+':'+reason for reason in dict.fromkeys(layout.get('structure_unresolved',[])))
         if not extracted:unresolved.append(layout["file"]+":financial_facts_unavailable")
     # Attach unscoped business notes only when both reported revenue and cost
     # totals corroborate the same explicitly scoped main statement. Never use
@@ -142,6 +152,22 @@ def source_facts(layouts, data):
             if record.get("identity",{}).get("measure")=="flow":record["identity"]["start"]=record.get("start")
             if record.get('identity',{}).get('account') in incomplete_source_accounts:
                 record['identity_incomplete_peer']=True
+    by_identity=defaultdict(list)
+    for records in facts.values():
+        for record in records:
+            if record.get('identity'):by_identity[identity_key(record['identity'])].append(record)
+    conflicts=set()
+    for key,records in by_identity.items():
+        quantum=max(Decimal(r.get('quantum','.01')) for r in records)
+        if len({(Decimal(r['value'])/quantum).quantize(Decimal(1),rounding=ROUND_HALF_UP) for r in records})>1:
+            conflicts.add(key)
+            for record in records:record['value_state']='conflict'
+    for layout in layouts:
+        by_location={r['location']:r for records in facts.values() for r in records if r['source']==layout['file']}
+        for state in layout.get('source_value_states',[]):
+            record=by_location.get(state['location'])
+            if record:state['identity']=record['identity']
+            if identity_key(state.get('identity',{})) in conflicts:state['raw_state']=state['state'];state['state']='conflict'
     return facts, unresolved
 
 

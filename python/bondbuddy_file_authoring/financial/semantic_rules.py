@@ -6,6 +6,43 @@ components. Restrictions and maturity subsets do not change the whole-account
 fact. Every rule includes a counterexample to its tempting overgeneralization.
 """
 VERSION = 'financial-semantic-rules-v1'
+STRUCTURE_VERSION='financial-source-structure-v1'
+STATEMENT_ACCOUNTS={
+    'balance':frozenset(('资产总计','负债合计','所有者权益合计','货币资金','交易性金融资产','应收账款','应收票据','预付款项','其他应收款',
+        '存货','合同资产','其他流动资产','长期股权投资','其他权益工具投资','投资性房地产','固定资产','在建工程','无形资产','长期待摊费用',
+        '其他非流动资产','使用权资产','开发支出','商誉','短期借款','应付票据','应付账款','预收款项','合同负债','应付职工薪酬','应交税费',
+        '其他应付款','一年内到期的非流动负债','其他流动负债','长期借款','应付债券','长期应付款','租赁负债','预计负债','递延收益',
+        '递延所得税资产','递延所得税负债','其他非流动负债','实收资本','资本公积','其他综合收益','专项储备','盈余公积','未分配利润',
+        '流动资产合计','非流动资产合计','流动负债合计','非流动负债合计','归属于母公司所有者权益合计')),
+    'income':frozenset(('营业收入','营业总收入','营业成本','营业总成本','税金及附加','销售费用','管理费用','财务费用','研发费用','其他收益',
+        '投资收益','信用减值损失','资产减值损失','公允价值变动收益','营业利润','营业外收入','营业外支出','利润总额','所得税费用',
+        '净利润','归属于母公司所有者的净利润','少数股东损益','其他综合收益的税后净额','综合收益总额')),
+    'cash':frozenset(('经营活动产生的现金流量净额','投资活动产生的现金流量净额','筹资活动产生的现金流量净额','现金及现金等价物净增加额',
+        '期初现金及现金等价物余额','期末现金及现金等价物余额')),
+}
+STRUCTURE_RULES={
+    'row_outline':{'levels':((r'^([0-9]+(?:\.[0-9]+)+)[、.\s]+',None),(r'^[一二三四五六七八九十百]+[、.]',1),
+        (r'^[（(][一二三四五六七八九十百]+[）)]',2),(r'^[0-9]+[、.]',3),(r'^[（(][0-9]+[）)]',4)),
+        'basis':'Distinct enumeration styles and dotted outline depth provide row hierarchy only beneath an observed numbered parent.',
+        'counterexample':'A standalone ordinal is presentation; an unnumbered peer is not a numbered parent, and a declared entity identifier remains opaque.'},
+    'statement_rows':{'basis':'The enterprise standard primary statement formats assign these canonical accounts to a report role; used with identical headers and direct adjacency.',
+        'counterexample':'An unknown member, note or another statement role cannot inherit a prior table caption.'},
+    'continuation':{'pattern':r'^(?:续表|续)[:：]?|[（(]续(?:表)?[）)](?=$|[\s、，,]|单位)|续表(?=$|[\s、，,]|单位)',
+        'basis':'An explicit continuation marker links adjacent parts of a logical table',
+        'counterexample':'Two adjacent tables with different purposes must remain separate.'},
+    'member_axis':{'pattern':r'主体|单位名称|公司名称|分部|地区|类别|性质|成员',
+        'basis':'An explicit axis assigns named column members without using their spelling as a rule',
+        'counterexample':'An unknown header under an unlabelled axis is not a whole-account value.'},
+    'label_axis':{'pattern':r'^(?:项目|科目|指标|类别|名称)$',
+        'basis':'A declared account/category column identifies the row label independently of its column order',
+        'counterexample':'A sequence column is not an account name.'},
+    'entity_axis':{'pattern':r'主体|单位名称|公司名称|企业名称|单位',
+        'basis':'An explicitly named entity axis contributes a member identity',
+        'counterexample':'The publisher declaration is not a row member.'},
+    'dash':{'pattern':r'^[-—–－]+$',
+        'basis':'An accounting dash is an explicit nonnumeric presentation state',
+        'counterexample':'A dash or blank does not prove a numerical zero.'},
+}
 NARRATIVE_VERSION='financial-narrative-types-v1'
 NARRATIVE_RULES={
     'constraint':{'pattern':r'不(?:得)?超过|不低于|不得低于|高于|低于|超过|达到.*条件',
@@ -82,7 +119,7 @@ REVIEW_RULES = {
         'counterexample':'Do not mix entity, scope, interval, measurement or restricted perimeters; missing components are unknown.'},
 }
 VOCABULARY = {
-    'publisher_declaration': {'pattern':r'(?:编制单位|单位名称)[:：]([^\s:：；;\n]*(?:有限责任公司|股份有限公司|有限公司|股份公司|公司))', 'basis':'The financial statement names its reporting entity', 'counterexample':'A counterparty mention does not bind the publisher.'},
+    'publisher_declaration': {'pattern':r'(?:编制单位|单位名称)[:：]\s*([^:：；;\r\n]+)', 'basis':'A standalone publisher field names the reporting entity verbatim, including legal word boundaries; comparison to the declared target remains exact', 'counterexample':'A counterparty mention or a conflicting publisher field does not bind the issuer.'},
     'report_title': {'pattern':r'财务报表附注|财务报表|会计报表|财务报告|审计报告|半年度|年度|季度|\d{4}年', 'basis':'An issuer-prefixed report title identifies the reporting entity', 'counterexample':'A sentence mentioning the issuer and another entity does not.'},
     'supplement_caption': {'pattern':r'补充资料|补充信息|补充说明|净利润调节', 'basis':'Supplementary reconciliation has its own report role', 'counterexample':'A primary statement total is not an adjustment component.'},
     'caption_owner': {'pattern':r'发行人|本公司|合并|母公司', 'basis':'Owner references and consolidation scope are separate identity dimensions', 'counterexample':'Keep an unrecognized population qualifier.'},

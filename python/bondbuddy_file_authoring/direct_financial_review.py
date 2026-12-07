@@ -15,9 +15,23 @@ from lxml import etree as E
 from .check import parse_xml, resolve_revisions
 from .word_patch import q, paragraph_text
 from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name
-from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES
+from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS
 
 EQUATIONS=REVIEW_RULES['statement_equations']['equations']
+
+
+def _identifier(text):
+    value=entity_literal(text)
+    return value not in PERIOD_RULES['entity_role_aliases']['values'] and bool(re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],value))
+
+
+def _outline(text,owner):
+    raw=entity_literal(text);value=semantic_text(raw,(owner,))
+    if _identifier(raw) and not re.search(VOCABULARY['named_entity']['pattern'],raw):return None,0
+    for pattern,rank in STRUCTURE_RULES['row_outline']['levels']:
+        match=re.match(pattern,value)
+        if match:return rank or len(match[1].split('.'))+2,match.end()
+    return None,0
 
 
 def rounded(value,quantum):
@@ -71,8 +85,11 @@ def _perimeter(title, issuer):
     return re.sub(r'[^\w\u4e00-\u9fff]','',value)
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=()):
     """Independent evidence decisions; never consume primary identity objects."""
+    raw_label=entity_literal(label)
+    if header_nodes:
+        header=' '.join(n for n in header_nodes if not (entity_literal(n) not in PERIOD_RULES['entity_role_aliases']['values'] and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entity_literal(n))) and not re.match(r'^(?:编制单位|单位名称)[:：]',compact(n)))
     title=compact(semantic_text(title,(owner,)));label=compact(label);header=compact(semantic_text(header,(owner,)))
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
@@ -85,20 +102,43 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit):
     role='supplement' if supplement else 'whole' if statement or analysis else 'note'
     level=('subset' if label.startswith('其中') else 'subtotal' if '小计' in label else
            'table_total' if label in ('合计','总计') else 'account' if canonical==base else 'member')
+    named_label=(_identifier(raw_label) or bool(re.search(VOCABULARY['named_entity']['pattern'],label))) and canonical not in PRIMARY_ACCOUNTS
+    if named_label and not re.match(r'^其中[:：]',label):level='member'
     member=() if level=='account' else (account(label),)
-    if re.search(VOCABULARY['named_entity']['pattern'],label):
-        member=(re.sub(VOCABULARY['member_number']['pattern'],'',label),)
+    if named_label:
+        member=(re.sub(VOCABULARY['member_number']['pattern'],'',raw_label),)
+    if member_entities:level='member'
+    if member_path and level in ('member','subset','subtotal','table_total'):
+        member=tuple(member_path)
+        if member and member[0]==base:member=member[1:]
+        if member_entities:
+            member=(*member_entities,*(x for x in member[len(member_entities):] if x!=base))
+    column_members=None
+    if re.search(STRUCTURE_RULES['member_axis']['pattern'],header) or re.search(r'按(?:'+STRUCTURE_RULES['member_axis']['pattern']+')',title):
+        column_members=[]
+        for node in header_nodes:
+            if re.match(r'^(?:编制单位|单位名称)[:：]',compact(node)):continue
+            if entity_literal(node) not in PERIOD_RULES['entity_role_aliases']['values'] and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entity_literal(node)):
+                column_members.append(entity_literal(node));continue
+            rest=compact(semantic_text(node,(owner,)))
+            for date in reversed(periods(rest)):rest=rest[:date['span'][0]]+rest[date['span'][1]:]
+            for _,pattern,_,_ in (*MEASURES,*LIMITS):rest=re.sub(pattern,'',rest)
+            rest=re.sub(STRUCTURE_RULES['member_axis']['pattern'],'',rest)
+            for name in ('caption_owner','caption_unit','header_context'):rest=re.sub(VOCABULARY[name]['pattern'],'',rest)
+            if re.sub(r'[^\w\u4e00-\u9fff]','',rest):column_members.append(entity_literal(rest))
+        if column_members:member=(*member,'column',*column_members)
     measure=None
-    for evidence in (header,label,title):
+    label_evidence='' if named_label else label
+    for evidence in (header,label_evidence,title):
         hits={name for name,pattern,_,_ in MEASURES if re.search(pattern,evidence)}
         if hits:
             measure=next(iter(hits)) if len(hits)==1 else None
             break
-    if statement and '资产负债表' in title and measure=='gross' and '账面余额' not in header+label+title:measure='carrying'
+    if statement and '资产负债表' in title and measure=='gross' and '账面余额' not in header+label_evidence+title:measure='carrying'
     if measure is None and (statement or analysis):measure='flow' if base in FLOW else 'carrying'
     if measure_unit in ('%','倍'):measure='ratio'
-    limits=tuple(sorted(name for name,pattern,_,_ in LIMITS if re.search(pattern,header+label+title)))
-    if re.search(VOCABULARY['unresolved_exclusion']['pattern'],header+label+title) and 'excluded_special' not in limits:return None
+    limits=tuple(sorted(name for name,pattern,_,_ in LIMITS if re.search(pattern,header+label_evidence+title)))
+    if re.search(VOCABULARY['unresolved_exclusion']['pattern'],header+label_evidence+title) and 'excluded_special' not in limits:return None
     if not dt.get('end'):return None
     start=(dt.get('start') or dt['end'][:4]+'-01-01') if measure=='flow' else None
     if not all((owner,sc,base,measure,dt.get('end'),measure_unit)):return None
@@ -107,7 +147,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit):
     for date in reversed(periods(residual)):residual=residual[:date['span'][0]]+residual[date['span'][1]:]
     for _,pattern,_,_ in (*MEASURES,*LIMITS):residual=re.sub(pattern,'',residual)
     for name in ('caption_owner','caption_unit','header_context'):residual=re.sub(VOCABULARY[name]['pattern'],'',residual)
-    if re.sub(r'[^\w\u4e00-\u9fff]','',residual):return None
+    if column_members is None and re.sub(r'[^\w\u4e00-\u9fff]','',residual):return None
     return (owner,sc,base,member,role,'whole_account' if role=='whole' else _perimeter(title,owner),
             measure,level,limits,start,dt['end'],'ratio' if measure_unit in ('%','倍') else 'RMB')
 
@@ -115,7 +155,8 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit):
 def _cells(table):
     rows=[]
     for row in table.findall(q('tr')):
-        result=[];col=0
+        before=row.find(q('trPr')+'/'+q('gridBefore'))
+        result=[];col=int(before.get(q('val'),'0')) if before is not None else 0
         for cell in row.findall(q('tc')):
             span=cell.find(q('tcPr')+'/'+q('gridSpan'))
             width=int(span.get(q('val'),'1')) if span is not None else 1
@@ -182,13 +223,14 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
     owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
-    result=[];prior=[];current_unit=None;current_scope=None;last_statement=None
+    result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False
     for bi,node in enumerate(body):
         if node.tag==q('p'):
             text=paragraph_text(node)
             if unit(semantic(text)):current_unit=unit(semantic(text))
             if scope(semantic(text)) and len(text)<150 and '。' not in text:current_scope=scope(semantic(text))
             if text:prior.append(text)
+            gap_page=gap_page or any(n.tag==q('lastRenderedPageBreak') or n.tag==q('br') and n.get(q('type'))=='page' for n in node.iter())
             result.extend(_prose_observations(text,bi,owner,current_scope,baseline_periods))
         elif node.tag==q('tbl'):
             rows=_cells(node)
@@ -197,39 +239,122 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
             table_owner=own if own is not None else owner
             title_scope=scope(semantic(title)) or ('consolidated' if '发行人' in semantic(title) else current_scope)
             measure_unit=unit(semantic(title)) or current_unit
-            columns={};started=False;head_count=0;header={}
-            leading=semantic(' '.join(x[2] for r in rows[:5] for x in r))
-            if re.search(r'资产负债表|利润表|现金流量表',leading):title=leading
-            elif not title and last_statement:title=last_statement
-            last_statement=title if re.search(r'资产负债表|利润表|现金流量表',title) else None
-            if unit(leading):measure_unit=unit(leading)
+            columns={};started=False;head_count=0;header={};header_nodes=defaultdict(list)
+            for candidate in rows:
+                names={compact(semantic(value)) for _,_,value in candidate if value.strip()}
+                if len(names)==1 and re.fullmatch(r'(?:\ue000)*(?:合并|母公司)?(?:资产负债表|利润表|现金流量表)',next(iter(names))):
+                    title=next(iter(names));break
+                if any(decimal(value) is not None for _,_,value in candidate):break
+            stated_units={unit(value) for r in rows for _,_,value in r if re.fullmatch(r'\s*(?:金额单位|单位)[:：]?(?:人民币)?(?:亿元|万元|元)\s*',value)}
+            if len(stated_units)>1:measure_unit=None
+            elif stated_units:measure_unit=next(iter(stated_units))
             for row in rows:
+                if not started and any(decimal(x[2]) is not None for x in row[1:]):break
                 if started and row and account(row[0][2]) not in ('项目','科目','类别','金额','指标','') and any(decimal(x[2]) is not None for x in row[1:]):break
                 for col,width,value in row:
                     for logical in range(col,col+width):
                         header[logical]=header.get(logical,'')+' '+value
-                        ds=[d for d in periods(value) if not within_declared_name(value,d['span'],(table_owner,issuer)) and not _event_date(value,d,table_owner)]
+                        header_nodes[logical].append(value)
+                        is_name=entity_literal(value) not in PERIOD_RULES['entity_role_aliases']['values'] and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entity_literal(value))
+                        ds=[d for d in periods(value) if not is_name and not within_declared_name(value,d['span'],(table_owner,issuer)) and not _event_date(value,d,table_owner)]
                         if len({d['end'] for d in ds})==1:columns[logical]=ds[0];started=True
                 head_count+=1
                 if head_count>=12:break
+            header_invalid=False
+            for col in list(columns):
+                ancestors=[]
+                for value in header_nodes[col]:
+                    is_name=entity_literal(value) not in PERIOD_RULES['entity_role_aliases']['values'] and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entity_literal(value))
+                    if is_name or re.search(r'财务报表|财务报告|资产负债表|利润表|现金流量表|^(?:编制单位|单位名称)[:：]',value):continue
+                    dates=list({(d.get('start'),d['end']):d for d in periods(value)}.values())
+                    if dates:ancestors.append(dates)
+                invalid=False
+                if ancestors:
+                    if len(ancestors[-1])!=1:invalid=True
+                    else:
+                        child=ancestors[-1][0]
+                        for level in ancestors[:-1]:
+                            consistent=any(parent['end']==child['end'] or
+                                parent.get('start') and parent['start']<=(child.get('start') or child['end'])<=child['end']<=parent['end'] or
+                                '年度' in parent['raw'] and parent['end'][:4]==child['end'][:4] for parent in level)
+                            if not consistent:invalid=True
+                if invalid:columns.pop(col);header_invalid=True
+            marker=bool(re.search(STRUCTURE_RULES['continuation']['pattern'],semantic(title)))
+            def caption(value):
+                value=re.sub(STRUCTURE_RULES['continuation']['pattern'],'',semantic(value))
+                for date in reversed(periods(value)):value=value[:date['span'][0]]+value[date['span'][1]:]
+                for name in ('caption_number','caption_owner','caption_unit'):value=re.sub(VOCABULARY[name]['pattern'],'',value)
+                return re.sub(r'[^\w\u4e00-\u9fff]','',value)
+            current_width=max((c+w for r in rows for c,w,_ in r),default=0)
+            names={account(value) for r in rows[head_count:] for col,_,value in r if col not in columns and value.strip() and decimal(value) is None}
+            prior_role=({'资产负债表':'balance','利润表':'income','现金流量表':'cash'}.get(caption(previous['title'])) if previous else None)
+            standard_continuation=bool(columns) and names and names<=STATEMENT_ACCOUNTS.get(prior_role,frozenset()) and not prior
+            continuation=(previous and not header_invalid and (marker or not title and (gap_page or standard_continuation)) and current_width==previous['width'] and
+                (not caption(title) or caption(title)==caption(previous['title'])) and
+                (not columns or {c:(d.get('start'),d['end']) for c,d in columns.items()}==previous['periods']) and
+                measure_unit in (None,previous['unit']) and title_scope in (None,previous['scope']) and len(stated_units)<=1 and table_owner==previous['owner'])
+            if continuation:
+                title=previous['title'];title_scope=previous['scope'];measure_unit=previous['unit']
+                if not columns:columns=previous['columns'];header=previous['header'];header_nodes=previous['header_nodes'];head_count=0
+                stack=list(previous['stack']);last=previous['last']
+            else:stack=[];last=None
+            logical_block=previous['logical_block'] if continuation else bi
             data_rows=rows[head_count:]
             complete=all(decimal(value) is not None for row in data_rows for col,width,value in row[1:] if col in columns)
+            label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
+            entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
+            physical_rows=node.findall(q('tr'))
+            section_unknown=False
             for ri,row in enumerate(data_rows,head_count):
                 if not row:continue
-                label=row[0][2]
-                for ci,(col,width,value) in enumerate(row[1:],1):
+                label_item=next((x for x in row if len(label_cols)==1 and x[0]==label_cols[0]),row[0]);label=label_item[2]
+                if account(label) in ('项目','科目','类别','金额'):
+                    for col,_,value in row:
+                        ds=periods(value)
+                        if ds and (col not in columns or any(d['end']!=columns[col]['end'] for d in ds)):section_unknown=True
+                    continue
+                if not label.strip():
+                    for col,_,value in row:
+                        actual={name for name,pattern,_,_ in MEASURES if re.search(pattern,value)}
+                        original={name for name,pattern,_,_ in MEASURES if re.search(pattern,header.get(col,''))}
+                        if actual and actual!=original:section_unknown=True
+                    continue
+                label_index=row.index(label_item);cell=physical_rows[ri].findall(q('tc'))[label_index]
+                ind=cell.find('.//'+q('pPr')+'/'+q('ind'))
+                indent=max(int(ind.get(q('left'),ind.get(q('start'),'0'))) if ind is not None else 0,len(label)-len(label.lstrip()))
+                named=_identifier(label) or bool(re.search(VOCABULARY['named_entity']['pattern'],label))
+                subset=compact(label).startswith('其中') and (not named or bool(re.match(r'^其中[:：]',compact(label))))
+                rank,prefix=_outline(label,table_owner);level=(indent,rank or 0)
+                if rank:
+                    while stack and stack[-1][0][0]>=indent and stack[-1][2] is None:stack.pop()
+                if subset and last and level<=last[0]:level=(last[0][0],last[0][1]+1)
+                while stack and stack[-1][0]>=level:stack.pop()
+                token=entity_literal(label)[prefix:] if rank else entity_literal(label)
+                if subset:token=re.sub(r'^其中[:：]?','',token).strip()
+                if not named:token=account(token)
+                entities=tuple(entity_literal(value) for col,_,value in row if col in entity_cols and col!=label_item[0] and value.strip())
+                path=(*entities,*(s for _,s,_ in stack),token)
+                if account(label) not in ('合计','总计','小计'):stack.append((level,token,rank));last=(level,token)
+                for ci,(col,width,value) in enumerate(row):
+                    if col==label_item[0]:continue
                     parsed=decimal(value)
                     if parsed is None:continue
                     h=header.get(col,'');mu='%' if re.search(r'占比|比例|比重|%',h) else measure_unit
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
                     sc=scope(h) or title_scope
                     dt=columns.get(col,{})
-                    key=_descriptor(table_owner,title,label,h,sc,dt,mu)
+                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()))
+                    unresolved_account=key[2] if key else account(label)
+                    if section_unknown:key=None
                     scale=SCALES.get(mu,Decimal(1))
                     result.append({'block':bi,'key':key,'value':parsed*scale,
+                                   'logical_table':logical_block,
+                                   'row_member_path':path,
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent),'kind':'cell',
-                                   'row':ri,'cell':ci,'account':account(label),'reconciliation_complete':complete})
-            prior=[]
+                                   'row':ri,'cell':ci,'account':unresolved_account if section_unknown else account(label),'reconciliation_complete':complete})
+            previous={'title':title,'width':current_width,'periods':{c:(d.get('start'),d['end']) for c,d in columns.items()},
+                'columns':columns,'header':header,'header_nodes':header_nodes,'scope':title_scope,'unit':measure_unit,'owner':table_owner,'stack':stack,'last':last,'logical_block':logical_block}
+            prior=[];gap_page=False
     return result
 
 
@@ -285,12 +410,18 @@ def contradictions(records):
     # of sibling rows with no unknown/blank or nested/whereof members.
     by_table=defaultdict(list)
     for r in records:
-        if r['key']:by_table[(r['block'],r['key'][1],r['key'][5],r['key'][6],r['key'][10])].append(r)
+        if r['key']:by_table[(r.get('logical_table',r['block']),r['key'][1],r['key'][5],r['key'][6],r['key'][10])].append(r)
     for context,rs in by_table.items():
-        totals=[r for r in rs if r['key'][7]=='table_total'];members=[r for r in rs if r['key'][7]=='member']
-        if (len(totals)==1 and members and all(r.get('reconciliation_complete') for r in rs) and
-            len(rs)==len(members)+1 and len({r['key'][3] for r in members})==len(members)):
-            if abs(totals[0]['value']-sum(r['value'] for r in members))>sum(r['quantum']/2 for r in rs):failures.add((context,'sibling_total'))
+        totals=[r for r in rs if r['key'][7]=='table_total'];members=[r for r in rs if r['key'][7]!='table_total']
+        path=lambda r:tuple(r.get('row_member_path',r['key'][3]))
+        contains=lambda parent,child:len(path(parent))<len(path(child)) and path(child)[:len(path(parent))]==path(parent)
+        roots=[r for r in members if not any(other is not r and contains(other,r) for other in members)]
+        exhaustive=(roots and all(r['key'][7]=='member' for r in roots) and
+                    all(r['key'][7]=='member' or any(contains(parent,r) for parent in roots) for r in members))
+        if (len(totals)==1 and exhaustive and all(r.get('reconciliation_complete') for r in rs) and
+            len({r['key'][3] for r in members})==len(members)):
+            inputs=[totals[0],*roots]
+            if abs(totals[0]['value']-sum(r['value'] for r in roots))>sum(r['quantum']/2 for r in inputs):failures.add((context,'sibling_total'))
     return failures
 
 
@@ -307,7 +438,7 @@ class OriginalReviewer:
                         for record in records:
                             k=record['key']
                             if not k:continue
-                            actual=((record['block'],k[1],k[5],k[6],k[10]) if rule=='sibling_total' else
+                            actual=((record.get('logical_table',record['block']),k[1],k[5],k[6],k[10]) if rule=='sibling_total' else
                                     (k[0],k[1],k[4],k[5],k[8],k[9],k[10]))
                             if actual==context:self.reconciliation_conflicts.add(k)
                     for record in records:

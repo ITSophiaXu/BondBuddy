@@ -5,6 +5,7 @@ import json
 import re
 from .primitives import compact, account, periods, PRIMARY_ACCOUNTS, FLOW, RATIOS,semantic_text,entity_literal
 from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, VERSION as RULE_VERSION
+from .source_structure import identifier
 
 UNKNOWN = 'unknown'
 DIMENSIONS = ('entity','scope','account','members','perimeter','measure','level','limits','start','end','dimension')
@@ -13,7 +14,7 @@ DIMENSIONS = ('entity','scope','account','members','perimeter','measure','level'
 def declared_entity(texts,expected=None):
     """Return (entity, declaration-present); ambiguity cannot inherit an owner."""
     normalized=[entity_literal(text) for text in texts if text]
-    claims={match[1] for text in normalized for match in re.finditer(VOCABULARY['publisher_declaration']['pattern'],text)}
+    claims={entity_literal(match[1]) for text in normalized for match in re.finditer(VOCABULARY['publisher_declaration']['pattern'],text)}
     if claims:return (next(iter(claims)) if len(claims)==1 else UNKNOWN),True
     expected=entity_literal(expected)
     if expected:
@@ -63,10 +64,12 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     role='supplement' if re.search(VOCABULARY['supplement_caption']['pattern'],title) else 'statement' if family in ('balance','income','cash') else 'analysis' if (
         family in ('metrics','solvency','noncurrent_composition') or re.search(VOCABULARY['analysis_caption']['pattern'],title)) else 'note'
     header=semantic_text(header,(issuer,))
-    evidence=compact(header+' '+semantic_text(label,(issuer,))+' '+title)
+    named_label=(identifier(field.get('label','')) or bool(re.search(VOCABULARY['named_entity']['pattern'],label))) and account(label) not in PRIMARY_ACCOUNTS
+    semantic_label='' if named_label else semantic_text(label,(issuer,))
+    evidence=compact(header+' '+semantic_label+' '+title)
     # More specific column/row evidence outranks table-level language.
     measure=UNKNOWN
-    for text in (header,label,a,title):
+    for text in (header,semantic_label,base if named_label else a,title):
         hits={name for name,pattern,_,_ in MEASURES if re.search(pattern,compact(semantic_text(text,(issuer,))))}
         if hits:
             measure=next(iter(hits)) if len(hits)==1 else UNKNOWN
@@ -85,25 +88,38 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     elif label in VOCABULARY['total_labels']['values']:level='table_total'
     elif base!=UNKNOWN and account(label)==base:level='account'
     else:level='member'
+    if named_label and not re.match(r'^其中[:：]',label):level='member'
     if role=='statement' and level=='account':members=()
     elif level=='account':members=()
     elif base!=UNKNOWN:
         members=tuple(parts[parts.index(base)+1:]) if base in parts else (account(label),)
     else:members=(UNKNOWN,)
+    if field.get('row_entity_members'):
+        level='member'
+        members=tuple(x for x in field.get('row_members',()) if x!=base)
     if level=='subset' and not members:members=(UNKNOWN,)
-    if unknown_column_member(header,field,issuer):members=(*members,UNKNOWN)
+    if field.get('row_members') and level in ('member','subset','subtotal','table_total'):
+        members=tuple(field['row_members'])
+        if members and members[0]==base:members=members[1:]
+        if field.get('row_entity_members'):
+            entities=tuple(field['row_entity_members'])
+            members=(*entities,*(x for x in members[len(entities):] if x!=base))
+    if field.get('column_members') is not None:
+        members=(*members,*(('column',*field['column_members']) if field['column_members'] else ()))
+    elif unknown_column_member(header,field,issuer):members=(*members,UNKNOWN)
     # Named-member rows are kept distinct even before richer row parsing lands.
     entity=issuer
-    if re.search(VOCABULARY['named_entity']['pattern'],label) and account(label) not in PRIMARY_ACCOUNTS:
-        named=re.sub(VOCABULARY['member_number']['pattern'],'',label)
-        members=(named,UNKNOWN) if UNKNOWN in members else (named,)
+    if named_label:
+        named=field['row_members'][-1] if field.get('row_members') else entity_literal(field.get('label',''))
+        if not field.get('row_members'):members=(named,UNKNOWN) if UNKNOWN in members else (named,)
     start=field.get('start')
     if measure=='flow' and not start and field.get('period'):start=field['period'][:4]+'-01-01'
     perimeter='whole_account'
     if role in ('note','supplement'):
         perimeter=note_perimeter(title,issuer)
     return {'version':RULE_VERSION,'entity':entity or UNKNOWN,'role':role,'scope':field.get('scope') or UNKNOWN,
-            'subject_kind':'issuer','member_subject':named if re.search(VOCABULARY['named_entity']['pattern'],label) and account(label) not in PRIMARY_ACCOUNTS else None,
+            'subject_kind':'member' if field.get('row_entity_members') else 'issuer',
+            'member_subject':field['row_entity_members'][-1] if field.get('row_entity_members') else named if named_label else None,
             'account':base,'members':members,'measure':measure,'level':level,'limits':limits,
             'perimeter':perimeter,
             'perimeter_raw':title if role in ('note','supplement') else None,

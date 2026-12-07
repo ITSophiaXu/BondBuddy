@@ -109,6 +109,9 @@ def build_plan(data, layouts):
     _auxiliary_positions(baseline, label_rx, positions)
     return annotate_types(annotate_plan(finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
+            "source_value_states":[state for layout in layouts for state in layout.get('source_value_states',[])]+[
+                {'state':'source_missing','source':m['path'],'reason':'financial_source_unindexed'} for m in data.get('materials',[])
+                if m.get('role') in {'audit','financial','interimFinancial','notes'} and m.get('path') not in indexed],
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline),baseline,data.get('target',{}).get('issuer_name')))
 
 
@@ -124,8 +127,10 @@ def _table_positions(baseline, data, facts, known_accounts, positions, resolve_f
         t={**t,'_identity_issuer':data.get('target',{}).get('issuer_name')}
         if t["external"] or t["family"] == "proforma":
             continue
-        own=("发行人" in t["title"] or data.get("target",{}).get("issuer_name","__none__") in t["title"]
-             or ("财务" in t.get("section","") and not re.search(r"子公司|担保人|参股",t["title"])))
+        declared_issuer=data.get('target',{}).get('issuer_name','')
+        title_semantics=semantic_text(t['title'],(declared_issuer,))
+        own=("发行人" in title_semantics or bool(literal_spans(t['title'],(declared_issuer,)))
+             or ("财务" in t.get("section","") and not re.search(r"子公司|担保人|参股",title_semantics)))
         if re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",t["title"]) and "发行人" not in t["title"] and compact(data.get("target",{}).get("issuer_name","__none__")) not in compact(t["title"]):own=False
         if not own:
             continue

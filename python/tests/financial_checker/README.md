@@ -26,10 +26,9 @@ cases for their own mechanism; these broad probes alone do not prove coverage.
 
 Static checks scan direct financial/delivery Python, financial submodules and
 worker financial/delivery TypeScript. `STANDARD` documents every allowed large
-numeric constant. The pre-existing native extractor's literal period/legacy
-identity rules are explicitly recorded as expected-failure debt; this is not
-a claim that all existing production code already satisfies G1. The guard
-rejects new violations. `FC_PRIVATE_NAMES` may point to a local-only list of
+numeric constant. PR7 removed the native mapper's literal period/coordinate
+selectors; the full scanner now has no legacy exception or expected failure.
+`FC_PRIVATE_NAMES` may point to a local-only list of
 sample proprietary names; no matched text is printed.
 
 Private replay and an untouched authorized holdout are separate acceptance

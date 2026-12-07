@@ -138,6 +138,12 @@ def periods(text):
         lo,hi=offsets[m.start()],offsets[m.end()-1]+1
         result.append({"end": end, "start": f"{year:04d}-{first:02d}-01" if first else None,
                        "raw": raw[lo:hi], "span": [lo,hi]})
+    for m in re.finditer(r'(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)',normalized):
+        year,month,day=map(int,m.groups())
+        if not year or not 1<=month<=12 or not 1<=day<=calendar.monthrange(year,month)[1]:continue
+        lo,hi=offsets[m.start()],offsets[m.end()-1]+1
+        result.append({'end':f'{year:04d}-{month:02d}-{day:02d}','start':None,'raw':raw[lo:hi],'span':[lo,hi]})
+    result.sort(key=lambda item:item['span'])
     merged=[]
     for item in result:
         if merged and re.fullmatch(r'\s*(?:至|到|[-—–~～])\s*',raw[merged[-1]['span'][1]:item['span'][0]]):
