@@ -59,21 +59,21 @@ def violations():
                 for number in re.findall(r'(?<![\w\\])\d{4,}(?![\w])', code):
                     if number not in STANDARD: found.append((path.name, i, 'unapproved_numeric_literal'))
             if re.search(r"['\"][^'\"]*(?:19|20)\d{2}[-年][^'\"]*['\"]", text):
-                # The pre-existing native extractor has legacy sample-specific
-                # selection. PR0 records this debt without changing behavior.
                 found.append((path.name, 'literal_period_or_legacy_identity'))
     return sorted(set(found), key=str)
 
 
 class StaticGuardTests(unittest.TestCase):
     def test_no_sample_rules(self):
-        legacy = [v for v in violations() if v[0] == 'native-financial-fact-extractor.ts']
-        self.assertEqual([v for v in violations() if v not in legacy], [])
-        self.assertEqual(len(legacy), 3, 'Pre-existing guard debt changed: review explicitly')
-
-    @unittest.expectedFailure
-    def test_existing_legacy_extractor_debt_R1(self):
         self.assertEqual(violations(), [])
+
+    def test_native_mapper_does_not_select_literal_cells_or_sheet_identifiers(self):
+        source=(ROOT.parent/'apps/worker/src/native-financial-fact-extractor.ts').read_text(encoding='utf-8-sig')
+        selections=[m for m in re.finditer(r"locator\.(?:cell|sheet)\s*===\s*['\"][^'\"]+['\"]",source)
+                    if not re.search(r'typeof\s+\w+\.$',source[:m.start()])]
+        self.assertEqual(selections,[])
+        self.assertNotIn('LEGACY_TARGET_PERIOD',source)
+        self.assertNotIn('LEGACY_TARGET_SHEET',source)
 
     def test_guard_reaches_python_and_worker(self):
         paths = files()

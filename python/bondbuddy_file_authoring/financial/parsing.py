@@ -2,19 +2,23 @@
 from __future__ import annotations
 from .primitives import *
 from .fact_identity import make_identity
-from .semantic_rules import PERIOD_RULES
+from .semantic_rules import PERIOD_RULES,MEASURES
+from .source_structure import header_members,row_structure,value_state,identifier,consistent_header_periods,header_evidence
 
 def table_layout(node):
     rows = []
     for ri, row in enumerate(node.findall(q("tr"))):
         if row.find(q("trPr") + "/" + q("del")) is not None:
             continue
-        cells = []; logical = 0
+        before=row.find(q('trPr')+'/'+q('gridBefore'))
+        cells = []; logical = int(before.get(q('val'),'0')) if before is not None else 0
         for ci, cell in enumerate(row.findall(q("tc"))):
             span = cell.find(q("tcPr") + "/" + q("gridSpan"))
             width = int(span.get(q("val"), "1")) if span is not None else 1
             merge = cell.find(q("tcPr") + "/" + q("vMerge"))
+            indent=cell.find('.//'+q('pPr')+'/'+q('ind'))
             cells.append({"row": ri, "cell": ci, "col": logical, "span": width,
+                          "indent":int(indent.get(q('left'),indent.get(q('start'),'0'))) if indent is not None else 0,
                           "vmerge": merge.get(q("val"), "continue") if merge is not None else None,
                           "text": "\n".join(paragraph_text(p) for p in cell.findall(q("p")))})
             logical += width
@@ -73,15 +77,17 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                     current_scope = section_scope
                 preceding = (preceding + [text])[-8:]
             blocks.append({"kind": "p", "block": bi, "text": text,
+                           "page_break":any(n.tag==q('lastRenderedPageBreak') or n.tag==q('br') and n.get(q('type'))=='page' for n in node.iter()),
                            "scope": current_scope, "external": external, "section": section})
         elif node.tag == q("tbl"):
             title = next((s for s in reversed(preceding) if len(s) < 110 and "。" not in s and
-                          re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s)), "")
+                          (re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积",semantic(s)) or
+                           any(a in semantic(s) for a in PRIMARY_ACCOUNTS))), "")
             rows=table_rows.get(node) if table_rows is not None else None
             if rows is None:rows=table_layout(node)
             leading=semantic(" ".join(c["text"] for row in rows[:5] for c in row))
             if unit(leading):current_unit=unit(leading)
-            context = " ".join(preceding[-5:]) + " " + headers
+            context = "\n".join(preceding[-5:]) + "\n" + headers
             table_scope=scope(semantic(title)) or section_scope or ("consolidated" if "发行人" in semantic(title) else current_scope)
             blocks.append({"kind": "t", "block": bi, "title": title, "context": context,
                            "family": family(semantic(title)), "unit":current_unit, "scope": table_scope,
@@ -104,36 +110,48 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
             header_rows+=1;continue
         started=True
         for cell in row:
-            p = periods(cell["text"])
+            evidence=header_evidence(cell['text'],table.get('_identity_issuer',''))
+            p = periods(evidence)
             for col in range(cell["col"], cell["col"] + cell["span"]):
                 dest = cols.setdefault(col, {})
                 if p and len({x["end"] for x in p}) == 1 and len({x["start"] for x in p if x["start"]})<=1:
                     dest["period"] = p[0]["end"]
                     dest["start"] = next((x["start"] for x in p if x["start"]),None)
-                elif default_period:
-                    c = re.sub(r"[-—](?:母公司|合并)$","",compact(cell["text"]))
+                elif dest.get('period') or default_period:
+                    base_period=dest.get('period') or default_period
+                    c = re.sub(r"[-—](?:母公司|合并)$","",compact(evidence))
                     if re.search(r"年初|期初", c):
-                        dest["period"] = f"{int(default_period[:4])-1}-12-31"
+                        dest["period"] = f"{int(base_period[:4])-1}-12-31";dest['start']=None
                     elif re.search(r"上期|上年", c):
-                        dest["period"] = str(int(default_period[:4])-1) + default_period[4:]
+                        dest["period"] = str(int(base_period[:4])-1) + base_period[4:]
+                        if dest.get('start'):dest['start']=str(int(dest['start'][:4])-1)+dest['start'][4:]
                     elif re.fullmatch(r"本期(?:金额|余额|数|发生额)?(?:[:：/](?:收入|成本))?|本年(?:金额|发生额)?|期末(?:余额|账面价值)?", c):
-                        dest["period"] = default_period
-                concept=re.search(r"(?:本期|本年|上期|上年|期末|期初).*?[:：/](收入|成本)$",compact(cell["text"]))
+                        dest["period"] = base_period
+                concept=re.search(r"(?:本期|本年|上期|上年|期末|期初).*?[:：/](收入|成本)$",compact(evidence))
                 if concept:dest["concept"]="营业"+concept[1]
-                elif col>0 and compact(cell["text"]) in {"收入","成本","营业收入","营业成本"}:dest["concept"]="营业"+compact(cell["text"]).removeprefix("营业")
-                s = scope(cell["text"])
+                elif col>0 and compact(evidence) in {"收入","成本","营业收入","营业成本"}:dest["concept"]="营业"+compact(evidence).removeprefix("营业")
+                s = scope(evidence)
                 if compact(cell["text"])=="公司" and any(compact(c["text"])=="合并" for r in table["rows"][:3] for c in r):
                     s="parent"
                 if s:
                     dest["scope"] = s
-                if re.search(r"占比|比例|比重|%", cell["text"]):
+                if re.search(r"占比|比例|比重|%", evidence):
                     dest["unit"] = "%"
                 elif compact(cell["text"]) == "金额":
                     dest["unit"] = default_unit
         header_rows += 1
-    return {col: {**v, "scope": v.get("scope") or table.get("scope") or default_scope,
-                   "unit": v.get("unit") or default_unit}
-            for col, v in cols.items() if v.get("period")}, header_rows
+    result={}
+    for col,v in cols.items():
+        if not v.get('period'):continue
+        path=[{'text':h['text'],'row':ri,'col':h['col'],'span':h['span'],'vmerge':h.get('vmerge')}
+              for ri,row in enumerate(table['rows'][:header_rows]) for h in row if h['col']<=col<h['col']+h['span']]
+        if not consistent_header_periods(path,table.get('_identity_issuer','')):
+            table['_unresolved_header_periods']=True;continue
+        result[col]={**v,'scope':v.get('scope') or table.get('scope') or default_scope,
+                     'unit':v.get('unit') or default_unit,'header_path':path,
+                     'measurement_path':tuple(tuple(name for name,pattern,_,_ in MEASURES if re.search(pattern,header_evidence(node['text'],table.get('_identity_issuer','')))) for node in path if any(re.search(pattern,header_evidence(node['text'],table.get('_identity_issuer',''))) for _,pattern,_,_ in MEASURES)),
+                     'column_members':header_members(path,table.get('title',''))}
+    return result,header_rows
 
 
 def transposed_book_fields(table, default_period, default_scope, default_unit):
@@ -161,6 +179,7 @@ def transposed_book_fields(table, default_period, default_scope, default_unit):
 
 def fields(table, default_period=None, default_scope=None, default_unit=None, source=False):
     cols, count = numeric_columns(table, default_period, default_scope, default_unit)
+    row_structure(table,cols,count)
     values = []
     if source and not cols:
         return transposed_book_fields(table,default_period,default_scope,default_unit)
@@ -170,13 +189,15 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
     for row in table["rows"][count:]:
         if not row:
             continue
-        label = row[0]["text"]; a = account(label)
+        label_cell=next((c for c in row if c['col']==c.get('_row_label_col')),row[0])
+        label = label_cell["text"]; a = account(label)
         if a in PRIMARY_ACCOUNTS and not compact(label).startswith("其中"):parent_account=a
         if source:
             if a in {"项目","科目","类别"} and any(periods(c["text"]) or re.search(r"本期|上期|期末|期初",c["text"]) for c in row[1:]):
                 current,used=numeric_columns({**table,"rows":table["rows"][table["rows"].index(row):]},
                                             default_period,default_scope,default_unit)
-                if current!=cols:
+                signature=lambda columns:{c:tuple(v.get(k) for k in ('period','start','scope','unit','concept','column_members','measurement_path')) for c,v in columns.items()}
+                if signature(current)!=signature(cols):
                     table["_unresolved_sections"]=True;break
                 continue
             joined=" ".join(c["text"] for c in row)
@@ -189,7 +210,8 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
 
         if not a or a in {"项目", "金额", "比例", "占比", "类别"} or decimal(label) is not None or compact(label).endswith((":", "：")):
             continue
-        for cell in row[1:]:
+        for cell in row:
+            if cell is label_cell:continue
             col = cols.get(cell["col"])
             if not col or not col.get("scope") or not col.get("unit"):
                 continue
@@ -215,10 +237,10 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
             value_field={**cell, **col, "account": key, "label": label,
+                         "row_members":label_cell.get('_row_members'),"row_entity_members":label_cell.get('_row_entity_members'),"value_state":value_state(cell['text']),
                          "value": str(value * SCALES[col["unit"]]) if value is not None else None,
                          "precision": max(0, -value.as_tuple().exponent) if value is not None else 2}
-            header=" ".join(h["text"] for rr in table["rows"][:count] for h in rr
-                            if h["col"]<=cell["col"]<h["col"]+h["span"])
+            header=" ".join(header_evidence(h['text'],table.get('_identity_issuer','')) for h in col.get('header_path',[]))
             value_field["identity"]=make_identity(table,value_field,header)
             values.append(value_field)
     return values
