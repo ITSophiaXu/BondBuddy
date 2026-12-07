@@ -123,6 +123,34 @@ class PeriodTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(parse_period(raw), period)
 
+    def test_quarters_without_year_separator(self):
+        quarters = (
+            ("一", "2024-01-01", "2024-03-31"),
+            ("二", "2024-04-01", "2024-06-30"),
+            ("三", "2024-07-01", "2024-09-30"),
+            ("四", "2024-10-01", "2024-12-31"),
+        )
+        for number, (ordinal, start, end) in enumerate(quarters, 1):
+            expected = {"start": start, "end": end}
+            for label in (f"2024{ordinal}季度", f"2024{number}季度", f"2024年{ordinal}季度"):
+                with self.subTest(label=label):
+                    self.assertEqual(parse_period(label), expected)
+
+        for label, expected in (
+            ("2024前3个季度", {"start": "2024-01-01", "end": "2024-09-30"}),
+            ("截至2024二季度", {"end": "2024-06-30"}),
+            ("2024四季度末", {"end": "2024-12-31"}),
+            ("2024一季报", {"start": "2024-01-01", "end": "2024-03-31"}),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(parse_period(label), expected)
+
+        label = "２０２４ ２季"
+        self.assertEqual(scan_periods("见" + label + "报"), [
+            {"raw": label, "start": 1, "end": 1 + len(label),
+             "period": {"start": "2024-04-01", "end": "2024-06-30"}},
+        ])
+
     def test_reference_glossary_ambiguity_and_unresolved_terms(self):
         glossary = {"最近一期末": "2026年6月末", "本期末": "最近一期末", "最近一期": "2026年上半年"}
         self.assertEqual(parse_period("最近一期末", glossary_terms=glossary), {"end": "2026-06-30"})

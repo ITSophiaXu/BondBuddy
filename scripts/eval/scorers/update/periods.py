@@ -75,7 +75,12 @@ def _resolve(token, kind, glossary, seen, as_of):
         if token in seen:
             return None
         return _term_period(glossary.get(token), glossary, seen | {token})
-    values = [int(x) for x in re.findall("[0-9]+", token.translate(_QUARTER_NUMBER))]
+    if kind == "quarter":
+        # The ordinal can immediately follow the four-digit year, as in "2024一季度".
+        ordinal = re.search(_QUARTER, token[4:])[0]
+        values = [int(token[:4]), int(ordinal.translate(_QUARTER_NUMBER))]
+    else:
+        values = [int(x) for x in re.findall("[0-9]+", token)]
     if kind == "ytd":
         for key in ("年初至今", "最近一期末", "报告期末"):
             if key not in seen and key in glossary:
