@@ -1,4 +1,6 @@
 import {paymentLoginReturn} from './payment-return-route';
+import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
+import './coming-soon.css';
 import {uploadPickerContent} from './upload-picker';
 import './upload-progress.css';
 import {uploadActivity,uploadProgressHtml,uploadTransfer} from './upload-progress';
@@ -36,7 +38,7 @@ import './ocr-review.css';
 import './admin-dashboard.css';
 import { ApiClient, ApiError, errorReference, friendlyError, type Dto } from './api';
 import { UserFacingError } from './user-facing-error';
-import { sourceFields, readSourceFields, sourcePeriodSummary, sourceRequiredMessage, clearSourceSelections } from './source-prospectus.js';
+import { sourceFields as renderSourceFields, readSourceFields, sourcePeriodSummary, syncSourceScope, clearSourceSelections } from './source-prospectus.js';
 import { retainUpdateDetails } from './update-form.js';
 import { uploadErrorMessage, InvalidUploadFileError, uploadNeedsReplacement } from './upload-error';
 import { Draft } from './draft';
@@ -66,6 +68,10 @@ import '../../../product-prototype/public/desktop-workspace-polish.css';
 import '../../../product-prototype/public/document-workspace.css';
 
 const root = document.querySelector<HTMLDivElement>('#app')!;
+installComingSoon();
+function sourceFields(...args: Parameters<typeof renderSourceFields>) {
+  return renderSourceFields(args[0], args[1], args[2], draft?.fields);
+}
 const folder = icon('M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z');
 const plus = icon('M12 5v14M5 12h14');
 const person = icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 20a8 8 0 0 1 16 0');
@@ -430,6 +436,13 @@ async function logout() {
 async function renderRoute() {
   if (!identity) return;
   const raw = location.hash.slice(1);
+  const unavailable = comingSoonFeature(raw);
+  if (unavailable) {
+    history.replaceState(null, '', `${location.pathname}${location.search}#${currentRoute}`);
+    showComingSoon(unavailable);
+    if (!root.querySelector('.sidebar')) await renderRoute();
+    return;
+  }
   const legacyDashboard = /^(?:\/)?dashboard(?:\?|$)/.test(raw);
   let requested = !raw || legacyDashboard ? '/'+(raw.includes('?')?'?'+raw.split('?')[1]:'') : raw === 'update' || raw.startsWith('update?') ? '/update'+raw.slice(6) : raw.startsWith('tasks') ? '/' + raw.slice(5) : raw;
   const nextRoute = requested.replace(/\?step=(details|materials)$/, '');
@@ -531,6 +544,7 @@ async function renderRoute() {
     const project = await api.project(decodeURIComponent(match[1]));
     if (token !== epoch) return;
     const projectQuery = new URLSearchParams(match[2]);
+    if (blockUpcomingBusiness(project.kind)) { location.hash = 'tasks'; return; }
     if (project.kind === 'qa') {
       location.hash = 'qa?project=' + encodeURIComponent(project.project_id);
       return;
@@ -1245,7 +1259,7 @@ function bindMaterialWorkspace(projectId: string) {
     if (!material) return;
     if (!target.dataset.sourceField) return;
     const previous = draft.fields.update_details.source_prospectuses?.find(s => s.material_id === material.material_id && s.material_version === material.material_version && s.sha256 === material.sha256);
-    const value = readSourceFields(source, material, previous, target.dataset.sourceField);
+    const value = readSourceFields(source, material, previous, target.dataset.sourceField, draft.fields);
     const sources = (draft.fields.update_details.source_prospectuses ?? []).filter(s => s.material_id !== material.material_id);
     const details = { ...draft.fields.update_details, authoring_mode: 'unified_v1' as const, source_prospectuses: [...sources, value] };
     draft.edit({ update_details: details });
@@ -1255,7 +1269,7 @@ function bindMaterialWorkspace(projectId: string) {
       source.querySelector('[data-source-field="offering"]')!.innerHTML = template.content.querySelector('[data-source-field="offering"]')!.innerHTML;
     }
     source.querySelector('[data-source-period-summary]')!.textContent = sourcePeriodSummary(value.reporting_periods);
-    source.querySelector('[data-source-required-message]')!.textContent = sourceRequiredMessage(value);
+    syncSourceScope(source, value, draft.fields);
     updateMaterialWorkspace(projectId);
   });
   host.addEventListener('dragover', event => {

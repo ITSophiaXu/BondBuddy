@@ -80,7 +80,7 @@ import { assertGenerationIssuerBinding, assertLockedInputIntegrity, assertTestCh
 import { isTestIssuerCandidate, loadTestIssuerCandidate, testIssuerCandidateMatches } from './test-issuer-candidate.js';
 import { classifyPreflightReadiness } from './preflight-readiness.js';
 import { assertAuditPdfQuality } from './audit-pdf-quality.js';
-import { isUnifiedInput, lockUnifiedAuthoring, assertAuthoringSourceInformation, assertAuthoringSourceRequired, assertOwnedFormatTemplate, inheritPreviousOutputFormat, lockProspectusEditBase } from './unified-authoring.js';
+import { isUnifiedInput, lockUnifiedAuthoring, assertAuthoringSourceInformation, assertAuthoringUpdateScope, assertAuthoringSourceRequired, assertOwnedFormatTemplate, inheritPreviousOutputFormat, lockProspectusEditBase } from './unified-authoring.js';
 import {directDocxEligible,directDocxWorkerAvailable,enableDirectDocx} from './direct-docx-admission.js';
 import { lockTestRuleApplicabilityRef } from './test-rule-applicability-pin.js';
 import { installIssuerAnnualProfileReviewRoutes } from './issuer-annual-profile-reviews.js';
@@ -782,6 +782,7 @@ export function createServer(settings: Settings = {}) {
       if(currentProspectus?.material_id&&!refs.some(ref=>ref.material_id===currentProspectus.material_id&&ref.material_version===currentProspectus.material_version))throw conflict('INPUT_REVISION_CONFLICT','请包含当前募集书版本。');
       if (['update','generation'].includes(p.kind) && p.update_details?.authoring_mode === 'unified_v1')
         assertAuthoringSourceInformation(resolved, p.update_details.source_prospectuses);
+      if (p.kind === 'update') assertAuthoringUpdateScope(resolved, p.update_details?.source_prospectuses, p);
       if (p.kind === 'update') await assertAuditPdfQuality(client, user, id, resolved);
       let issuerIdentity: ReturnType<typeof pendingIssuerIdentityBinding> | ReturnType<typeof verifiedIssuerIdentityBinding> | undefined;
       let testIssuerCandidate: Awaited<ReturnType<typeof loadTestIssuerCandidate>> = null;
@@ -1534,6 +1535,8 @@ export function createServer(settings: Settings = {}) {
         assertAuthoringSourceRequired(input.rows[0].manifest.materials, input.rows[0].manifest.authoring.previous_output);
         assertAuthoringSourceInformation(input.rows[0].manifest.materials, input.rows[0].manifest.authoring.source_prospectuses);
       }
+      if (lockedKind === 'update') assertAuthoringUpdateScope(input.rows[0].manifest.materials,
+        input.rows[0].manifest.authoring?.source_prospectuses ?? input.rows[0].manifest.update_details?.source_prospectuses, input.rows[0].manifest);
       if (lockedKind === 'update') await assertAuditPdfQuality(client, user, b.project_id, input.rows[0].manifest.materials);
       if(b.test_grant_id)await assertTestGrant(client,{grantId:b.test_grant_id,userId:user,projectId:b.project_id,inputRevision:b.input_revision,inputHash:b.input_hash});
       const testGrantId=b.test_grant_id ?? await autoWorkingDraftGrant(client,

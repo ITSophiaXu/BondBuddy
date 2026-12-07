@@ -4,7 +4,7 @@ import { BILLING_TASKS, AUTHORING_BILLING_TASKS, DYNAMIC_REVIEW_BILLING_TASKS, i
 import { date, digest, missing, Problem, project, transaction, uid } from './data.js';
 import { classifyFixedPrice } from './billing-classification.js';
 import { assertAuditPdfQuality } from './audit-pdf-quality.js';
-import { assertAuthoringSourceInformation, assertAuthoringSourceRequired, isUnifiedInput } from './unified-authoring.js';
+import { assertAuthoringSourceInformation, assertAuthoringUpdateScope, assertAuthoringSourceRequired, isUnifiedInput } from './unified-authoring.js';
 import {OUTCOME_MODE,outcomeMetadata,outcomePriceVersion} from './outcome-pricing.js';
 import {requestScope,assertScopeQuote} from './scope-quotations.js';
 import {bindCommerceScopeRun} from './commerce-coverage.js';
@@ -100,6 +100,8 @@ export async function quoteCreditsExact(pool: Pool, owner: string, projectId: st
       assertAuthoringSourceRequired(i.manifest.materials as any[], i.manifest.authoring.previous_output);
       assertAuthoringSourceInformation(i.manifest.materials as any[], i.manifest.authoring.source_prospectuses);
     }
+    if (i.manifest.kind === 'update') assertAuthoringUpdateScope(i.manifest.materials,
+      i.manifest.authoring?.source_prospectuses ?? i.manifest.update_details?.source_prospectuses, i.manifest);
     if (i.manifest.kind === 'update') await assertAuditPdfQuality(c, owner, projectId, i.manifest.materials);
     const balance = await creditBalanceExact(c, owner);
     const classification = classifyFixedPrice(i.manifest);

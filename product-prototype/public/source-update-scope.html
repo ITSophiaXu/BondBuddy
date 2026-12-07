@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>原稿信息卡片 · BondBuddy</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="source-prospectus.css"><style>body{padding:24px;background:#fff}main{max-width:1000px;margin:auto}.source-fields{align-items:end}.prototype-note{font-size:12px;color:var(--muted)}</style></head>
+<body><main><div id="source-card"></div><p class="prototype-note">仅预览原稿信息卡片，使用合成数据，不上传文件、不提交任务。</p></main>
+<script type="module">
+import {sourceFields,readSourceFields} from '../../apps/web/src/source-prospectus.ts';
+const target={issuer_name:'合成发行人',market:'sse',offering:'private'};
+const material={material_id:'synthetic-source',material_version:1,sha256:'a'.repeat(64),role:'historical'};
+let source={...material,issuer_name:null,relation:null,market:'sse',offering:'private',reporting_periods:[{start:'2023-01-01',end:'2023-12-31',period_kind:'annual',scope:null,status:'needs_confirmation',evidence_refs:[]},{start:'2024-01-01',end:'2024-12-31',period_kind:'annual',scope:null,status:'needs_confirmation',evidence_refs:[]},{start:'2025-01-01',end:'2025-06-30',period_kind:'interim',scope:null,status:'needs_confirmation',evidence_refs:[]}],status:'user_asserted'};
+const host=document.getElementById('source-card');
+function render(){host.innerHTML=sourceFields(material,[source],'2026-06-30',target);}
+host.addEventListener('change',event=>{source=readSourceFields(host.querySelector('fieldset'),material,source,event.target.dataset.sourceField,target);render();});
+render();
+</script></body></html>

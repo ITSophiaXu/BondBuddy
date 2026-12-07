@@ -1,0 +1,5 @@
+.feature-coming-soon { box-sizing: border-box; width: min(390px, calc(100vw - 32px)); padding: 26px; border: 1px solid var(--line, #dfe5db); border-radius: 12px; background: var(--paper, #fff); color: var(--ink, #202d28); }
+.feature-coming-soon::backdrop { background: #0005; }
+.feature-coming-soon h2 { margin: 0; font-size: 20px; }
+.feature-coming-soon p { margin: 12px 0 24px; font-size: 14px; line-height: 1.7; }
+.feature-coming-soon .btn { float: right; }

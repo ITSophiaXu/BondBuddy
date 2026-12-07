@@ -10,7 +10,7 @@ function controller(readBlock:()=>string, request:()=>Promise<unknown>=async()=>
   const source=readFileSync(new URL('../src/project-execution.ts',import.meta.url),'utf8');
   const exports:Record<string,any>={};
   runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports,require:()=>({executionRequest:request,executionTaskKind:()=> 'update',sourceProspectusInputGaps:()=>[]}),AbortController,URLSearchParams,location:{hash:''},setTimeout,clearTimeout});
+    {exports,require:()=>({executionRequest:request,executionTaskKind:()=> 'update',sourceProspectusInputGaps:()=>[],sourceProspectusUpdateScopeIssues:()=>[]}),AbortController,URLSearchParams,location:{hash:''},setTimeout,clearTimeout});
   const messages={version:1,content_sha256:'messages',message_ids:[]};
   const draft={project:{project_id:'synthetic',kind:'update',market:'sse',offering:'private'},state:'saved',valid:true,dirty:false,
     fields:{market:'sse',offering:'private',update_details:{authoring_mode:'unified_v1',target_reporting_periods:[{}]}},save:async()=>true};
