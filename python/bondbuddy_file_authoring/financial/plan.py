@@ -366,6 +366,3 @@ def _noncurrent_positions(active, facts, fs, positions, spec, t, u):
                     positions.append({"id":f"new:{spec['id']}:{a}:{measure}:{p}","kind":"cell","table":spec["id"],
                         "account":a,"label":a,"scope":spec["scope"],"period":p,"unit":measure,"precision":2,
                         "expected":value,"action":"insert","source":f,"old":None})
-
-
-

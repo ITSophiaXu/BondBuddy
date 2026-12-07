@@ -234,5 +234,3 @@ def unlocated_financial_cells(table, located, measure):
             yield {"id":f"unlocated:{table['block']}:{c['row']}:{c['cell']}","kind":"unlocated",
                    "account":a if a and decimal(a) is None else table["title"],"scope":table.get("scope"),"period":None,"expected":None,
                    "action":"uncovered","reason":"financial_column_period_or_basis_unresolved"}
-
-

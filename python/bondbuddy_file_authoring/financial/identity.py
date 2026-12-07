@@ -198,5 +198,3 @@ def formula_fact(facts, key, formulas, seen=None):
         return {"value":str(value),"priority":100,"source":"project_formula","location":text}
     except (ValueError,KeyError,SyntaxError,ZeroDivisionError,InvalidOperation):
         return None
-
-

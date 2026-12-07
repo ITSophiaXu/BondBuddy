@@ -229,5 +229,3 @@ def summary(report):
                 (["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
                 (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:97],
             "corrected":len(report.get("corrected",[]))}
-
-

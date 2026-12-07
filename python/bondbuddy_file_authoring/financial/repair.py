@@ -414,5 +414,3 @@ def repair_document(root, plan, author):
         corrected.extend(p["id"] for p in items)
     final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
     return final
-
-
