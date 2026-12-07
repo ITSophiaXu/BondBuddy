@@ -652,7 +652,8 @@ def formula_fact(facts, key, formulas, seen=None):
             if not income:return None
             value=value/income*100
         return {"value":str(value),"source":"project_formula","priority":50,
-                "location":revenue["location"]+";"+cost["location"],"start":revenue.get("start")}
+                "location":revenue["location"]+";"+cost["location"],"start":revenue.get("start"),
+                "segment_calculation":{"revenue":prefix+"/营业收入","cost":prefix+"/营业成本","margin":a.endswith("营业毛利率")}}
     expression=None
     for text in formulas:
         normalized=compact(text).replace("＝","=")
@@ -667,7 +668,7 @@ def formula_fact(facts, key, formulas, seen=None):
     rhs=rhs.replace("×","*").replace("÷","/").replace("－","-").replace("−","-")
     explicit_percent=bool(re.search(r"\*100%?",rhs))
     rhs=rhs.replace("%","")
-    names={};pieces=[]
+    names={};pieces=[];dependencies=[]
     for token in re.split(r"([+*/()\-])",rhs):
         if not token:continue
         if token in "+-*/()":pieces.append(token);continue
@@ -679,6 +680,7 @@ def formula_fact(facts, key, formulas, seen=None):
         dependency_key=(s,p,name,key[3]) if len(key)>3 and name in FLOW else (s,p,name)
         f=formula_fact(facts,dependency_key,formulas,seen)
         if f is None:return None
+        dependencies.append(list(dependency_key))
         identifier=f"v{len(names)}";names[identifier]=Decimal(f["value"]);pieces.append(identifier)
     try:
         import ast
@@ -698,9 +700,63 @@ def formula_fact(facts, key, formulas, seen=None):
             raise ValueError("unsupported_project_formula")
         value=calc(tree)
         if (a in RATIOS or len(key)>4 and key[4]=="%") and a not in {"流动比率","速动比率","EBITDA利息保障倍数"} and not explicit_percent:value*=100
-        return {"value":str(value),"priority":100,"source":"project_formula","location":text}
+        return {"value":str(value),"priority":100,"source":"project_formula","location":text,"dependencies":dependencies,"formula_account":a}
     except (ValueError,KeyError,SyntaxError,ZeroDivisionError,InvalidOperation):
         return None
+
+
+def calculate_relation(operator, values):
+    numbers=[Decimal(str(v)) for v in values]
+    if not numbers:return None
+    if operator=="sum":return sum(numbers,Decimal(0))
+    if len(numbers)!=2:return None
+    current,base=numbers
+    if operator=="difference":return current-base
+    if operator=="decrease":return base-current
+    if operator in {"growth","decline"}:
+        if base<=0:return None
+        return (current-base)/base*100 if operator=="growth" else (base-current)/base*100
+    if operator=="share":return current/base*100 if base>0 else None
+    return None
+
+
+def derived_fact(facts, operator, dependencies, formulas=None):
+    """All operands carry their own period, scope and complete semantic basis."""
+    records=[formula_fact(facts,tuple(dep),formulas) if formulas else unique_fact(facts,tuple(dep)) for dep in dependencies]
+    if not records or any(r is None for r in records):return None
+    scopes={d[0] for d in dependencies}
+    bases=[d[5] if len(d)>5 else r.get("basis") for d,r in zip(dependencies,records)]
+    if len(scopes)!=1:return None
+    if operator in {"difference","decrease","growth","decline"} and any(not same_basis(bases[0],b) for b in bases[1:]):return None
+    if operator=="sum" and (len({json.dumps(d,sort_keys=True) for d in dependencies})!=len(dependencies) or len({d[1] for d in dependencies})!=1):return None
+    value=calculate_relation(operator,[r["value"] for r in records])
+    if value is None:return None
+    return {"value":str(value),"source":"verified_derivation","priority":100,
+            "location":";".join(r.get("location","") for r in records),
+                "calculation":{"operator":operator,"dependencies":[list(d) for d in dependencies]}}
+
+
+def narrative_change(facts, account_name, measure, prior, suffix, wanted, declared, basis, sc):
+    if not wanted or not re.search(r"增加|减少|增长|下降|上升|增幅|降幅",suffix):return None
+    observed=[dt for dt in periods(prior) if dt["role"]=="data_period" and not re.search(r"(?:较|比)$",prior[max(0,dt["span"][0]-2):dt["span"][0]])]
+    if not observed or declared and observed[0]["end"]!=max(declared):return None
+    latest=wanted[0]
+    comparison=re.search(r"(?:较|比)(上年末|年初|上年同期|期初|20\d{2}年(?:\d{1,2}月末?|末|度))",prior)
+    if not comparison:return None
+    token=comparison[1]
+    if token in {"上年末","年初","期初"}:base=str(int(latest[:4])-1)+"-12-31"
+    elif token=="上年同期":base=str(int(latest[:4])-1)+latest[4:]
+    else:
+        dates=periods(token)
+        if len(dates)!=1:return None
+        base=dates[0]["end"]
+    if base==latest:return None
+    decreasing=bool(re.search(r"减少|下降|降幅",suffix))
+    operator=("decline" if decreasing else "growth") if measure=="%" else "decrease" if decreasing else "difference"
+    start=latest[:4]+"-01-01" if account_name in FLOW else None
+    dependencies=[(sc,p,account_name,p[:4]+"-01-01" if start else None,"元",basis) for p in (latest,base)]
+    value=derived_fact(facts,operator,dependencies)
+    return (value,operator,latest,base) if value else None
 
 def prose_amounts(text):
     """Include shared trailing units, without treating report dates as money."""
@@ -878,12 +934,13 @@ def build_plan(data, layouts):
                 fact=resolve_fact((representative["scope"],p,a,expected_start,measure,identity))
                 if measure=="%" and a not in RATIOS:
                     fact=None  # A monetary literal is never a composition percentage.
-                    denom=account(t["rows"][-1][0]["text"])
+                    denom=next((x["account"] for x in fs if x["row"]==t["rows"][-1][0]["row"] and x["unit"]!="%"),account(t["rows"][-1][0]["text"]))
                     if t["family"] in {"固定资产","无形资产","存货"}:denom=t["family"]
                     numerator=unique_fact(facts,(representative["scope"],p,a))
                     denominator=unique_fact(facts,(representative["scope"],p,denom))
                     fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
-                           "source":"composition_ratio","priority":100,"location":t["title"]}
+                           "source":"composition_ratio","priority":100,"location":t["title"],
+                           "calculation":{"operator":"share","dependencies":[[representative["scope"],p,name,None,"元",record.get("basis")] for name,record in [(a,numerator),(denom,denominator)]]}}
                           if numerator and denominator and Decimal(denominator["value"])>0 else None)
                 conflict = bool(facts.get((representative["scope"],p,a))) and fact is None
                 expected = fact["value"] if fact else before["value"] if before and not conflict else None
@@ -1051,7 +1108,8 @@ def build_plan(data, layouts):
                 denominator=unique_fact(facts,(sc,np,a));numerator=unique_fact(facts,(sc,np,last_amount))
                 a=last_amount+"/占资产总计比例"
                 fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
-                       "source":"narrative_ratio","location":txt,"priority":100}
+                       "source":"narrative_ratio","location":txt,"priority":100,
+                       "calculation":{"operator":"share","dependencies":[[sc,np,name,None,"元",record.get("basis")] for name,record in [(last_amount,numerator),("资产总计",denominator)]]}}
                       if numerator and denominator and Decimal(denominator["value"])>0 else None)
             elif m["unit"]=="%" and raw_account=="营业收入" and re.search(r"占营业收入",clause_prior) and not other_entity:
                 clause_accounts=list(label_rx.finditer(compact(txt[lo:m["span"][0]])))
@@ -1060,14 +1118,20 @@ def build_plan(data, layouts):
                     a=numerator+"/占营业收入比例"
                     n=resolve_fact((sc,np,numerator,expected_start,"元")) if np else None
                     d=unique_fact(facts,(sc,np,"营业收入",expected_start)) if np else None
-                    fact=({"value":str(Decimal(n["value"])/Decimal(d["value"])*100),"source":"narrative_ratio","priority":100,"location":txt} if n and d and Decimal(d["value"]) else None)
+                    fact=({"value":str(Decimal(n["value"])/Decimal(d["value"])*100),"source":"narrative_ratio","priority":100,"location":txt,
+                           "calculation":{"operator":"share","dependencies":[[sc,np,name,expected_start,"元",record.get("basis")] for name,record in [(numerator,n),("营业收入",d)]]}} if n and d and Decimal(d["value"]) else None)
             elif m["unit"] in {"元","万元","亿元"}:
                 last_amount=a if fact and not ambiguous and not constraint else None
             elif m["unit"]=="%" and a not in RATIOS and (not fact or fact.get("source") not in {"project_formula","narrative_ratio"}):
                 fact=None
             basis_lo,basis_hi=clause_span(txt,m["span"][0])
             identity=fact_basis({"title":txt[basis_lo:basis_hi],"family":"income" if a in FLOW else "balance"},a,a)
-            if fact and fact.get("source") not in {"project_formula","narrative_ratio","composition_ratio"}:
+            change=narrative_change(facts,a,m["unit"],clause_prior,financial_suffix,wanted,declared,identity,sc) if ambiguous and not other_entity and not constraint else None
+            metric_type="literal";comparison_period=None
+            if change:
+                fact,metric_type,np,comparison_period=change
+                op=baseline_cutoff;ambiguous=False;expected_start=np[:4]+"-01-01" if a in FLOW else None
+            if fact and fact.get("source") not in {"project_formula","narrative_ratio","composition_ratio","verified_derivation"}:
                 fact=unique_fact(facts,(sc,np,a,expected_start,m["unit"],identity))
             conflict=bool(facts.get((sc,np,a))) and fact is None and not other_entity and not constraint
             positions.append({"id":f"p:{b['block']}:{m['span'][0]}","kind":"prose","block":b["block"],
@@ -1075,7 +1139,7 @@ def build_plan(data, layouts):
                 "precision":max(0,-value.as_tuple().exponent) if value is not None else 2,
                 "expected":None if related else fact["value"] if fact else str(value*SCALES[m["unit"]]) if value is not None and np==op and not ambiguous and not conflict and (op is not None or constraint) else None,
                 "action":"unresolved" if related else "update" if fact else "retain" if np==op and not ambiguous and not conflict and (op is not None or constraint) else "unresolved",
-                "reason":"related_entity_source_unresolved" if related else "narrative_delta_or_subset" if ambiguous else "financial_constraint_preserved" if constraint else None,"source":fact,"basis":identity,
+                "reason":"related_entity_source_unresolved" if related else "narrative_delta_or_subset" if ambiguous else "financial_constraint_preserved" if constraint else None,"source":fact,"basis":identity,"metric_type":metric_type,"comparison_period":comparison_period,
                 "span":m["span"],"old_literal":m["literal"],"unit_suffix":m["unit_suffix"],
                 "period_binding":{"role":"data_period","source_period":op,"target_period":np,"group":amount_groups.get(index)},
                 "period_index":group.index(index) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
@@ -1094,7 +1158,7 @@ def build_plan(data, layouts):
     for position in positions:
         position.setdefault("requirement_type","retain" if position.get("action") in {"retain","retain_absence"} else "add" if position.get("action")=="insert" or position["kind"]=="disclosure" else "update")
     return {"version":VERSION,"identity_version":"financial-identity-v2","requirements_version":"financial-requirements-v1","input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
-            "positions":positions,"tables":table_specs,"unresolved":unresolved,
+            "positions":positions,"tables":table_specs,"unresolved":unresolved,"formula_definitions":formulas,
             "source_value_states":[r for layout in layouts for r in layout.get("_financial_value_states",[])],
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
 
@@ -1386,6 +1450,8 @@ def audit(plan, blocks, selection=None):
                             period=observed[p["period_index"]] if len(observed)==p["period_count"] else None
                         else:
                             prior=[x for x in ps if x["span"][1]<=m["span"][0]]
+                            if p.get("metric_type","literal")!="literal":
+                                prior=[x for x in prior if not re.search(r"(?:较|比)$",b["text"][max(0,x["span"][0]-2):x["span"][0]])]
                             period=prior[-1]["end"] if prior else None
                         result["target"]={"block":b["block"],"span":m["span"],"text":m["literal"]}
                         correct=m["unit"]==p["unit"] and m["value"]==decimal(display(p["expected"],p["unit"],p["precision"])) and period==p["period"]
@@ -1802,8 +1868,32 @@ def independent_plan(plan):
     for p in trusted.get("positions",[]):
         if p.get("action") not in {"update","insert"} or p.get("expected") is None:continue
         source=p.get("source") or {}
+        if source.get("calculation"):
+            calculation=source.get("calculation",{})
+            independently_derived=derived_fact(indexed,calculation.get("operator"),calculation.get("dependencies",[]),plan.get("formula_definitions",[]))
+            if independently_derived is None or Decimal(independently_derived["value"])!=Decimal(p["expected"]):
+                rejected.append({"id":p["id"],"reason":"independent_derivation_disagrees"})
+                p.update(expected=None,action="unresolved",reason="independent_derivation_disagrees")
+            continue
         if source.get("source") in {"project_formula","composition_ratio","narrative_ratio"}:
-            continue  # Derived dependencies are verified by the typed formula adapter.
+            if source.get("segment_calculation"):
+                definition=source["segment_calculation"]
+                rev=unique_fact(indexed,(p["scope"],p["period"],definition["revenue"],p.get("start")))
+                cost=unique_fact(indexed,(p["scope"],p["period"],definition["cost"],p.get("start")))
+                value=Decimal(rev["value"])-Decimal(cost["value"]) if rev and cost else None
+                if value is not None and definition["margin"]:value=value/Decimal(rev["value"])*100 if Decimal(rev["value"]) else None
+                if value is None or value!=Decimal(p["expected"]):
+                    rejected.append({"id":p["id"],"reason":"independent_segment_formula_disagrees"})
+                    p.update(expected=None,action="unresolved",reason="independent_segment_formula_disagrees")
+                continue
+            if source.get("source")=="project_formula" and source.get("dependencies"):
+                expression=source.get("location")
+                allowed=plan.get("formula_definitions",[])+[a+"="+v for a,v in DEFAULT_FORMULAS.items()]
+                independently_derived=formula_fact(indexed,(p.get("scope"),p.get("period"),source.get("formula_account",p["account"]),p.get("start"),p.get("unit")),allowed) if expression in allowed else None
+                if independently_derived is None or Decimal(independently_derived["value"])!=Decimal(p["expected"]):
+                    rejected.append({"id":p["id"],"reason":"independent_formula_disagrees"})
+                    p.update(expected=None,action="unresolved",reason="independent_formula_disagrees")
+            continue
         evidence=unique_fact(indexed,(p.get("scope"),p.get("period"),p.get("account"),p.get("start"),p.get("unit"),p.get("basis")))
         if evidence is None or Decimal(evidence["value"])!=Decimal(p["expected"]):
             rejected.append({"id":p["id"],"reason":"independent_source_disagrees"})
