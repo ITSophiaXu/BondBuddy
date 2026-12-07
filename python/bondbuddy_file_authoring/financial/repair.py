@@ -1,6 +1,7 @@
 """Financial checker repair; moved without behavior changes."""
 from __future__ import annotations
 from .auditing import *
+from .period_binding import bound_period_edits,date_roles,caption_pending,known_entities
 
 def replace_text(node, old, new, patcher, author):
     if old==new:return
@@ -132,16 +133,38 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
     return True
 
 
+def roll_complete_caption(body,table,spec,positions,mapping,patcher,author):
+    if not positions or any(p.get('expected') is None or not p.get('source') for p in positions):return False
+    for index in range(table['block']-1,max(-1,table['block']-8),-1):
+        node=body[index]
+        if node.tag!=q('p') or paragraph_text(node)!=table['title']:continue
+        old=paragraph_text(node);text=spec['title']
+        for date in reversed(date_roles(text,'caption',known_entities(positions))):
+            if date['role']!='coverage' or date['end'] not in mapping:continue
+            target=mapping[date['end']]
+            if target==date['end']:continue
+            lo,hi=date['span']
+            text=text[:lo]+period_text(target,bool(date.get('start') or '年度' in date['raw']),spec.get('starts',{}).get(target))+text[hi:]
+        return old!=text and try_replace(node,old,text,patcher,author)
+    return False
+
+
 def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None):
     body=root.find(q("body"));blocks=blocks if blocks is not None else layout_document(body);matched,cache=selection or select_tables(plan,blocks)
     corrections=[]
     scope_conflicts=source_scope_conflicts(plan,matched,cache)
     for spec in plan.get("tables",[]):
+        if spec.get('period_binding_status')=='unresolved':continue
         t=matched.get(spec["id"])
         if t is None or spec["id"] in scope_conflicts:continue
         fs=cache[spec["id"]];old=sorted({f["period"] for f in fs},reverse=True)
-        if old==spec["periods"] or len(old)!=len(spec["periods"]):continue
         ps=[p for p in plan["positions"] if p["kind"]=="cell" and p["table"]==spec["id"]]
+        if caption_pending(spec,ps):continue  # Also protect restored v2 plans without annotations.
+        if old==spec['periods']:
+            mapping=dict(zip(spec.get('baseline_periods',old),spec['periods']))
+            if roll_complete_caption(body,t,spec,ps,mapping,patcher,author):corrections.append(f"caption:{spec['id']}")
+            continue
+        if len(old)!=len(spec['periods']):continue
         if any(p["expected"] is None and p["action"] not in {"retain","retain_absence"} for p in ps):
             table=body[t["block"]];latest=max(old)
             for pe in spec["periods"]:
@@ -153,9 +176,8 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
                         node=body[idx]
                         if node.tag==q("p") and paragraph_text(node)==t["title"]:
                             raw=paragraph_text(node);new=re.sub(r"(?:最近|近)[一二三四两0-9]+年及一期","相关报告期",raw)
-                            for dt in reversed(periods(new)):
-                                if dt["end"]==latest:
-                                    new=new[:dt["span"][0]]+period_text(max(spec["periods"]),bool(dt["start"]),spec.get("starts",{}).get(max(spec["periods"])))+new[dt["span"][1]:]
+                            # A partial band does not authorize rolling a
+                            # caption that covers retained old-period values.
                             if new!=raw:try_replace(node,raw,new,patcher,author)
                             break
             continue
@@ -168,7 +190,7 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
             for cell in row.findall(q("tc")):
                 for para in cell.findall(q("p")):
                     raw=paragraph_text(para)
-                    dates=periods(raw)
+                    dates=[d for d in date_roles(raw,'column_header') if d['role']=='coverage']
                     if len(dates)!=1 or dates[0]["end"] not in mapping:continue
                     d=dates[0];new=mapping[d["end"]]
                     if d["end"]==new:continue
@@ -176,12 +198,7 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
                     replacement=raw[:d["span"][0]]+period_text(new,flow,spec.get("starts",{}).get(new))+raw[d["span"][1]:]
                     if not try_replace(para,raw,replacement,patcher,author):continue
                     corrections.append(f"period:{spec['id']}:{d['end']}:{new}")
-        # Restore the baseline's financial caption when a fully resolvable
-        # table was renamed as a historical-only table.
-        for index in range(t["block"]-1,max(-1,t["block"]-8),-1):
-            node=body[index]
-            if node.tag==q("p") and paragraph_text(node)==t["title"] and t["title"]!=spec["title"]:
-                try_replace(node,t["title"],spec["title"],patcher,author);break
+        if roll_complete_caption(body,t,spec,ps,mapping,patcher,author):corrections.append(f"caption:{spec['id']}")
     return corrections
 
 
@@ -267,15 +284,14 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                 sequences={tuple(p.get("target_periods") or ()) for p in implicit}
                 if len(sequences)!=1:continue
                 dates=next(iter(sequences));flow=all(p["start"] is not None for p in implicit)
-                match=REPORT_RELATIVE.search(clause) or re.search(r"20\d{2}[-—–]20\d{2}年度(?:及|和|、)20\d{2}年\d{1,2}[-—–]\d{1,2}月",clause)
+                match=REPORT_RELATIVE.search(clause) or re.search(r"\d{4}[-—–]\d{4}年度(?:及|和|、)\d{4}年\d{1,2}[-—–]\d{1,2}月",clause)
                 if match:
                     prefix=(match.start(),match.end(),"、".join(period_text(pe,flow,next((p.get("start") for p in implicit if p["period"]==pe),None)) for pe in dates))
                     changes.append(prefix)
-            for dt in periods(clause):
-                if prefix and prefix[0]<=dt["span"][0]<prefix[1]:continue
-                desired=period_map.get(dt["end"])
-                if desired and next(iter(desired))!=dt["end"]:
-                    changes.append((*dt["span"],period_text(next(iter(desired)),bool(dt["start"] or "年度" in dt["raw"]),next((p.get("start") for p in group if p["period"]==next(iter(desired))),None))))
+            local_positions=[{**p,'target':{**p['target'],'span':[x-lo for x in p['target']['span']]}} for p in group]
+            period_edits,reason=bound_period_edits(clause,local_positions,allow_implicit=bool(prefix),skip=prefix)
+            if reason:continue
+            changes.extend(period_edits)
             changes=sorted(changes,reverse=True)
             if any(changes[i][0]<changes[i+1][1] for i in range(len(changes)-1)):continue
             for start,end,value in changes:clause=clause[:start]+value+clause[end:]
@@ -331,9 +347,9 @@ def _repair_candidate(root, plan, author):
             clause=group[0]["text"][:max(p["span"][1] for p in group)]
             if len(clause)>500 or not periods(clause):continue
             changes=[(*p["span"],display(p["expected"],p["unit"],p["precision"])+(p["unit"] if p.get("unit_suffix",True) else "")) for p in group]
-            mapping={p["old_period"]:p["period"] for p in group if p["old_period"]}
-            for d in periods(clause):
-                if d["end"] in mapping:changes.append((*d["span"],period_text(mapping[d["end"]],bool(d["start"] or "年度" in d["raw"]),next((p.get("start") for p in group if p["old_period"]==d["end"] and p.get("start")),None))))
+            period_edits,reason=bound_period_edits(clause,[{**p,'target':{'span':p['span']}} for p in group])
+            if reason:continue
+            changes.extend(period_edits)
             for lo,hi,value in sorted(changes,reverse=True):clause=clause[:lo]+value+clause[hi:]
             clause=re.sub(r"^\s*\d+[、.]","",clause).rstrip("，,")+"。"
             if not try_replace(target,raw,raw+clause,patcher,author):continue
@@ -347,11 +363,9 @@ def _repair_candidate(root, plan, author):
             operations.append((*p["target"]["span"],literal))
             if p["old_period"]:period_map[p["old_period"]].add(p["period"])
         if any(len(v)>1 for v in period_map.values()):continue
-        for d in periods(source):
-            if not any(clause_span(source,p["target"]["span"][0])==clause_span(source,d["span"][0]) for p in group):continue
-            desired=period_map.get(d["end"])
-            if desired and next(iter(desired))!=d["end"]:
-                operations.append((*d["span"],period_text(next(iter(desired)),bool(d["start"] or "年度" in d["raw"]),next((p.get("start") for p in group if p["period"]==next(iter(desired)) and p.get("start")),None))))
+        period_edits,reason=bound_period_edits(source,group)
+        if reason:continue
+        operations.extend(period_edits)
         for start,end,value in sorted(operations,reverse=True):source=source[:start]+value+source[end:]
         if not try_replace(target,paragraph_text(target),source,patcher,author):continue
         corrected.extend(p["id"] for p in group if p["verdict"]!="correct")

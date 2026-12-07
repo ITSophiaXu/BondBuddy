@@ -2,7 +2,7 @@
 import copy
 from decimal import Decimal, ROUND_HALF_UP
 from .fact_identity import make_identity, with_entity, complete, compatible, identity_token, identity_key, UNKNOWN, DIMENSIONS
-from .primitives import compact
+from .primitives import compact,entity_literal
 from .semantic_rules import ROLE_EQUIVALENCE
 
 
@@ -33,7 +33,7 @@ def verified_existing_ratio(position,index):
 
 
 def finalize_identity_plan(plan,data,baseline):
-    issuer=compact(data.get('target',{}).get('issuer_name',''))
+    issuer=entity_literal(data.get('target',{}).get('issuer_name',''))
     plan['issuer_name']=issuer
     tables={b['block']:b for b in baseline['blocks'] if b['kind']=='t'}
     specs={s['id']:s for s in plan.get('tables',[])}

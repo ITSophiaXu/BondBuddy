@@ -25,7 +25,7 @@ except ImportError:
 VERSION = "financial-occurrences-v2"
 SCALES = {"元": Decimal(1), "万元": Decimal(10000), "亿元": Decimal(100000000), "%": Decimal(1), "倍": Decimal(1), "元/股": Decimal(1)}
 NUM = re.compile(r"[-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?")
-DATE = re.compile(r"(20\d{2})年(?:(?:(\d{1,2})\s*[-—–至]\s*)?(\d{1,2})月(?:(\d{1,2})日|末)?|度|末|(?=[、，,和及]))")
+DATE = re.compile(r"(?<!\d)(\d{4})年(?:(?:(\d{1,2})\s*[-—–至]\s*)?(\d{1,2})月(?:(\d{1,2})日|末+)?|度+|末+|(?P<half>上半年|下半年|半年度)|第(?P<quarter>[一二三四1-4])季度|(?=[、，,和及]))")
 ALIASES = {
     "资产合计":"资产总计", "总资产":"资产总计", "资产总额":"资产总计",
     "股本":"实收资本",
@@ -113,18 +113,83 @@ def decimal(text):
 
 
 def periods(text):
-    result = []
-    for m in DATE.finditer(str(text)):
+    raw=str(text);normalized=[];offsets=[]
+    for i,char in enumerate(raw):
+        value=unicodedata.normalize('NFKC',char)
+        normalized.extend(value);offsets.extend([i]*len(value))
+    normalized=''.join(normalized);result=[]
+    for m in DATE.finditer(normalized):
+        year=int(m[1])
+        if not year:continue
+        first=int(m[2]) if m[2] else None
         month = int(m[3] or 12)
+        if m['half']:
+            first=7 if m['half']=='下半年' else 1;month=12 if first==7 else 6
+        if m['quarter']:
+            quarter='一二三四'.index(m['quarter'])+1 if m['quarter'] in '一二三四' else int(m['quarter'])
+            first=(quarter-1)*3+1;month=quarter*3
         if not 1 <= month <= 12:
             continue
-        day = int(m[4] or calendar.monthrange(int(m[1]), month)[1])
-        if not 1 <= day <= calendar.monthrange(int(m[1]), month)[1]:
+        if first is not None and not 1<=first<=month:continue
+        day = int(m[4] or calendar.monthrange(year, month)[1])
+        if not 1 <= day <= calendar.monthrange(year, month)[1]:
             continue
-        end = f"{m[1]}-{month:02d}-{day:02d}"
-        result.append({"end": end, "start": f"{m[1]}-{int(m[2] or 1):02d}-01" if m[2] else None,
-                       "raw": m[0], "span": [m.start(), m.end()]})
-    return result
+        end = f"{year:04d}-{month:02d}-{day:02d}"
+        lo,hi=offsets[m.start()],offsets[m.end()-1]+1
+        result.append({"end": end, "start": f"{year:04d}-{first:02d}-01" if first else None,
+                       "raw": raw[lo:hi], "span": [lo,hi]})
+    merged=[]
+    for item in result:
+        if merged and re.fullmatch(r'\s*(?:至|到|[-—–~～])\s*',raw[merged[-1]['span'][1]:item['span'][0]]):
+            prior=merged[-1]
+            if not prior.get('start') and prior['end']<=item['end']:
+                merged[-1]={**item,'start':prior['end'],'span':[prior['span'][0],item['span'][1]],
+                            'raw':raw[prior['span'][0]:item['span'][1]]}
+                continue
+        merged.append(item)
+    return merged
+
+
+def entity_literal(text):
+    """Normalize presentation glyphs without conflating legal word boundaries."""
+    return unicodedata.normalize('NFKC',str(text or '')).strip()
+
+
+def within_declared_name(text,span,names):
+    return any(lo<=span[0] and span[1]<=hi for lo,hi in literal_spans(str(text),tuple(names)))
+
+
+@lru_cache(maxsize=4096)
+def literal_spans(text,names):
+    # Compatibility decomposition plus stable canonical ordering gives a
+    # linear provenance map even for composed accents, Jamo and wide glyphs.
+    chars=[];mapping=[];marks=[]
+    def flush():
+        for char,index in sorted(marks,key=lambda item:unicodedata.combining(item[0])):
+            chars.append(char);mapping.append(index)
+        marks.clear()
+    for index,char in enumerate(text):
+        for part in unicodedata.normalize('NFKD',char):
+            if unicodedata.combining(part):marks.append((part,index))
+            else:flush();chars.append(part);mapping.append(index)
+    flush();normalized=''.join(chars);result=set()
+    for name in names:
+        if not isinstance(name,str) or not name or name=='unknown':continue
+        name=entity_literal(name);needle=unicodedata.normalize('NFKD',name);at=normalized.find(needle)
+        while at>=0:
+            indexes=mapping[at:at+len(needle)]
+            if indexes:
+                lo,hi=min(indexes),max(indexes)+1
+                if entity_literal(text[lo:hi])==name:result.add((lo,hi))
+            at=normalized.find(needle,at+1)
+    return tuple(sorted(result))
+
+
+def semantic_text(text,names):
+    """Keep entity identifiers opaque to financial keyword/period grammars."""
+    raw=str(text);parts=list(raw)
+    for lo,hi in literal_spans(raw,tuple(names)):parts[lo:hi]=['\ue000']*(hi-lo)
+    return ''.join(parts)
 
 
 def scope(text):
@@ -166,7 +231,7 @@ def family(text):
     if "存货" in c:
         return "存货"
     for dt in reversed(periods(c)):c=c[:dt["span"][0]]+c[dt["span"][1]:]
-    return "analysis:" + re.sub(r"表\d+(?:[—-]\d+)+[:：]?|最近[一二三四两\d]+年及一期|相关报告期|发行人|单位.*", "", c)[-80:]
+    return "analysis:" + re.sub(r"\ue000+|表\d+(?:[—-]\d+)+[:：]?|最近[一二三四两\d]+年及一期|相关报告期|发行人|单位.*", "", c)[-80:]
 
 
 def clause_span(text,offset):
@@ -217,6 +282,8 @@ def prose_amounts(text):
 
 def period_text(end, flow=False, start=None):
     y,m,d=int(end[:4]),int(end[5:7]),int(end[8:10])
+    if flow and start and (start[-2:]!='01' or d!=calendar.monthrange(y,m)[1]):
+        return period_text(start)+'至'+period_text(end)
     if d!=calendar.monthrange(y,m)[1]:
         return f"{y}年{m}月{d}日"
     first=int(start[5:7]) if start else 1
@@ -231,4 +298,4 @@ def display(value, measure, precision):
 
 REPORT_RELATIVE=re.compile(r"最近[一二三四两0-9]+年(?:及一期)?|近[一二三四两0-9]+年(?:及一期)?|报告期内")
 
-REPORT_SERIES=re.compile(r"(?:20\d{2}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*)?){2,}")
+REPORT_SERIES=re.compile(r"(?:\d{4}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*)?){2,}")

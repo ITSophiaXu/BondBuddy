@@ -217,6 +217,8 @@ def audit(plan, blocks, selection=None):
                         correct=m["unit"]==p["unit"] and m["value"]==decimal(display(p["expected"],p["unit"],p["precision"])) and period==p["period"]
                         result["verdict"]="uncovered" if period is None else "correct" if correct else "missing" if p["action"]=="update" and period==p["old_period"] else "wrong"
         items.append(result)
+    from .period_binding import annotate_report
+    annotate_report(items,blocks,plan.get('tables',[]))
     counts={k:sum(i["verdict"]==k for i in items) for k in ["correct","missing","wrong","uncovered","unresolved"]}
     return {"version":VERSION,"total":len(items),"covered":sum(counts[k] for k in ["correct","missing","wrong"]),
             **counts,"positions":items,"unresolved_sources":plan.get("unresolved",[])}

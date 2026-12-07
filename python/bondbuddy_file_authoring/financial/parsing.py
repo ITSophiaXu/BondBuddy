@@ -2,6 +2,7 @@
 from __future__ import annotations
 from .primitives import *
 from .fact_identity import make_identity
+from .semantic_rules import PERIOD_RULES
 
 def table_layout(node):
     rows = []
@@ -42,28 +43,33 @@ def heading_rank(node, text):
 
 def layout_document(body, headers="", issuer="", table_rows=None):
     """Called on the already parsed XML during indexing/acceptance."""
+    if not issuer:
+        first=next((paragraph_text(n).strip() for n in body if n.tag==q('p') and paragraph_text(n).strip()),'')
+        if first not in PERIOD_RULES['entity_role_aliases']['values'] and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],first):issuer=first
+    semantic=lambda value:semantic_text(value,(issuer,))
     blocks = []; preceding = []; current_scope = None; current_unit = None; external = False; section = "front"
     section_scope=None; section_rank=None
     for bi, node in enumerate(body):
         if node.tag == q("p"):
             text = paragraph_text(node)
+            evidence=semantic(text)
             if text.strip():
                 rank=heading_rank(node,text) if section_scope is not None else None
                 if rank is not None and section_scope is not None and section_rank is not None and rank<=section_rank:
                     section_scope=None;section_rank=None;current_scope=None
-                if unit(text):current_unit=unit(text)
+                if unit(evidence):current_unit=unit(evidence)
                 if re.match(r"第[一二三四五六七八九十]+[章节]", compact(text)):
                     current_scope = None;section_scope=None;section_rank=None
                     section = compact(text)
                     external = "增信" in text or "担保人" in text
                 if compact(text) in {"重大事项提示", "风险提示及说明", "释义"}:
                     section = compact(text)
-                if len(text) < 150 and "。" not in text and scope(text):
-                    current_scope = scope(text)
-                    if financial_heading(text) and not re.search(r"资产负债表|利润表|现金流量表",text):
+                if len(text) < 150 and "。" not in text and scope(evidence):
+                    current_scope = scope(evidence)
+                    if financial_heading(evidence) and not re.search(r"资产负债表|利润表|现金流量表",evidence):
                         section_scope=current_scope
                         section_rank=rank if rank is not None else heading_rank(node,text)
-                elif financial_heading(text):
+                elif financial_heading(evidence):
                     current_scope = section_scope
                 preceding = (preceding + [text])[-8:]
             blocks.append({"kind": "p", "block": bi, "text": text,
@@ -73,14 +79,14 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                           re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s)), "")
             rows=table_rows.get(node) if table_rows is not None else None
             if rows is None:rows=table_layout(node)
-            leading=" ".join(c["text"] for row in rows[:5] for c in row)
+            leading=semantic(" ".join(c["text"] for row in rows[:5] for c in row))
             if unit(leading):current_unit=unit(leading)
             context = " ".join(preceding[-5:]) + " " + headers
-            table_scope=scope(title) or section_scope or ("consolidated" if "发行人" in title else current_scope)
+            table_scope=scope(semantic(title)) or section_scope or ("consolidated" if "发行人" in semantic(title) else current_scope)
             blocks.append({"kind": "t", "block": bi, "title": title, "context": context,
-                           "family": family(title), "unit":current_unit, "scope": table_scope,
+                           "family": family(semantic(title)), "unit":current_unit, "scope": table_scope,
                            "external": external, "section":section, "rows": rows,
-                           "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"})
+                           "_identity_issuer":issuer,"scope_evidence":"explicit" if scope(semantic(title)) else "section" if section_scope else "issuer_caption" if "发行人" in semantic(title) else "context"})
             preceding=[]  # A preceding table caption must not identify a later table.
     return blocks
 

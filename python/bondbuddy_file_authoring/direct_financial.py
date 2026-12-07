@@ -19,7 +19,7 @@ METRICS = {'资产总计': 'assets', '资产合计': 'assets', '负债合计': '
 REQUIRED = set(METRICS.values())
 NUMBER = re.compile(r'^[-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?$')
 INLINE_NUMBER = re.compile(r'(?<![\d,.，．])[-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?(?![\d,.，．])')
-PERIOD = re.compile(r'(20\d{2})年(?:(?:\d{1,2}\s*[-—–至]\s*)?(\d{1,2})月|度|末)')
+PERIOD = re.compile(r'(\d{4})年(?:(?:\d{1,2}\s*[-—–至]\s*)?(\d{1,2})月|度|末)')
 CELL = re.compile(r'^([A-Z]+)([1-9]\d*)$')
 
 

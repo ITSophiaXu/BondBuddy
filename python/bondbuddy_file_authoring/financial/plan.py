@@ -3,6 +3,7 @@ from __future__ import annotations
 from .identity import *
 from .fact_identity import identity_key, identity_token
 from .identity_plan import finalize_identity_plan
+from .period_binding import annotate_plan,date_roles
 
 def requested_periods(data):
     details = data.get("target", {}).get("details") or {}
@@ -103,11 +104,11 @@ def build_plan(data, layouts):
     baseline_cutoff=max(declared or [pe for t in table_specs for pe in t["baseline_periods"]],default=None)
     baseline_annual=max((pe for pe in {*declared,*(pe for t in table_specs for pe in t["baseline_periods"])} if pe.endswith("-12-31") and (not baseline_cutoff or pe<=baseline_cutoff)),default=None)
     source_starts={x["end"]:x["start"] for x in data.get("source_reporting_periods",[]) if x.get("end") and x.get("start")}
-    _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted)
+    _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted,data.get('target',{}).get('issuer_name'))
     _auxiliary_positions(baseline, label_rx, positions)
-    return finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+    return annotate_plan(finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
-            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline)
+            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline),baseline,data.get('target',{}).get('issuer_name'))
 
 
 def write_plan(data, layouts, path):
@@ -177,17 +178,18 @@ def _table_positions(baseline, data, facts, known_accounts, positions, resolve_f
         _statement_new_positions(active, facts, fs, positions, spec, t, u)
         _noncurrent_positions(active, facts, fs, positions, spec, t, u)
 
-def _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted):
+def _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted,issuer=None):
     for b in baseline["blocks"]:
         if b["kind"]!="p" or b["external"]:
             continue
-        txt=b["text"]; ps=periods(txt); spans=[p["span"] for p in ps]
+        txt=b["text"]; spans=[p["span"] for p in periods(txt)]
+        ps=[p for p in date_roles(txt,entities=(issuer,)) if p['role'] in ('data','interval','coverage')]
         occurrences=list(label_rx.finditer(compact(txt)))
         if not occurrences:
             continue
         last_amount=None
         actors=list(actor_rx.finditer(txt))
-        candidates=prose_amounts(txt)
+        candidates=[m for m in prose_amounts(txt) if not within_declared_name(txt,m['span'],(issuer,))]
         grouped=defaultdict(list);amount_groups={}
         for i,m in enumerate(candidates):
             prior=txt[max(0,m["span"][0]-200):m["span"][0]]
@@ -223,7 +225,7 @@ def _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, decla
             group_labels=list(label_rx.finditer(prefix))
             contiguous=len(group)>1 and all(re.fullmatch(r"[、，,及和与\s]*",txt[candidates[left]["span"][1]:candidates[right]["span"][0]]) for left,right in zip(group,group[1:]))
             series=contiguous or bool(group_labels and ("分别" in prefix[group_labels[-1].end():] or re.search(r"分别(?:实现|取得|发生)?$",compact(prefix[:group_labels[-1].start()]))))
-            implicit=bool(re.search(r"最近[一二三四两0-9]+年|近[一二三四两0-9]+年|报告期|20\d{2}[-—–]20\d{2}年度",txt))
+            implicit=bool(re.search(r"最近[一二三四两0-9]+年|近[一二三四两0-9]+年|报告期|\d{4}[-—–]\d{4}年度",txt))
             declared_group=bool(series and implicit and declared and len(group)==len(declared) and set(old_periods).issubset(set(declared)))
             if series and len(group)>1:
                 seq=declared if declared_group else old_periods or declared

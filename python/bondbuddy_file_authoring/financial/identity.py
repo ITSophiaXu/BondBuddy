@@ -3,6 +3,7 @@ from __future__ import annotations
 from .parsing import *
 from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN
 from .semantic_rules import VOCABULARY
+from .period_binding import date_roles
 
 def source_facts(layouts, data):
     issuer = data.get("target", {}).get("issuer_name", "")
@@ -22,19 +23,20 @@ def source_facts(layouts, data):
         report_owner,_=declared_entity(publisher_texts,issuer)
         # A report heading/header defines its period, not company history dates.
         heading = layout.get("headers", "") + " " + " ".join(b.get("text", "") for b in layout["blocks"][:12]
-                  if b["kind"] == "p" and (re.match(r"^(?:截至|截止)?20\d{2}年",compact(b.get("text","")))
+                  if b["kind"] == "p" and (re.match(r"^(?:截至|截止)?\d{4}年",compact(b.get("text","")))
                   or ("财务" in b.get("text","") and len(b.get("text",""))<80)))
-        dp = periods(heading)
+        dp = [d for d in date_roles(heading,'report_heading',(report_owner,)) if d['role']=='coverage']
         ends = set(p["end"] for p in dp)
         default_period = next(iter(ends)) if len(ends) == 1 else None
         default_start = next((p["start"] for p in dp if p["end"]==default_period and p["start"]),None)
-        default_unit = unit(joined)
-        ds = scope(heading) or ("consolidated" if "合并财务报表范围" in joined[:20000] else None)
+        semantic=lambda value:semantic_text(value,(issuer,report_owner))
+        default_unit = unit(semantic(joined))
+        ds = scope(semantic(heading)) or ("consolidated" if "合并财务报表范围" in semantic(joined[:20000]) else None)
         prior_statement=None
         for table in (b for b in layout["blocks"] if b["kind"] == "t"):
             if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
             if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
-            leading=" ".join(c["text"] for row in table["rows"][:5] for c in row)
+            leading=semantic(" ".join(c["text"] for row in table["rows"][:5] for c in row))
             table=dict(table)
             local_owner,declared=declared_entity([table.get('context',''),
                 *(c['text'] for row in table['rows'][:5] for c in row)])
@@ -44,8 +46,8 @@ def source_facts(layouts, data):
             elif not table["title"] and prior_statement:
                 table["family"]=prior_statement
             prior_statement=table["family"] if table["family"] in {"balance","income","cash"} else None
-            u = unit(leading) or unit(table["context"]) or table.get("unit") or default_unit
-            local_periods=periods(table["context"]+" "+leading)
+            u = unit(leading) or unit(semantic(table["context"])) or table.get("unit") or default_unit
+            local_periods=[d for d in date_roles(table["context"]+" "+leading,'report_heading',(issuer,report_owner)) if d['role']=='coverage']
             local_ends={p["end"] for p in local_periods}
             table_period=default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
             table_start=next((p["start"] for p in local_periods if p["end"]==table_period and p["start"]),None) or default_start
