@@ -78,6 +78,21 @@ class RepeatedSourceFactTests(unittest.TestCase):
                     self.assertEqual(ids,[r['id'] for r in plan['positions']]);self.assertEqual(inventory,plan['inventory'])
                     self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
 
+    def test_checker_row_insertion_cannot_transfer_model_edit_authority(self):
+        from bondbuddy_file_authoring.financial.repeated_occurrences import prepare,model_edited_cells
+        for transform in TRANSFORMS:
+            with self.subTest(transform=transform):
+                x,col,amount,plan,_,_,duplicate=fixture('update',transform)
+                lineage=model_edited_cells(x.original._element,AUTHOR)
+                model_row=duplicate.findall(q('tr'))[1];added=copy.deepcopy(model_row)
+                for node in list(added.iter(q('ins'))):
+                    if node.getparent() is not None:node.getparent().remove(node)
+                duplicate.insert(duplicate.index(model_row),added)
+                prepare(x.original._element,plan,AUTHOR,{'positions':[]},lineage)
+                def value(row):return Decimal(paragraph_text(row.findall(q('tc'))[col].find(q('p'))).replace(',',''))
+                self.assertEqual(value(added),amount*2)
+                self.assertEqual(value(model_row),amount)
+
     def test_partial_source_states_veto_only_a_possible_same_population(self):
         for mode in ('unknown_period','known_other_population','blank_conflict','unindexed_source'):
             with self.subTest(mode=mode):
