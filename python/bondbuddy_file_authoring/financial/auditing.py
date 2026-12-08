@@ -99,7 +99,7 @@ def source_scope_conflicts(plan, matched, field_cache):
     return conflicts
 
 
-def audit(plan, blocks, selection=None):
+def audit(plan, blocks, selection=None, provenance=None):
     matched,field_cache=selection or select_tables(plan,blocks)
     scope_conflicts=source_scope_conflicts(plan,matched,field_cache)
     field_index={};label_index={}
@@ -233,7 +233,7 @@ def audit(plan, blocks, selection=None):
     from .disclosures import audit_disclosures
     audit_disclosures(plan,blocks,items,matched,field_cache)
     from .prose_locator import audit_positions
-    audit_positions(plan,blocks,items)
+    audit_positions(plan,blocks,items,provenance)
     annotate_report(items,blocks,plan.get('tables',[]))
     frozen_inventory=annotate_audit(plan,items)
     counts={k:sum(i["verdict"]==k for i in items) for k in ["correct","missing","wrong","uncovered","unresolved"]}
