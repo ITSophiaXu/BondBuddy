@@ -27,7 +27,7 @@ def _original_tables(root,reviewer):
 def _views(root,reviewer,observations=None):
     from .direct_financial_review import scan,_cells,_owner,_perimeter
     records=defaultdict(dict)
-    for r in (observations if observations is not None else scan(root,reviewer.issuer,target=True,baseline_periods=reviewer.baseline_periods,include_empty=True,original_units=reviewer.original_units)):
+    for r in (observations if observations is not None else reviewer.observations(root,baseline_periods=reviewer.baseline_periods,include_empty=True,original_units=reviewer.original_units)):
         if r['kind']=='cell':records[r['block']][(r['row'],r['cell'])]=r
     body=root.find(q('body'));result=defaultdict(list);section='';prior=[];financial=False;current_unit=None;current_scope=None;lineage=None
     for bi,node in enumerate(body):

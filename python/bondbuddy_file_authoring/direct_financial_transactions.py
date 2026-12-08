@@ -58,7 +58,7 @@ def _commit_existing_groups(root,candidate,reviewer,author):
             while j in changed and new[j].tag==q('p'):
                 related.extend(u for u in units if u[0]==j);j-=1
             join(related)
-    observations=scan(candidate,reviewer.issuer,target=True,baseline_periods=reviewer.baseline_periods)
+    observations=reviewer.observations(candidate,baseline_periods=reviewer.baseline_periods)
     for total,parts in EQUATIONS:
         by_context=defaultdict(list)
         for record in observations:
@@ -118,7 +118,7 @@ def commit_groups(root,candidate,reviewer,author,insertions=()):
         reversible=signature(resolve_revisions(copy.deepcopy(trial),False,author))==signature(resolve_revisions(copy.deepcopy(root),False,author))
         records=[r for r in reviewer.certify(trial) if r['block'] in blocks]
         from .direct_financial_review import contradictions,scan
-        contradictions_ok=not (contradictions(scan(trial,reviewer.issuer,target=True))-contradictions(scan(root,reviewer.issuer,target=True)))
+        contradictions_ok=not (contradictions(reviewer.observations(trial))-contradictions(reviewer.observations(root)))
         from .financial.primitives import decimal
         expected_cells=sum(1 for node in item['nodes'] if node.tag==q('tbl') for row in node.findall(q('tr'))[1:]
             for cell in row.findall(q('tc'))[1:] if decimal(paragraph_text(cell)) is not None or not paragraph_text(cell).strip() or re.fullmatch(r'[-—–－]+',paragraph_text(cell).strip()))
