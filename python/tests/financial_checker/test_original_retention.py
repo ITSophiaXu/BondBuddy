@@ -146,7 +146,23 @@ class OriginalRetentionTests(unittest.TestCase):
         self.assertEqual(signature(resolve_revisions(copy.deepcopy(current),False,AUTHOR)),signature(original))
         self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
 
-    def test_reordered_rows_use_their_unchanged_claim_not_row_number(self):
+    def test_duplicate_period_claims_cannot_select_an_original_column_by_position(self):
+        x,col,amount,plan,original,sources=prepared()
+        table=x.original.tables[0];layout=next(b for b in f.layout_document(x.original._element.body) if b['kind']=='t')
+        old_end=x.data['target']['details']['target_reporting_periods'][0]['end'];new_end=str(int(old_end[:4])+1)+old_end[4:]
+        field=f.fields(layout,default_unit='万元')[0]
+        requests=[{'period':new_end,'account':field['account'],'scope':'consolidated','unit':'万元','precision':2,
+            'expected':str(amount*3*10000),'source':{'synthetic':True},'old':{'row':1}}]
+        self.assertTrue(f.add_sourced_period_band(table._tbl,layout,{'scope':'consolidated','unit':'万元','starts':{}},requests,new_end,Patcher(x.original._element,True,AUTHOR),AUTHOR))
+        table=x.original._element.find(f.q('body')).find(f.q('tbl'))
+        inserted=table.findall(f.q('tr'))[0].findall(f.q('tc'))[1]
+        for n in inserted.iter(f.q('t')):n.text=n.text.replace(new_end[:4],old_end[:4])
+        current=serialized(x.original._element)
+        report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+        self.assertEqual(current,serialized(x.original._element))
+        self.assertEqual(report.get('original_retention',{}).get('restored',0),0)
+
+    def test_inserted_rows_use_their_unchanged_claim_not_row_number(self):
         x,col,amount,plan,original,sources=prepared()
         from lxml import etree as E
         table=x.original.tables[0]._tbl;extra=copy.deepcopy(table.findall(f.q('tr'))[1])
