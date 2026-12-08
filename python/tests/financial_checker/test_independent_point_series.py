@@ -130,6 +130,7 @@ class IndependentPointSeriesTests(unittest.TestCase):
                         if node.text:node.text=node.text.replace('资产总计','营业收入')
                     for cell in x.source.tables[0].rows[0].cells:
                         if unicodedata.normalize('NFKC',cell.text)==point(end):cell.text=interval
+                    for paragraph in x.original.paragraphs[:-1]:paragraph.text=paragraph.text.replace('合并','母公司')
                     text=unicodedata.normalize('NFKC',x.original.paragraphs[-1].text).replace('资产总计分别为','营业收入为').replace(point(end),interval)
                     # The two independently declared series have different units;
                     # a percentage series cannot absorb a monetary operand.
