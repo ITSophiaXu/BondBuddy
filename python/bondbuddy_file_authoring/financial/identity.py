@@ -7,6 +7,15 @@ from .period_binding import date_roles,source_report_dates
 from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location,caption_key,outline
 
 
+def _income_intermediate_roles(literal,rule):
+    """Classify presentation evidence, never turn an entity into an account."""
+    if identifier(literal) or re.search(VOCABULARY['named_entity']['pattern'],literal):return set()
+    if re.search(ROLE_EQUIVALENCE['statement_item_namespace']['unconfirmed_label'],literal):return set()
+    roles={name for name,role in rule['proposal_roles'].items() if re.search(role['pattern'],literal)}
+    if re.search(rule['outside_operating'],literal):roles.add('outside_operating')
+    return roles
+
+
 def _ordinary_income_proposal(table,head):
     """Primary format proposal; raw-source certification remains independent."""
     rule=ROLE_EQUIVALENCE['ordinary_income_topline_total']
@@ -26,9 +35,9 @@ def _ordinary_income_proposal(table,head):
     # A missing word such as 'revenue' does not prove that an unknown item
     # belongs to an ordinary-enterprise format. Require an observed economic
     # role or explicit operation, instead of enumerating financial industries.
-    if any(r[0]!=rule['source'] and not r[2].startswith(VOCABULARY['subset_prefix']['value']) and
-           not re.search(rule['outside_operating'],r[0]) and
-           not re.search(rule['proposal_intermediate_role'],r[2]) for r in labels):return False
+    for canonical,rank,literal,indent,field in labels:
+        if canonical==rule['source'] or literal.startswith(VOCABULARY['subset_prefix']['value']):continue
+        if field.get('_row_entity_members') or not _income_intermediate_roles(literal,rule):return False
     axis=source[4]['col']
     for row in table['rows'][:head]:
         for cell in row:
