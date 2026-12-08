@@ -59,7 +59,7 @@ class PublisherFieldTests(unittest.TestCase):
                         self.assertTrue(any(k[0]==owner for k in reviewer.index))
                     f.repair_document(x.original._element,locked,'Synthetic C2',raw)
                     expected=x.answers['cell-0']['expected'] if mode in ('update','correct') else before
-                    self.assertEqual(Decimal(x.original.tables[0].cell(1,1).text.replace(',','')),Decimal(expected.replace(',','')))
+                    self.assertEqual(Decimal(f.table_layout(x.original.tables[0]._tbl)[1][1]['text'].replace(',','')),Decimal(expected.replace(',','')))
 
 
 if __name__=='__main__':unittest.main()
