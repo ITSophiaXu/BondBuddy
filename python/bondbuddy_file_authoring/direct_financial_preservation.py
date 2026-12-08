@@ -1,4 +1,4 @@
-"""Independent, pending-only restoration of unsubstantiated numeric model edits.
+"""Independent, pending-only restoration of unsubstantiated financial model edits.
 
 An immutable original is preservation evidence, never certification of a new fact.
 No primary plan, expected value or source-selection object is consumed here.
@@ -7,7 +7,7 @@ import copy,re
 from collections import defaultdict
 from .word_patch import q,paragraph_text,Patcher
 from .financial.primitives import decimal,entity_literal,semantic_text,unit,scope,periods
-from .financial.semantic_rules import REVIEW_RULES,VOCABULARY
+from .financial.semantic_rules import REVIEW_RULES,VOCABULARY,STRUCTURE_RULES
 
 
 def _original_tables(root,reviewer):
@@ -67,7 +67,7 @@ def _views(root,reviewer,observations=None):
         anchor=(entity_literal(section),caption,scope(semantic) or current_scope,owner or reviewer.issuer)
         claims=defaultdict(list)
         for position,record in records[bi].items():claims[_claim(record)].append(position)
-        result[anchor].append({'block':bi,'node':node,'records':records[bi],'claims':claims})
+        result[anchor].append({'block':bi,'node':node,'records':records[bi],'claims':claims,'scope_title':semantic})
     return result
 
 
@@ -139,15 +139,51 @@ def _header_rotation(original,model,position,record,author):
     found=[(r,c) for r,row in enumerate(marked.findall(q('tr'))) for c,cell in enumerate(row.findall(q('tc'))) if cell.get(marker)=='selected']
     if len(found)!=1:return False
     prior=original['records'].get(found[0])
-    if not prior or prior.get('value')!=record.get('value'):return False
+    if not prior or not _same_value_and_state(prior,record):return False
     old_claim,new_claim=_claim(prior),_claim(record)
     if old_claim[3]==new_claim[3] or any(old_claim[i]!=new_claim[i] for i in (0,1,2,4,5)):return False
     return tuple(prior.get('period_claim',())) in {(d.get('start'),d['end']) for d in revised}
 
 
+def _same_value_and_state(left,right):
+    # None is not a value shared by blanks, dashes and arbitrary text.
+    return left.get('value')==right.get('value') and left.get('source_state')==right.get('source_state')
+
+
+def _literal_matches(record,literal):
+    if record.get('value') is not None:return decimal(literal) is not None
+    state='blank' if not literal.strip() else 'dash' if re.fullmatch(STRUCTURE_RULES['dash']['pattern'],literal.strip()) else None
+    return state in REVIEW_RULES['original_retention']['restorable_states'] and state==record.get('source_state')
+
+
+def _same_literal(left,right):
+    a,b=decimal(left),decimal(right)
+    return a==b if a is not None and b is not None else left==right
+
+
+def _original_refuted(record,reviewer):
+    if not record.get('source_state'):return reviewer.verdict(record)=='independent_value_mismatch'
+    # A same-identity numeric source or exclusively different original states
+    # cannot authorize restoring an old empty/dash glyph. Do not select an
+    # amount or a competing state when the source itself remains ambiguous.
+    key=record.get('key')
+    if key and any(r.get('value') is not None for r in reviewer.lookup(key)):return True
+    states={r['source_state'] for r in reviewer.states.get(key,())}
+    return bool(states) and record['source_state'] not in states
+
+
+def _state_population_proven(view,record,reviewer):
+    def claims(texts):
+        return {scope(label) for text in texts for label in VOCABULARY['reporting_scope_labels']['values']
+                if label in semantic_text(text,(reviewer.issuer,))}
+    declared=claims(record.get('header_claim',()))
+    if not declared:declared=claims((view.get('scope_title',''),))
+    return declared=={record['key'][1]}
+
+
 def _eligible(record):
     rule=REVIEW_RULES['original_retention']
-    return (record.get('value') is not None and record.get('unit') in ('元','万元','亿元','%','倍') and
+    return ((record.get('value') is not None or record.get('source_state') in rule['restorable_states'] and bool(record.get('key'))) and record.get('unit') in ('元','万元','亿元','%','倍') and
         (record.get('period_claim') or (None,None))[1] and
         bool(re.search(r'[A-Za-z\u4e00-\u9fff]',record.get('account',''))) and
         not re.fullmatch(rule['non_financial_row'],record.get('account','')))
@@ -156,15 +192,16 @@ def _eligible(record):
 def _proof(original,model,position,reviewer,author,model_position=None):
     model_position=model_position if model_position is not None else position
     old=original['records'].get(position);current=model['records'].get(model_position)
-    if not old or not current or not _eligible(old) or old['value']==current.get('value'):return False
+    if not old or not current or not _eligible(old) or _same_value_and_state(old,current):return False
     if _claim(old)!=_claim(current):return False
-    if reviewer.verdict(current)=='independently_verified' or reviewer.verdict(old)=='independent_value_mismatch':return False
+    if old.get('source_state') and (not _state_population_proven(original,old,reviewer) or reviewer.source_identity_incomplete(old['key'])):return False
+    if reviewer.verdict(current)=='independently_verified' or _original_refuted(old,reviewer):return False
     node=_paragraph(model,model_position);baseline=_paragraph(original,position)
     if baseline is None or not (_numeric_revision(node,author) or _header_rotation(original,model,model_position,current,author)):return False
     # A model may roll a whole band. This fact can now occupy a physical
     # column whose rejected text belongs to another period. The immutable
     # fact literal, not that column's deleted text, is preservation evidence.
-    return decimal(paragraph_text(baseline)) is not None
+    return _literal_matches(old,paragraph_text(baseline))
 
 
 def prepare(root,candidate,reviewer,author):
@@ -184,7 +221,7 @@ def prepare(root,candidate,reviewer,author):
             model_position=_matching(model,old);trial_position=_matching(trial,old)
             if model_position is None or trial_position is None:continue
             record=trial['records'][trial_position];current=model['records'][model_position]
-            if record.get('value')!=current.get('value'):continue
+            if not _same_value_and_state(record,current):continue
             if not _proof(raw,model,position,reviewer,author,model_position):continue
             node=_paragraph(trial,trial_position)
             if node is None:continue
@@ -216,12 +253,12 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
         origin_position=_matching(original,record);prior_position=_matching(prior,record)
         if origin_position is None or prior_position is None:return False
         raw=original['records'][origin_position]
-        if record.get('value')!=raw.get('value'):return False
+        if not _same_value_and_state(record,raw):return False
         if not _proof(original,prior,origin_position,reviewer,reviewer.retention_author,prior_position):return False
         from .check import signature,resolve_revisions
         a=_paragraph(views[0],position);b=_paragraph(original,origin_position);previous=_paragraph(prior,prior_position)
         if a is None or b is None or previous is None:return False
-        if decimal(paragraph_text(a))!=decimal(paragraph_text(b)):return False
+        if not _same_literal(paragraph_text(a),paragraph_text(b)):return False
         try:
             rejected_before=resolve_revisions(copy.deepcopy(previous),False,reviewer.retention_author)
             rejected_after=resolve_revisions(copy.deepcopy(a),False,reviewer.retention_author)
