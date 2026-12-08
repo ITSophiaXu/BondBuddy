@@ -442,7 +442,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     account(row_label)==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'] and
                     all(known_state(value) for col,_,value in row if col!=label_axes[0]) and
                     not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) for h in header.values()) and
-                    format_evidence(title,rows,label_axes[0],table_owner,_outline)):break
+                    format_evidence(title,rows,label_axes[0],table_owner,_outline,node)):break
                 for col,width,value in row:
                     for logical in range(col,col+width):
                         header[logical]=header.get(logical,'')+' '+value
@@ -502,7 +502,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
             if not label_cols and point_allowed:label_cols=sorted(point_axes-set(columns))
             entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
-            income_format=(format_evidence(title,data_rows,label_cols[0],table_owner,_outline)
+            income_format=(format_evidence(title,data_rows,label_cols[0],table_owner,_outline,node,head_count)
                            if not target and len(label_cols)==1 and not entity_cols else None)
             physical_rows=node.findall(q('tr'))
             section_unknown=False
