@@ -34,6 +34,17 @@ def _pending(plan,name,sc,perimeter,reason):
         'period':None,'expected':None,'action':'unresolved','reason':reason})
 
 
+def _pending_candidates(plan,rows,reason):
+    seen={p['id'] for p in plan['positions']}
+    for row in rows:
+        ident=row['identity'];token='disclosure-source-candidate:'+_token(ident)
+        if token in seen:continue
+        seen.add(token)
+        plan['positions'].append({'id':token,'kind':'unlocated','account':ident['account'],
+            'scope':ident['scope'],'period':ident['end'],'identity':copy.deepcopy(ident),
+            'expected':None,'action':'unresolved','reason':reason})
+
+
 def prepare(plan,baseline,layouts,data):
     original_ids={p['id'] for p in plan['positions']}
     original_cells=defaultdict(list)
@@ -90,7 +101,8 @@ def prepare(plan,baseline,layouts,data):
         if not rows:
             _pending(plan,name,sc,perimeter,'disclosure_current_period_note_missing');continue
         if not any(r['identity']['level']=='table_total' for r in rows):
-            _pending(plan,name,sc,perimeter,'disclosure_note_total_or_scope_unconfirmed');continue
+            _pending(plan,name,sc,perimeter,'disclosure_note_total_or_scope_unconfirmed')
+            _pending_candidates(plan,rows,'disclosure_note_total_or_scope_unconfirmed');continue
         anchor=discussions[(name,sc)];safe=True;reason=None;by_identity=defaultdict(list)
         populations=defaultdict(lambda:defaultdict(set))
         for r in rows:
@@ -110,7 +122,8 @@ def prepare(plan,baseline,layouts,data):
         captions=[b for l in layouts if l.get('financial') for b in l['blocks'] if b['kind']=='t' and
                   note_perimeter(b['title'],issuer)==perimeter and scope(semantic_text(b['title'],(issuer,))) in (None,sc) and _simple(b)]
         if not captions:
-            _pending(plan,name,sc,perimeter,'disclosure_source_table_structure_requires_review');continue
+            _pending(plan,name,sc,perimeter,'disclosure_source_table_structure_requires_review')
+            _pending_candidates(plan,rows,'disclosure_source_table_structure_requires_review');continue
         caption=captions[0]['title'];source_unit=unique[0]['identity']['unit']
         note_type=next((kind for kind,rule in RULES['note_types'].items() if re.search(rule['pattern'],caption)),None)
         if note_type not in _rule(name)['note_types']:safe=False;reason='disclosure_note_type_rule_uncovered'
