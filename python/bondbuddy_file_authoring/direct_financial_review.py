@@ -672,8 +672,28 @@ class OriginalReviewer:
         if record['value']!=rounded(evidence[0]['value'],record['quantum']):return 'independent_value_mismatch'
         return 'independently_verified'
 
+    def observations(self,root,*,baseline_periods=(),include_empty=False,original_units=None):
+        """Reuse a bounded private parse of EXACT XML and all scan context.
+
+        Source selection and verdicts are deliberately recomputed. Returned
+        records have no XML nodes and are deeply isolated from both callers
+        and the parser's original result. The cache belongs to one reviewer.
+        """
+        from collections import OrderedDict
+        key=(E.tostring(root),self.issuer,repr(baseline_periods),include_empty,repr(original_units))
+        cache=getattr(self,'_observation_cache',None)
+        if cache is None:cache=OrderedDict();self._observation_cache=cache
+        if key in cache:
+            cache.move_to_end(key)
+            return copy.deepcopy(cache[key])
+        records=scan(root,self.issuer,target=True,baseline_periods=baseline_periods,
+                     include_empty=include_empty,original_units=original_units)
+        cache[key]=copy.deepcopy(records)
+        while len(cache)>2:cache.popitem(last=False)
+        return copy.deepcopy(cache[key])
+
     def certify(self,root):
-        return [{**record,'review':self.verdict(record)} for record in scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)]
+        return [{**record,'review':self.verdict(record)} for record in self.observations(root,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)]
 
     def population_check(self,records,blocks):
         target=defaultdict(set)
@@ -712,8 +732,8 @@ class OriginalReviewer:
     def check(self,before,after,blocks):
         if _event_claims(before,blocks,self.issuer)!=_event_claims(after,blocks,self.issuer):
             return False,'independent_event_date_changed',0
-        old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)
-        new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)
+        old=self.observations(before,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)
+        new=self.observations(after,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)
         old_body=before.find(q('body'));new_body=after.find(q('body'))
         structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
                     len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
