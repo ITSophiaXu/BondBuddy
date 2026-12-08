@@ -2,7 +2,9 @@
 
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from functools import lru_cache
 import json
+import re
 
 from scripts.eval.core.draft_core import CLAUSE_BOUNDARY, disclosure_context, disclosure_table_titles
 from . import align, numbers, periods
@@ -42,6 +44,80 @@ def _periods_for(case, core_table, metric, positions, base):
     return target, old
 
 
+@lru_cache(maxsize=2048)
+def _location_quote(text):
+    """Compare prose anchors without using a displayed amount to select an occurrence."""
+    text = text or ""
+    spans = [(p["start"], p["end"], "<period>") for p in periods.scan_periods(text)]
+    spans.extend((n["start"], n["end"], "<value>") for n in numbers.scan_numbers(text, context="narrative"))
+    start, pieces = 0, []
+    for left, right, token in sorted(spans):
+        if left >= start:
+            pieces.extend((text[start:left], token))
+            start = right
+    return align._norm("".join(pieces) + text[start:])
+
+
+def _section_key(anchor):
+    return tuple(align._norm(item) for item in anchor.get("section", ()))
+
+
+def _caption(position):
+    anchor = position["anchor"]
+    physical = numbers.caption_key(anchor.get("table_caption", ""))
+    return physical or numbers.caption_key((position.get("disclosure_title") or {}).get("text", ""))
+
+
+def _relaxed(position, hit):
+    """Only these three structural differences can be relaxed for a candidate."""
+    wanted, actual = position["anchor"], hit["anchor"]
+    differences = []
+    if "table_ordinal" in wanted or "table_caption" in wanted:
+        title = _caption(position)
+        if title and title != _caption(hit):
+            differences.append("table_caption")
+        elif wanted.get("table_caption") and not title and numbers.caption_key(actual.get("table_caption", "")):
+            differences.append("table_caption")
+        if "table_occurrences" in wanted:
+            occurrence_changed = any(wanted[k] != actual.get(k) for k in ("table_occurrence", "table_occurrences"))
+        else:
+            occurrence_changed = "table_ordinal" in wanted and wanted["table_ordinal"] != actual.get("table_ordinal")
+        if occurrence_changed or (not title and "table_ordinal" in wanted and wanted["table_ordinal"] != actual.get("table_ordinal")):
+            differences.append("table_occurrence")
+    if _section_key(wanted) != _section_key(actual):
+        differences.append("section")
+    return differences
+
+
+def _equivalent_forms(position, hit):
+    before, after = position["anchor"], hit["anchor"]
+    if position["kind"] == "table_cell":
+        left = before.get("column", {}).get("header", "")
+        right = after.get("column", {}).get("header", "")
+    else:
+        left, right = before.get("quote_hint", ""), after.get("quote_hint", "")
+    def dates(text):
+        return [(p["period"], align._norm(p["raw"])) for p in periods.scan_periods(text) if p["period"]]
+    result = []
+    if left != right:
+        a, b = dates(left), dates(right)
+        if a and a != b and [p for p, _ in a] == [p for p, _ in b]:
+            result.append("date")
+    unit_fields = [(before.get(k, ""), after.get(k, "")) for k in ("row_label", "table_caption")]
+    unit_fields.append((left, right))
+    frozen_unit = (position.get("gold_number") or {}).get("unit")
+    actual_unit = hit["number"].get("unit")
+    if ((frozen_unit in numbers.CURRENCY_SCALE and actual_unit in numbers.CURRENCY_SCALE and frozen_unit != actual_unit)
+            or any(align._norm(a) != align._norm(b)
+                   and (numbers.without_currency_note(a) != align._norm(a)
+                        or numbers.without_currency_note(b) != align._norm(b))
+                   and (numbers.without_currency_note(a) == numbers.without_currency_note(b)
+                        or numbers.unit_from_text(a) != numbers.unit_from_text(b))
+                   for a, b in unit_fields)):
+        result.append("unit")
+    return result
+
+
 class _DocumentIndex:
     """Reduce repeated scans while keeping caption siblings for duplicate-table anchors."""
 
@@ -52,7 +128,7 @@ class _DocumentIndex:
         self.cells = [(p, align._norm(p["text"])) for p in align.cell_narratives(doc)]
         self.tables = []
         for table in doc["tables"]:
-            group = (table["story"], tuple(table["section"]), align._norm(table.get("title", table["caption"])))
+            group = (table["story"], tuple(table["section"]), numbers.caption_key(table.get("title") or table["caption"]))
             labels = {align._account_label(r["label"]) for r in table["rows"] if not r["is_header"]}
             self.tables.append((table, group, labels))
 
@@ -80,13 +156,15 @@ class _MetricLookup:
 
     def _is_issuer_disclosure(self, hit):
         candidate = disclosure_context(hit, self.document.titles, self.options["scope"], self.entities)
+        if "disclosure_title" in candidate:
+            hit["disclosure_title"] = candidate["disclosure_title"]
         if "issuer_attribution" in candidate:
             hit["issuer_attribution"] = candidate["issuer_attribution"]
         return self.issuer_disclosure(candidate, self.entities)
 
     def _find(self, doc, period, anchor=None):
         return align.find_metric_positions(doc, period=period, anchor=anchor, **self.options,
-                                           candidate_filter=self._is_issuer_disclosure)
+                                           candidate_filter=self._is_issuer_disclosure, quote_key=_location_quote)
 
     def all(self, period):
         if not period:
@@ -101,7 +179,8 @@ class _MetricLookup:
             return []
         anchor = position["anchor"]
         rows = self.all(period)
-        exact = [h for h in rows if h["kind"] == position["kind"] and h["anchor"] == anchor]
+        exact = [h for h in rows if position["kind"] == h["kind"] == "table_cell"
+                 and h["anchor"] == anchor and not _relaxed(position, h)]
         if exact:
             return exact
         doc = self.doc
@@ -110,8 +189,12 @@ class _MetricLookup:
         else:
             doc = {"tables": [], "paragraphs": doc["paragraphs"], "cell_narratives": doc["cell_narratives"]}
         # Body anchors omit the story field in serialized ledgers.
-        return [h for h in self._find(doc, period, {**anchor, "story": anchor.get("story", "body")})
-                if h["kind"] == position["kind"]]
+        hint = {**anchor, "story": anchor.get("story", "body")}
+        hint["_core_exact"] = True
+        if position["kind"] == "table_cell" and (anchor.get("table_caption") or position.get("disclosure_title")):
+            hint["_core_title"] = _caption(position)
+        return [h for h in self._find(doc, period, hint)
+                if h["kind"] == position["kind"] and not _relaxed(position, h)]
 
     def scan(self, period):
         """Include self-contained prose inside table cells and unresolved target-period mentions."""
@@ -181,13 +264,14 @@ class _MetricLookup:
             return []
         anchor = position["anchor"]
         if "cell_paragraph" in anchor:
-            hits = [h for h in possible if "cell_paragraph" in h["anchor"] and align.cell_anchor_matches(h["anchor"], anchor)]
+            hits = [h for h in possible if "cell_paragraph" in h["anchor"]
+                    and align.cell_anchor_matches(h["anchor"], anchor) and not _relaxed(position, h)]
         else:
             hits = [h for h in possible if "cell_paragraph" not in h["anchor"]
                     and h["anchor"].get("story", "body") == anchor.get("story", "body")
-                    and align._section_fit(h["anchor"]["section"], anchor.get("section"))]
+                    and _section_key(h["anchor"]) == _section_key(anchor)]
         if len(hits) > 1 and anchor.get("quote_hint"):
-            scores = [SequenceMatcher(None, align._norm(anchor["quote_hint"]), align._norm(h["anchor"]["quote_hint"]),
+            scores = [SequenceMatcher(None, _location_quote(anchor["quote_hint"]), _location_quote(h["anchor"]["quote_hint"]),
                                       autojunk=False).ratio() for h in hits]
             hits = [h for h, score in zip(hits, scores) if score == max(scores)]
         if len(hits) > 1 and "old_paragraph" in anchor:
@@ -195,6 +279,99 @@ class _MetricLookup:
             if exact:
                 return exact
         return hits
+
+    def candidates(self, position, period):
+        frozen = position["anchor"]
+        by_stage = defaultdict(list)
+        for hit in self.all(period):
+            actual = hit["anchor"]
+            if (hit["kind"] != position["kind"] or actual.get("story", "body") != frozen.get("story", "body")
+                    or ("cell_paragraph" in actual) != ("cell_paragraph" in frozen)):
+                continue
+            axes = ("row_occurrences", "row_occurrence", "column_occurrences", "column_occurrence",
+                    "cell_paragraph", "cell_paragraphs", "cell_row_key", "cell_metric_occurrences")
+            if any(k in frozen and frozen[k] != actual.get(k) for k in axes):
+                continue
+            relaxed = _relaxed(position, hit)
+            if not relaxed:
+                continue
+            stage = 3 if "section" in relaxed else 2 if "table_occurrence" in relaxed else 1
+            by_stage[stage].append(_candidate(hit, relaxed))
+        return by_stage[min(by_stage)] if by_stage else []
+
+    def locate_failure(self, position, period, candidates):
+        anchor = position["anchor"]
+        if position["kind"] != "table_cell":
+            if candidates:
+                return {"section": "section_not_found", "table_caption": "table_not_found",
+                        "table_occurrence": "table_occurrence_changed"}[candidates[0]["relaxed"][-1]]
+            paragraphs = [p for p in [*self.doc["paragraphs"], *self.doc["cell_narratives"]]
+                          if p["story"] == anchor.get("story", "body") and _section_key(p) == _section_key(anchor)]
+            if not paragraphs:
+                return "narrative_position_not_found"
+            found = [obs for p in paragraphs for obs in
+                     periods.scan_periods(p["text"], glossary_terms=self.options["glossary_terms"])]
+            if not found or all(obs["period"] is None for obs in found):
+                return "date_unparsed"
+            return "narrative_position_not_found" if any(p["period"] == period for p in found) else "period_column_not_found"
+
+        if candidates and all(c["relaxed"] == ["table_occurrence"] for c in candidates):
+            return "table_occurrence_changed"
+        tables = [t for t, _, _ in self.document.tables if t["story"] == anchor.get("story", "body")]
+        section = [t for t in tables if _section_key(t) == _section_key(anchor)]
+        title = _caption(position)
+        def same_title(table):
+            if not title and not anchor.get("table_caption"):
+                return table["ordinal"] == anchor.get("table_ordinal", table["ordinal"])
+            raw = table["caption"]
+            recovered = self.document.titles.get((table["locator"].get("part"), table["locator"].get("table")), {})
+            name = numbers.caption_key(raw)
+            if title:
+                return title == (name or numbers.caption_key(recovered.get("text") or table.get("title", "")))
+            return not name
+        matching = [t for t in section if same_title(t)]
+        if not matching:
+            if any(same_title(t) for t in tables):
+                return "section_not_found"
+            return "table_not_found"
+        if "table_occurrences" in anchor:
+            if len(matching) != anchor["table_occurrences"]:
+                return "table_occurrence_changed"
+            index = anchor["table_occurrence"] - 1
+            matching = matching[index:index+1]
+        elif "table_ordinal" in anchor:
+            matching = [t for t in matching if t["ordinal"] == anchor["table_ordinal"]]
+        if not matching:
+            return "table_occurrence_changed"
+
+        accounts = {align._account_label(a) for a in self.aliases}
+        body = [(t, r) for t in matching for r in t["rows"] if not r["is_header"]]
+        with_row = [(t, r) for t, r in body if align._account_label(r["label"]) in accounts]
+        if not with_row:
+            for _, row in body:
+                label = align._norm(row["label"])
+                note = re.fullmatch(r"(.+)\(([^()]+)\)", label)
+                if note and align._account_label(note[1]) in accounts and re.search(r"单位|元|币", note[2]):
+                    return "unit_unparsed"
+            return "row_label_not_found"
+        columns = [(t, c) for t, _ in with_row for c in t["columns"] if c["index"] > 0]
+        dated = [(t, c) for t, c in columns
+                 if align._column_period_matches(c, period, t, self.options["glossary_terms"])]
+        if not dated:
+            if any(any(p["period"] is None for p in periods.scan_periods(
+                    c["header"], glossary_terms=self.options["glossary_terms"])) for _, c in columns):
+                return "date_unparsed"
+            if any(c.get("period") or c.get("periods") or
+                   periods.parse_period(c["header"], glossary_terms=self.options["glossary_terms"]) for _, c in columns):
+                return "period_column_not_found"
+            return "date_unparsed"
+        if self.options["scope"] and not any(
+                (align._column_scope(t, c) or "consolidated") == self.options["scope"] for t, c in dated):
+            return "scope_mismatch"
+        measure = "share" if self.options["unit"] == "PERCENT" else "amount"
+        if not any(c.get("measure") in (None, measure) for _, c in dated):
+            return "measure_mismatch"
+        return "position_not_found"
 
     def missing_form(self, position):
         """Bind a missing-position decision to the corresponding output context."""
@@ -279,6 +456,11 @@ def _output_form(hit):
     if hit["kind"] == "table_cell":
         return hit["number"].get("raw", "")
     return hit["anchor"].get("quote_hint", hit["number"].get("raw", ""))
+
+
+def _candidate(hit, relaxed):
+    return {"anchor": hit["anchor"], "locator": hit["locator"], "actual": _plain_number(hit["number"]),
+            "relaxed": relaxed, **({"disclosure_title": hit["disclosure_title"]} if hit.get("disclosure_title") else {})}
 
 
 def _review_hit(key, hit, expected, reason):
@@ -374,7 +556,7 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
                     prior_values = [old_number]
                     retaining = bool(hits)
             options[pos_id] = hits
-            entries.append((row, position, prior_values, retaining, output))
+            entries.append((row, position, prior_values, retaining, output, target))
         if not uncertain and row["applicability"] == "applicable":
             for hit in [*observations, *unsupported]:
                 number = hit["number"]
@@ -395,7 +577,7 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
     active = active_decisions(decisions, case_id)
     equivalent_scan = {}
     verdicts = []
-    for row, position, old_values, retaining, output in entries:
+    for row, position, old_values, retaining, output, target in entries:
         pos_id = position["pos_id"]
         hits, hit = options[pos_id], assigned.get(pos_id)
         if hit:
@@ -419,8 +601,17 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
                   "expected": row.get("expected"), "output_form_sha256": digest, "ignored": False}
         if hit and hit.get("issuer_attribution", {}).get("status") == "ambiguous":
             record["issuer_attribution"] = hit["issuer_attribution"]
+        candidates, failure = [], None
         if not hit and hits:
-            record["candidates"] = [{"locator": h["locator"], "actual": _plain_number(h["number"])} for h in hits]
+            candidates = [_candidate(h, []) for h in hits]
+            failure = "ambiguous_location"
+        elif not hit:
+            candidates = output.candidates(position, target)
+            failure = output.locate_failure(position, target, candidates)
+        elif reason == "unknown_unit":
+            failure = "unit_unparsed"
+        record.update(locate_failure=failure, candidates=candidates,
+                      equivalent_forms=_equivalent_forms(position, hit) if hit else [])
         decision = active.get(("pos_id", pos_id, digest))
         if correct is None and reason != "unresolved_ruler" and decision and decision["decision"] in ("equivalent", "fail"):
             record.update(correct=decision["decision"] == "equivalent", ignored=decision["decision"] == "equivalent",

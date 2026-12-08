@@ -1348,6 +1348,13 @@ def _table_fit(table, anchor):
         return False
     if not _section_fit(table["section"], anchor.get("section")):
         return False
+    if "_core_title" in anchor:
+        if tuple(map(_norm, table["section"])) != tuple(map(_norm, anchor.get("section", ()))):
+            return False
+        physical = numbers.caption_key(table["caption"])
+        # A standalone currency note can hide a substantive title held in the disclosure ledger.
+        # The caller checks that recovered title after the issuer filter has supplied it.
+        return not physical or physical == anchor["_core_title"]
     caption = anchor.get("table_caption", "")
     if caption:
         return SequenceMatcher(None, _norm(table["caption"]), _norm(caption), autojunk=False).ratio() >= TABLE_THRESHOLD
@@ -1383,7 +1390,7 @@ _ACCOUNT_SIGN_NOTE = re.compile(
 
 def _account_label(text):
     """Remove row numbering and loss-sign instructions without changing the account itself."""
-    label = _ACCOUNT_PREFIX.sub("", _label(text))
+    label = _ACCOUNT_PREFIX.sub("", _label(numbers.without_currency_note(text)))
     return _ACCOUNT_SIGN_NOTE.sub("", label)
 
 
@@ -1524,7 +1531,7 @@ def core_scope_context(paragraph):
 
 
 def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, glossary_terms=None, unit=None,
-                          metrics=(), candidate_filter=None):
+                          metrics=(), candidate_filter=None, quote_key=_norm):
     """Return every candidate with location evidence. Return tied candidates to the caller."""
     aliases = {_label(name) for name in labels if name}
     names = _metric_names(metrics)
@@ -1536,14 +1543,18 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
     glossary = glossary_terms if glossary_terms is not None else doc.get("glossary_terms", {})
     results = []
     if "metric_label" not in hint and "old_paragraph" not in hint:
+        def table_group(table):
+            return (table["story"], tuple(table["section"]),
+                    numbers.caption_key(table.get("title") or table["caption"]))
+
         table_groups = defaultdict(list)
         for table in doc["tables"]:
-            group = (table["story"], tuple(table["section"]), _norm(table.get("title", table["caption"])))
+            group = table_group(table)
             table_groups[group].append(table)
         for table in doc["tables"]:
             if not _table_fit(table, hint):
                 continue
-            group = (table["story"], tuple(table["section"]), _norm(table.get("title", table["caption"])))
+            group = table_group(table)
             members = table_groups[group]
             occurrence = next(n for n, member in enumerate(members, 1) if member is table)
             if "table_occurrences" in hint:
@@ -1568,8 +1579,8 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
             period_columns = {c["index"] for c in table["columns"] if c.get("period") or c.get("periods")}
             target_rows = _core_metric_rows(body_rows, aliases, period_columns | columns.keys())
             ranked_rows = _core_axis_positions(
-                body_rows, target_rows, hint, "row", lambda r: _label(r["label"]),
-                _label(hint["row_label"]) if hint.get("row_label") else None)
+                body_rows, target_rows, hint, "row", lambda r: _account_label(r["label"]),
+                _account_label(hint["row_label"]) if hint.get("row_label") else None)
             for row_index, row, row_count in ranked_rows:
                 for col_start, cell in _cells(row).items():
                     if col_start not in columns:
@@ -1581,6 +1592,11 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                            "column": _column_spec(col), "column_occurrence": col_index,
                            "column_occurrences": col_count}
                     number = _value_cell(cell, col, table, row["label"], names)
+                    if number["status"] == "value":
+                        declared, display_unit = numbers.location_unit(row["label"], col["header"],
+                                                                      table["caption"], metric_unit)
+                        if declared and display_unit != number.get("unit"):
+                            number = numbers.parse_number(cell["text"], context="cell", unit=display_unit)
                     results.append({"kind": "table_cell", "anchor": pos, "locator": _location(cell), "number": number})
     cell_hint = "cell_paragraph" in hint
     if cell_hint or not any(k in hint for k in ("table_caption", "table_ordinal", "row_label", "column")):
@@ -1593,6 +1609,8 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                 continue
             text = paragraph["text"]
             if not any(name in _norm(text) for name in aliases):
+                continue
+            if hint.get("_core_exact") and tuple(map(_norm, paragraph["section"])) != tuple(map(_norm, hint.get("section", ()))):
                 continue
             if not _section_fit(paragraph["section"], hint.get("section")):
                 continue
@@ -1628,7 +1646,7 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
             if exact:
                 results = exact
         if hint.get("quote_hint"):
-            ranked = [(SequenceMatcher(None, _norm(hint["quote_hint"]), _norm(r["anchor"].get("quote_hint")),
+            ranked = [(SequenceMatcher(None, quote_key(hint["quote_hint"]), quote_key(r["anchor"].get("quote_hint")),
                                        autojunk=False).ratio(), r) for r in results]
             best = max(score for score, _ in ranked)
             results = [r for score, r in ranked if score == best]

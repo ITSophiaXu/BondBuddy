@@ -43,6 +43,12 @@ npm run eval:core:freeze -- --case upd-synthetic-001 --sheet "$BB_EVAL_HOME/core
 
 对单独登记的历史政策样本，将 `BB_EVAL_CASES_DIR` 指向归档索引，然后运行 `npm run eval:core:from-policy -- --case upd-rq-202509`。转换核对原政策的科目及位置，另列新指标。
 
+### 核心位置的定位明细
+
+核心表格按章节、表题、同题表序次、科目、期间及合并或母公司口径定位，再比较该格数值。元、万元和亿元可写在表题、列名或行名里；行单位优先于列单位，列单位优先于表题。金额按显示单位和精度比较。日期写法如 `2026年6月30日`、`2026-06-30`、`2026年6月末`、`2026.6.30` 表示同一天，期间列仍须与冻结期间和口径相符。
+
+`core.jsonl` 的 `equivalent_forms` 记录识别出的 `unit`、`date` 写法差异。`locate_failure` 给出失败的定位条件，`candidates` 中的 `relaxed` 指明表题、同题表序次或章节的差异。候选保留实际坐标及数值供复核。评分卡的 `core.locate_failures` 和 `evidence.json` 的 `core_locate_failures` 汇总各原因的条数。
+
 ## 应改清单
 
 ```sh

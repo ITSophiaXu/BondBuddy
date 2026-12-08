@@ -1,6 +1,7 @@
 """Financial number parsing and comparison for the update evaluator."""
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from functools import lru_cache
 import re
 import unicodedata
 
@@ -29,6 +30,61 @@ _SCAN_TOKEN = re.compile(
     rf"|(?:[+-]{_SPACE})?{_SCAN_VALUE}{_SUFFIX})(?![A-Za-z0-9_]|\.[0-9])"
 )
 _LIST_LINK = re.compile(r"\s*(?:、|,|，|和|及|以及|与|或)\s*")
+
+
+_CURRENCY = r"(?:人民币)?(?:亿元|万元|元)"
+_CURRENCY_NOTE = re.compile(
+    rf"(?:\((?:(?:金额|货币)?单位:?)?{_CURRENCY}\)|(?:金额|货币)?单位:?{_CURRENCY})[。.，,]?$"
+)
+
+
+@lru_cache(maxsize=2048)
+def without_currency_note(text):
+    """Remove only an explicit, supported currency declaration from a title or axis label."""
+    compact = "".join(unicodedata.normalize("NFKC", text or "").split())
+    return _CURRENCY_NOTE.sub("", compact).rstrip("，,")
+
+
+@lru_cache(maxsize=2048)
+def caption_key(text):
+    """Distinguish a table title from a standalone line of supported display units."""
+    title = without_currency_note(text)
+    note = title.strip("().。")
+    note = re.sub(r"^(?:金额|货币)?单位:?", "", note)
+    if note and all(word.removeprefix("人民币") in UNIT_LABELS for word in re.split(r"[、,/和及]", note)):
+        return ""
+    return title
+
+
+@lru_cache(maxsize=2048)
+def location_unit(row_label, header, caption, metric_unit):
+    """Read the most specific printed unit, preserving unknown denominations."""
+    for index, text in enumerate((row_label, header, caption)):
+        label = "".join(unicodedata.normalize("NFKC", text or "").split()).rstrip("。.")
+        match = re.search(r"\(([^()]*)\)$|(?:金额|货币)?单位:([^()]*)$", label)
+        note = (match[1] if match[1] is not None else match[2]) if match else label
+        explicit = bool(re.match(r"^(?:金额|货币)?单位:?", note)) or bool(match and match[2])
+        note = re.sub(r"^(?:金额|货币)?单位:?", "", note)
+        # A plain account name or date is not itself a unit declaration.
+        if not explicit and not (match or index == 2 and not re.search(r"[\s()]", label)):
+            continue
+        if not explicit and not re.fullmatch(r"[各A-Za-z\u3400-\u9fff%]*(?:元|币|%|倍)", note):
+            continue
+        if not match and not explicit and note not in UNIT_LABELS:
+            continue
+        words = re.split(r"[、,/和及]", note)
+        units = {UNIT_LABELS.get(word.removeprefix("人民币")) for word in words}
+        if index == 2 and metric_unit in ("PERCENT", "TIMES"):
+            # Currency defaults on a mixed table never override a ratio metric.
+            if metric_unit not in units:
+                continue
+        if len(units) > 1 and None not in units:
+            if metric_unit in ("PERCENT", "TIMES"):
+                units.intersection_update({metric_unit})
+            else:
+                units.intersection_update(CURRENCY_SCALE)
+        return True, next(iter(units)) if len(units) == 1 else None
+    return False, None
 
 
 def unit_from_text(text):
