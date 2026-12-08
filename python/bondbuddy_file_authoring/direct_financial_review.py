@@ -55,8 +55,13 @@ def _event_claims(root,blocks,owner):
     for bi in blocks:
         for paragraph in body[bi].iter(q('p')):
             text=paragraph_text(paragraph)
-            for date in periods(text):
-                if _event_date(text,date,owner):claims[(date.get('start'),date['end'])]+=1
+            events=[date for date in periods(text) if _event_date(text,date,owner)]
+            for date in events:claims[(date.get('start'),date['end'])]+=1
+            from .direct_financial_periods import binding_claim
+            # The lexer can see only a range's final year. Preserve its first
+            # year too, without interpreting that event as financial coverage.
+            ranges,_=binding_claim(text,events,(owner,))
+            for raw in ranges:claims[('literal_event_range',raw)]+=1
     return claims
 
 
@@ -232,8 +237,12 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 local=[{**d,'span':[i+declaration.start() for i in d['span']]} for d in annotated]
             if not local and '分别' in declaration[0] and baseline_periods:
                 local=[{'end':p,'start':None} if isinstance(p,str) else p for p in baseline_periods]
+            from .direct_financial_periods import respectively_dates,binding_claim,uncertain_identity
+            is_series='分别' in declaration[0]
+            sequence=respectively_dates(clause,local,len(matches),(owner,),point=account(label) not in FLOW) if is_series else None
+            ambiguous_series=is_series and sequence is None
             for ordinal,match in enumerate(matches):
-                candidates=local if len(local)==len(matches) and (len(local)>1 or '分别' in declaration[0]) else local[-1:]
+                candidates=(sequence or []) if is_series else local[-1:]
                 dt=candidates[ordinal] if len(candidates)==len(matches) else candidates[0] if len(candidates)==1 else {}
                 reference_context=semantic_text(clause[min(dt.get('span',[declaration.start()])[0],declaration.start()):declaration.start()],(owner,))
                 for name in sorted(PRIMARY_ACCOUNTS|set(ALIASES),key=len,reverse=True):reference_context=reference_context.replace(name,'')
@@ -247,9 +256,14 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 derived=bool(re.search(REVIEW_RULES['derived_clause']['pattern'],tail))
                 semantic_qualifier=re.sub(REVIEW_RULES['reference_prefix']['pattern'],'',qualifier)
                 key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2]) if dt and not derived else None
+                temporal={}
+                if ambiguous_series:
+                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2]) if local and not derived else None
+                    temporal={'period_binding_claim':binding_claim(clause,local,(owner,)),
+                              'uncertain_identity':uncertain_identity(possible,clause,local,(owner,))}
                 parsed=decimal(match[1])
                 if parsed is None:continue
-                observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],
+                observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],**temporal,
                     'quantum':SCALES[match[2]]*Decimal(1).scaleb(parsed.as_tuple().exponent),'kind':'prose',
                     'span':(clause_match.start()+match.start(),clause_match.start()+match.end()),
                     'period_claim':(dt.get('start'),dt.get('end')),'unit':match[2]})
@@ -591,7 +605,7 @@ def contradictions(records):
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
         started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set);self.unknown_account_claims=defaultdict(set)
-        self.reconciliation_conflicts=set();self.states=defaultdict(list)
+        self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[]
         populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
         for source_ordinal,source in enumerate(sources or []):
@@ -612,6 +626,7 @@ class OriginalReviewer:
                                     (k[0],k[1],k[4],k[5],k[8],k[9],k[10]))
                             if actual==context:self.reconciliation_conflicts.add(k)
                     for record in records:
+                        if record.get('uncertain_identity'):self.uncertain_literal_claims.append(record['uncertain_identity'])
                         if record['key'] and record.get('source_state'):self.states[record['key']].append(record)
                         elif record['key']:self.index[record['key']].append(record)
                         elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
@@ -652,7 +667,9 @@ class OriginalReviewer:
         if not key:return False
         claims=self.unknown_account_claims.get(key[2])
         if claims is None:claims={(s,None) for s in self.unknown_account_scopes.get(key[2],())}
-        return any(s in (None,key[1]) and (excluded is None or excluded!=key[10]) for s,excluded in claims)
+        if any(s in (None,key[1]) and (excluded is None or excluded!=key[10]) for s,excluded in claims):return True
+        from .direct_financial_periods import possible_claim
+        return any(possible_claim(claim,key) for claim in self.uncertain_literal_claims)
 
     def verdict(self,record):
         if record.get('derivation'):
@@ -757,7 +774,7 @@ class OriginalReviewer:
         structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
                     len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
         if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
-        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'))
+        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'))
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
         reviewed=0;retained=0;retention_views=[]
         for r in new:
