@@ -514,9 +514,10 @@ def repair_document(root,plan,author,review_sources=None):
     reviewer.bind_original(original)
     if not review_sources.get('baseline'):reviewer.retention_original=None
     reviewer.errors.extend(review_sources.get('unchecked',[]))
+    from .repeated_occurrences import prepare as repeated_proposals,summarize as repeated_summary,model_edited_cells
+    model_edits=model_edited_cells(candidate,author)
     proposed=_repair_candidate(candidate,plan,author,original if review_sources.get('baseline') else None)
-    from .repeated_occurrences import prepare as repeated_proposals,summarize as repeated_summary
-    additional=repeated_proposals(candidate,plan,author,proposed)
+    additional=repeated_proposals(candidate,plan,author,proposed,model_edits)
     original_blocks=list(root.find(q('body')))
     for item in additional:item['_model_node']=original_blocks[item.pop('_original_block')]
     from ..direct_financial_preservation import prepare as preserve_original

@@ -3,7 +3,7 @@
 The frozen request/source identities authorize proposals, never a self-verdict.
 Raw-source review and normal dependency transactions decide every actual write.
 """
-import re
+import copy,re
 from collections import defaultdict,Counter
 from decimal import Decimal,ROUND_HALF_UP
 from .fact_identity import complete,identity_key,DIMENSIONS,UNKNOWN
@@ -12,7 +12,7 @@ from .parsing import fields,layout_document,numeric_columns
 from .primitives import decimal,display,semantic_text,scope
 from .source_structure import caption_key
 from .semantic_rules import REVIEW_RULES,STRUCTURE_RULES,VOCABULARY
-from ..word_patch import q,Patcher
+from ..word_patch import q,Patcher,paragraph_text
 
 
 def _whole(identity):
@@ -73,7 +73,33 @@ def _scope_known(table,field):
     return bool(declared)
 
 
-def prepare(root,plan,author,proposed):
+def model_edited_cells(root,author):
+    """Extra requests may repair model edits, not untouched original numbers.
+
+    Capture lineage before any checker proposal. A tracked new row/cell or a
+    numeric value changed by this author is necessary; another matching request
+    elsewhere, a caption edit or a formatting change cannot supply authority.
+    """
+    from ..check import resolve_revisions
+    changed=set()
+    def selected(node,path):return any(n.get(q('author'))==author for n in node.findall(path))
+    for table in root.find(q('body')):
+        if table.tag!=q('tbl'):continue
+        for row in table.findall(q('tr')):
+            inserted=selected(row,q('trPr')+'/'+q('ins'))
+            for cell in row.findall(q('tc')):
+                if inserted or selected(cell,q('tcPr')+'/'+q('cellIns')):
+                    changed.add(cell);continue
+                if not any(n.get(q('author'))==author and n.tag in {q('ins'),q('del'),q('moveFrom'),q('moveTo')} for n in cell.iter()):continue
+                try:old=resolve_revisions(copy.deepcopy(cell),False,author)
+                except ValueError:continue
+                current=decimal('\n'.join(paragraph_text(p) for p in cell.findall(q('p'))))
+                previous=decimal('\n'.join(paragraph_text(p) for p in old.findall(q('p'))))
+                if current is not None and current!=previous:changed.add(cell)
+    return changed
+
+
+def prepare(root,plan,author,proposed,model_edits):
     from .repair import try_replace
     from .auditing import select_tables,source_scope_conflicts
     rule=REVIEW_RULES['additional_occurrences'];issuer=plan.get('issuer_name');body=root.find(q('body'))
@@ -109,6 +135,8 @@ def prepare(root,plan,author,proposed):
                    '_original_block':origins[body[table['block']]],'row':field['row'],'cell':field['cell'],
                    'candidate_status':'pending','reason':'additional_source_unconfirmed','rule':rule['version']}
             entries.append(entry)
+            cell=body[table['block']].findall(q('tr'))[field['row']].findall(q('tc'))[field['cell']]
+            if cell not in model_edits:entry['reason']='additional_untouched_original_not_requested';continue
             if table['block'] in blocked:entry['reason']='additional_primary_population_veto';continue
             if not _scope_known(table,field):entry['reason']='additional_population_not_proven';continue
             if unavailable:entry['reason']='additional_source_inventory_incomplete';continue
@@ -125,7 +153,7 @@ def prepare(root,plan,author,proposed):
             if len(values)!=1 or len(literals)!=1:entry['reason']='additional_source_conflict';continue
             literal=next(iter(literals))
             if decimal(field['text'])==decimal(literal):entry.update(candidate_status='already_equal',reason='additional_primary_value_agrees');continue
-            cell=body[table['block']].findall(q('tr'))[field['row']].findall(q('tc'))[field['cell']];paragraphs=cell.findall(q('p'))
+            paragraphs=cell.findall(q('p'))
             if len(paragraphs)!=1 or not try_replace(paragraphs[0],field['text'],literal,patcher,author):entry['reason']='additional_revision_or_layout_ambiguous';continue
             entry.update(candidate_status='proposed',reason='additional_source_backed_proposal')
     return entries
