@@ -67,9 +67,9 @@ class StatementItemIdentityTests(unittest.TestCase):
         self.assertEqual(make_identity(note,{**field,'account':name},issuer=x.data['target']['issuer_name'])['account'],UNKNOWN)
 
     def test_a_named_member_and_structural_row_are_not_new_statement_accounts(self):
-        for label in ('entity','附注序号'):
+        for label in ('entity','附注序号','subset'):
             x,numeric,name,amount,before=probe('cash','identity','update')
-            value=x.data['target']['issuer_name'] if label=='entity' else label
+            value=x.data['target']['issuer_name'] if label=='entity' else '其中：'+name if label=='subset' else label
             x.original.tables[0].cell(1,1-numeric).text=value;x.source.tables[0].cell(1,1-numeric).text=value
             plan=locked(x)
             self.assertFalse(any(p.get('expected') is not None for p in plan['positions']))
