@@ -55,7 +55,7 @@ class SourcePeriodContextTests(unittest.TestCase):
         for anchor in ('missing','ambiguous'):
             x,end=setup(anchor=anchor)
             reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'],[{'end':end}])
-            self.assertFalse(any(k[2]=='资产总计' for k in reviewer.index),anchor)
+            self.assertFalse(any(k[2]=='资产总计' and any(r['kind']=='cell' for r in rs) for k,rs in reviewer.index.items()),anchor)
             p=locked(x);self.assertFalse(any(r.get('expected') is not None and r.get('account')=='资产总计' for r in p['positions']))
 
     def test_report_declaration_is_not_limited_to_first_blocks(self):
@@ -69,7 +69,9 @@ class SourcePeriodContextTests(unittest.TestCase):
         for row in table.rows[1:]:row.cells[2].text=row.cells[1].text;row.cells[3].text=row.cells[1].text
         table.cell(0,2).text='上期余额';table.cell(0,3).text='年初余额'
         reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
-        ends={k[10] for k in reviewer.index if k[2]=='资产总计'}
+        # The generator also contains a valid older prose snapshot; its own
+        # independent evidence must not be discarded by this cell probe.
+        ends={k[10] for k,rs in reviewer.index.items() if k[2]=='资产总计' and any(r['kind']=='cell' for r in rs)}
         self.assertEqual(ends,{end,str(d.year-1)+end[4:],str(d.year-1)+'-12-31'})
 
     def test_event_or_entity_dates_are_not_report_period_declarations(self):
@@ -78,7 +80,7 @@ class SourcePeriodContextTests(unittest.TestCase):
             text='发行人于'+str(d.year)+'年'+str(d.month)+'月成立。' if mode=='event' else '虚构'+str(d.year)+'年'+str(d.month)+'月有限公司'
             x.source.paragraphs[1]._p.addprevious(x.source.add_paragraph(text)._p)
             reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
-            self.assertFalse(any(k[2]=='资产总计' for k in reviewer.index),mode)
+            self.assertFalse(any(k[2]=='资产总计' and any(r['kind']=='cell' for r in rs) for k,rs in reviewer.index.items()),mode)
 
 
 if __name__=='__main__':unittest.main()
