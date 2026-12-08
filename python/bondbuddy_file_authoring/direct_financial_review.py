@@ -297,7 +297,7 @@ def _relative_original_date(text,base):
     return {**result,'raw':text,'span':[0,len(text)],'relative_original':True}
 
 
-def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False,original_units=None):
+def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False,original_units=None,prose_observer=None):
     """Read accepted semantics while retaining physical tracked-XML addresses."""
     root=parse_xml(E.tostring(root))
     origin='{urn:bondbuddy:independent-physical-origin}'
@@ -332,7 +332,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             if scope(semantic(text)) and len(text)<150 and '。' not in text:current_scope=scope(semantic(text))
             if text:prior.append(text)
             gap_page=gap_page or any(n.tag==q('lastRenderedPageBreak') or n.tag==q('br') and n.get(q('type'))=='page' for n in node.iter())
-            result.extend(_prose_observations(text,bi,owner,current_scope,baseline_periods))
+            result.extend((prose_observer or _prose_observations)(text,bi,owner,current_scope,baseline_periods))
         elif node.tag==q('tbl'):
             rows=_cells(node)
             metadata=VOCABULARY['caption_metadata']
@@ -672,6 +672,25 @@ class OriginalReviewer:
         if record['value']!=rounded(evidence[0]['value'],record['quantum']):return 'independent_value_mismatch'
         return 'independently_verified'
 
+    def prose_observations(self,text,block,owner,current_scope,baseline_periods):
+        """Memoize only a pure literal paragraph parse, never a source verdict.
+
+        A changed block address, owner, scope, text or declared period context
+        invalidates the observation. No XML nodes or primary identities enter
+        this reviewer-local cache; all returned containers are isolated.
+        """
+        from collections import OrderedDict
+        key=(text,block,owner,current_scope,repr(baseline_periods))
+        cache=getattr(self,'_prose_observation_cache',None)
+        if cache is None:cache=OrderedDict();self._prose_observation_cache=cache
+        if key in cache:
+            cache.move_to_end(key)
+            return copy.deepcopy(cache[key])
+        records=_prose_observations(text,block,owner,current_scope,baseline_periods)
+        cache[key]=copy.deepcopy(records)
+        while len(cache)>4096:cache.popitem(last=False)
+        return copy.deepcopy(cache[key])
+
     def observations(self,root,*,baseline_periods=(),include_empty=False,original_units=None):
         """Reuse a bounded private parse of EXACT XML and all scan context.
 
@@ -687,7 +706,7 @@ class OriginalReviewer:
             cache.move_to_end(key)
             return copy.deepcopy(cache[key])
         records=scan(root,self.issuer,target=True,baseline_periods=baseline_periods,
-                     include_empty=include_empty,original_units=original_units)
+                     include_empty=include_empty,original_units=original_units,prose_observer=self.prose_observations)
         cache[key]=copy.deepcopy(records)
         while len(cache)>2:cache.popitem(last=False)
         return copy.deepcopy(cache[key])
