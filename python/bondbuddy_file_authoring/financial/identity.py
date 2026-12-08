@@ -2,13 +2,19 @@
 from __future__ import annotations
 from .parsing import *
 from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN,statement_item_account
-from .semantic_rules import VOCABULARY
+from .semantic_rules import VOCABULARY,ROLE_EQUIVALENCE,STRUCTURE_RULES
 from .period_binding import date_roles,source_report_dates
 from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location
 
-def _peer_reporting_scope(headers,fallback):
+def _peer_reporting_scope(headers,fallback,composite_allowed=False,owners=()):
     claims=None
-    for header in headers:
+    rule=VOCABULARY['composite_scope_header']
+    for raw in headers:
+        text=entity_literal(semantic_text(raw,owners))
+        if re.match(rule['relative_prefix'],text) and any(token in text for token in VOCABULARY['reporting_scope_labels']['values']):
+            if not composite_allowed or not re.fullmatch(rule['pattern'],text):return None
+            header=text
+        else:header=header_evidence(text)
         declared={scope(token) for token in VOCABULARY['reporting_scope_labels']['values'] if token in header}
         if not declared:continue
         if claims is not None and not declared<=claims:return None
@@ -94,11 +100,17 @@ def source_facts(layouts, data):
                 for cell in row:
                     if cell is label:continue
                     if (cell.get('_source_block',table['block']),cell['row'],cell['cell']) in parsed or decimal(cell['text']) is None:continue
-                    headers=[header_evidence(h['text'],table.get('_identity_issuer','')) for rr in table['rows'][:header_count] for h in rr
+                    headers=[h['text'] for rr in table['rows'][:header_count] for h in rr
                              if h['col']<=cell['col']<h['col']+h['span']]
-                    header=' '.join(headers)
+                    header=' '.join(header_evidence(h,table.get('_identity_issuer','')) for h in headers)
                     if re.search(VOCABULARY['structural_column']['pattern'],header):continue
-                    peer_scope=_peer_reporting_scope(headers,table.get('scope') or ds)
+                    head=[h for rr in table['rows'][:header_count] for h in rr]
+                    rule=VOCABULARY['composite_scope_header']
+                    axes={h['col'] for h in head if re.fullmatch(rule['label_axis'],compact(h['text']))}
+                    allowed=(table['family'] in ROLE_EQUIVALENCE['statement_item_namespace']['families'] and
+                        not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic(table['title'])) and
+                        len(axes)==1 and not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],h['text']) for h in head))
+                    peer_scope=_peer_reporting_scope(headers,table.get('scope') or ds,allowed,(issuer,report_owner,table.get('_identity_issuer')))
                     incomplete_source_accounts.add((candidate,peer_scope))
             segment_columns,_=numeric_columns(table,table_period,ds or "unresolved",u)
             if any(c.get("concept") for c in segment_columns.values()):

@@ -197,6 +197,13 @@ VOCABULARY = {
     'member_number': {'pattern':r'^(?:[一二三四五六七八九十百\d]+[、.]|\([一二三四五六七八九十百\d]+\))+', 'basis':'An ordinal prefix presents a named member; it does not rename the legal entity', 'counterexample':'A name containing an ordinal without a delimiter remains intact.'},
     'header_context': {'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)|资产负债表|现金流量表|利润表|本期|本年|上期|上年|期初|期末|年初|金额|人民币|单位|万元|亿元|元|占比|比例|比重|公司|其中|%|倍', 'basis':'Existing parser period/scope/measure labels are not column members', 'counterexample':'An unrecognized region, counterparty or component remains unknown.'},
     'flow_component': {'pattern':r'营业收入|营业成本|收入|成本', 'basis':'An existing parsed revenue/cost concept labels the column measure', 'counterexample':'Do not remove an unknown business member.'},
+    'composite_scope_header': {
+        'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?(?:[-—–:/\s]+(?:合并|母公司)|\((?:合并|母公司)\))',
+        'relative_prefix':r'^(?:本期|本年|上期|上年|期末|期初|年初)',
+        'label_axis':r'^(?:项目|科目|指标)$',
+        'statement_title':r'资产负债表|利润表|现金流量表',
+        'basis':'A complete relative-period plus separated reporting-population declaration on an explicit statement account axis supplies population evidence only for incomplete-peer exclusion. NFKC presentation normalization preserves separators and paired parentheses. It does not establish a date or certify the incomplete fact.',
+        'counterexample':'Declared entity literals remain opaque. A company/member axis, a non-statement, malformed composite, same/unknown/conflicting population or a missing date never authorizes a financial write.'},
     'reporting_scope_labels': {'values':('合并','母公司'),
         'basis':'Consolidated financial statements and parent-only financial statements describe different reporting populations; a lower header may narrow an explicit set of populations, but contradictory/widening or still ambiguous scope evidence cannot inherit a convenient table caption.',
         'counterexample':'An unknown or conflicting scope may still be the same fact and must veto it; legal entity-name literals do not declare a reporting population.'},
