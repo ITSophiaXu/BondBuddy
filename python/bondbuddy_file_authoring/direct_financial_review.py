@@ -242,7 +242,8 @@ def _original_report_date(root,headers,owner):
         if not ds:continue
         rest=text
         for d in reversed(ds):rest=rest[:d['span'][0]]+rest[d['span'][1]:]
-        if header or re.fullmatch(rule['label'],compact(rest)) or len(text)<150 and re.search(rule['financial_title'],text):declarations.extend(ds)
+        title_rest=rest.replace(owner,'') if isinstance(owner,str) and owner else rest
+        if header or re.fullmatch(rule['label'],compact(rest)) or re.search(rule['financial_title'],text) and re.fullmatch(rule['title_tail'],compact(title_rest)):declarations.extend(ds)
     ends={d['end'] for d in declarations}
     starts={d.get('start') or d['end'][:4]+'-01-01' for d in declarations if d.get('start') or '年度' in d['raw']}
     if len(ends)!=1 or len(starts)>1:return None

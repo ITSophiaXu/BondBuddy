@@ -48,8 +48,9 @@ def source_report_dates(layout,owner):
         if not dates:continue
         residual=text
         for d in reversed(dates):residual=residual[:d['span'][0]]+residual[d['span'][1]:]
+        title_residual=residual.replace(owner,'') if isinstance(owner,str) and owner and owner!='unknown' else residual
         permitted=(is_header or re.fullmatch(rule['label'],compact(residual)) or
-            len(text)<150 and re.search(rule['financial_title'],value))
+            re.search(rule['financial_title'],value) and re.fullmatch(rule['title_tail'],compact(title_residual)))
         if permitted:found.extend({**d,'start':d.get('start') or (d['end'][:4]+'-01-01' if '年度' in d['raw'] else None)} for d in dates)
     return found
 

@@ -68,7 +68,10 @@ def source_facts(layouts, data):
                     relative=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],compact(h)) for h in path]
                     relative=[m for m in relative if m]
                     return not relative or all(m['when']=='本年' for m in relative)
-                source_fields=[f for f in source_fields if known_flow_start(f)]
+                for f in source_fields:
+                    if not known_flow_start(f):
+                        f['source_flow_start_unconfirmed']=True
+                        f['identity']['start']=None
             parsed={(f.get('_source_block',table['block']),f['row'],f['cell']) for f in source_fields}
             _,header_count=numeric_columns(table,table_period,ds,u)
             for row in table['rows']:
@@ -106,7 +109,7 @@ def source_facts(layouts, data):
                 key = (f["scope"], f["period"], f["account"])
                 location=source_location(layout,table,f)
                 is_flow=f['account'] in FLOW or table['family'] in {'income','cash'} or f.get('identity',{}).get('measure')=='flow'
-                source_start=(f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
+                source_start=None if f.get('source_flow_start_unconfirmed') else (f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
                     f['period'][4:]==table_period[4:] else f['period'][:4]+'-01-01')) if is_flow else None
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],

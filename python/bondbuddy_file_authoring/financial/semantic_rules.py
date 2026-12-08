@@ -130,6 +130,7 @@ PERIOD_RULES = {
     'source_report_context': {
         'label':r'^(?:报告期间|报表期间|财务报告期|截至|截止)?[:：()（）\s]*$',
         'financial_title':r'财务报表|财务报告|资产负债表|利润表|现金流量表',
+        'title_tail':r'^(?:[\s:：()（）]|合并|母公司|年度|半年度|季度|中期|财务报表|财务报告|资产负债表|利润表|现金流量表|附注|及其|及|报告)*$',
         'relative':r'^(?P<when>本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?$',
         'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. Opening means the day before an explicit reporting start; prior year preserves the same interval. Explicit column dates retain their own authority.',
         'counterexample':'Events, entity-name dates, multiple conflicting report periods and a requested target cutoff cannot supply missing source coverage.'},
