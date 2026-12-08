@@ -85,6 +85,18 @@ def _perimeter(title, issuer):
     return re.sub(r'[^\w\u4e00-\u9fff]','',value)
 
 
+def _literal_statement_item(title,raw_label,member_path=(),member_entities=(),owner=None):
+    """Independent raw row-role evidence; no primary namespace or identity."""
+    title=compact(semantic_text(title,(owner,)));raw_label=entity_literal(raw_label)
+    canonical=account(raw_label);rule=ROLE_EQUIVALENCE['statement_item_namespace']
+    _,prefix=_outline(raw_label,owner);unprefixed=compact(raw_label[prefix:])
+    return bool(re.search(r'资产负债表|利润表|现金流量表',title) and canonical not in rule['non_items'] and
+        not _identifier(raw_label) and not re.search(VOCABULARY['named_entity']['pattern'],raw_label) and
+        not unprefixed.startswith(VOCABULARY['subset_prefix']['value']) and not member_entities and len(member_path or ())<=1 and
+        not re.search(rule['metadata'],canonical) and not re.search(rule['unconfirmed_label'],raw_label) and
+        not re.search(rule['blocked_title'],title))
+
+
 def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
@@ -94,13 +106,8 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
     stated_flow=bool(re.search(r'利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
-    literal_statement_item=False;item_rule=ROLE_EQUIVALENCE['statement_item_namespace']
-    explicit_statement=bool(re.search(r'资产负债表|利润表|现金流量表',title))
-    if (base is None and explicit_statement and canonical not in item_rule['non_items'] and
-        not _identifier(raw_label) and not re.search(VOCABULARY['named_entity']['pattern'],label) and
-        not label.startswith(VOCABULARY['subset_prefix']['value']) and not member_entities and len(member_path or ())<=1 and
-        not re.search(item_rule['metadata'],canonical) and not re.search(item_rule['blocked_title'],title)):
-        base=canonical;literal_statement_item=True
+    literal_statement_item=base is None and _literal_statement_item(title,raw_label,member_path,member_entities,owner)
+    if literal_statement_item:base=canonical
     if base is None:
         candidates=[a for a in PRIMARY_ACCOUNTS if a in title and not any(a!=b and a in b and b in title for b in PRIMARY_ACCOUNTS)]
         if len(candidates)==1:base=candidates[0]
@@ -427,6 +434,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                                    'unit':mu,
                                    'logical_table':logical_block,
                                    'row_member_path':path,
+                                   'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
                                    **({'source_state':state} if parsed is None else {}),
                                    'row':ri,'cell':ci,'account':unresolved_account if section_unknown else account(label),'reconciliation_complete':complete})
@@ -530,7 +538,7 @@ class OriginalReviewer:
                     for record in records:
                         if record['key'] and record.get('source_state'):self.states[record['key']].append(record)
                         elif record['key']:self.index[record['key']].append(record)
-                        elif record.get('value') is not None and record.get('account') in PRIMARY_ACCOUNTS:self.unknown_accounts.add(record['account'])
+                        elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):self.unknown_accounts.add(record['account'])
             except Exception:self.errors.append('independent_source_unreadable')
         self.population_views=populations
         self.formulas=None;self.original_units={}

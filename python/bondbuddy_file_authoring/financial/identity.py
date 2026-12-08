@@ -1,7 +1,7 @@
 """Financial checker identity; moved without behavior changes."""
 from __future__ import annotations
 from .parsing import *
-from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN
+from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN,statement_item_account
 from .semantic_rules import VOCABULARY
 from .period_binding import date_roles,source_report_dates
 from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location
@@ -75,13 +75,19 @@ def source_facts(layouts, data):
             parsed={(f.get('_source_block',table['block']),f['row'],f['cell']) for f in source_fields}
             _,header_count=numeric_columns(table,table_period,ds,u)
             for row in table['rows']:
-                if not row or account(row[0]['text']) not in PRIMARY_ACCOUNTS:continue
-                for cell in row[1:]:
+                if not row:continue
+                label=next((c for c in row if c['col']==c.get('_row_label_col')),row[0])
+                candidate=account(label['text'])
+                literal=statement_item_account(table,{'account':table['family']+'/'+candidate,'label':label['text'],
+                    'row_members':label.get('_row_members'),'row_entity_members':label.get('_row_entity_members')})
+                if candidate not in PRIMARY_ACCOUNTS and literal!=candidate:continue
+                for cell in row:
+                    if cell is label:continue
                     if (cell.get('_source_block',table['block']),cell['row'],cell['cell']) in parsed or decimal(cell['text']) is None:continue
                     header=' '.join(h['text'] for rr in table['rows'][:header_count] for h in rr
                                     if h['col']<=cell['col']<h['col']+h['span'])
                     if re.search(VOCABULARY['structural_column']['pattern'],header):continue
-                    incomplete_source_accounts.add(account(row[0]['text']))
+                    incomplete_source_accounts.add(candidate)
             segment_columns,_=numeric_columns(table,table_period,ds or "unresolved",u)
             if any(c.get("concept") for c in segment_columns.values()):
                 segment_fields=fields(table,table_period,ds or "unresolved",u,True)

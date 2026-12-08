@@ -225,8 +225,9 @@ ROLE_EQUIVALENCE = {
         'non_items':('合计','总计','小计','项目','科目','类别','金额','指标',''),
         'metadata':r'^(?:报表|表格)?(?:行次|序号|附注|页码|页次|编制单位|金额单位|单位名称)+(?:[:：].*)?$',
         'blocked_title':r'附注|明细|构成|结构|账龄|补充|调节|事项|摘要',
+        'unconfirmed_label':r'(?:未|尚未)(?:明确|识别|确定)(?:计量|口径|分类|科目|项目)|待(?:核实|确认|核对)(?:计量|口径|科目|项目)|(?:未知|未解析)(?:计量|口径|科目|项目)',
         'basis':'A directly labelled item in an explicit primary statement is identified by its canonical row literal and report role. An internal role/name lookup namespace is representation, not a financial concept or a child member. Measurement follows the statement role and explicit column terms, never an account allowlist.',
-        'counterexample':'A namespace from another role, an unproven parent path, a note/member/whereof row, an entity identifier or form metadata cannot become a whole statement account.'},
+        'counterexample':'A namespace from another role, an unproven parent path, a note/member/whereof row, an entity identifier or form metadata cannot become a whole statement account. An explicit measurement/meaning disclaimer remains pending; an accounting recognition term alone is not such a disclaimer.'},
 
     'analysis_named_account': {
         'blocked_caption':r'账龄|受限|受到限制|前[零一二三四五六七八九十百\d]+大|按.*(?:性质|对象)|账面余额|账面原值|账面净值|原价|减值|折旧|有息|期限',
