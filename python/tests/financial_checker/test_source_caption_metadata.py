@@ -66,3 +66,8 @@ class SourceCaptionTests(unittest.TestCase):
     def test_metadata_without_a_report_caption_does_not_invent_a_role(self):
         x,col,amount,_=prepared();x.source.paragraphs[2].text='一般说明'
         self.assertNotEqual(verdict(x,col,amount),'independently_verified')
+
+    def test_caption_and_publisher_entity_claims_cannot_override_each_other(self):
+        x,col,amount,_=prepared();other=x.data['target']['issuer_name'].replace('有限公司','虚构分部有限公司')
+        x.source.paragraphs[2].text=other+'合并资产负债表 单位：万元'
+        self.assertNotEqual(verdict(x,col,amount),'independently_verified')
