@@ -68,6 +68,19 @@ def _caption(position):
     return physical or numbers.caption_key((position.get("disclosure_title") or {}).get("text", ""))
 
 
+def _cell_anchor_matches(actual, wanted):
+    if "cell_paragraph" not in wanted:
+        return align.cell_anchor_matches(actual, wanted)
+
+    def equivalent(anchor):
+        column = anchor["column"]
+        return {**anchor, "table_caption": numbers.caption_key(anchor.get("table_caption", "")),
+                "cell_row_key": numbers.without_currency_note(anchor["cell_row_key"]),
+                "column": {**column, "header": numbers.without_currency_note(column.get("header", ""))}}
+
+    return align.cell_anchor_matches(equivalent(actual), equivalent(wanted))
+
+
 def _relaxed(position, hit):
     """Only these three structural differences can be relaxed for a candidate."""
     wanted, actual = position["anchor"], hit["anchor"]
@@ -76,7 +89,7 @@ def _relaxed(position, hit):
         title = _caption(position)
         if title and title != _caption(hit):
             differences.append("table_caption")
-        elif wanted.get("table_caption") and not title and numbers.caption_key(actual.get("table_caption", "")):
+        elif wanted.get("table_caption") and not title and _caption(hit):
             differences.append("table_caption")
         if "table_occurrences" in wanted:
             occurrence_changed = any(wanted[k] != actual.get(k) for k in ("table_occurrence", "table_occurrences"))
@@ -131,6 +144,26 @@ class _DocumentIndex:
             group = (table["story"], tuple(table["section"]), numbers.caption_key(table.get("title") or table["caption"]))
             labels = {align._account_label(r["label"]) for r in table["rows"] if not r["is_header"]}
             self.tables.append((table, group, labels))
+            loc = table.get("locator", {})
+            printed = table.get("title")
+            if "table" in loc and numbers.caption_key(printed) and not numbers.caption_key(table["caption"]):
+                self.titles.setdefault((loc.get("part"), loc["table"]), {"text": printed, "locator": loc})
+
+    def legacy_title(self, position):
+        anchor = position["anchor"]
+        if not anchor.get("table_caption") or _caption(position) or "table_ordinal" not in anchor:
+            return position
+        label = align._account_label(anchor.get("row_label", ""))
+        matching = [table for table, _, labels in self.tables
+                    if table["story"] == anchor.get("story", "body") and _section_key(table) == _section_key(anchor)
+                    and table["ordinal"] == anchor["table_ordinal"] and not numbers.caption_key(table["caption"])
+                    and (not label or label in labels)]
+        if len(matching) == 1:
+            loc = matching[0].get("locator", {})
+            title = self.titles.get((loc.get("part"), loc.get("table")))
+            if title:
+                return dict(position, disclosure_title=title)
+        return position
 
     def relevant(self, aliases):
         accounts = {align._account_label(alias) for alias in aliases}
@@ -164,7 +197,8 @@ class _MetricLookup:
 
     def _find(self, doc, period, anchor=None):
         return align.find_metric_positions(doc, period=period, anchor=anchor, **self.options,
-                                           candidate_filter=self._is_issuer_disclosure, quote_key=_location_quote)
+                                           candidate_filter=self._is_issuer_disclosure, quote_key=_location_quote,
+                                           cell_match=_cell_anchor_matches)
 
     def all(self, period):
         if not period:
@@ -255,6 +289,8 @@ class _MetricLookup:
                     hit = {"kind": "narrative_number", "anchor": anchor,
                            "locator": align.narrative_locator(paragraph, offset + form_start, offset + form_end),
                            "number": {"status": "unsupported", "raw": spelling, "start": form_start, "end": form_end}}
+                    if any(d["period"] is None for d in dates) and not any(d["period"] == period for d in dates):
+                        hit["locate_failure"] = "date_unparsed"
                     if self._is_issuer_disclosure(hit):
                         unresolved.append(hit)
         return hits, unresolved
@@ -265,7 +301,7 @@ class _MetricLookup:
         anchor = position["anchor"]
         if "cell_paragraph" in anchor:
             hits = [h for h in possible if "cell_paragraph" in h["anchor"]
-                    and align.cell_anchor_matches(h["anchor"], anchor) and not _relaxed(position, h)]
+                    and _cell_anchor_matches(h["anchor"], anchor) and not _relaxed(position, h)]
         else:
             hits = [h for h in possible if "cell_paragraph" not in h["anchor"]
                     and h["anchor"].get("story", "body") == anchor.get("story", "body")
@@ -289,8 +325,12 @@ class _MetricLookup:
                     or ("cell_paragraph" in actual) != ("cell_paragraph" in frozen)):
                 continue
             axes = ("row_occurrences", "row_occurrence", "column_occurrences", "column_occurrence",
-                    "cell_paragraph", "cell_paragraphs", "cell_row_key", "cell_metric_occurrences")
+                    "cell_paragraph", "cell_paragraphs", "cell_metric_occurrences")
             if any(k in frozen and frozen[k] != actual.get(k) for k in axes):
+                continue
+            if "cell_paragraph" in frozen and (
+                    numbers.without_currency_note(frozen["cell_row_key"]) != numbers.without_currency_note(actual["cell_row_key"])
+                    or frozen.get("ordinal") != actual.get("ordinal")):
                 continue
             relaxed = _relaxed(position, hit)
             if not relaxed:
@@ -309,6 +349,12 @@ class _MetricLookup:
                           if p["story"] == anchor.get("story", "body") and _section_key(p) == _section_key(anchor)]
             if not paragraphs:
                 return "narrative_position_not_found"
+            owners = {token["scope"] for p in paragraphs for token in align._narrative_tokens(
+                p["text"], self.options["glossary_terms"], self.names, unit=self.options["unit"],
+                section=align.core_scope_context(p), core_accounts=True)
+                if token["label"] in self.aliases and token["period"] == period}
+            if owners and self.options["scope"] and self.options["scope"] not in owners:
+                return "scope_mismatch"
             found = [obs for p in paragraphs for obs in
                      periods.scan_periods(p["text"], glossary_terms=self.options["glossary_terms"])]
             if not found or all(obs["period"] is None for obs in found):
@@ -331,6 +377,8 @@ class _MetricLookup:
             return not name
         matching = [t for t in section if same_title(t)]
         if not matching:
+            if title and any(numbers.unparsed_caption_title(t["caption"], self.options["unit"]) == title for t in section):
+                return "unit_unparsed"
             if any(same_title(t) for t in tables):
                 return "section_not_found"
             return "table_not_found"
@@ -526,6 +574,7 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
         old_output = None
         observations, unsupported = output.scan(target)
         for position in positions:
+            position = base_index.legacy_title(position)
             pos_id = position["pos_id"]
             if pos_id in options:
                 raise ValueError("CORE_DUPLICATE_POS_ID")
@@ -608,6 +657,8 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
         elif not hit:
             candidates = output.candidates(position, target)
             failure = output.locate_failure(position, target, candidates)
+        elif hit.get("locate_failure"):
+            failure = hit["locate_failure"]
         elif reason == "unknown_unit":
             failure = "unit_unparsed"
         record.update(locate_failure=failure, candidates=candidates,

@@ -57,34 +57,65 @@ def caption_key(text):
 
 
 @lru_cache(maxsize=2048)
+def _unit_note(text, allow_bare):
+    compact = "".join(unicodedata.normalize("NFKC", text or "").split()).rstrip("。.")
+    match = re.search(r"\(([^()]*)\)$|((?:金额|货币)?单位):?([^():]+)$", compact)
+    if not match and not allow_bare:
+        return None
+    if match:
+        spelling = match[1] if match[1] is not None else match[3]
+        explicit = bool(match[2]) or bool(re.match(r"^(?:金额|货币)?单位", spelling))
+        spelling = re.sub(r"^(?:金额|货币)?单位:?", "", spelling)
+        stem = compact[:match.start()].rstrip("，,")
+    else:
+        spelling, stem, explicit = compact, "", False
+    words = [word.removeprefix("人民币") for word in re.split(r"[、,/和及]", spelling)]
+    if not explicit:
+        # Only a recognisable unit can make unlabelled parentheses a unit declaration.
+        foreign = {"USD", "HKD", "EUR", "JPY", "GBP", "AUD", "CAD", "CHF", "SGD", "NZD", "CNY", "RMB",
+                   "$", "US$", "HK$", "€", "£", "¥"}
+        if not all(word in UNIT_LABELS or word.upper() in foreign or
+                   re.fullmatch(r"[十百千万亿]*(?:美|港|澳|欧|日|加|新台)?元|[十百千万亿]*(?:人民币|港币|外币)", word)
+                   for word in words):
+            return None
+    return stem, frozenset(UNIT_LABELS.get(word) for word in words)
+
+
+@lru_cache(maxsize=2048)
 def location_unit(row_label, header, caption, metric_unit):
     """Read the most specific printed unit, preserving unknown denominations."""
     for index, text in enumerate((row_label, header, caption)):
-        label = "".join(unicodedata.normalize("NFKC", text or "").split()).rstrip("。.")
-        match = re.search(r"\(([^()]*)\)$|(?:金额|货币)?单位:([^()]*)$", label)
-        note = (match[1] if match[1] is not None else match[2]) if match else label
-        explicit = bool(re.match(r"^(?:金额|货币)?单位:?", note)) or bool(match and match[2])
-        note = re.sub(r"^(?:金额|货币)?单位:?", "", note)
-        # A plain account name or date is not itself a unit declaration.
-        if not explicit and not (match or index == 2 and not re.search(r"[\s()]", label)):
+        note = _unit_note(text, index == 2)
+        if note is None:
             continue
-        if not explicit and not re.fullmatch(r"[各A-Za-z\u3400-\u9fff%]*(?:元|币|%|倍)", note):
+        _, units = note
+        if index == 2 and metric_unit in ("PERCENT", "TIMES") and metric_unit not in units:
             continue
-        if not match and not explicit and note not in UNIT_LABELS:
-            continue
-        words = re.split(r"[、,/和及]", note)
-        units = {UNIT_LABELS.get(word.removeprefix("人民币")) for word in words}
-        if index == 2 and metric_unit in ("PERCENT", "TIMES"):
-            # Currency defaults on a mixed table never override a ratio metric.
-            if metric_unit not in units:
-                continue
         if len(units) > 1 and None not in units:
-            if metric_unit in ("PERCENT", "TIMES"):
-                units.intersection_update({metric_unit})
-            else:
-                units.intersection_update(CURRENCY_SCALE)
+            units = units & ({metric_unit} if metric_unit in ("PERCENT", "TIMES") else CURRENCY_SCALE.keys())
         return True, next(iter(units)) if len(units) == 1 else None
     return False, None
+
+
+_UNSUPPORTED_SUFFIX = re.compile(
+    r"\s*(?:[十百千万亿]*(?:(?:美|港|澳|欧|日|加|新台)元|港币|外币)"
+    r"|(?:[十百千][十百千万亿]*|[万亿][十百千万亿]+)(?:人民币)?元"
+    r"|(?:USD|HKD|EUR|JPY|GBP|AUD|CAD|CHF|SGD|NZD|CNY|RMB)(?![A-Za-z])|US\$|HK\$|\$|€|£|¥)",
+    re.IGNORECASE,
+)
+
+
+def unsupported_amount_suffix(text):
+    """Return a printed denomination the numeric scanner left after a bare amount."""
+    match = _UNSUPPORTED_SUFFIX.match(text)
+    return match[0] if match else ""
+
+
+def unparsed_caption_title(caption, metric_unit):
+    note = _unit_note(caption, True)
+    if note is not None and location_unit("", "", caption, metric_unit) == (True, None):
+        return note[0]
+    return None
 
 
 def unit_from_text(text):

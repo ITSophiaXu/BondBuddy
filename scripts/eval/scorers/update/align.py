@@ -1531,7 +1531,7 @@ def core_scope_context(paragraph):
 
 
 def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, glossary_terms=None, unit=None,
-                          metrics=(), candidate_filter=None, quote_key=_norm):
+                          metrics=(), candidate_filter=None, quote_key=_norm, cell_match=cell_anchor_matches):
     """Return every candidate with location evidence. Return tied candidates to the caller."""
     aliases = {_label(name) for name in labels if name}
     names = _metric_names(metrics)
@@ -1603,7 +1603,7 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
         paragraphs = [] if cell_hint else list(doc["paragraphs"])
         if cell_hint or not any(k in hint for k in ("metric_label", "old_paragraph")):
             virtual = doc["cell_narratives"] if "cell_narratives" in doc else cell_narratives(doc, aliases)
-            paragraphs.extend(p for p in virtual if cell_anchor_matches(p["cell_anchor"], hint))
+            paragraphs.extend(p for p in virtual if cell_match(p["cell_anchor"], hint))
         for paragraph in paragraphs:
             if paragraph.get("role") in ("toc", "heading", "formula_note"):
                 continue
@@ -1629,8 +1629,26 @@ def find_metric_positions(doc, *, labels, period, scope=None, anchor=None, gloss
                               quote_hint=hit["sentence"])
                 if "cell_anchor" in paragraph:
                     pos.update(paragraph["cell_anchor"], cell_metric_occurrences=len(hits))
+                number, end = hit["number"], hit["end"]
+                suffix = numbers.unsupported_amount_suffix(text[end:]) if number["status"] == "value" else ""
+                if suffix:
+                    end += len(suffix)
+                    number = dict(number, unit=None, raw=number["raw"] + suffix, end=number["end"] + len(suffix))
                 results.append({"kind": "narrative_number", "anchor": pos,
-                                "locator": narrative_locator(paragraph, hit["start"], hit["end"]), "number": hit["number"]})
+                                "locator": narrative_locator(paragraph, hit["start"], end), "number": number})
+    # The paragraph immediately before a table can contain just its units. Keep the
+    # reader's substantive title for new ledgers, including non-statement tables.
+    printed_titles = {}
+    for table in doc["tables"]:
+        loc = table.get("locator", {})
+        title = table.get("title", "")
+        if "table" in loc and numbers.caption_key(title) and not numbers.caption_key(table["caption"]):
+            printed_titles[loc.get("part"), loc["table"]] = {"text": title, "locator": loc}
+    for result in results:
+        loc = result["locator"]
+        title = printed_titles.get((loc.get("part"), loc.get("table")))
+        if title:
+            result["disclosure_title"] = title
     if candidate_filter is not None:
         results = [r for r in results if candidate_filter(r)]
     # A self-contained disclosure can occupy an ordinary target-period cell.
