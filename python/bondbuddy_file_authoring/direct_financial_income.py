@@ -1,16 +1,29 @@
 """Independent original income-format proof; no plan, expected or primary mapping."""
 import re
 from .financial.primitives import account,compact,semantic_text,periods,entity_literal
-from .financial.semantic_rules import ROLE_EQUIVALENCE,VOCABULARY
+from .financial.semantic_rules import ROLE_EQUIVALENCE,VOCABULARY,STRUCTURE_RULES
 
 
 def format_evidence(caption,rows,label_column,owner,outline,table,skip=0):
-    from .word_patch import q
+    from .word_patch import q,paragraph_text
     rule=ROLE_EQUIVALENCE['ordinary_income_topline_total']
     caption=semantic_text(caption,(owner,))
     for date in reversed(periods(caption)):caption=caption[:date['span'][0]]+caption[date['span'][1]:]
     for name in ('caption_number','caption_owner','caption_unit'):caption=re.sub(VOCABULARY[name]['pattern'],'',caption)
     if re.sub(r'[^\w\u4e00-\u9fff]','',caption)!=rule['caption']:return None
+    prefix_known=True
+    for raw_row in table.findall(q('tr'))[:skip]:
+        logical=0
+        for cell in raw_row.findall(q('tc')):
+            span=cell.find(q('tcPr')+'/'+q('gridSpan'));width=int(span.get(q('val'),'1')) if span is not None else 1
+            if logical<=label_column<logical+width:
+                value=' '.join(paragraph_text(p) for p in cell.findall(q('p')))
+                normalized=semantic_text(value,(owner,))
+                for date in reversed(periods(normalized)):normalized=normalized[:date['span'][0]]+normalized[date['span'][1]:]
+                for name in ('caption_number','caption_owner','caption_unit'):normalized=re.sub(VOCABULARY[name]['pattern'],'',normalized)
+                normalized=re.sub(r'[^\w\u4e00-\u9fff]','',normalized)
+                if normalized not in ('',rule['caption']) and not re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],normalized):prefix_known=False
+            logical+=width
     physical=table.findall(q('tr'))[skip:];labels=[]
     for i,row in enumerate(rows):
         for ci,(col,_,value) in enumerate(row):
@@ -33,8 +46,10 @@ def format_evidence(caption,rows,label_column,owner,outline,table,skip=0):
     top=min(ranks) if ranks else None;flat=not ranks
     closing=[r for r in claims if r[0]==rule['closing'] and (flat or r[1] is not None and r[1]==top) and
              not compact(entity_literal(r[3])[r[2]:]).startswith(VOCABULARY['subset_prefix']['value'])]
-    proven=(len(sources)==1 and (flat or sources[0][1] is not None and sources[0][1]==top) and len(closing)==1 and
-            sources[0][4] is not None and sources[0][4]==closing[0][4] and
+    observed=[r[4] for r in claims if r[4] is not None and not re.fullmatch(rule['subtraction'],compact(r[3])) and
+              not compact(entity_literal(r[3])[r[2]:]).startswith(VOCABULARY['subset_prefix']['value'])]
+    proven=(prefix_known and observed and len(sources)==1 and (flat or sources[0][1] is not None and sources[0][1]==top) and len(closing)==1 and
+            sources[0][4] is not None and sources[0][4]==closing[0][4]==min(observed) and
             any(re.fullmatch(rule['subtraction'],compact(raw)) for raw,_ in labels))
     return 'proven' if proven else 'possible'
 
