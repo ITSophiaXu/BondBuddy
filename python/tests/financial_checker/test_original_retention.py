@@ -3,7 +3,7 @@
 Origin: B/C5 tracing separates unsupported model edits from source-backed updates.
 This exercises original retention, not certification of an unknown financial fact.
 """
-import copy,unittest
+import copy,unittest,unicodedata
 from decimal import Decimal
 from io import BytesIO
 from .fixtures import TRANSFORMS
@@ -189,7 +189,7 @@ class OriginalRetentionTests(unittest.TestCase):
                 x.source.tables[0]._tbl.remove(x.source.tables[0].rows[1]._tr)
                 table=x.original.tables[0];table.add_column(table.columns[-1].width)
                 end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);new_end=str(year+1)+end[4:]
-                header=table.cell(0,1).text;table.cell(0,2).text=header.replace(str(year),str(year-1))
+                header=unicodedata.normalize('NFKC',table.cell(0,1).text);table.cell(0,2).text=header.replace(str(year),str(year-1))
                 table.cell(1,2).text=format((amount/3).quantize(Decimal('.01')),'f')
                 x.data['target']['details']['target_reporting_periods']=[{'end':new_end},{'end':end}]
                 plan=locked(x);original=copy.deepcopy(x.original._element);stream=BytesIO();x.original.save(stream)
@@ -198,7 +198,7 @@ class OriginalRetentionTests(unittest.TestCase):
                 for c,destination in ((1,year+1),(2,year)):
                     node=table.cell(0,c).paragraphs[0]._p;old=f.paragraph_text(node)
                     previous=year if c==1 else year-1
-                    patcher.patch(node,old,old.replace(str(previous),str(destination)))
+                    patcher.patch(node,old,unicodedata.normalize('NFKC',old).replace(str(previous),str(destination)))
                 for c,value in ((1,amount*5),(2,amount*2)):
                     node=table.cell(1,c).paragraphs[0]._p;patcher.patch(node,f.paragraph_text(node),format(value,'f'))
                 report=f.repair_document(x.original._element,plan,AUTHOR,sources)
