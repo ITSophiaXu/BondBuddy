@@ -145,3 +145,26 @@ class RelativeScopedPointTests(unittest.TestCase):
                 own='合并' if scope=='consolidated' else '母公司';table=x.source.tables[0];table.add_column(Twips(1800))
                 table.cell(0,2).text='期初-'+own;table.cell(1,2).text=format(amount*3,'f')
                 self.assertNotEqual(verdict(x,col,amount/2,earlier),'independently_verified')
+
+    def test_pure_original_coverage_metadata_preserves_the_observed_statement_role(self):
+        for transform in TRANSFORMS:
+            for scope in ('consolidated','parent'):
+                for case in ('update','correct','missing','ambiguous'):
+                    with self.subTest(transform=transform,scope=scope,case=case):
+                        x,col,amount,before=prepared(transform,case,scope);end=x.data['target']['details']['target_reporting_periods'][0]['end'];y,m,d=end.split('-')
+                        for table in list(x.source.tables):
+                            table.cell(0,1-col).text='资产'
+                            table._tbl.addprevious(x.source.add_paragraph(y+'年'+str(int(m))+'月'+str(int(d))+'日')._p)
+                        plan=locked(x)
+                        f.repair_document(x.original._element,plan,'Synthetic coverage caption',originals(x.data['target']['issuer_name'],x.source))
+                        actual=Decimal(f.table_layout(x.original.tables[0]._tbl)[1][col]['text'].replace(',',''))
+                        self.assertEqual(actual,amount if case in ('update','correct') else before)
+                        self.assertEqual(verdict(x,col,amount)=='independently_verified',case in ('update','correct'))
+
+    def test_event_and_conflicting_coverage_metadata_do_not_supply_a_point_role(self):
+        for event in (True,False):
+            with self.subTest(event=event):
+                x,col,amount,_=prepared();end=x.data['target']['details']['target_reporting_periods'][0]['end'];y,m,d=end.split('-')
+                text='成立日期：'+y+'年'+str(int(m))+'月'+str(int(d))+'日' if event else str(int(y)-1)+'年12月31日'
+                x.source.tables[0]._tbl.addprevious(x.source.add_paragraph(text)._p)
+                self.assertNotEqual(verdict(x,col,amount),'independently_verified')
