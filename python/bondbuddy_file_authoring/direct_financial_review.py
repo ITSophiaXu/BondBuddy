@@ -128,7 +128,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     if base is None:
         candidates=[a for a in PRIMARY_ACCOUNTS if a in title and not any(a!=b and a in b and b in title for b in PRIMARY_ACCOUNTS)]
         if len(candidates)==1:base=candidates[0]
-    statement=bool(re.search(r'资产负债表|利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
+    statement=bool(re.search(r'资产负债表|利润表|现金流量表',title)) and not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],title)
     analysis=bool(re.search(VOCABULARY['analysis_caption']['pattern'],title))
     if (target_analysis and canonical==base and not
         re.search(ROLE_EQUIVALENCE['analysis_named_account']['blocked_caption'],title)):
