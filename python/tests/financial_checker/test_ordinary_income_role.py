@@ -95,6 +95,16 @@ class OrdinaryToplineTests(unittest.TestCase):
                     x,_=fixture('correct');peer,_=fixture('correct',mode=mode);peer.source.tables[0].cell(1,1).text=literal
                     a=from_fixture(x);b=from_fixture(peer);r=v.OriginalReviewer([*a['materials'],*[{**m,'name':'peer-'+m['name']} for m in b['materials']]],a['issuer_name']);found=r.certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review']=='independently_verified',mode=='parent_missing_period')
 
+    def test_equal_nonzero_indentation_still_proves_peers(self):
+        from lxml import etree as E
+        for flat in (False,True):
+            with self.subTest(flat=flat):
+                x,_=fixture('correct');t=x.source.tables[0]
+                for i,label in ((1,'营业收入'),(3,'营业利润')):
+                    if flat:t.cell(i,0).text=label
+                    props=E.SubElement(t.cell(i,0).paragraphs[0]._p,v.q('pPr'));E.SubElement(props,v.q('ind'),{v.q('left'):'420'})
+                s=from_fixture(x);found=v.OriginalReviewer(s['materials'],s['issuer_name']).certify(x.original._element);self.assertEqual(found[0]['review'],'independently_verified')
+
     def test_uniform_flat_account_axis_has_the_same_observed_format(self):
         x,_=fixture('correct');t=x.source.tables[0]
         for row in t.rows:
