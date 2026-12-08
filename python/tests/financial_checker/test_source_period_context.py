@@ -74,6 +74,25 @@ class SourcePeriodContextTests(unittest.TestCase):
         ends={k[10] for k,rs in reviewer.index.items() if k[2]=='资产总计' and any(r['kind']=='cell' for r in rs)}
         self.assertEqual(ends,{end,str(d.year-1)+end[4:],str(d.year-1)+'-12-31'})
 
+    def test_same_cutoff_different_intervals_are_ambiguous(self):
+        x,end=setup();d=date.fromisoformat(end)
+        x.source.paragraphs[1]._p.addprevious(x.source.add_paragraph('报告期间：'+str(d.year)+'年7—'+str(d.month)+'月')._p)
+        reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+        self.assertFalse(any(k[2]=='资产总计' and any(r['kind']=='cell' for r in rs) for k,rs in reviewer.index.items()))
+        self.assertFalse(any(p.get('account')=='资产总计' and p.get('expected') is not None for p in locked(x)['positions']))
+
+    def test_a_point_cutoff_cannot_invent_a_current_flow_start(self):
+        x,end=setup();d=date.fromisoformat(end)
+        for p in x.source.paragraphs:
+            if p.text.startswith('报告期间'):p.text='报告期间：'+str(d.year)+'年'+str(d.month)+'月'+str(d.day)+'日'
+            if '发行人合并资产负债表' in p.text:p.text='发行人合并利润表 单位：万元'
+        x.source.tables[0].cell(0,1).text='本期金额';x.source.tables[0].cell(1,0).text='营业收入'
+        from bondbuddy_file_authoring.direct_financial_review import scan
+        rows=scan(x.source._element,x.data['target']['issuer_name'])
+        first=x.source._element.body.index(x.source.tables[0]._tbl)
+        selected=[r for r in rows if r['kind']=='cell' and r['block']==first and r['row']==1]
+        self.assertTrue(selected);self.assertTrue(all(r['key'] is None for r in selected))
+
     def test_event_or_entity_dates_are_not_report_period_declarations(self):
         for mode in ('event','entity'):
             x,end=setup(anchor='missing');d=date.fromisoformat(end)
