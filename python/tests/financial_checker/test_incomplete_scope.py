@@ -84,3 +84,15 @@ class IncompleteScopeTests(unittest.TestCase):
         reviewer=OriginalReviewer(sources['materials'],sources['issuer_name']);reviewer.bind_original(x.original._element)
         record=next(r for r in scan(x.original._element,sources['issuer_name'],target=True) if r['kind']=='cell' and r.get('value') is not None)
         with self.subTest(stage='independent'):self.assertNotEqual(reviewer.verdict(record),'independently_verified')
+
+    def test_a_more_specific_scope_header_may_refine_a_combined_parent_header(self):
+        x,col,amount,before=prepared();peer=x.source.tables[1]
+        row=peer._tbl.findall(f.q('tr'))[0];peer._tbl.insert(peer._tbl.index(row),copy.deepcopy(row))
+        peer.cell(0,col).text='合并及母公司';peer.cell(1,col).text='母公司'
+        plan=locked(x);p=next(p for p in plan['positions'] if p['kind']=='cell')
+        with self.subTest(stage='primary'):self.assertIsNotNone(p['expected'])
+        x.original.tables[0].cell(1,col).text=format(amount,'f')
+        sources=originals(x.data['target']['issuer_name'],x.source)
+        reviewer=OriginalReviewer(sources['materials'],sources['issuer_name']);reviewer.bind_original(x.original._element)
+        record=next(r for r in scan(x.original._element,sources['issuer_name'],target=True) if r['kind']=='cell' and r.get('value') is not None)
+        with self.subTest(stage='independent'):self.assertEqual(reviewer.verdict(record),'independently_verified')
