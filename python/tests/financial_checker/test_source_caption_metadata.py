@@ -71,3 +71,9 @@ class SourceCaptionTests(unittest.TestCase):
         x,col,amount,_=prepared();other=x.data['target']['issuer_name'].replace('有限公司','虚构分部有限公司')
         x.source.paragraphs[2].text=other+'合并资产负债表 单位：万元'
         self.assertNotEqual(verdict(x,col,amount),'independently_verified')
+
+    def test_metadata_recovery_does_not_promote_a_note_containing_a_statement_name(self):
+        x,col,amount,_=prepared()
+        for doc in (x.original,x.source):doc.tables[0].cell(1,1-col).text='资产总计'
+        x.source.paragraphs[2].text='发行人合并资产负债表附注明细 单位：万元'
+        self.assertNotEqual(verdict(x,col,amount),'independently_verified')
