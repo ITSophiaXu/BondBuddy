@@ -5,7 +5,7 @@ No primary plan, expected value or source-selection object is consumed here.
 """
 import copy,re
 from collections import defaultdict
-from .word_patch import q,paragraph_text
+from .word_patch import q,paragraph_text,Patcher
 from .financial.primitives import decimal,entity_literal,semantic_text,unit,scope,periods
 from .financial.semantic_rules import REVIEW_RULES,VOCABULARY
 
@@ -83,7 +83,6 @@ def _eligible(record):
 
 
 def _proof(original,model,position,reviewer,author,model_position=None):
-    from .check import resolve_revisions,signature
     model_position=model_position if model_position is not None else position
     old=original['records'].get(position);current=model['records'].get(model_position)
     if not old or not current or not _eligible(old) or old['value']==current.get('value'):return False
@@ -91,8 +90,10 @@ def _proof(original,model,position,reviewer,author,model_position=None):
     if reviewer.verdict(current)=='independently_verified' or reviewer.verdict(old)=='independent_value_mismatch':return False
     node=_paragraph(model,model_position);baseline=_paragraph(original,position)
     if baseline is None or not _numeric_revision(node,author):return False
-    restored=resolve_revisions(copy.deepcopy(node),False,author)
-    return signature(restored)==signature(baseline) and decimal(paragraph_text(restored)) is not None
+    # A model may roll a whole band. This fact can now occupy a physical
+    # column whose rejected text belongs to another period. The immutable
+    # fact literal, not that column's deleted text, is preservation evidence.
+    return decimal(paragraph_text(baseline)) is not None
 
 
 def prepare(root,candidate,reviewer,author):
@@ -104,7 +105,7 @@ def prepare(root,candidate,reviewer,author):
     except ValueError:return []
     reviewer.retention_author=author
     originals=_views(original,reviewer,reviewer.retention_records);before=_views(root,reviewer);after=_views(candidate,reviewer);proposed=[]
-    reviewer.retention_views=originals
+    reviewer.retention_views=originals;patcher=Patcher(candidate,True,author)
     for anchor,views in originals.items():
         if len(views)!=1 or len(before.get(anchor,()))!=1 or len(after.get(anchor,()))!=1:continue
         raw,model,trial=views[0],before[anchor][0],after[anchor][0]
@@ -114,9 +115,14 @@ def prepare(root,candidate,reviewer,author):
             record=trial['records'][trial_position];current=model['records'][model_position]
             if record.get('value')!=current.get('value'):continue
             if not _proof(raw,model,position,reviewer,author,model_position):continue
-            node=_paragraph(trial,trial_position);source=_paragraph(model,model_position)
+            node=_paragraph(trial,trial_position)
             if node is None:continue
-            restored=resolve_revisions(copy.deepcopy(source),False,author)
+            if any(n.tag in (q('ins'),q('del')) and n.get(q('author'))!=author for n in node.iter()):continue
+            literal=paragraph_text(_paragraph(raw,position))
+            try:
+                restored=resolve_revisions(copy.deepcopy(node),False,author)
+                patcher.patch(restored,paragraph_text(restored),literal)
+            except (ValueError,TypeError,IndexError):continue
             node.getparent().replace(node,restored)
             proposed.append({'block':trial['block'],'row':trial_position[0],'cell':trial_position[1],'reason':'original_restored_pending_source'})
     return proposed
@@ -141,7 +147,13 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
         raw=original['records'][origin_position]
         if record.get('value')!=raw.get('value'):return False
         if not _proof(original,prior,origin_position,reviewer,reviewer.retention_author,prior_position):return False
-        from .check import signature
-        a=_paragraph(views[0],position);b=_paragraph(original,origin_position)
-        return a is not None and b is not None and signature(a)==signature(b)
+        from .check import signature,resolve_revisions
+        a=_paragraph(views[0],position);b=_paragraph(original,origin_position);previous=_paragraph(prior,prior_position)
+        if a is None or b is None or previous is None:return False
+        if decimal(paragraph_text(a))!=decimal(paragraph_text(b)):return False
+        try:
+            rejected_before=resolve_revisions(copy.deepcopy(previous),False,reviewer.retention_author)
+            rejected_after=resolve_revisions(copy.deepcopy(a),False,reviewer.retention_author)
+        except ValueError:return False
+        return signature(rejected_before)==signature(rejected_after)
     return False
