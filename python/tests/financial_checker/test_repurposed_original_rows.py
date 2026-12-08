@@ -70,7 +70,7 @@ class RepurposedOriginalRowTests(unittest.TestCase):
                     result=prepare(left,right,reviewer,author)
                     self.assertTrue(result)
                     table=right.find(f.q('body')).find(f.q('tbl'))
-                    inserted=table.findall(f.q('tr'))[1]
+                    inserted=next(row for row in table.findall(f.q('tr')) if row.find(f.q('trPr')+'/'+f.q('ins')) is not None)
                     if mode=='author':inserted.find(f.q('trPr')+'/'+f.q('ins')).set(f.q('author'),'Another synthetic author')
                     elif mode=='source':
                         for record in reviewer.index.values():
