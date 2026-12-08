@@ -69,6 +69,14 @@ class StatementItemIdentityTests(unittest.TestCase):
                 actual=Decimal(f.table_layout(x.original.tables[0]._tbl)[1][numeric]['text'].replace(',',''))
                 self.assertEqual(actual,before)
 
+    def test_measurement_disclaimer_is_not_a_literal_account_but_recognition_names_are(self):
+        for label,pending in (('尚未确定口径的分类项目',True),('未确认融资费用',False)):
+            with self.subTest(pending=pending):
+                x,numeric,name,amount,before=probe('balance','identity','update')
+                x.original.tables[0].cell(1,1-numeric).text=label;x.source.tables[0].cell(1,1-numeric).text=label
+                plan=locked(x)
+                self.assertEqual(any(p.get('expected') is not None for p in plan['positions']),not pending)
+
     def test_an_unrelated_namespace_or_note_cannot_claim_statement_identity(self):
         x,numeric,name,amount,before=probe('cash','identity','correct')
         table=next(b for b in f.layout_document(x.original._element.body) if b['kind']=='t')
