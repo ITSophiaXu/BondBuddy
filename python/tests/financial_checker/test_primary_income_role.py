@@ -25,6 +25,19 @@ def amount_at(x):
 
 
 class PrimaryIncomeRoleTests(unittest.TestCase):
+    def test_unknown_standalone_role_cannot_be_assumed_to_be_an_ordinary_format(self):
+        for transform in TRANSFORMS:
+            with self.subTest(transform=transform):
+                x,amount=fixture('update',transform);table=x.source.tables[0]
+                col=next(i for i,c in enumerate(table.rows[0].cells) if '年' in c.text)
+                row=table.add_row();row.cells[1-col].text='合成类别'+x.data['target']['issuer_name'][2:6]
+                row.cells[col].text=str(amount/7)
+                plan=locked(x);found=total_positions(plan);self.assertTrue(found)
+                self.assertTrue(all(p['action']=='unresolved' and p.get('expected') is None for p in found))
+                before=serialized(x.original._element)
+                f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x))
+                self.assertEqual(before,serialized(x.original._element))
+
     def test_primary_role_four_outcomes_all_transformations(self):
         for transform in TRANSFORMS:
             for case in ('update','correct','missing','ambiguous'):
