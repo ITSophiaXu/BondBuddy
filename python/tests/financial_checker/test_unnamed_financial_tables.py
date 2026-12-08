@@ -38,6 +38,7 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
                     report=f.repair_document(x.original._element,plan,AUTHOR,sources)
                     actual=Decimal(f.table_layout(x.original.tables[-1]._tbl)[1][col]['text'].replace(',',''))
                     self.assertEqual(actual,amount)
+                    self.assertNotIn(b'bb-original-table-block',serialized(x.original._element))
                     self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
                     if case!='correct':
                         self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
