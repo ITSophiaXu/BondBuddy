@@ -426,6 +426,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 if not flow_allowed or not re.fullmatch(point_grammar['pattern'],normalized):return None
                 found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
                 return found[0] if found else None
+            from .direct_financial_income import format_evidence
             for row in rows:
                 if not started and any(decimal(x[2]) is not None for x in row):break
                 label_axes=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
@@ -434,6 +435,14 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 dated_values=[value for col,_,value in row if col in columns]
                 known_state=lambda value:decimal(value) is not None or not value.strip() or bool(re.fullmatch(STRUCTURE_RULES['dash']['pattern'],value.strip()))
                 if started and row_label.strip() and account(row_label) not in ('项目','科目','类别','金额','指标','') and dated_values and all(known_state(value) for value in dated_values):break
+                # A nonnumeric first amount must not be consumed as another
+                # header when the complete original income format proves its
+                # account axis. Its missing period remains missing evidence.
+                if (not started and not target and len(label_axes)==1 and
+                    account(row_label)==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'] and
+                    all(known_state(value) for col,_,value in row if col!=label_axes[0]) and
+                    not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) for h in header.values()) and
+                    format_evidence(title,rows,label_axes[0],table_owner,_outline,node)):break
                 for col,width,value in row:
                     for logical in range(col,col+width):
                         header[logical]=header.get(logical,'')+' '+value
@@ -493,6 +502,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
             if not label_cols and point_allowed:label_cols=sorted(point_axes-set(columns))
             entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
+            income_format=(format_evidence(title,data_rows,label_cols[0],table_owner,_outline,node,head_count)
+                           if not target and len(label_cols)==1 and not entity_cols else None)
             physical_rows=node.findall(q('tr'))
             section_unknown=False
             for ri,row in enumerate(data_rows,head_count):
@@ -558,6 +569,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                                    'label_claim':entity_literal(label),
                                    'row_member_path':path,
                                    'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner),
+                                   **({'ordinary_income_format':income_format} if income_format and account(label)==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'] else {}),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
                                    **({'source_state':state} if parsed is None else {}),
                                    'row':int(physical_rows[ri].get(origin+'row',str(ri))),
@@ -645,7 +657,8 @@ class OriginalReviewer:
         for source_ordinal,source in enumerate(sources or []):
             try:
                 for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
-                    records=scan(root,self.issuer,headers,include_empty=True)
+                    from .direct_financial_income import expand_source_evidence
+                    records=expand_source_evidence(scan(root,self.issuer,headers,include_empty=True))
                     for record in records:
                         k=record['key']
                         if k and k[4]=='note':
@@ -663,7 +676,7 @@ class OriginalReviewer:
                         if record.get('uncertain_identity'):self.uncertain_literal_claims.append(record['uncertain_identity'])
                         if record['key'] and record.get('source_state'):self.states[record['key']].append(record)
                         elif record['key']:self.index[record['key']].append(record)
-                        elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
+                        elif (record.get('value') is not None or record.get('source_state') and record.get('equivalence_rule')) and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
                             self.unknown_accounts.add(record['account'])
                             self.unknown_account_scopes[record['account']].add(record.get('scope_claim'))
                             self.unknown_account_claims[record['account']].add((record.get('scope_claim'),record.get('excluded_current_end')))
@@ -716,6 +729,10 @@ class OriginalReviewer:
             return 'independently_verified' if states=={record['source_state']} else 'independent_source_state_unconfirmed'
         evidence=self.lookup(record['key']) if record['key'] else []
         if not evidence:return 'independent_identity_or_source_unknown'
+        if (record.get('kind')=='cell' and
+            any(r.get('equivalence_rule')==ROLE_EQUIVALENCE['ordinary_income_topline_total']['version'] for r in evidence) and
+            tuple(record.get('row_member_path',()))!=(record['key'][2],)):
+            return 'independent_equivalent_target_hierarchy_unconfirmed'
         if self.source_identity_incomplete(record['key']):return 'independent_source_identity_incomplete'
         if record['key'] in self.reconciliation_conflicts:return 'independent_source_reconciliation_conflict'
         quantum=max(x['quantum'] for x in evidence)

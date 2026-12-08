@@ -255,6 +255,13 @@ LIMITS = (
     ('top_members', r'前[零一二三四五六七八九十百\d]+大', 'Ranked subset is not exhaustive', 'All counterparties'),
 )
 ROLE_EQUIVALENCE = {
+    'ordinary_income_topline_total': {
+        'version':'ordinary-income-topline-v1','caption':'利润表',
+        'source':'营业收入','target':'营业总收入','closing':'营业利润',
+        'subtraction':r'^减[:：]营业成本$',
+        'revenue_component':r'收入','outside_operating':r'营业外',
+        'basis':'The ordinary-enterprise income-statement format reports one aggregate operating-revenue heading, explicit subtraction of operating cost and a peer operating-profit heading, at the same top observed account indentation, with only proven metadata consumed before the account axis, either consistently outlined or uniformly flat. Under this complete raw format proof, and without an explicit total or another standalone operating-revenue component, that aggregate may support a total-operating-revenue citation with otherwise identical identity and an independently observed top target account axis. This is report-role evidence, never a global account alias.',
+        'counterexample':'A financial-enterprise or mixed format, an explicit total with a revenue component, another standalone revenue line, a note, mixed hierarchy, a hidden parent, a whereof/indented profit child or missing cost/profit role, an unproven target parent path, incomplete identity or conflicting original source cannot be collapsed. Explicit whereof and outside-operating lines retain their own perimeters.'},
     'statement_item_namespace': {
         'families':('balance','income','cash'),
         'non_items':('合计','总计','小计','项目','科目','类别','金额','指标',''),
