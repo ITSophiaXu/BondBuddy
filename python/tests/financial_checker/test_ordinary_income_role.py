@@ -30,6 +30,12 @@ def fixture(case='update',transform='identity',mode='ordinary'):
     elif mode=='missing_period':t.cell(0,col).text='金额'
     elif mode=='parent_missing_period':
         t.cell(0,col).text='金额';x.source.paragraphs[-1].text=x.source.paragraphs[-1].text.replace('合并','母公司')
+    if mode in ('subset_closing','closing_child','flat_closing_child'):
+        if mode!='closing_child':
+            t.cell(1,label).text='营业收入';t.cell(3,label).text='其中：营业利润' if mode=='subset_closing' else '营业利润'
+        if mode!='subset_closing':
+            from lxml import etree as E
+            props=E.SubElement(t.cell(3,label).paragraphs[0]._p,v.q('pPr'));E.SubElement(props,v.q('ind'),{v.q('left'):'420'})
     if transform=='rows':
         rows=t._tbl.findall(v.q('tr'))
         if len(rows)>3:t._tbl.insert(t._tbl.index(rows[1]),rows[-1])
@@ -60,7 +66,7 @@ class OrdinaryToplineTests(unittest.TestCase):
                     else:self.assertNotEqual(found[0]['review'],'independently_verified')
 
     def test_missing_format_evidence_never_creates_a_total_alias(self):
-        for mode in ('no_hierarchy','no_closing','no_subtraction','extra_revenue','note'):
+        for mode in ('no_hierarchy','no_closing','no_subtraction','extra_revenue','note','subset_closing','closing_child','flat_closing_child'):
             with self.subTest(mode=mode):
                 x,_=fixture('correct',mode=mode);s=from_fixture(x);found=v.OriginalReviewer(s['materials'],s['issuer_name']).certify(x.original._element);self.assertTrue(found);self.assertTrue(all(r['review']!='independently_verified' for r in found))
 
