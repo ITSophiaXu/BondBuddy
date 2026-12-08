@@ -93,3 +93,20 @@ class IndependentPointSeriesTests(unittest.TestCase):
         p.text=p.text.replace('资产总计分别为','资产总计占负债合计的比例分别为').replace('万元','%')
         sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r.get('derivation')]
         self.assertTrue(found);self.assertTrue(all(r['period_claim']==(None,None) for r in found))
+
+    def test_unconfirmed_source_series_remains_a_possible_conflict(self):
+        x,_,_=series();other,_,_=series(mode='short');x.source.add_paragraph(other.original.paragraphs[-1].text)
+        sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r['kind']=='prose']
+        self.assertTrue(found);self.assertTrue(all(r['review']!='independently_verified' for r in found))
+
+    def test_known_other_scope_limit_dimension_or_period_cannot_shadow_the_source(self):
+        for mode in ('scope','limit','dimension','period'):
+            with self.subTest(mode=mode):
+                x,dates,_=series();other,_,_=series(mode='short');text=other.original.paragraphs[-1].text;y=int(dates[-1][:4])
+                if mode=='scope':text=text.replace('母公司','合并')
+                elif mode=='limit':text=text.replace('资产总计','受限资产总计')
+                elif mode=='dimension':text=text.replace('万元','%')
+                else:
+                    text=text.replace(f'{y-3}—{y-1}年末',f'{y-8}—{y-6}年末').replace(point(dates[-1]),point(str(y-5)+dates[-1][4:]))
+                x.source.add_paragraph(text);sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r['kind']=='prose']
+                self.assertEqual(len(found),4);self.assertTrue(all(r['review']=='independently_verified' for r in found),[(r['period_claim'],r['review']) for r in found])
