@@ -69,7 +69,16 @@ test('single revision -> one stored artifact -> current manuscript -> next locke
     const assistant=await send('GET',`/api/v1/assistant/projects/${project}`);assert.equal(assistant.statusCode,200,assistant.body);assert.equal(assistant.json().results[0].pin.artifact_id,v.artifact_id);
     const current=await send('GET',`/api/v1/projects/${project}`),messages=await send('GET',`/api/v1/projects/${project}/messages`);
     const pin=messages.json().project_message_set_ref;
-    const next=await send('POST',`/api/v1/projects/${project}/input-revisions`,{draft_revision:current.json().draft_revision,material_versions:[],requirement_message_ids:pin.message_ids,project_message_set_ref:pin});
+    const missingReport=await send('POST',`/api/v1/projects/${project}/input-revisions`,{draft_revision:current.json().draft_revision,material_versions:[],requirement_message_ids:pin.message_ids,project_message_set_ref:pin});
+    assert.equal(missingReport.statusCode,422,missingReport.body);
+    assert.equal(missingReport.json().field_errors[0].code,'UPDATE_FINANCIAL_MATERIALS_REQUIRED');
+    const report=randomUUID(),upload=randomUUID(),reportKey=`users/${owner}/projects/${project}/materials/${report}`;
+    objects.set(reportKey,bytes);
+    await pool.query(`INSERT INTO bb_uploads(id,owner_user_id,project_id,filename,declared_media_type,byte_size,sha256,role,object_key,expires_at,state)
+      VALUES($1,$2,$3,'synthetic-audit.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document',$4,$5,'audit',$6,now()+interval '1 hour','completed')`,[upload,owner,project,bytes.length,digest(bytes),reportKey]);
+    await pool.query(`INSERT INTO bb_material_versions(id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state)
+      VALUES($1,1,$2,$3,$4,'audit','synthetic-audit.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document',$5,$6,$7,'persisted')`,[report,owner,project,upload,bytes.length,digest(bytes),reportKey]);
+    const next=await send('POST',`/api/v1/projects/${project}/input-revisions`,{draft_revision:current.json().draft_revision,material_versions:[{material_id:report,material_version:1}],requirement_message_ids:pin.message_ids,project_message_set_ref:pin});
     assert.equal(next.statusCode,201,next.body);
     const locked=(await pool.query('SELECT manifest FROM bb_input_revisions WHERE project_id=$1 AND revision=$2',[project,next.json().input_revision])).rows[0].manifest;
     assert.equal(locked.authoring.word_delivery_policy,'revision_only_v1');assert.equal(locked.authoring.previous_output.artifact_id,v.artifact_id);

@@ -44,7 +44,7 @@ RUN npm run build && node apps/worker/dist/verify-sse-private-candidate-assets.j
 COPY db db
 COPY deploy/m1/config/review-prices-20261009.json deploy/m1/config/review-prices-20261009.json
 COPY python python
-COPY deploy/m1/scripts/blob-snapshot.mjs deploy/m1/scripts/backup-offhost.mjs deploy/m1/scripts/backup-stream.mjs deploy/m1/scripts/
+COPY deploy/m1/scripts/blob-snapshot.mjs deploy/m1/scripts/backup-offhost.mjs deploy/m1/scripts/backup-stream.mjs deploy/m1/scripts/offhost-store.mjs deploy/m1/scripts/
 COPY deploy/m1/nginx/default.conf deploy/m1/nginx/security-headers.conf deploy/m1/nginx/
 # Normalise permissions regardless of the build host's umask; the runtime user only reads.
 RUN find /app/python -name __pycache__ -prune -exec rm -rf {} + \
@@ -94,6 +94,7 @@ COPY --from=build --chown=root:root /app/product-prototype/knowledge product-pro
 COPY --from=build --chown=root:root /app/deploy/m1/scripts/blob-snapshot.mjs deploy/m1/scripts/blob-snapshot.mjs
 COPY --from=build --chown=root:root /app/deploy/m1/scripts/backup-offhost.mjs deploy/m1/scripts/backup-offhost.mjs
 COPY --from=build --chown=root:root /app/deploy/m1/scripts/backup-stream.mjs deploy/m1/scripts/backup-stream.mjs
+COPY --from=build --chown=root:root /app/deploy/m1/scripts/offhost-store.mjs deploy/m1/scripts/offhost-store.mjs
 
 FROM node-runtime AS api
 ARG BB_RELEASE_SHA=unknown
