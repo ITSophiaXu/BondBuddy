@@ -10,7 +10,8 @@ def observations(text,block,owner,scope,descriptor):
     amounts=re.compile(r'([-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)\s*(亿元|万元|元|%)')
     labels=re.compile('|'.join(re.escape(x) for x in sorted(PRIMARY_ACCOUNTS|set(ALIASES),key=len,reverse=True)))
     for sentence in re.finditer(r'[^。；;]+',text):
-        raw=sentence[0];view=semantic_text(raw,(owner,));date_list=periods(view);previous=None
+        from .direct_financial_review import _event_date
+        raw=sentence[0];view=semantic_text(raw,(owner,));date_list=[d for d in periods(view) if not _event_date(view,d,owner)];previous=None
         if re.search(r'担保人|担保方|子公司|参股公司|全国|全省|全市|全行业|不超过|不低于|历史快照|历史截至',view):continue
         if not scope and not re.search(r'发行人|本公司',view) and not (owner and owner in raw):continue
         for match in amounts.finditer(raw):
@@ -29,6 +30,17 @@ def observations(text,block,owner,scope,descriptor):
             if not current:continue
             peers=[m for m in amounts.finditer(raw) if m[2]==match[2]]
             ordinal=next(i for i,item in enumerate(peers) if item.span()==match.span())
+            from .direct_financial_periods import respectively_dates,binding_claim
+            sequence=respectively_dates(view,current,len(peers),(owner,),point=name not in FLOW) if '分别' in local else None
+            if '分别' in local and sequence is None:
+                parsed=decimal(match[1])
+                if parsed is not None:
+                    result.append({'block':block,'key':None,'kind':'prose','span':(sentence.start()+match.start(),sentence.start()+match.end()),
+                        'unit':match[2],'value':parsed*SCALES[match[2]],'quantum':SCALES[match[2]]*Decimal(1).scaleb(parsed.as_tuple().exponent),
+                        'period_claim':(None,None),'period_binding_claim':binding_claim(view,current,(owner,)),
+                        'derivation':{'kind':kind,'keys':[None],'direction':None}})
+                continue
+            if sequence:current=sequence
             dt=current[ordinal] if len(current)==len(peers)>1 else current[-1]
             end=dt['end'];y,m,d=map(int,end.split('-'));start=dt.get('start')
             if name in FLOW and not start:start=end[:4]+'-01-01'
