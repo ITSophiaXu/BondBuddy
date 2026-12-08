@@ -49,6 +49,21 @@ class RepeatedSourceFactTests(unittest.TestCase):
                     else:self.assertEqual(actual,amount*2);self.assertEqual(before,serialized(x.original._element))
                     self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
                     after=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(after,serialized(x.original._element))
+    def test_partial_source_states_veto_only_a_possible_same_population(self):
+        for mode in ('unknown_period','known_other_population','blank_conflict','unindexed_source'):
+            with self.subTest(mode=mode):
+                x,col,amount,plan,original,sources,duplicate=fixture('update')
+                if mode=='unindexed_source':plan['unresolved'].append('financial_source_unindexed:synthetic-unindexed.docx')
+                else:
+                    state=copy.deepcopy(plan['source_value_states'][0]);state['state']='blank'
+                    if mode!='blank_conflict':state['identity']['end']='unknown'
+                    if mode=='known_other_population':state['identity']['scope']='parent'
+                    plan['source_value_states'].append(state)
+                frozen_ids=[v['id'] for v in plan['positions']];inventory=copy.deepcopy(plan['inventory']);before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);actual=Decimal(paragraph_text(duplicate.findall(q('tr'))[1].findall(q('tc'))[col].find(q('p'))).replace(',',''))
+                if mode=='known_other_population':self.assertEqual(actual,amount)
+                else:self.assertEqual(before,serialized(x.original._element));self.assertEqual(actual,amount*2)
+                self.assertEqual(frozen_ids,[v['id'] for v in plan['positions']]);self.assertEqual(inventory,plan['inventory']);self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+
     def test_primary_expected_is_not_the_oracle_and_false_sources_are_vetoed(self):
         for poison_sources in (False,True):
             with self.subTest(poison_sources=poison_sources):
