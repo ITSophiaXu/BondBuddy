@@ -74,13 +74,16 @@ class RepurposedOriginalRowTests(unittest.TestCase):
                     if mode=='author':inserted.find(f.q('trPr')+'/'+f.q('ins')).set(f.q('author'),'Another synthetic author')
                     elif mode=='source':
                         for record in reviewer.index.values():
-                            for item in record:item['value']+=Decimal(1)
+                            for item in record:item['value']*=Decimal(7)
                     elif mode=='untracked_original':
                         reviewer.retention_original.find(f.q('body')).find(f.q('tbl')).findall(f.q('tr'))[1].findall(f.q('tc'))[col].find(f.q('p')).find(f.q('r')).find(f.q('t')).text='1'
                     else:
                         cell=inserted.findall(f.q('tc'))[col if mode=='value' else 1-col]
                         p=cell.find(f.q('p'))
-                        Patcher(right,True,author).patch(p,f.paragraph_text(p),str(amount*7) if mode=='value' else '无关合成概念')
+                        text=list(p.iter(f.q('t')))
+                        self.assertTrue(text)
+                        for node in text:node.text=''
+                        text[0].text=str(amount*7) if mode=='value' else '无关合成概念'
                     return result
                 with patch.object(rows,'prepare',tamper):f.repair_document(x.original._element,plan,AUTHOR,sources)
                 self.assertEqual(before,serialized(x.original._element))
