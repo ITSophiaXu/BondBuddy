@@ -55,7 +55,7 @@ export const TargetReportingPeriodSchema = Type.Object({
   // Evidence references are reserved until this project input can validate them against owned materials.
   evidence_refs: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxItems: 0 })
 }, { additionalProperties: false, description: 'User-entered target period; never evidence-verified by the project draft API.' });
-export const SOURCE_RELATIONS = { same_issuer: '同企业', parent: '目标发行人的母公司', subsidiary: '目标发行人的子公司', similar_business: '相似业务企业' } as const;
+export const SOURCE_RELATIONS = { same_issuer: '同企业', different_issuer: '非同企业', parent: '目标发行人的母公司', subsidiary: '目标发行人的子公司', similar_business: '相似业务企业' } as const;
 export const SourceProspectusSchema = Type.Object({
   material_id: Type.String({ minLength: 1, maxLength: 128 }),
   material_version: Type.Integer({ minimum: 1 }),
@@ -65,10 +65,38 @@ export const SourceProspectusSchema = Type.Object({
   market: Type.Union([...MARKETS.map(v => Type.Literal(v)), Type.Null()]),
   offering: Type.Union([...OFFERINGS.map(v => Type.Literal(v)), Type.Null()]),
   reporting_periods: Type.Array(TargetReportingPeriodSchema, { maxItems: 30 }),
-  status: Type.Literal('user_asserted')
+  status: Type.Literal('user_asserted'),
+  update_confirmation: Type.Optional(Type.Object({
+    same_offering: Type.Union([Type.Boolean(), Type.Null()]),
+    target_issuer_name: nullable(Type.String({ maxLength: PROJECT_FIELD_LIMITS.issuer })),
+    target_market: Type.Union([...MARKETS.map(v => Type.Literal(v)), Type.Null()]),
+    target_offering: Type.Union([...OFFERINGS.map(v => Type.Literal(v)), Type.Null()])
+  }, { additionalProperties: false }))
 }, { additionalProperties: false });
 export type SourceProspectus = Static<typeof SourceProspectusSchema>;
 export type SourceMaterialPin = { material_id: string; material_version: number; sha256: string; role: string };
+export type SourceUpdateTarget = { issuer_name: string | null; market: typeof MARKETS[number] | null; offering: typeof OFFERINGS[number] | null };
+export const CROSS_ISSUER_UPDATE_MESSAGE = '即将上线：当前只支持同企业的募集书更新。';
+export const CROSS_OFFERING_UPDATE_MESSAGE = '即将上线：当前只支持同品种、同企业的募集书报告期更新。';
+/** A user confirmation belongs to these exact source bytes and this target. Market alone is not a bond type. */
+export function sourceUpdateScopeMessage(source: SourceProspectus | undefined, target: SourceUpdateTarget): string {
+  if (source?.relation && source.relation !== 'same_issuer') return CROSS_ISSUER_UPDATE_MESSAGE;
+  if (source?.update_confirmation?.same_offering === false) return CROSS_OFFERING_UPDATE_MESSAGE;
+  if (source?.offering && target.offering && source.offering !== target.offering) return CROSS_OFFERING_UPDATE_MESSAGE;
+  const confirmation = source?.update_confirmation;
+  if (!source?.relation || !confirmation || confirmation.target_issuer_name !== target.issuer_name)
+    return '请确认历史募集书与本次募集书是否为同一个企业。';
+  if (confirmation.same_offering !== true || confirmation.target_market !== target.market || confirmation.target_offering !== target.offering)
+    return '请确认历史募集书与本次募集书是否为同一品种。';
+  return '';
+}
+export function sourceProspectusUpdateScopeIssues(materials: readonly SourceMaterialPin[], sources: readonly SourceProspectus[] = [], target: SourceUpdateTarget) {
+  return materials.filter(m => m.role === 'historical' || m.role === 'reference').flatMap(material => {
+    const source = sources.find(s => sameFormatTemplate(s, material));
+    const message = sourceUpdateScopeMessage(source, target);
+    return message ? [{ material_id: material.material_id, message }] : [];
+  });
+}
 /** A new authoring task needs an uploaded source or a verified previous result. */
 export function hasAuthoringSource(materials: readonly Pick<SourceMaterialPin, 'role'>[], hasPreviousOutput = false): boolean {
   return hasPreviousOutput || materials.some(material => material.role === 'historical' || material.role === 'reference');

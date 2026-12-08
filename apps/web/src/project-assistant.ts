@@ -18,7 +18,9 @@ import { M4Api } from './m4-api';
 import { ReviewApi } from './review-api';
 import { executionRequest } from './execution-request';
 import { assistantAuthoringEditBase } from './authoring-continuation';
-import { sourceFields,readSourceFields } from './source-prospectus';
+import { sourceFields,readSourceFields,syncSourceScope } from './source-prospectus';
+import { blockUpcomingBusiness } from './coming-soon';
+import { sourceProspectusUpdateScopeIssues, type SourceUpdateTarget } from '@bondbuddy/contracts';
 import { cutoffSelection,quarterCutoff,QUARTER_ENDS } from './reporting-cutoff';
 import { taskProgress } from './task-progress';
 import { taskHref,taskView } from './project-collection-model';
@@ -372,6 +374,7 @@ export class ProjectAssistant {
     this.text='';this.qaQuote=undefined;this.changed();await this.flush();await this.poll();
   }
   private async useAction(action:AssistantAction){
+    if(blockUpcomingBusiness(action.business))return;
     if(!this.workspace)return;
     if(this.templateBlocked())throw new AssistantInputError(this.error);
     this.view.assistant!.action=structuredClone(action);this.formOpen=true;
@@ -401,6 +404,7 @@ export class ProjectAssistant {
     finally{if(this.scopeCurrent(topic,project)){this.copyPreparing=false;this.scanCopies();this.paint();}}
   }
   private async prepare(){
+    if(this.action&&blockUpcomingBusiness(this.action.business))return;
     if(!this.action||!this.workspace)return;if(this.templateBlocked())throw new AssistantInputError(this.error);const topic=this.workspace.topic.topic_id,project=this.workspace.topic.project_id;await this.flush();await this.cacheQueue;if(!this.scopeCurrent(topic,project))return;
     if(this.uploadRecoveryBlocked)throw new AssistantInputError('本机附件记录未能可靠读取，请保留文件并重新打开原对话后再继续。');
     if(this.currentUploads().some(u=>!uploadReady(u)))throw new AssistantInputError('附件尚未确认保存并加入原对话，请处理后继续。');
@@ -423,6 +427,7 @@ export class ProjectAssistant {
       if(!materials.length)throw new AssistantInputError('请先上传本次任务的材料。');
       if(action.business==='update'){
         const gaps=sourceProspectusInputGaps(materials,p.update_details?.source_prospectuses);if(gaps.length)throw new AssistantInputError('请补齐历史募集书下的原稿信息后继续。');
+        const scopeIssue=sourceProspectusUpdateScopeIssues(materials,p.update_details?.source_prospectuses,p)[0];if(scopeIssue)throw new AssistantInputError(scopeIssue.message);
         const messages=(await this.preparationRead(guard,()=>this.api.projectMessages(p.project_id,undefined,this.controller.signal))).project_message_set_ref;
         const base=this.view.unsent_context.reading_artifact;
         const locked=await this.preparationWrite(guard,()=>this.api.createInputRevision(p.project_id,{draft_revision:p.draft_revision,material_versions:materials.map(m=>({material_id:m.material_id,material_version:m.material_version})),
@@ -444,6 +449,7 @@ export class ProjectAssistant {
   }
   private reviewRequest(c:AssistantCardRequest){return {execution_request_id:c.execution_request_id,operation:'full_review' as const,expected_input_version:c.expected_input_version!,source_report_id:null,expected_plan_version:null,finding_ids:[],...(c.quote_id?{quote_id:c.quote_id}:{})};}
   private async execute(c:AssistantCard){
+    if(blockUpcomingBusiness(c.operation))return;
     if(!this.workspace||c.run)return;
     if(this.templateBlocked())throw new AssistantInputError(this.error);const topic=this.workspace.topic.topic_id;
     if(this.uploadRecoveryBlocked||this.currentUploads().some(u=>!uploadReady(u)))throw new AssistantInputError('请先确认附件已保存并加入此对话，或移除待办后再开始任务。');
@@ -540,9 +546,16 @@ export class ProjectAssistant {
   private input(event:Event){const el=event.target as HTMLInputElement;
     if(el.matches('[data-composer]')){this.text=el.value;this.qaQuote=undefined;this.changed();this.paintStatus();this.sizeComposer();}
     if(el.matches('[data-field]')&&this.action){(this.action.fields as Record<string,string>)[el.dataset.field!]=el.value;this.invalidateTask();}
+    if(el.matches('[data-field="issuer_name"],[data-field="market"],[data-field="offering"]')&&this.action?.business==='update'&&this.data){
+      for(const container of this.host.querySelectorAll<HTMLElement>('[data-source-material]')){
+        const source=this.data.project.update_details?.source_prospectuses?.find(s=>s.material_id===container.dataset.sourceMaterial);
+        if(source)syncSourceScope(container,source,this.sourceTarget());
+      }
+    }
     if(el.matches('[data-requirements]')&&this.action){this.action.requirements=el.value;this.invalidateTask();}
     if(el.dataset.sourceField&&this.data){const container=el.closest<HTMLElement>('[data-source-material]')!,m=this.data.materials.find(m=>m.material_id===container.dataset.sourceMaterial)!;
-      const details=this.data.project.update_details??=emptyUpdateDetails(),sources=details.source_prospectuses??=[],old=sources.find(s=>s.material_id===m.material_id),next=readSourceFields(container,m,old,el.dataset.sourceField);
+      const details=this.data.project.update_details??=emptyUpdateDetails(),sources=details.source_prospectuses??=[],old=sources.find(s=>s.material_id===m.material_id),next=readSourceFields(container,m,old,el.dataset.sourceField,this.sourceTarget());
+      syncSourceScope(container,next,this.sourceTarget());
       details.source_prospectuses=[...sources.filter(s=>s.material_id!==m.material_id),next];
       this.view.assistant!.source_prospectuses=details.source_prospectuses;this.invalidateTask();}
     if(this.action?.business==='update'&&this.data)syncReportingPeriodHints(this.host,this.data.materials,this.data.project.update_details?.source_prospectuses??[],this.action.fields.reporting_cutoff??null);
@@ -577,6 +590,7 @@ export class ProjectAssistant {
   private viewComparison(){
     if(!this.viewConflict||!this.workspace)return '';const describe=(view:M4ViewState)=>{const a=view.assistant?.action,f=a?.fields;return `<p>未发送文字</p><div class="ba-text">${esc(view.unsent_content||'空')}</div><p>任务：${a?esc(businessName(a.business)):'未选择'}${f?.document_type?` · ${esc(M4_DOCUMENT_LABELS[f.document_type])}`:''}</p><p>${esc([f?.name,f?.issuer_name,f?.broker,f?.market?MARKET_LABELS[f.market]:null,f?.offering?OFFERING_LABELS[f.offering]:null,f?.reporting_cutoff].filter(Boolean).join(' · '))}</p><p class="ba-text">${esc(a?.requirements||'未填写补充要求')}</p><p>来源信息 ${view.assistant?.source_prospectuses?.length??0} 份 · 引用 ${view.unsent_context.citations.length} 处 · ${view.unsent_context.reading_artifact?'已选择续改成果':'未选择续改成果'} · ${view.unsent_context.source_material?'已选择原稿':'未选择原稿'}</p>${view.quotation?.original_text?`<p class="ba-text">引用原文：${esc(view.quotation.original_text)}</p>`:''}<p>已同时保留模板选择、原任务卡、页签、阅读位置及项目复用信息。</p>`;};return `<details class="ba-view-conflict"><summary>完整会话存在差异，请核对两份输入</summary><h4>本机完整输入</h4>${describe(this.viewSnapshot()!.view)}<h4>服务器完整会话</h4>${this.conflictServer?describe(this.fullView(this.conflictServer)):'正在读取，请稍后重新核对。'}<p>采用服务器会替换本机完整输入；保留本机输入会明确建立新的待保存意图。请先处理原模板或材料复用待办。</p><button data-a="recover-view">采用服务器完整会话</button><button data-a="keep-local-view">保留本机完整输入作为新意图</button></details>`;
   }
+  private sourceTarget(): SourceUpdateTarget { return {issuer_name:this.action?.fields.issuer_name??this.data?.project.issuer_name??null,market:this.action?.fields.market??this.data?.project.market??null,offering:this.action?.fields.offering??this.data?.project.offering??null}; }
   private form(){const a=this.action;if(!a)return '';const f=a.fields,s=cutoffSelection(f.reporting_cutoff??null),materials=this.data?.materials??[],sources=(this.workspace?.material_details??[]).filter(m=>m.role==='historical'&&(!this.data||m.source_project_id===this.data.project.project_id));
     return `<section class="ba-form"><div class="ba-card-head"><strong>${businessName(a.business)} · 核对信息</strong><button class="ba-icon-button" data-a="hide-form" title="收起任务信息" aria-label="收起任务信息">${icon('minus')}</button></div>
       <div class="ba-fields">${a.business==='generation'?`<label>材料类型<select data-field="document_type"><option value="">请选择</option>${M4_DOCUMENT_TYPES.filter(t=>t!=='workpaper').map(t=>option(t,M4_DOCUMENT_LABELS[t],f.document_type)).join('')}</select></label>`:`<label>项目名称<input data-field="name" maxlength="120" value="${esc(f.name??'')}"></label><label>发行人全称<input data-field="issuer_name" maxlength="200" value="${esc(f.issuer_name??'')}"></label>`}
@@ -587,7 +601,7 @@ export class ProjectAssistant {
       ${a.business==='generation'&&f.document_type==='init'?`<label>券商立项模板<select data-template><option value="">请选择</option>${(this.workspace?.templates??[]).filter(t=>t.status==='active'&&t.document_type==='init'&&t.market===f.market).map(t=>option(`${t.template_id}/${t.template_version}`,`${t.broker} · ${t.name}`,this.view.assistant?.template_key)).join('')}</select></label><label>模板所属券商<input data-field="broker" value="${esc(f.broker??'')}"></label><label class="bb-upload-picker bb-upload-picker--compact ba-attach ba-template-picker">＋ 上传券商模板<input type="file" data-template-upload accept=".docx" aria-label="上传券商模板"></label><div data-template-recovery>${this.templateRecovery()}</div>`:''}
       <div class="ba-upload-actions"><label class="bb-upload-picker bb-upload-picker--compact">＋ ${a.business==='review'?'待复核募集书':'历史／参考募集书'}<input type="file" data-file="historical" accept=".docx,.pdf" multiple></label><label class="bb-upload-picker bb-upload-picker--compact">＋ 财务／审计材料<input type="file" data-file="audit" multiple></label><label class="bb-upload-picker bb-upload-picker--compact">＋ 其他材料<input type="file" data-file="other" multiple></label></div>
       ${a.business!=='update'&&sources.length>1?`<label>本次采用的募集说明书<select data-primary-source><option value="">请选择</option>${sources.map(m=>option(m.material_id,m.filename,this.view.unsent_context.source_material?.material_id)).join('')}</select></label>`:''}
-      <ul class="ba-files">${!this.data?(this.workspace?.material_details??[]).map(m=>`<li>${esc(m.filename)} <small>已保存</small></li>`).join(''):''}${materials.map(m=>`<li>${esc(m.filename)} <small>已保存</small>${a.business==='update'?sourceFields(m,this.data?.project.update_details?.source_prospectuses,f.reporting_cutoff??null):''}${a.business==='update'?materialPeriodHintSlot(m,f.reporting_cutoff??null):''}</li>`).join('')}</ul>
+      <ul class="ba-files">${!this.data?(this.workspace?.material_details??[]).map(m=>`<li>${esc(m.filename)} <small>已保存</small></li>`).join(''):''}${materials.map(m=>`<li>${esc(m.filename)} <small>已保存</small>${a.business==='update'?sourceFields(m,this.data?.project.update_details?.source_prospectuses,f.reporting_cutoff??null,this.sourceTarget()):''}${a.business==='update'?materialPeriodHintSlot(m,f.reporting_cutoff??null):''}</li>`).join('')}</ul>
       <label>补充要求 <small>选填</small><textarea data-requirements maxlength="12000" rows="3" placeholder="例如：只修改偿债能力分析，保留财务数据与表格。">${esc(a.requirements)}</textarea></label>
       ${a.business!=='generation'?`<div data-copy-recovery>${this.copyRecovery()}</div>`:''}<button class="ba-primary" data-a="prepare"${this.busy?' disabled':''}>开始任务</button></section>`;
   }

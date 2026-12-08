@@ -23,7 +23,7 @@ type LockedInput={request:Dto<'InputRevisionCreateRequest'>;project:Dto<'Project
 export const historicalId='synthetic-guide-historical',referenceId='synthetic-guide-reference',auditId='synthetic-guide-audit';
 export function material(id:string,version:number,role:Material['role'],filename:string):Material{return {material_id:id,material_version:version,upload_id:id+'-upload',role,filename,media_type:'application/pdf',byte_size:4096,sha256:sha256(id+'-v'+version),state:'persisted',persisted_at:now,error:null};}
 export function sourceDeclaration(m:Material,patch:Partial<SourceProspectus>={}):SourceProspectus{return {material_id:m.material_id,material_version:m.material_version,sha256:m.sha256,issuer_name:null,relation:'same_issuer',market:'sse',offering:'private',
-  reporting_periods:[{start:'2023-01-01',end:'2023-12-31',period_kind:'annual',scope:null,status:'needs_confirmation',evidence_refs:[]}],status:'user_asserted',...structuredClone(patch)};}
+  reporting_periods:[{start:'2023-01-01',end:'2023-12-31',period_kind:'annual',scope:null,status:'needs_confirmation',evidence_refs:[]}],status:'user_asserted',update_confirmation:{same_offering:true,target_issuer_name:'合成目标发行人有限公司',target_market:'sse',target_offering:'private'},...structuredClone(patch)};}
 export function fixture(){
   const materials=[material(historicalId,2,'historical','合成历史募集书_准确原件.pdf'),material(referenceId,4,'reference','合成母公司参考募集书_第四稿.pdf'),material(auditId,3,'audit','合成已保存审计报告.pdf')];
   const project:Dto<'ProjectResponse'>={project_id:projectId,name:'合成原稿信息定位项目',issuer_name:'合成目标发行人有限公司',kind:'update',market:'sse',offering:'private',draft_revision:1,input_revision:null,input_hash:null,updated_at:now,
