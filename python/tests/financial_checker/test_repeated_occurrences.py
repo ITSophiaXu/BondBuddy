@@ -63,7 +63,7 @@ class RepeatedSourceFactTests(unittest.TestCase):
                 self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
 
     def test_incomplete_or_different_identity_and_missing_demand_cannot_write(self):
-        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','no_frozen_demand'):
+        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','member_path','whereof','other_author','no_frozen_demand'):
             with self.subTest(mode=mode):
                 x,col,amount,plan,original,sources,duplicate=fixture('update',requested=mode!='no_frozen_demand');caption=duplicate.getprevious()
                 if mode in ('other_population','conflicting_population','other_entity'):
@@ -75,6 +75,15 @@ class RepeatedSourceFactTests(unittest.TestCase):
                 elif mode=='gross':Table(duplicate,x.original._body).cell(0,col).text+=' 账面余额'
                 elif mode=='other_period':
                     end=x.data['target']['details']['target_reporting_periods'][0]['end'];cell=Table(duplicate,x.original._body).cell(0,col);cell.text=cell.text.replace(end[:4],str(int(end[:4])+1))
+                elif mode=='member_path':
+                    label=1-col;table=Table(duplicate,x.original._body);props=E.SubElement(table.cell(1,label).paragraphs[0]._p,q('pPr'));E.SubElement(props,q('ind'),{q('left'):'420'});r=table.add_row();r.cells[label].text='合成业务范围';r.cells[col].text='';props=E.SubElement(r._tr,q('trPr'));E.SubElement(props,q('ins'),{q('author'):AUTHOR,q('id'):'9'});duplicate.insert(duplicate.index(duplicate.findall(q('tr'))[1]),r._tr)
+                elif mode=='whereof':
+                    table=Table(duplicate,x.original._body);table.cell(1,1-col).text='其中：'+table.cell(1,1-col).text
+                elif mode=='other_author':
+                    node=Table(duplicate,x.original._body).cell(1,col).paragraphs[0]._p;literal=paragraph_text(node)
+                    for n in list(node):
+                        if n.tag!=q('pPr'):node.remove(n)
+                    ins=E.SubElement(node,q('ins'),{q('author'):'Another synthetic author',q('id'):'9'});E.SubElement(E.SubElement(ins,q('r')),q('t')).text=literal
                 elif mode=='other_account':Table(duplicate,x.original._body).cell(1,1-col).text='另一合成财务账户'
                 before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(before,serialized(x.original._element));self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
 
