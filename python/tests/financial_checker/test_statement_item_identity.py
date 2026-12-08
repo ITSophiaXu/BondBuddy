@@ -57,6 +57,18 @@ class StatementItemIdentityTests(unittest.TestCase):
                         actual=Decimal(f.table_layout(x.original.tables[0]._tbl)[1][numeric]['text'].replace(',',''))
                         self.assertEqual(actual,amount if case in ('update','correct') else before)
 
+    def test_unbound_duplicate_source_for_a_new_statement_concept_is_not_discarded(self):
+        for transform in ('identity','columns'):
+            with self.subTest(transform=transform):
+                x,numeric,name,amount,before=probe('cash',transform,'update')
+                clone=copy.deepcopy(x.source.tables[0]._tbl)
+                paragraph=x.source.add_paragraph(x.source.paragraphs[-1].text);paragraph._p.addnext(clone)
+                table=Table(clone,x.source._body);table.cell(0,numeric).text='';table.cell(1,numeric).text=format(amount*2,'f')
+                plan=locked(x)
+                f.repair_document(x.original._element,plan,'Synthetic incomplete peer',from_fixture(x))
+                actual=Decimal(f.table_layout(x.original.tables[0]._tbl)[1][numeric]['text'].replace(',',''))
+                self.assertEqual(actual,before)
+
     def test_an_unrelated_namespace_or_note_cannot_claim_statement_identity(self):
         x,numeric,name,amount,before=probe('cash','identity','correct')
         table=next(b for b in f.layout_document(x.original._element.body) if b['kind']=='t')
@@ -74,9 +86,9 @@ class StatementItemIdentityTests(unittest.TestCase):
         self.assertTrue(ident['account']==UNKNOWN or ident.get('members'))
 
     def test_a_named_member_and_structural_row_are_not_new_statement_accounts(self):
-        for label in ('entity','附注序号','subset'):
+        for label in ('entity','附注序号','subset','subset_ordinal'):
             x,numeric,name,amount,before=probe('cash','identity','update')
-            value=x.data['target']['issuer_name'] if label=='entity' else '其中：'+name if label=='subset' else label
+            value=x.data['target']['issuer_name'] if label=='entity' else '其中：'+name if label=='subset' else '（一）其中：'+name if label=='subset_ordinal' else label
             x.original.tables[0].cell(1,1-numeric).text=value;x.source.tables[0].cell(1,1-numeric).text=value
             plan=locked(x)
             self.assertFalse(any(p.get('expected') is not None for p in plan['positions']))
