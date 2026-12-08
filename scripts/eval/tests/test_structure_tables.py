@@ -165,3 +165,81 @@ class TableStructureTests(unittest.TestCase):
         before = [(None, [("表一", FINANCIAL)])]
         after = [(None, [("表一", OTHER)])]
         self.check(before, after, ["deleted"], ["financial"], cleared=1)
+
+    def assert_removed_row_names(self, original_rows, delivered_rows, removed_names):
+        header = ("项目", "2024年末")
+        base = [(None, [("资产负债情况", (header, *original_rows))])]
+        output = [(None, [("资产负债情况", (header, *delivered_rows))])]
+        tables = self.check(base, output, ["rows_removed"], ["financial"])
+        self.assertEqual(tables[0]["removed_rows"], removed_names)
+
+    def test_removed_rows_exclude_surviving_rows_moved_to_the_top(self):
+        rows = [("A", "101"), ("B", "202"), ("C", "303"), ("D", "404")]
+        self.assert_removed_row_names(rows, [rows[3], rows[0], rows[1]], ["C"])
+
+    def test_removed_rows_preserve_multiplicity_of_a_repeated_name(self):
+        rows = [("A", "101"), ("同名", "201"), ("同名", "202"), ("同名", "203"), ("B", "304")]
+        self.assert_removed_row_names(rows, [rows[4], rows[0], rows[3]], ["同名", "同名"])
+
+    def test_removed_rows_exclude_renamed_row_with_matching_data(self):
+        rows = [("A", "101"), ("B", "202"), ("C", "303"), ("D", "404")]
+        delivered = [rows[0], ("新名称", "303"), rows[3]]
+        self.assert_removed_row_names(rows, delivered, ["B"])
+
+    def test_stronger_moved_table_evidence_outweighs_a_weak_local_match(self):
+        first = ("抽样登记", (("项目", "说明"), ("甲", "山"), ("乙", "河")))
+        second = ("交接记录", (("项目", "说明"), ("甲", "木"), ("乙", "林")))
+        changed_first = ("抽样登记", (("项目", "说明"), ("甲", "山"), ("乙", "海")))
+        base = [("第一章 摘要", [first]), ("第二章 附录", [second])]
+        output = [("第一章 摘要", []), ("第二章 附录", [changed_first])]
+        self.check(base, output, ["moved", "deleted"], ["other", "other"], cleared=1)
+
+    def test_clearing_surviving_data_and_deleting_another_row_empties_the_table(self):
+        base = [(None, [("资产负债情况", FINANCIAL)])]
+        output = [(None, [("资产负债情况", (FINANCIAL[0], ("总资产", "")))])]
+        status, codes, details = self.score(base, output)
+        self.assertEqual((status, codes), ("fail", ["GATE_SECTION_EMPTIED"]))
+        self.assertEqual(len(details["empty_tables"]), 1)
+        self.assertEqual(len(details["tables"]), 1)
+        table = details["tables"][0]
+        self.assertEqual((table["status"], table["type"], table["removed_rows"]),
+                         ("emptied", "financial", ["总负债"]))
+        self.assertEqual(details["table_counts"]["emptied"], 1)
+        self.assertEqual(details["table_counts"]["rows_removed"], 1)
+
+    def test_deleting_all_body_rows_while_retaining_the_header_is_row_loss(self):
+        base = [(None, [("资产负债情况", FINANCIAL)])]
+        output = [(None, [("资产负债情况", (FINANCIAL[0],))])]
+        tables = self.check(base, output, ["rows_removed"], ["financial"])
+        self.assertEqual(tables[0]["removed_rows"], ["总资产", "总负债"])
+
+    def test_deleting_only_populated_rows_with_an_original_blank_remaining_is_row_loss(self):
+        blank_row = ("待列示", "")
+        base = [(None, [("资产负债情况", (*FINANCIAL, blank_row))])]
+        output = [(None, [("资产负债情况", (FINANCIAL[0], blank_row))])]
+        tables = self.check(base, output, ["rows_removed"], ["financial"])
+        self.assertEqual(tables[0]["removed_rows"], ["总资产", "总负债"])
+
+    def test_moving_the_only_table_with_an_updated_caption_keeps_the_chapter_gate(self):
+        before = ("2024年度资产负债情况", FINANCIAL)
+        after = ("2025年度资产负债情况", FINANCIAL)
+        base = [("第一章 概览", [before], ()), ("第二章 补充", [])]
+        output = [("第一章 概览", [], ()), ("第二章 补充", [after])]
+        self.check(base, output, ["moved"], ["financial"])
+
+    def test_only_new_blank_grid_remaining_after_populated_rows_is_emptied(self):
+        base = [(None, [("资产负债情况", FINANCIAL)])]
+        output = [(None, [("资产负债情况", (("", ""),))])]
+        table, = self.check(base, output, ["emptied"], ["financial"], cleared=1)
+        self.assertEqual(table.get("net_row_loss"), 2)
+        self.assertEqual(table.get("removed_rows", []), [])
+        self.assertCountEqual(table.get("removed_row_candidates", []), ["项目", "总资产", "总负债"])
+
+    def test_retaining_an_existing_blank_grid_row_after_deleting_other_rows_is_row_loss(self):
+        blank = ("", "")
+        base = [(None, [("资产负债情况", (*FINANCIAL, blank))])]
+        output = [(None, [("资产负债情况", (blank,))])]
+        table, = self.check(base, output, ["rows_removed"], ["financial"])
+        self.assertEqual(table.get("net_row_loss"), 3)
+        self.assertCountEqual(table["removed_rows"], ["项目", "总资产", "总负债"])
+        self.assertEqual(table.get("removed_row_candidates", []), [])
