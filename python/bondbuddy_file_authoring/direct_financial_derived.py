@@ -10,7 +10,8 @@ def observations(text,block,owner,scope,descriptor):
     amounts=re.compile(r'([-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)\s*(亿元|万元|元|%)')
     labels=re.compile('|'.join(re.escape(x) for x in sorted(PRIMARY_ACCOUNTS|set(ALIASES),key=len,reverse=True)))
     for sentence in re.finditer(r'[^。；;]+',text):
-        raw=sentence[0];view=semantic_text(raw,(owner,));date_list=periods(view);previous=None
+        from .direct_financial_review import _event_date
+        raw=sentence[0];view=semantic_text(raw,(owner,));date_list=[d for d in periods(view) if not _event_date(view,d,owner)];previous=None
         if re.search(r'担保人|担保方|子公司|参股公司|全国|全省|全市|全行业|不超过|不低于|历史快照|历史截至',view):continue
         if not scope and not re.search(r'发行人|本公司',view) and not (owner and owner in raw):continue
         for match in amounts.finditer(raw):
