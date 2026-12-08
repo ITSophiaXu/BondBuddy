@@ -100,6 +100,13 @@ class OrdinaryToplineTests(unittest.TestCase):
                     x,_=fixture('correct');peer,_=fixture('correct',mode=mode);peer.source.tables[0].cell(1,1).text=literal
                     a=from_fixture(x);b=from_fixture(peer);r=v.OriginalReviewer([*a['materials'],*[{**m,'name':'peer-'+m['name']} for m in b['materials']]],a['issuer_name']);found=r.certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review']=='independently_verified',mode=='parent_missing_period')
 
+    def test_source_equivalence_does_not_promote_a_target_child_to_whole(self):
+        from lxml import etree as E
+        for transform in TRANSFORMS:
+            with self.subTest(transform=transform):
+                x,_=fixture('correct',transform);t=x.original.tables[0];label=next(i for i,c in enumerate(t.rows[1].cells) if c.text=='营业总收入');props=E.SubElement(t.cell(1,label).paragraphs[0]._p,v.q('pPr'));E.SubElement(props,v.q('ind'),{v.q('left'):'420'});r=t.add_row();r.cells[label].text='合成业务范围';r.cells[1-label].text='';t._tbl.insert(t._tbl.index(t.rows[1]._tr),r._tr)
+                s=from_fixture(x);found=[r for r in v.OriginalReviewer(s['materials'],s['issuer_name']).certify(x.original._element) if r.get('account')=='营业总收入'];self.assertEqual(len(found),1);self.assertNotEqual(found[0]['review'],'independently_verified')
+
     def test_equal_nonzero_indentation_still_proves_peers(self):
         from lxml import etree as E
         for flat in (False,True):
