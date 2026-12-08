@@ -71,6 +71,24 @@ class OriginalStateRetentionTests(unittest.TestCase):
                 self.assertFalse(p.restored_record(record,before,trial,reader))
                 self.assertFalse(reader.check(before,trial,{bi})[0])
 
+    def test_raw_source_contradiction_does_not_authorize_restoring_an_old_state(self):
+        from financial_checker.test_statement_item_identity import probe
+        from financial_checker.raw_sources import from_fixture
+        from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
+        from bondbuddy_file_authoring.word_patch import Patcher
+        for transform in TRANSFORMS:
+            for literal in ('','—'):
+                for source_case in ('numeric','other_state'):
+                    with self.subTest(transform=transform,literal=literal,source_case=source_case):
+                        x,col,_,amount,_=probe('balance',transform,'correct');x.original.tables[0].cell(1,col).text=literal
+                        if source_case=='other_state':x.source.tables[0].cell(1,col).text='—' if not literal else ''
+                        original=copy.deepcopy(x.original._element);node=x.original.tables[0].cell(1,col).paragraphs[0]._p
+                        Patcher(x.original._element,True,AUTHOR).patch(node,paragraph_text(node),str(amount*2))
+                        sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name'],x.data.get('source_reporting_periods',[]));reader.bind_original(original)
+                        before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
+                        self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
+                        self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
+
     def test_arbitrary_text_is_not_a_blank_dash_or_numeric_original(self):
         x,reader,_,_,original=fixture('missing')
         for root in (original,x.original._element):
