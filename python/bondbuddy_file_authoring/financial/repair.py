@@ -220,6 +220,23 @@ def repair_prose_clauses(root,plan,report,patcher,author):
             original_spans={tuple(p.get("clause_span",())) for p in group}
             blocked=[u for x in group for u in unknown[x["block"]] if tuple(u["clause_span"]) in original_spans]
             if blocked:
+                # Unknown neighbours do not veto a sourced value if the
+                # already explicit cutoff stays unchanged for every value.
+                from .derived import direction_edits
+                if all(p.get('old_period')==p.get('period') for p in group) and all(
+                        p.get('period') in {d['end'] for d in periods(raw[lo:hi])} for p in group):
+                    safe=[];safe_ids=[]
+                    for entry in group:
+                        if entry['verdict']=='correct':continue
+                        a,z=entry['target']['span'];edits,why=direction_edits(raw,entry,(a,z))
+                        if why:continue
+                        safe.append((a-lo,z-lo,display(entry['expected'],entry['unit'],entry['precision'])+(entry['unit'] if entry.get('unit_suffix',True) else '')))
+                        safe.extend((a-lo,z-lo,value) for a,z,value in edits);safe_ids.append(entry['id'])
+                    if safe:
+                        clause=raw[lo:hi]
+                        for a,z,value in sorted(set(safe),reverse=True):clause=clause[:a]+value+clause[z:]
+                        ops.append((lo,hi,clause));ids.extend(safe_ids)
+                        continue
                 series_groups=defaultdict(list)
                 for entry in group:series_groups[tuple(entry.get("group") or ())].append(entry)
                 changes=[];local_ids=[]
@@ -321,6 +338,17 @@ def _repair_candidate(root, plan, author):
         blocks=layout_document(body,table_rows=row_cache);selection=None
         row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
     result=audit(plan,blocks,selection)
+    from .prose_locator import minimal_clause
+    restored=[]
+    for entry in result['positions']:
+        target=entry.get('target') or {}
+        if entry['kind']!='prose' or entry.get('location_status')!='deleted' or not target.get('deleted'):continue
+        clause=minimal_clause(entry)
+        if clause is None:continue
+        node=body[target['block']];raw=paragraph_text(node)
+        if try_replace(node,raw,raw.rstrip()+('。' if raw and raw[-1] not in '。；;' else '')+clause,patcher,author):restored.append(entry['id'])
+    if restored:
+        corrected.extend(restored);blocks=layout_document(body,table_rows=row_cache);result=audit(plan,blocks)
     local=repair_prose_clauses(root,plan,result,patcher,author)
     if local:
         corrected.extend(local)
@@ -329,7 +357,7 @@ def _repair_candidate(root, plan, author):
         result["positions"]=[refreshed.get(p["id"],p) for p in result["positions"]]
     inserts=defaultdict(list);paragraphs=defaultdict(list)
     for p in result["positions"]:
-        if p["kind"]=="prose":paragraphs[p["block"]].append(p)
+        if p["kind"]=="prose" and not (p.get('target') or {}).get('deleted'):paragraphs[p["block"]].append(p)
     for group in paragraphs.values():
         targets={p["target"]["block"] for p in group if p["target"]}
         if len(targets)!=1 or any(p["expected"] is None for p in group):continue

@@ -1,5 +1,6 @@
 """Financial checker auditing; moved without behavior changes."""
 from __future__ import annotations
+from collections import Counter
 from .identity import *
 from .fact_identity import compatible, with_entity, identity_key
 from .narrative_types import annotate_audit,reason_counts,reason_code
@@ -227,11 +228,15 @@ def audit(plan, blocks, selection=None):
             if edits or reason:result.update(verdict='wrong' if edits else 'unresolved',reason=reason)
         items.append(result)
     from .period_binding import annotate_report
+    from .prose_locator import audit_positions
+    audit_positions(plan,blocks,items)
     annotate_report(items,blocks,plan.get('tables',[]))
     frozen_inventory=annotate_audit(plan,items)
     counts={k:sum(i["verdict"]==k for i in items) for k in ["correct","missing","wrong","uncovered","unresolved"]}
     return {"version":VERSION,"total":len(items),"covered":sum(counts[k] for k in ["correct","missing","wrong"]),
-            **counts,"positions":items,"inventory":frozen_inventory,"reason_counts":reason_counts(items),"unresolved_sources":plan.get("unresolved",[])}
+            **counts,"positions":items,"inventory":frozen_inventory,"reason_counts":reason_counts(items),
+            "location_counts":dict(Counter(p['location_status'] for p in items if p.get('location_status'))),
+            "unresolved_sources":plan.get("unresolved",[])}
 
 
 def summary(report):

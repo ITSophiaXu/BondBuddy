@@ -177,6 +177,7 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             raw_label=declaration[1].removesuffix('分别').strip()
             overlap=[d for d in dates if declaration.start(1)<d['span'][1]<=declaration.end(1)]
             if overlap:raw_label=raw_label[max(d['span'][1] for d in overlap)-declaration.start(1):]
+            raw_label=re.sub(REVIEW_RULES['reference_amount_suffix']['pattern'],'',raw_label)
             suffixes=[a for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
             label=max(suffixes,key=len) if suffixes else raw_label
             qualifier=raw_label[:-len(label)]
@@ -208,7 +209,8 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 # Arithmetic/change clauses require their own derived identity;
                 # literal-reference review cannot certify them as balances.
                 derived=bool(re.search(REVIEW_RULES['derived_clause']['pattern'],tail))
-                key=_descriptor(owner,'主要财务指标',label,qualifier,reference_scope,dt,match[2]) if dt and not derived else None
+                semantic_qualifier=re.sub(REVIEW_RULES['reference_prefix']['pattern'],'',qualifier)
+                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2]) if dt and not derived else None
                 parsed=decimal(match[1])
                 if parsed is None:continue
                 observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],

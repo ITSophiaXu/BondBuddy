@@ -187,7 +187,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         await copyFile(join(helpers,name),join(cwd,name));
       if(direct){
         await mkdir(join(cwd,'financial'),{recursive:true});
-        for(const name of ['__init__.py','primitives.py','parsing.py','identity.py','plan.py','auditing.py','repair.py','semantic_rules.py','fact_identity.py','identity_plan.py','period_binding.py','narrative_types.py','source_structure.py','derived.py'])
+        for(const name of ['__init__.py','primitives.py','parsing.py','identity.py','plan.py','auditing.py','repair.py','semantic_rules.py','fact_identity.py','identity_plan.py','period_binding.py','narrative_types.py','source_structure.py','derived.py','prose_locator.py'])
           await copyFile(join(helpers,'financial',name),join(cwd,'financial',name));
       }
       if(controlled){
