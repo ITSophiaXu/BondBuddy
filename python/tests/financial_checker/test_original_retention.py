@@ -84,8 +84,6 @@ class OriginalRetentionTests(unittest.TestCase):
                     for root in (original,x.original._element):
                         cell=root.find(f.q('body')).find(f.q('tbl')).findall(f.q('tr'))[1].findall(f.q('tc'))[1-col]
                         cell.find(f.q('p')).find(f.q('r')).find(f.q('t')).text='-'
-                    from docx import Document
-                    doc=Document();doc._element.getparent() if doc._element.getparent() is not None else None
                     # Retain exact original package formatting when replacing text.
                     from zipfile import ZipFile
                     src=sources['baseline']['content'];out=BytesIO()
@@ -96,6 +94,41 @@ class OriginalRetentionTests(unittest.TestCase):
                 report=f.repair_document(x.original._element,plan,AUTHOR,sources)
                 self.assertEqual(current,serialized(x.original._element))
                 self.assertEqual(report.get('original_retention',{}).get('restored',0),0)
+
+    def test_a_changed_inherited_unit_cannot_restore_an_old_scale(self):
+        x,col,amount,plan,original,sources=prepared()
+        # Put the unit on its own declaration so the nearest table caption
+        # stays byte-identical while the amount scale changes.
+        for doc in (x.original,):
+            doc.paragraphs[-1].text='发行人合并资产负债表'
+            p=doc.paragraphs[-1].insert_paragraph_before('单位：万元')
+            Patcher(doc._element,True,AUTHOR).patch(p._p,p.text,'单位：亿元')
+        baseline=copy.deepcopy(x.original._element)
+        resolve_revisions(baseline,False,AUTHOR)
+        out=BytesIO()
+        from zipfile import ZipFile
+        with ZipFile(BytesIO(sources['baseline']['content'])) as src,ZipFile(out,'w') as dest:
+            for name in src.namelist():dest.writestr(name,serialized(baseline) if name=='word/document.xml' else src.read(name))
+        sources['baseline']['content']=out.getvalue()
+        current=serialized(x.original._element)
+        f.repair_document(x.original._element,plan,AUTHOR,sources)
+        self.assertEqual(current,serialized(x.original._element))
+
+    def test_duplicate_table_anchors_remain_ambiguous(self):
+        x,col,amount,plan,original,sources=prepared()
+        for root in (original,x.original._element):
+            body=root.find(f.q('body'));table=body.find(f.q('tbl'))
+            caption=table.getprevious();clone=copy.deepcopy(original.find(f.q('body')).find(f.q('tbl')))
+            if root is original:clone=copy.deepcopy(table)
+            body.append(copy.deepcopy(caption));body.append(clone)
+        out=BytesIO()
+        from zipfile import ZipFile
+        with ZipFile(BytesIO(sources['baseline']['content'])) as src,ZipFile(out,'w') as dest:
+            for name in src.namelist():dest.writestr(name,serialized(original) if name=='word/document.xml' else src.read(name))
+        sources['baseline']['content']=out.getvalue()
+        current=serialized(x.original._element)
+        f.repair_document(x.original._element,plan,AUTHOR,sources)
+        self.assertEqual(current,serialized(x.original._element))
 
     def test_a_forged_original_or_untracked_mutation_never_authorizes_retention(self):
         x,col,amount,plan,original,sources=prepared()
