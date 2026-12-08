@@ -1,0 +1,830 @@
+{
+  "draft_version": "material-topic-scope-v0.2",
+  "status": "confirmed_under_user_1_to_8",
+  "enforcement_enabled": true,
+  "source_commit": "d4341e6fb7fa1fd2a7a6e13cc6ee5131235b2ab4",
+  "source_catalog": "packages/contracts/src/material-partitions.ts:M1_UPLOAD_MATERIAL_ROLES",
+  "role_only_sufficient": false,
+  "topic_is_based_on_changed_fact_not_section_title": true,
+  "rules": [
+    {
+      "role": "historical",
+      "label": "本企业历史募集书",
+      "mode": "baseline_only",
+      "candidate_topics": [],
+      "boundaries": "只读原稿或参考信息；不允许据此改措辞、结构、版式或任何事实，无可改主题。",
+      "topic_codes": []
+    },
+    {
+      "role": "reference",
+      "label": "相似企业参考募集书",
+      "mode": "reference_only",
+      "candidate_topics": [],
+      "boundaries": "只读原稿或参考信息；不允许据此改措辞、结构、版式或任何事实，无可改主题。",
+      "topic_codes": []
+    },
+    {
+      "role": "audit",
+      "label": "审计报告（可含报表及附注）",
+      "mode": "financial_only",
+      "candidate_topics": [
+        "财务数据",
+        "必要财务联动",
+        "新报告期分析"
+      ],
+      "boundaries": "财务数据全文对应位置更新；其中非财务信息不能放开其他章节。",
+      "topic_codes": [
+        "financial_data",
+        "financial_link",
+        "financial_analysis"
+      ]
+    },
+    {
+      "role": "financial",
+      "label": "年度财务报表",
+      "mode": "financial_only",
+      "candidate_topics": [
+        "财务数据",
+        "必要财务联动",
+        "新报告期分析"
+      ],
+      "boundaries": "核对期间、合并/母公司、范围及单位；不放开非财务事实。",
+      "topic_codes": [
+        "financial_data",
+        "financial_link",
+        "financial_analysis"
+      ]
+    },
+    {
+      "role": "interimFinancial",
+      "label": "最近一期财务报表",
+      "mode": "financial_only",
+      "candidate_topics": [
+        "财务数据",
+        "必要财务联动",
+        "新报告期分析"
+      ],
+      "boundaries": "累计与单季、审计范围和比较期间分别识别，不机械覆盖历史年度。",
+      "topic_codes": [
+        "financial_data",
+        "financial_link",
+        "financial_analysis"
+      ]
+    },
+    {
+      "role": "notes",
+      "label": "财务报表附注",
+      "mode": "financial_only",
+      "candidate_topics": [
+        "财务数据",
+        "必要财务联动",
+        "新报告期分析"
+      ],
+      "boundaries": "附注中的非财务事项不是第3条对应材料；担保金额与合同条款分开。",
+      "topic_codes": [
+        "financial_data",
+        "financial_link",
+        "financial_analysis"
+      ]
+    },
+    {
+      "role": "accountDetails",
+      "label": "财务科目明细与辅助账",
+      "mode": "financial_only",
+      "candidate_topics": [
+        "财务数据",
+        "必要财务联动",
+        "新报告期分析"
+      ],
+      "boundaries": "保留主体、科目、期间、范围及口径；不推定已审计或补造增长原因。",
+      "topic_codes": [
+        "financial_data",
+        "financial_link",
+        "financial_analysis"
+      ]
+    },
+    {
+      "role": "issuancePlan",
+      "label": "本期发行方案",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "注册额度及注册事实",
+        "发行金额及债券条款",
+        "承销及发行机构",
+        "募集资金用途"
+      ],
+      "boundaries": "仅本方案明确的发行对象、规模、期限等差异；不证明批准已生效或其他未载事实。",
+      "topic_codes": [
+        "registration",
+        "issue_terms",
+        "agencies",
+        "fund_use"
+      ]
+    },
+    {
+      "role": "fundUse",
+      "label": "募集资金使用计划 / 项目方案",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "募集资金用途",
+        "对应项目事实"
+      ],
+      "boundaries": "只改方案明确的用途、金额、项目及安排，不扩展到未涉及的债券条款。",
+      "topic_codes": [
+        "fund_use",
+        "project"
+      ]
+    },
+    {
+      "role": "feasibility",
+      "label": "项目可行性研究报告",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应项目事实"
+      ],
+      "boundaries": "测算不写成已实现；不能据可研推定取得审批、土地或担保资格。",
+      "topic_codes": [
+        "project"
+      ]
+    },
+    {
+      "role": "priorFundUse",
+      "label": "前次募集资金使用说明",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "前次募集资金使用"
+      ],
+      "boundaries": "绑定具体债券、期间、使用及余额，不移用于本期用途。",
+      "topic_codes": [
+        "prior_fund_use"
+      ]
+    },
+    {
+      "role": "trusteeReport",
+      "label": "受托管理事务报告",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应受托管理及履约事实",
+        "存续债券事实",
+        "前次募集资金使用"
+      ],
+      "boundaries": "仅报告实际记载且属目标对象的差异，不放开全篇业务和新期承诺。",
+      "topic_codes": [
+        "trustee",
+        "outstanding_bonds",
+        "prior_fund_use"
+      ]
+    },
+    {
+      "role": "resolutions",
+      "label": "董事会 / 股东会决议",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "注册额度及注册事实",
+        "发行金额及债券条款",
+        "募集资金用途",
+        "治理制度及决议事实",
+        "人员任职及履历事实"
+      ],
+      "boundaries": "按决议具体议题与效力更新，不把授权、拟议事项写成已实施事实。",
+      "topic_codes": [
+        "registration",
+        "issue_terms",
+        "fund_use",
+        "governance",
+        "personnel"
+      ]
+    },
+    {
+      "role": "corporate",
+      "label": "工商及公司资料",
+      "mode": "content_subtype_required",
+      "candidate_topics": [
+        "公司登记及基本事实",
+        "股权及控制关系事实"
+      ],
+      "boundaries": "先按实际文件细分；营业执照不放开业务、行业、诉讼等其他内容。",
+      "topic_codes": [
+        "issuer_profile",
+        "ownership"
+      ]
+    },
+    {
+      "role": "registry",
+      "label": "工商登记 / 企业信息公示材料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "公司登记及基本事实",
+        "股权及控制关系事实",
+        "人员任职及履历事实"
+      ],
+      "boundaries": "按查询时点与公示字段更新；登记不能单独证明实缴、履职或全部控制关系。",
+      "topic_codes": [
+        "issuer_profile",
+        "ownership",
+        "personnel"
+      ]
+    },
+    {
+      "role": "credit",
+      "label": "征信报告",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "信贷及信用记录",
+        "对应债务事实",
+        "对应银行授信事实"
+      ],
+      "boundaries": "绑定对象和报告时点，不从未列示推定不存在全部逾期或其他法律风险。",
+      "topic_codes": [
+        "credit_records",
+        "debt",
+        "facilities"
+      ]
+    },
+    {
+      "role": "creditCompliance",
+      "label": "诉讼、失信、处罚及信用核查",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "诉讼失信处罚事实",
+        "信贷及信用记录"
+      ],
+      "boundaries": "只改具体记录及已有查询范围，不扩大为全域无风险结论。",
+      "topic_codes": [
+        "legal_records",
+        "credit_records"
+      ]
+    },
+    {
+      "role": "issuerStatement",
+      "label": "发行人自查 / 专项说明",
+      "mode": "content_subtype_required",
+      "candidate_topics": [
+        "公司登记及基本事实",
+        "股权及控制关系事实",
+        "治理制度及决议事实",
+        "人员任职及履历事实",
+        "信贷及信用记录",
+        "诉讼失信处罚事实",
+        "对应债务事实",
+        "对应银行授信事实",
+        "对应业务经营事实",
+        "对应项目事实",
+        "担保及增信合同事实",
+        "募集资金用途"
+      ],
+      "boundaries": "按说明题目及实际内容细分，保留发行人自述属性，不变成已独立核查结论。",
+      "topic_codes": [
+        "issuer_profile",
+        "ownership",
+        "governance",
+        "personnel",
+        "credit_records",
+        "legal_records",
+        "debt",
+        "facilities",
+        "business",
+        "project",
+        "guarantee",
+        "fund_use"
+      ]
+    },
+    {
+      "role": "rating",
+      "label": "评级报告（主体 / 债项 / 跟踪）",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "评级事实"
+      ],
+      "boundaries": "区分主体与债项、担保人与发行人，不将评级报告当作全篇事实授权。",
+      "topic_codes": [
+        "rating"
+      ]
+    },
+    {
+      "role": "legal",
+      "label": "法律意见书及其他法律文件",
+      "mode": "content_subtype_required",
+      "candidate_topics": [
+        "具体法律文件对应项目事实"
+      ],
+      "boundaries": "先区分本项目意见、合同等具体文件；通用法条和知识资料不能单独证明发行人事实或放开全章。",
+      "topic_codes": [
+        "legal_project"
+      ]
+    },
+    {
+      "role": "debt",
+      "label": "债务明细与融资材料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应债务事实"
+      ],
+      "boundaries": "只改材料明确的债项、余额、期限、利率及范围，不能混用全部与有息债务。",
+      "topic_codes": [
+        "debt"
+      ]
+    },
+    {
+      "role": "bankFacilities",
+      "label": "银行授信情况表",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应银行授信事实"
+      ],
+      "boundaries": "绑定银行、主体、时点与条件；未使用额度不当然等于无条件可提款。",
+      "topic_codes": [
+        "facilities"
+      ]
+    },
+    {
+      "role": "facilityEvidence",
+      "label": "银行授信证明材料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应银行授信事实"
+      ],
+      "boundaries": "只改文件明确的授信安排，不替代担保合同或承诺融资必然可得。",
+      "topic_codes": [
+        "facilities"
+      ]
+    },
+    {
+      "role": "outstandingBonds",
+      "label": "存续及历史债券资料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "存续债券事实"
+      ],
+      "boundaries": "区分具体批次和时点，不能移作本期新债发行条款。",
+      "topic_codes": [
+        "outstanding_bonds"
+      ]
+    },
+    {
+      "role": "guarantee",
+      "label": "本期增信 / 担保合同",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "担保及增信合同事实"
+      ],
+      "boundaries": "只改合同明确且与原稿不一致的主体、对象、方式、期限、责任范围等，不连带改行业和其他合同。",
+      "topic_codes": [
+        "guarantee"
+      ]
+    },
+    {
+      "role": "guarantorMaterials",
+      "label": "担保人财务、评级及资质材料",
+      "mode": "content_subtype_required",
+      "candidate_topics": [
+        "财务数据",
+        "必要财务联动",
+        "新报告期分析",
+        "评级事实",
+        "担保人资质及基本事实"
+      ],
+      "boundaries": "先区分实际文件类型和担保人身份；担保人审计材料不能放开其非财务章节，亦不能证明本期担保合同条款。",
+      "topic_codes": [
+        "financial_data",
+        "financial_link",
+        "financial_analysis",
+        "rating",
+        "guarantor_profile"
+      ]
+    },
+    {
+      "role": "collateralMaterials",
+      "label": "抵质押资产资料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "抵质押资产事实"
+      ],
+      "boundaries": "以实际权属、评估、登记等文件为限；估值不证明抵押已设立或合同已生效。",
+      "topic_codes": [
+        "collateral"
+      ]
+    },
+    {
+      "role": "business",
+      "label": "业务经营资料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应业务经营事实"
+      ],
+      "boundaries": "只改材料覆盖的业务、产品、区域、经营指标等差异，不放开无关行业或治理表述。",
+      "topic_codes": [
+        "business"
+      ]
+    },
+    {
+      "role": "governance",
+      "label": "章程、治理制度与组织架构",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "治理制度及决议事实"
+      ],
+      "boundaries": "制度规定不等于已实际履职，不据此编造会议、内控执行或访谈记录。",
+      "topic_codes": [
+        "governance"
+      ]
+    },
+    {
+      "role": "personnel",
+      "label": "董监高及其他人员资料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "人员任职及履历事实"
+      ],
+      "boundaries": "按主体、人员、任免及生效日核对，不推定资格核查或履职已完成。",
+      "topic_codes": [
+        "personnel"
+      ]
+    },
+    {
+      "role": "industry",
+      "label": "行业研究 / 行业统计资料",
+      "mode": "evidenced_fact_diff",
+      "candidate_topics": [
+        "对应行业事实"
+      ],
+      "boundaries": "只更新原稿中对应主题、期间和范围的事实差异，不整章重写，不据行业数据推定发行人业绩或地位。",
+      "topic_codes": [
+        "industry"
+      ]
+    },
+    {
+      "role": "other",
+      "label": "其他材料",
+      "mode": "content_subtype_required",
+      "candidate_topics": [],
+      "boundaries": "无默认可改主题；按实际内容细分并绑定证据后才能处理，无法确定时原文保留、待人工确认。",
+      "topic_codes": []
+    }
+  ],
+  "non_upload_inputs": [
+    {
+      "kind": "knowledge_and_rule_list",
+      "treatment": "不是第3条对应材料；新披露要求不扩大范围，关注事项列待人工确认。"
+    },
+    {
+      "kind": "project_output",
+      "treatment": "作为核验过的续改基线，不自动证明新的本期事实。"
+    },
+    {
+      "kind": "review_report",
+      "treatment": "不因内部角色存在就取得修改资格；按真实用户已明确范围及关联原始证据处理。"
+    }
+  ],
+  "version": "direct-update-scope-v1",
+  "sections": {
+    "summary": [
+      "重大事项提示",
+      "募集说明书摘要",
+      "重要提示"
+    ],
+    "risk": [
+      "风险因素",
+      "风险提示"
+    ],
+    "issue": [
+      "发行概况",
+      "发行条款",
+      "本次发行基本情况",
+      "本期发行安排"
+    ],
+    "issuer": [
+      "发行人基本情况",
+      "发行人概况",
+      "公司基本情况"
+    ],
+    "business": [
+      "业务经营",
+      "业务情况",
+      "经营情况",
+      "主营业务"
+    ],
+    "industry": [
+      "行业情况",
+      "行业环境",
+      "行业地位",
+      "行业分析"
+    ],
+    "governance": [
+      "公司治理",
+      "治理结构",
+      "组织架构",
+      "内部控制"
+    ],
+    "personnel": [
+      "董事",
+      "监事",
+      "高级管理人员",
+      "董监高",
+      "重要人员"
+    ],
+    "finance": [
+      "财务会计信息",
+      "财务状况",
+      "财务分析",
+      "财务报表",
+      "会计政策"
+    ],
+    "credit": [
+      "资信状况",
+      "信用状况",
+      "信用评级",
+      "评级情况"
+    ],
+    "debt": [
+      "有息债务",
+      "债务融资",
+      "债务情况",
+      "存续债券"
+    ],
+    "guarantee": [
+      "增信机制",
+      "担保情况",
+      "偿债保障",
+      "抵质押"
+    ],
+    "fund_use": [
+      "募集资金用途",
+      "募集资金使用",
+      "前次募集资金"
+    ],
+    "project": [
+      "投资项目",
+      "募投项目",
+      "项目建设"
+    ],
+    "legal": [
+      "诉讼",
+      "仲裁",
+      "行政处罚",
+      "合法合规"
+    ],
+    "agencies": [
+      "发行有关机构",
+      "本次发行有关机构",
+      "中介机构",
+      "承销"
+    ],
+    "investor_protection": [
+      "受托管理",
+      "投资者保护",
+      "债券持有人"
+    ]
+  },
+  "topics": {
+    "financial_data": {
+      "label": "财务数据",
+      "sections": [
+        "*"
+      ]
+    },
+    "financial_link": {
+      "label": "必要财务联动",
+      "sections": [
+        "*"
+      ]
+    },
+    "financial_analysis": {
+      "label": "新报告期分析",
+      "sections": [
+        "*"
+      ]
+    },
+    "registration": {
+      "label": "注册额度及注册事实",
+      "sections": [
+        "issue",
+        "summary"
+      ]
+    },
+    "issue_terms": {
+      "label": "发行金额及债券条款",
+      "sections": [
+        "issue",
+        "summary",
+        "risk"
+      ]
+    },
+    "agencies": {
+      "label": "承销及发行机构",
+      "sections": [
+        "agencies",
+        "issue",
+        "summary"
+      ]
+    },
+    "rating": {
+      "label": "评级事实",
+      "sections": [
+        "credit",
+        "issue",
+        "guarantee",
+        "summary",
+        "risk"
+      ]
+    },
+    "guarantee": {
+      "label": "担保及增信合同事实",
+      "sections": [
+        "guarantee",
+        "issue",
+        "credit",
+        "summary",
+        "risk"
+      ]
+    },
+    "fund_use": {
+      "label": "募集资金用途",
+      "sections": [
+        "fund_use",
+        "project",
+        "issue",
+        "summary",
+        "risk"
+      ]
+    },
+    "project": {
+      "label": "对应项目事实",
+      "sections": [
+        "project",
+        "fund_use",
+        "business",
+        "summary",
+        "risk"
+      ]
+    },
+    "prior_fund_use": {
+      "label": "前次募集资金使用",
+      "sections": [
+        "fund_use",
+        "investor_protection"
+      ]
+    },
+    "trustee": {
+      "label": "对应受托管理及履约事实",
+      "sections": [
+        "investor_protection",
+        "debt",
+        "fund_use"
+      ]
+    },
+    "issuer_profile": {
+      "label": "公司登记及基本事实",
+      "sections": [
+        "issuer",
+        "summary"
+      ]
+    },
+    "ownership": {
+      "label": "股权及控制关系事实",
+      "sections": [
+        "issuer",
+        "governance"
+      ]
+    },
+    "governance": {
+      "label": "治理制度及决议事实",
+      "sections": [
+        "governance",
+        "issuer",
+        "investor_protection"
+      ]
+    },
+    "personnel": {
+      "label": "人员任职及履历事实",
+      "sections": [
+        "personnel",
+        "governance",
+        "issuer"
+      ]
+    },
+    "credit_records": {
+      "label": "信贷及信用记录",
+      "sections": [
+        "credit",
+        "debt",
+        "legal",
+        "risk"
+      ]
+    },
+    "legal_records": {
+      "label": "诉讼失信处罚事实",
+      "sections": [
+        "legal",
+        "credit",
+        "risk",
+        "summary"
+      ]
+    },
+    "legal_project": {
+      "label": "具体法律文件对应项目事实",
+      "sections": [
+        "legal",
+        "issue",
+        "issuer",
+        "guarantee",
+        "fund_use",
+        "investor_protection"
+      ]
+    },
+    "debt": {
+      "label": "对应债务事实",
+      "sections": [
+        "debt",
+        "credit",
+        "finance",
+        "risk",
+        "summary"
+      ]
+    },
+    "facilities": {
+      "label": "对应银行授信事实",
+      "sections": [
+        "credit",
+        "debt",
+        "finance",
+        "risk"
+      ]
+    },
+    "outstanding_bonds": {
+      "label": "存续债券事实",
+      "sections": [
+        "debt",
+        "credit",
+        "investor_protection"
+      ]
+    },
+    "guarantor_profile": {
+      "label": "担保人资质及基本事实",
+      "sections": [
+        "guarantee",
+        "credit",
+        "summary"
+      ]
+    },
+    "collateral": {
+      "label": "抵质押资产事实",
+      "sections": [
+        "guarantee",
+        "finance",
+        "risk"
+      ]
+    },
+    "business": {
+      "label": "对应业务经营事实",
+      "sections": [
+        "business",
+        "issuer",
+        "risk",
+        "summary"
+      ]
+    },
+    "industry": {
+      "label": "对应行业事实",
+      "sections": [
+        "industry",
+        "business",
+        "issuer",
+        "risk"
+      ]
+    }
+  },
+  "form_fields": {
+    "registration_amount": [
+      "registration"
+    ],
+    "issuance_amount": [
+      "issue_terms"
+    ],
+    "bond_terms": [
+      "issue_terms"
+    ],
+    "underwriting": [
+      "agencies"
+    ],
+    "other_agencies": [
+      "agencies"
+    ],
+    "rating_enhancement": [
+      "rating",
+      "guarantee"
+    ],
+    "funding_uses": [
+      "fund_use"
+    ],
+    "other_information": [],
+    "supplementary_notes": []
+  },
+  "form_field_rules": {
+    "authority": "已填字段视为用户明确提供，仅改对应事实中与原稿不一致的部分；不额外推定批准、签署等未填写状态。",
+    "empty": "null、空白、空数组以及数组中的未填成员不放开修改；金额0不是空值。",
+    "free_text": "other_information和supplementary_notes只按具体内容映射到固定主题，不默认放开全篇。",
+    "missing_issue_fields": "旧稿本期发行条款、机构、批准、增信既无对应材料又无表单信息时原样保留，待人工确认固定列一条。"
+  },
+  "nonfinancial_outside_sections": "block_or_needs_confirmation"
+}

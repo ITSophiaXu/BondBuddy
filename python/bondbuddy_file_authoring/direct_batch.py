@@ -55,7 +55,7 @@ def _records(root: Path):
                            'note': '含内嵌图片，须检查图中信息'}
             body = document.find(q('body'))
             yield {'file':material['path'],'location':'financial-layout','text':'',
-                   'financial_layout':{'file':material['path'],'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
+                   'financial_layout':{'file':material['path'],'financial':material.get('role') in {'audit','financial','interimFinancial','notes','accountDetails'},
                                        'headers':headers,'auxiliary':auxiliary,'blocks':layout_document(body,headers)}}
             for body_index, node in enumerate(body):
                 if node.tag == q('p'):
@@ -101,7 +101,7 @@ def _records(root: Path):
                         context=' '.join(preamble)
                         yield {'file':material['path'],'location':'financial-layout','text':'',
                                'financial_layout':{'file':material['path'],'sheet':sheet.title,
-                                   'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
+                                   'financial':material.get('role') in {'audit','financial','interimFinancial','notes','accountDetails'},
                                    'headers':context,'blocks':[{'kind':'t','block':0,'title':sheet.title,'context':context,
                                    'family':family(sheet.title),'scope':scope(sheet.title+' '+context),'external':False,
                                    'rows':financial_rows}]}}
@@ -215,13 +215,19 @@ def _edit_target(body, location, used):
     return target
 
 
-def _apply_operations(body, patcher, operations, plan_path):
+def _apply_operations(body, patcher, operations, plan_path, data=None, root=None):
     used, errors = set(), []
+    scoped=data is not None and data.get('scope_version')=='direct-update-scope-v1'
+    accepted=[]
+    if scoped:
+        try:from .direct_scope import validate_operation, ScopeError, sections_for_body, financial_fact, node_text
+        except ImportError:from direct_scope import validate_operation, ScopeError, sections_for_body, financial_fact, node_text
+        sections=sections_for_body(body)
     for i, operation in enumerate(operations):
         location = operation.get('location') if isinstance(operation, dict) else None
         target = None
         try:
-            if not isinstance(operation, dict) or set(operation) != {'location', 'old', 'new'}:
+            if not isinstance(operation, dict) or (not scoped and set(operation) != {'location', 'old', 'new'}):
                 raise PatchError('BAD_OPERATION', '每项修改只接受 location、old、new。')
             old, new = operation['old'], operation['new']
             if not isinstance(location, str):
@@ -229,16 +235,25 @@ def _apply_operations(body, patcher, operations, plan_path):
             if not all(isinstance(s, str) and len(s) <= 100_000 for s in (old, new)) or old == new:
                 raise PatchError('BAD_OPERATION', '修改文字无效或过长。')
             target = _edit_target(body, location, used)
+            if scoped:
+                block=int(location.split('/')[2])
+                context=node_text(body[block])
+                if location.startswith('docx/t/'):
+                    row=int(location.split('/')[3]);rows=body[block].findall(q('tr'))
+                    context=node_text(rows[row])+' '+node_text(rows[0])
+                validate_operation(data,operation,sections.get(block),context,root=root,financial_table=location.startswith('docx/t/') and financial_fact(node_text(body[block])))
             patcher.patch(target, old, new)
+            accepted.append(operation)
         except ValueError as exc:
-            code = exc.code if isinstance(exc, PatchError) else 'UNSUPPORTED_CONTENT'
+            code = getattr(exc,'code','UNSUPPORTED_CONTENT')
             error = {'i': i, 'plan': plan_path, 'location': location[:128] if isinstance(location, str) else None,
                      'code': code, 'hint': str(exc)}
             if code == 'OLD_MISMATCH':
                 error.update(expected=old[:120], actual='\n'.join(paragraph_text(p) for p in paragraphs(target))[:120])
             errors.append(error)
-    if errors:
+    if errors and not scoped:
         raise InvalidPlan(len(operations), errors)
+    return accepted,errors
 
 
 def apply(root: Path, plan_path: str):
@@ -250,10 +265,13 @@ def apply(root: Path, plan_path: str):
         plan = json.loads(path.read_text(encoding='utf-8'))
     except (ValueError, UnicodeError) as exc:
         raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划不是有效的 UTF-8 JSON。'}]) from exc
-    if not isinstance(plan, dict) or plan.get('version') != 'direct-batch-v1' or not isinstance(plan.get('operations'), list):
+    if not isinstance(plan, dict) or plan.get('version') not in {'direct-batch-v1','direct-batch-v2'} or not isinstance(plan.get('operations'), list):
         raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划须为 direct-batch-v1 operations 数组。'}])
     operations = plan['operations']
-    if not operations or len(operations) > MAX_OPERATIONS:
+    scoped=data.get('scope_version')=='direct-update-scope-v1'
+    if scoped and plan.get('version')!='direct-batch-v2':
+        raise InvalidPlan(0,[{'code':'SCOPE_PROTOCOL','hint':'新任务必须使用带范围绑定的direct-batch-v2'}])
+    if (not operations and not scoped) or len(operations) > MAX_OPERATIONS:
         raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划须包含 1–5000 项修改。'}])
     source = _workspace_path(root, data['baseline_path'])
     if source.suffix.lower() != '.docx':
@@ -264,7 +282,7 @@ def apply(root: Path, plan_path: str):
         if body is None:
             raise ValueError('原稿缺少 Word 正文')
         patcher = Patcher(document, revision=True, author=data['revision_author'])
-        _apply_operations(body, patcher, operations, plan_path)
+        accepted,errors=_apply_operations(body, patcher, operations, plan_path, data if scoped else None, root)
         output = root / 'output' / 'tracked.docx'
         output.parent.mkdir(exist_ok=True)
         with NamedTemporaryFile(dir=output.parent, suffix='.tmp', delete=False) as temp:
@@ -276,7 +294,12 @@ def apply(root: Path, plan_path: str):
             temporary.replace(output)
         finally:
             temporary.unlink(missing_ok=True)
-    print(json.dumps({'tracked': str(output.relative_to(root)), 'operations': len(operations)}, ensure_ascii=False))
+    if scoped:
+        (output.parent/'scope-ledger.json').write_text(json.dumps({'version':'direct-batch-v2','operations':accepted,'rejected':errors},ensure_ascii=False),encoding='utf-8')
+        if errors:
+            with (output.parent/'delivery.md').open('a',encoding='utf-8') as note:
+                note.write('\n## 待人工确认\n'+ '\n'.join(str(e.get('hint')) for e in errors))
+    print(json.dumps({'tracked':str(output.relative_to(root)),'operations':len(accepted),'rejected':errors},ensure_ascii=False))
 
 
 def main():

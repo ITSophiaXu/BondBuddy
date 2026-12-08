@@ -25,10 +25,11 @@ export async function prepareDirectFinancialWorkspace(cwd:string,python:string,s
 
 // The model may edit scratch files. Keep the trusted pre-generation bytes in
 // host memory and restore them before the host hashes a recovery snapshot.
-export async function freezeFinancialPlanForRecovery(cwd:string,plan:Buffer):Promise<void>{
+export async function freezeFinancialPlanForRecovery(cwd:string,plan:Buffer,filename:string='.host-financial-occurrences.json'):Promise<void>{
+  if(!['.host-financial-occurrences.json','.host-scope-records.jsonl'].includes(filename))throw Error('AUTHORING_RECOVERY_UNSAFE');
   const dir=join(cwd,'scratch'),stat=await lstat(dir);
   if(!stat.isDirectory()||stat.isSymbolicLink()||await realpath(dir)!==resolve(dir))throw Error('AUTHORING_RECOVERY_UNSAFE');
   const temporary=join(dir,'financial-plan-'+randomUUID()+'.tmp');
   await writeFile(temporary,plan,{flag:'wx',mode:0o600});
-  await rename(temporary,join(dir,'.host-financial-occurrences.json'));
+  await rename(temporary,join(dir,filename));
 }
