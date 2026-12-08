@@ -1,6 +1,6 @@
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
-import {int64} from '@bondbuddy/contracts';
+import {int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 import {isAutomaticCharge} from './commerce';
 import {billingTaskRechargeHrefForRequest} from './billing-task-recovery';
 import {UserFacingError} from './user-facing-error.js';
@@ -345,6 +345,7 @@ export class ProjectExecution {
       return { reason: `请补齐“${material?.filename ?? '历史／参考募集书'}”的${first.missing.join('、')}后继续${sourceGaps.length > 1 ? `（共 ${sourceGaps.length} 份原稿待补充）` : ''}。`, sourceGap: first };
     }
     if (scopeIssue) return { reason: scopeIssue.message, sourceGap: { material_id: scopeIssue.material_id, missing: ['更新范围确认'] } };
+    if (this.taskKind === 'update' && !hasUpdateFinancialMaterials(this.eligibleMaterials())) return {reason:UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE};
     if (this.conversation.blockReason) return { reason: this.conversation.blockReason };
     return { reason: '' };
   }

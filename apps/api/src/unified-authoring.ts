@@ -6,9 +6,14 @@ import { isMarketOffering, sourceProspectusInputGaps, sourceProspectusUpdateScop
 import type { PoolClient } from 'pg';
 import { nafmiiMtnDraftRulePack, nafmiiMtnChapterTemplate, nafmiiCpDraftRulePack, nafmiiCpChapterTemplate, nafmiiScpDraftRulePack, nafmiiScpChapterTemplate } from '@bondbuddy/domain';
 import { conflict, digest, missing, Problem } from './data.js';
+import {hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 
 const repo = resolve(fileURLToPath(import.meta.url), '../../../..');
 export { isUnifiedInput } from '@bondbuddy/contracts';
+export function assertUpdateFinancialMaterials(materials: readonly {role:string}[]) {
+  if (!hasUpdateFinancialMaterials(materials))
+    throw Object.assign(new Problem(422, 'INPUT_REQUIRED', UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE), {updateFinancialMaterialsRequired:true});
+}
 /** previousOutput must come from the owned, validated continuation or locked snapshot. */
 export function assertAuthoringSourceRequired(materials: readonly SourceMaterialPin[], previousOutput?: UnifiedAuthoringInput['previous_output']) {
   if (!hasAuthoringSource(materials, Boolean(previousOutput)))

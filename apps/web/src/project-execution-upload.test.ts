@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
+import {hasUpdateFinancialMaterials,UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 
 // Exercise the real submission controller with an intentionally stale render.
 // The upload queue can change while an asynchronous save or request hash runs.
@@ -10,13 +11,13 @@ function controller(readBlock:()=>string, request:()=>Promise<unknown>=async()=>
   const source=readFileSync(new URL('../src/project-execution.ts',import.meta.url),'utf8');
   const exports:Record<string,any>={};
   runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports,require:()=>({executionRequest:request,executionTaskKind:()=> 'update',sourceProspectusInputGaps:()=>[],sourceProspectusUpdateScopeIssues:()=>[]}),AbortController,URLSearchParams,location:{hash:''},setTimeout,clearTimeout});
+    {exports,require:()=>({executionRequest:request,executionTaskKind:()=> 'update',sourceProspectusInputGaps:()=>[],sourceProspectusUpdateScopeIssues:()=>[],hasUpdateFinancialMaterials,UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE}),AbortController,URLSearchParams,location:{hash:''},setTimeout,clearTimeout});
   const messages={version:1,content_sha256:'messages',message_ids:[]};
   const draft={project:{project_id:'synthetic',kind:'update',market:'sse',offering:'private'},state:'saved',valid:true,dirty:false,
     fields:{market:'sse',offering:'private',update_details:{authoring_mode:'unified_v1',target_reporting_periods:[{}]}},save:async()=>true};
   const execution=new exports.ProjectExecution({},draft,{flush:async()=>true,currentRef:async()=>messages},undefined,undefined,'',undefined,undefined,readBlock);
   execution.render=()=>{};execution.action=async(work:()=>Promise<void>)=>work();
-  execution.materialReady=true;execution.materials=[{material_id:'saved',material_version:1}];
+  execution.materialReady=true;execution.materials=[{material_id:'saved',material_version:1,role:'audit',state:'persisted'}];
   execution.selected=true;execution.selectedMessages=messages;execution.input={};execution.preflight={status:'ready'};
   return {execution,draft};
 }
@@ -30,6 +31,13 @@ test('a stale enabled snapshot cannot start while the live upload queue is incom
   pending='新报表.pdf：已发送 100%，正在保存…';
   await execution.start();assert.equal(checks,0);
   pending='';await execution.start();assert.equal(checks,1);
+});
+
+test('submission controller independently blocks missing financial reports even if the outer material-readiness snapshot is ready',async()=>{
+  const {execution}=controller(()=>'');execution.materials=[{material_id:'source',material_version:1,role:'historical',state:'persisted'}];
+  let submissions=0;execution.execute=async()=>{submissions++;};
+  assert.equal(execution.startBlock().reason,UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE);
+  await execution.start();assert.equal(submissions,0);
 });
 
 test('an upload beginning during draft save prevents locking a partial input',async()=>{
