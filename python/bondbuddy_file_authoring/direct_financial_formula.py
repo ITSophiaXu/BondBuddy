@@ -50,7 +50,7 @@ class OriginalFormulas:
         records=self.reviewer.index.get(key,[])
         if records:
             from .direct_financial_review import rounded
-            if key in self.reviewer.reconciliation_conflicts or key[2] in self.reviewer.unknown_accounts:return None
+            if key in self.reviewer.reconciliation_conflicts or self.reviewer.source_identity_incomplete(key):return None
             quantum=max(r['quantum'] for r in records)
             return records[0]['value'] if len({rounded(r['value'],quantum) for r in records})==1 else None
         seen=set(seen or ())

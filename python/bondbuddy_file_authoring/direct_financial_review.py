@@ -78,6 +78,17 @@ def _owner(texts, issuer, publisher_line=False):
     return None
 
 
+def _header_reporting_scope(headers,fallback):
+    possible=None
+    for text in headers:
+        stated={scope(label) for label in VOCABULARY['reporting_scope_labels']['values'] if label in text}
+        if not stated:continue
+        if possible is not None and stated-possible:return None
+        possible=stated
+    if possible is None:return fallback
+    return next(iter(possible)) if len(possible)==1 else None
+
+
 def _perimeter(title, issuer):
     value=compact(title).replace(issuer,'') if issuer else compact(title)
     for dt in reversed(periods(value)):value=value[:dt['span'][0]]+value[dt['span'][1]:]
@@ -436,14 +447,16 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     if parsed is None and not (include_empty and state):continue
                     h=header.get(col,'');mu='%' if re.search(r'占比|比例|比重|%',h) else measure_unit
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
-                    sc=scope(h) or title_scope
+                    scope_headers=[semantic(value) for value in header_nodes.get(col,()) if not _identifier(value) and
+                                   not re.match(r'^(?:编制单位|单位名称)[:：]',compact(value))]
+                    sc=_header_reporting_scope(scope_headers,title_scope)
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
                     key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()),target and financial_purpose)
                     unresolved_account=key[2] if key else account(label)
                     if section_unknown:key=None
                     scale=SCALES.get(mu,Decimal(1))
                     result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,
-                                   'unit':mu,
+                                   'unit':mu,'scope_claim':sc,
                                    'logical_table':logical_block,
                                    'period_claim':(dt.get('start'),dt.get('end')),
                                    'header_claim':tuple(header_nodes.get(col,())),
@@ -530,7 +543,7 @@ def contradictions(records):
 
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
-        started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set()
+        started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set)
         self.reconciliation_conflicts=set();self.states=defaultdict(list)
         populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
@@ -554,7 +567,9 @@ class OriginalReviewer:
                     for record in records:
                         if record['key'] and record.get('source_state'):self.states[record['key']].append(record)
                         elif record['key']:self.index[record['key']].append(record)
-                        elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):self.unknown_accounts.add(record['account'])
+                        elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
+                            self.unknown_accounts.add(record['account'])
+                            self.unknown_account_scopes[record['account']].add(record.get('scope_claim'))
             except Exception:self.errors.append('independent_source_unreadable')
         self.population_views=populations
         self.formulas=None;self.original_units={}
@@ -583,6 +598,13 @@ class OriginalReviewer:
         value=self.formulas.value(key) if self.formulas and key else None
         return [{'key':key,'value':value,'quantum':Decimal('0.01')}] if value is not None else []
 
+    def source_identity_incomplete(self,key):
+        # An unknown scope may still be this fact; an explicitly different
+        # scope cannot shadow it. This never approves an incomplete fact.
+        if not key:return False
+        scopes=self.unknown_account_scopes.get(key[2],())
+        return None in scopes or key[1] in scopes
+
     def verdict(self,record):
         if record.get('derivation'):
             from .direct_financial_derived import review
@@ -594,7 +616,7 @@ class OriginalReviewer:
             return 'independently_verified' if states=={record['source_state']} else 'independent_source_state_unconfirmed'
         evidence=self.lookup(record['key']) if record['key'] else []
         if not evidence:return 'independent_identity_or_source_unknown'
-        if record['key'][2] in self.unknown_accounts:return 'independent_source_identity_incomplete'
+        if self.source_identity_incomplete(record['key']):return 'independent_source_identity_incomplete'
         if record['key'] in self.reconciliation_conflicts:return 'independent_source_reconciliation_conflict'
         quantum=max(x['quantum'] for x in evidence)
         if len({rounded(x['value'],quantum) for x in evidence})!=1:return 'independent_source_conflict'

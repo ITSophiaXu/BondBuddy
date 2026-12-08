@@ -6,6 +6,16 @@ from .semantic_rules import VOCABULARY
 from .period_binding import date_roles,source_report_dates
 from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location
 
+def _peer_reporting_scope(headers,fallback):
+    claims=None
+    for header in headers:
+        declared={scope(token) for token in VOCABULARY['reporting_scope_labels']['values'] if token in header}
+        if not declared:continue
+        if claims is not None and not declared<=claims:return None
+        claims=declared
+    return (next(iter(claims)) if len(claims)==1 else None) if claims is not None else fallback
+
+
 def source_facts(layouts, data):
     issuer = data.get("target", {}).get("issuer_name", "")
     facts = defaultdict(list); unresolved = []; segment_tables=[]
@@ -84,10 +94,12 @@ def source_facts(layouts, data):
                 for cell in row:
                     if cell is label:continue
                     if (cell.get('_source_block',table['block']),cell['row'],cell['cell']) in parsed or decimal(cell['text']) is None:continue
-                    header=' '.join(h['text'] for rr in table['rows'][:header_count] for h in rr
-                                    if h['col']<=cell['col']<h['col']+h['span'])
+                    headers=[header_evidence(h['text'],table.get('_identity_issuer','')) for rr in table['rows'][:header_count] for h in rr
+                             if h['col']<=cell['col']<h['col']+h['span']]
+                    header=' '.join(headers)
                     if re.search(VOCABULARY['structural_column']['pattern'],header):continue
-                    incomplete_source_accounts.add(candidate)
+                    peer_scope=_peer_reporting_scope(headers,table.get('scope') or ds)
+                    incomplete_source_accounts.add((candidate,peer_scope))
             segment_columns,_=numeric_columns(table,table_period,ds or "unresolved",u)
             if any(c.get("concept") for c in segment_columns.values()):
                 segment_fields=fields(table,table_period,ds or "unresolved",u,True)
@@ -95,7 +107,7 @@ def source_facts(layouts, data):
                 source_fields=[f for f in source_fields if not f["account"].startswith("segment/")]
             if table.get("_unresolved_sections"):
                 unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
-                incomplete_source_accounts.update(f.get('identity',{}).get('account') for f in source_fields)
+                incomplete_source_accounts.update((f.get('identity',{}).get('account'),f.get('scope')) for f in source_fields)
             names={f["account"] for f in source_fields}
             income_prefix=set()
             for row in table["rows"]:
@@ -172,7 +184,8 @@ def source_facts(layouts, data):
     for records in facts.values():
         for record in records:
             if record.get("identity",{}).get("measure")=="flow":record["identity"]["start"]=record.get("start")
-            if record.get('identity',{}).get('account') in incomplete_source_accounts:
+            if any((record.get('identity',{}).get('account'),s) in incomplete_source_accounts
+                   for s in (None,record.get('identity',{}).get('scope'))):
                 record['identity_incomplete_peer']=True
     by_identity=defaultdict(list)
     for records in facts.values():
