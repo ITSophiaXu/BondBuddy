@@ -493,6 +493,9 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
             if not label_cols and point_allowed:label_cols=sorted(point_axes-set(columns))
             entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
+            from .direct_financial_income import format_evidence
+            income_format=(format_evidence(title,data_rows,label_cols[0],table_owner,_outline)
+                           if not target and len(label_cols)==1 and not entity_cols else None)
             physical_rows=node.findall(q('tr'))
             section_unknown=False
             for ri,row in enumerate(data_rows,head_count):
@@ -558,6 +561,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                                    'label_claim':entity_literal(label),
                                    'row_member_path':path,
                                    'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner),
+                                   **({'ordinary_income_format':income_format} if income_format and account(label)==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'] else {}),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
                                    **({'source_state':state} if parsed is None else {}),
                                    'row':int(physical_rows[ri].get(origin+'row',str(ri))),
@@ -645,7 +649,8 @@ class OriginalReviewer:
         for source_ordinal,source in enumerate(sources or []):
             try:
                 for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
-                    records=scan(root,self.issuer,headers,include_empty=True)
+                    from .direct_financial_income import expand_source_evidence
+                    records=expand_source_evidence(scan(root,self.issuer,headers,include_empty=True))
                     for record in records:
                         k=record['key']
                         if k and k[4]=='note':
