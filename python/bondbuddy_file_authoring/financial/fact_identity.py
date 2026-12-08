@@ -58,8 +58,14 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     a=field.get('account',UNKNOWN);parts=a.split('/')
     family=table.get('family','')
     base=next((x for x in parts if x in PRIMARY_ACCOUNTS),None)
-    if base is None and family in ('income','cash') and a==account(label) and a not in ('合计','总计','小计'):
-        base=a  # A directly labelled statement flow may be an explicit formula operand.
+    statement_rule=ROLE_EQUIVALENCE['statement_item_namespace'];literal=account(label)
+    if (base is None and family in statement_rule['families'] and
+        a in (literal,family+'/'+literal) and literal not in statement_rule['non_items'] and
+        not identifier(field.get('label','')) and not re.search(VOCABULARY['named_entity']['pattern'],label) and
+        not label.startswith(VOCABULARY['subset_prefix']['value']) and not field.get('row_entity_members') and
+        len(field.get('row_members') or ())<=1 and
+        not re.search(statement_rule['metadata'],literal) and not re.search(statement_rule['blocked_title'],title)):
+        base=literal
     if base is None:
         names=[x for x in PRIMARY_ACCOUNTS if x in title and not any(x!=y and x in y and y in title for y in PRIMARY_ACCOUNTS)]
         base=names[0] if len(names)==1 else UNKNOWN

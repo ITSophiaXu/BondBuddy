@@ -94,7 +94,13 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
     stated_flow=bool(re.search(r'利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
-    if base is None and stated_flow and canonical not in ('合计','总计','小计'):base=canonical
+    literal_statement_item=False;item_rule=ROLE_EQUIVALENCE['statement_item_namespace']
+    explicit_statement=bool(re.search(r'资产负债表|利润表|现金流量表',title))
+    if (base is None and explicit_statement and canonical not in item_rule['non_items'] and
+        not _identifier(raw_label) and not re.search(VOCABULARY['named_entity']['pattern'],label) and
+        not label.startswith(VOCABULARY['subset_prefix']['value']) and not member_entities and len(member_path or ())<=1 and
+        not re.search(item_rule['metadata'],canonical) and not re.search(item_rule['blocked_title'],title)):
+        base=canonical;literal_statement_item=True
     if base is None:
         candidates=[a for a in PRIMARY_ACCOUNTS if a in title and not any(a!=b and a in b and b in title for b in PRIMARY_ACCOUNTS)]
         if len(candidates)==1:base=candidates[0]
@@ -140,7 +146,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
             measure=next(iter(hits)) if len(hits)==1 else None
             break
     if statement and '资产负债表' in title and measure=='gross' and '账面余额' not in header+label_evidence+title:measure='carrying'
-    if measure is None and (statement or analysis):measure='flow' if base in FLOW else 'carrying'
+    if measure is None and (statement or analysis):measure='flow' if base in FLOW or literal_statement_item and stated_flow else 'carrying'
     if measure_unit in ('%','倍'):measure='ratio'
     limits=tuple(sorted(name for name,pattern,_,_ in LIMITS if re.search(pattern,header+label_evidence+title)))
     if re.search(VOCABULARY['unresolved_exclusion']['pattern'],header+label_evidence+title) and 'excluded_special' not in limits:return None
