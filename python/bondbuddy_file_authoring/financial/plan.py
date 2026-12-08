@@ -7,6 +7,7 @@ from .period_binding import annotate_plan,date_roles
 from .narrative_types import annotate as annotate_types
 from .derived import apply as apply_derived
 from .prose_locator import annotate as annotate_locator
+from .disclosures import prepare as prepare_disclosures
 
 def requested_periods(data):
     details = data.get("target", {}).get("details") or {}
@@ -109,12 +110,14 @@ def build_plan(data, layouts):
     source_starts={x["end"]:x["start"] for x in data.get("source_reporting_periods",[]) if x.get("end") and x.get("start")}
     _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, declared, facts, foreign_aliases, label_rx, positions, qualified_accounts, resolve_fact, segment_names, segment_scopes, source_starts, target_starts, wanted,data.get('target',{}).get('issuer_name'))
     _auxiliary_positions(baseline, label_rx, positions)
-    return annotate_locator(apply_derived(annotate_types(annotate_plan(finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+    plan=finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
             "source_value_states":[state for layout in layouts for state in layout.get('source_value_states',[])]+[
                 {'state':'source_missing','source':m['path'],'reason':'financial_source_unindexed'} for m in data.get('materials',[])
                 if m.get('role') in {'audit','financial','interimFinancial','notes'} and m.get('path') not in indexed],
-            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline),baseline,data.get('target',{}).get('issuer_name')))),baseline)
+            "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]},data,baseline)
+    prepare_disclosures(plan,baseline,layouts,data)
+    return annotate_locator(apply_derived(annotate_types(annotate_plan(plan,baseline,data.get('target',{}).get('issuer_name')))),baseline)
 
 
 def write_plan(data, layouts, path):
@@ -164,7 +167,9 @@ def _table_positions(baseline, data, facts, known_accounts, positions, resolve_f
             for p in active:
                 before=next((f for f in originals if f["period"]==p), None)
                 representative=before or originals[0]
-                expected_start=target_starts.get(p) or p[:4]+"-01-01" if a in FLOW or t["family"] in {"income","cash"} else None
+                is_flow=a in FLOW or t['family'] in {'income','cash'} or representative.get('identity',{}).get('measure')=='flow'
+                default_start=p[:4]+(representative['start'][4:] if representative.get('start') else '-01-01')
+                expected_start=(target_starts.get(p) or default_start) if is_flow else None
                 fact=resolve_fact((representative["scope"],p,a,expected_start,measure))
                 if measure=="%" and a not in RATIOS:
                     fact=None  # A monetary literal is never a composition percentage.
@@ -343,7 +348,8 @@ def _structure_new_positions(active, facts, fs, positions, spec, t, u):
         for a in sorted(composition-existing):
             for pe in active:
                 fact=unique_fact(facts,(spec["scope"],pe,a))
-                if not fact or fact.get("family")!="balance" or fact["priority"]!=100 or Decimal(fact["value"])==0:continue
+                if not fact or fact.get("family")!="balance" or fact["priority"]!=100:continue
+                if Decimal(fact['value'])==0 and not any((peer:=unique_fact(facts,(spec['scope'],other,a))) and Decimal(peer['value'])!=0 for other in active):continue
                 measures=[(u,fact["value"])]
                 total=unique_fact(facts,(spec["scope"],pe,denominator))
                 if has_percent:measures.append(("%",str(Decimal(fact["value"])/Decimal(total["value"])*100) if total and Decimal(total["value"]) else None))
@@ -361,7 +367,8 @@ def _statement_new_positions(active, facts, fs, positions, spec, t, u):
                 continue
             belongs=(t["family"]=="income" and a in FLOW) or (t["family"]=="balance" and a not in FLOW and a not in RATIOS and a!="折旧")
             fact=unique_fact(facts,(s,p,a))
-            if fact and a in PRIMARY_ACCOUNTS and fact["priority"]==100 and fact.get("family")==t["family"] and Decimal(fact["value"])!=0:
+            required=bool(fact and (Decimal(fact['value'])!=0 or any((peer:=unique_fact(facts,(s,other,a))) and Decimal(peer['value'])!=0 for other in active)))
+            if required and a in PRIMARY_ACCOUNTS and fact["priority"]==100 and fact.get("family")==t["family"]:
                 positions.append({"id":f"new:{spec['id']}:{a}:{p}","kind":"cell","table":spec["id"],
                     "account":a,"label":a,"scope":s,"period":p,"unit":u,"precision":2,
                     "expected":fact["value"],"action":"insert","source":fact,"old":None})
@@ -376,7 +383,7 @@ def _noncurrent_positions(active, facts, fs, positions, spec, t, u):
             for p in active:
                 f=unique_fact(facts,(spec["scope"],p,a))
                 d=unique_fact(facts,(spec["scope"],p,"非流动负债合计"))
-                if not f or Decimal(f["value"])==0:continue
+                if not f:continue
                 for measure,value in [(u,f["value"]),("%",str(Decimal(f["value"])/Decimal(d["value"])*100) if d and Decimal(d["value"])>0 else None)]:
                     positions.append({"id":f"new:{spec['id']}:{a}:{measure}:{p}","kind":"cell","table":spec["id"],
                         "account":a,"label":a,"scope":spec["scope"],"period":p,"unit":measure,"precision":2,

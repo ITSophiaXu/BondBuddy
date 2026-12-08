@@ -43,6 +43,26 @@ STRUCTURE_RULES={
         'basis':'An accounting dash is an explicit nonnumeric presentation state',
         'counterexample':'A dash or blank does not prove a numerical zero.'},
 }
+DISCLOSURE_RULES={
+    'version':'financial-disclosure-rules-v1',
+    'income':{'accounts':('投资收益','其他收益','营业外收入','营业外支出','销售费用','管理费用','财务费用','研发费用'),
+        'chapter_purpose':'financial','note_types':('composition',),
+        'requires_discussion_detail':False,
+        'basis':'Financial analysis of a gain or expense uses the current complete component note when that note is available',
+        'counterexample':'A financial statement total, an unrelated chapter, a restricted subset or an incomplete note does not authorize a new detail table.'},
+    'balance':{'accounts':('应收账款','其他应收款','存货','固定资产','无形资产','货币资金','长期借款','长期应付款','应付账款'),
+        'chapter_purpose':'financial','note_types':('composition',),
+        'requires_discussion_detail':True,
+        'basis':'An explicit composition/detail discussion in financial analysis requires the corresponding current note members',
+        'counterexample':'A passing balance citation alone does not require copying every asset/liability note.'},
+    'detail_pattern':r'明细|构成|分类|组成|结构|主要由',
+    'note_types':{'ageing':{'pattern':r'账龄','basis':'Age buckets are a separate disclosure axis',
+        'counterexample':'A nature composition discussion does not automatically request ageing.'},
+        'composition':{'pattern':r'明细|构成|分类|组成|结构','basis':'Explicit component notes with a table total describe a bounded composition',
+        'counterexample':'A statement total alone does not establish a component note.'}},
+    'measure_labels':{'gross':'账面余额','carrying':'账面价值','flow':'发生额','cost':'原值',
+                      'allowance':'减值准备','depreciation':'累计折旧','amortization':'累计摊销','depreciated':'账面净值'},
+}
 LOCATOR_RULES={
     'version':'financial-prose-locator-v1','minimum_similarity':.18,'tie_margin':.08,'relative_window':.6,
     'purposes':(('risk',r'风险'),('summary',r'重大事项|摘要|概览'),('financial',r'财务|偿债|资产负债|经营成果|现金流')),

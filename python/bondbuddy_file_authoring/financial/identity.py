@@ -85,6 +85,7 @@ def source_facts(layouts, data):
             is_main=(table["family"]=="balance" and bool(names & {"资产总计","负债合计"})) or (table["family"]=="income" and "净利润" in names and bool(names & {"营业收入","营业总收入"})) or (table["family"]=="cash" and "经营活动产生的现金流量净额" in names)
             for f in source_fields:
                 layout['source_value_states'].append({'state':f.get('value_state',value_state(f.get('text',''))),
+                    'table_context':layout.get('sheet',str(table['block'])),
                     'identity':f.get('identity'),'source':layout['file'],
                     'location':source_location(layout,table,f)})
                 if f["value"] is None or f["unit"] == "%" or not f.get("scope"):

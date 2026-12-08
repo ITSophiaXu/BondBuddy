@@ -223,7 +223,7 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
     return [r for r in observations if r['span'] not in replaced]+derived
 
 
-def scan(root,issuer,headers='',target=False,baseline_periods=()):
+def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False):
     """Extract identity/value observations directly from accepted XML."""
     root=resolve_revisions(parse_xml(E.tostring(root)),True)
     body=root.find(q('body'));paragraphs=[paragraph_text(n) for n in body if n.tag==q('p')]
@@ -256,8 +256,12 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
             if len(stated_units)>1:measure_unit=None
             elif stated_units:measure_unit=next(iter(stated_units))
             for row in rows:
-                if not started and any(decimal(x[2]) is not None for x in row[1:]):break
-                if started and row and account(row[0][2]) not in ('项目','科目','类别','金额','指标','') and any(decimal(x[2]) is not None for x in row[1:]):break
+                if not started and any(decimal(x[2]) is not None for x in row):break
+                label_axes=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
+                row_label=next((value for col,_,value in row if len(label_axes)==1 and col==label_axes[0]),row[0][2] if row else '')
+                dated_values=[value for col,_,value in row if col in columns]
+                known_state=lambda value:decimal(value) is not None or not value.strip() or bool(re.fullmatch(STRUCTURE_RULES['dash']['pattern'],value.strip()))
+                if started and row_label.strip() and account(row_label) not in ('项目','科目','类别','金额','指标','') and dated_values and all(known_state(value) for value in dated_values):break
                 for col,width,value in row:
                     for logical in range(col,col+width):
                         header[logical]=header.get(logical,'')+' '+value
@@ -307,7 +311,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
             else:stack=[];last=None
             logical_block=previous['logical_block'] if continuation else bi
             data_rows=rows[head_count:]
-            complete=all(decimal(value) is not None for row in data_rows for col,width,value in row[1:] if col in columns)
+            complete=all(decimal(value) is not None for row in data_rows for col,width,value in row if col in columns)
             label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
             entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
             physical_rows=node.findall(q('tr'))
@@ -345,7 +349,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
                 for ci,(col,width,value) in enumerate(row):
                     if col==label_item[0]:continue
                     parsed=decimal(value)
-                    if parsed is None:continue
+                    state='blank' if not value.strip() else 'dash' if re.fullmatch(STRUCTURE_RULES['dash']['pattern'],value.strip()) else None
+                    if parsed is None and not (include_empty and state):continue
                     h=header.get(col,'');mu='%' if re.search(r'占比|比例|比重|%',h) else measure_unit
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
                     sc=scope(h) or title_scope
@@ -354,10 +359,11 @@ def scan(root,issuer,headers='',target=False,baseline_periods=()):
                     unresolved_account=key[2] if key else account(label)
                     if section_unknown:key=None
                     scale=SCALES.get(mu,Decimal(1))
-                    result.append({'block':bi,'key':key,'value':parsed*scale,
+                    result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,
                                    'logical_table':logical_block,
                                    'row_member_path':path,
-                                   'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent),'kind':'cell',
+                                   'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
+                                   **({'source_state':state} if parsed is None else {}),
                                    'row':ri,'cell':ci,'account':unresolved_account if section_unknown else account(label),'reconciliation_complete':complete})
             previous={'title':title,'width':current_width,'periods':{c:(d.get('start'),d['end']) for c,d in columns.items()},
                 'columns':columns,'header':header,'header_nodes':header_nodes,'scope':title_scope,'unit':measure_unit,'owner':table_owner,'stack':stack,'last':last,'logical_block':logical_block}
@@ -400,6 +406,7 @@ def read_original(source):
 
 
 def contradictions(records):
+    records=[r for r in records if r.get('value') is not None]
     indexed=defaultdict(list)
     for r in records:
         k=r['key']
@@ -435,12 +442,19 @@ def contradictions(records):
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
         started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set()
-        self.reconciliation_conflicts=set()
+        self.reconciliation_conflicts=set();self.states=defaultdict(list)
+        populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
-        for source in sources or []:
+        for source_ordinal,source in enumerate(sources or []):
             try:
-                for root,headers in read_original(source):
-                    records=scan(root,self.issuer,headers)
+                for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
+                    records=scan(root,self.issuer,headers,include_empty=True)
+                    for record in records:
+                        k=record['key']
+                        if k and k[4]=='note':
+                            context=(*k[:3],*k[4:7],*k[8:])
+                            populations[context][(source_ordinal,sheet_ordinal,record.get('logical_table',record['block']))].add((k[3],k[7]))
+                            population_keys[context].add(k)
                     for context,rule in contradictions(records):
                         for record in records:
                             k=record['key']
@@ -449,15 +463,22 @@ class OriginalReviewer:
                                     (k[0],k[1],k[4],k[5],k[8],k[9],k[10]))
                             if actual==context:self.reconciliation_conflicts.add(k)
                     for record in records:
-                        if record['key']:self.index[record['key']].append(record)
-                        elif record.get('account') in PRIMARY_ACCOUNTS:self.unknown_accounts.add(record['account'])
+                        if record['key'] and record.get('source_state'):self.states[record['key']].append(record)
+                        elif record['key']:self.index[record['key']].append(record)
+                        elif record.get('value') is not None and record.get('account') in PRIMARY_ACCOUNTS:self.unknown_accounts.add(record['account'])
             except Exception:self.errors.append('independent_source_unreadable')
+        self.population_views=populations
         self.cold_seconds=time.perf_counter()-started
 
     def verdict(self,record):
         if record.get('derivation'):
             from .direct_financial_derived import review
             return review(record,self)
+        if record['key'] in self.reconciliation_conflicts:return 'independent_source_reconciliation_conflict'
+        if self.states.get(record['key']) and self.index.get(record['key']):return 'independent_source_state_conflict'
+        if record.get('source_state'):
+            states={r['source_state'] for r in self.states.get(record['key'],[])}
+            return 'independently_verified' if states=={record['source_state']} else 'independent_source_state_unconfirmed'
         evidence=self.index.get(record['key'],[]) if record['key'] else []
         if not evidence:return 'independent_identity_or_source_unknown'
         if record['key'][2] in self.unknown_accounts:return 'independent_source_identity_incomplete'
@@ -468,7 +489,17 @@ class OriginalReviewer:
         return 'independently_verified'
 
     def certify(self,root):
-        return [{**record,'review':self.verdict(record)} for record in scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods)]
+        return [{**record,'review':self.verdict(record)} for record in scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)]
+
+    def population_check(self,records,blocks):
+        target=defaultdict(set)
+        for r in records:
+            k=r['key']
+            if r['block'] in blocks and k and k[4]=='note':target[(r['block'],(*k[:3],*k[4:7],*k[8:]))].add((k[3],k[7]))
+        for (_,context),members in target.items():
+            views=self.population_views.get(context,{})
+            if not views or any(values!=members for values in views.values()):return False
+        return True
 
     def caption_coverage(self,before,after,blocks,records):
         old=before.find(q('body'));new=after.find(q('body'));compared=0
@@ -497,9 +528,13 @@ class OriginalReviewer:
     def check(self,before,after,blocks):
         if _event_claims(before,blocks,self.issuer)!=_event_claims(after,blocks,self.issuer):
             return False,'independent_event_date_changed',0
-        old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods)
-        new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods)
-        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')))
+        old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)
+        new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)
+        old_body=before.find(q('body'));new_body=after.find(q('body'))
+        structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
+                    len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
+        if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
+        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'))
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
         reviewed=0
         for r in new:
