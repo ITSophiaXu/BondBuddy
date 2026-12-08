@@ -6,6 +6,7 @@ from decimal import Decimal
 from io import BytesIO
 from financial_checker.test_statement_item_identity import probe
 from financial_checker.raw_sources import from_fixture
+from financial_checker.fixtures import TRANSFORMS
 from bondbuddy_file_authoring import direct_financial_preservation as preservation
 from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
 from bondbuddy_file_authoring.word_patch import q,Patcher,paragraph_text,serialized
@@ -15,14 +16,14 @@ AUTHOR='Synthetic period rotation'
 
 def fixture(case='update',transform='identity'):
     x,col,name,amount,_=probe('balance',transform,'correct');table=x.original.tables[0];table.add_column(table.columns[-1].width)
-    end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);header=unicodedata.normalize('NFKC',table.cell(0,1).text);table.cell(0,2).text=header.replace(str(year),str(year-1));prior=(amount/3).quantize(Decimal('.01'));table.cell(1,2).text=str(prior)
+    end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);header=unicodedata.normalize('NFKC',table.cell(0,col).text);table.cell(0,2).text=header.replace(str(year),str(year-1));prior=(amount/3).quantize(Decimal('.01'));table.cell(1,2).text=str(prior)
     if case in ('update','missing'):x.source.tables[0]._tbl.remove(x.source.tables[0].rows[1]._tr)
-    elif case=='correct':x.source.tables[0].cell(1,1).text=str(prior)
+    elif case=='correct':x.source.tables[0].cell(1,col).text=str(prior)
     else:
         from docx.table import Table
-        duplicate=copy.deepcopy(x.source.tables[0]._tbl);x.source.add_paragraph(x.source.paragraphs[-1].text)._p.addnext(duplicate);Table(duplicate,x.source._body).cell(1,1).text=str(amount*2)
+        duplicate=copy.deepcopy(x.source.tables[0]._tbl);x.source.add_paragraph(x.source.paragraphs[-1].text)._p.addnext(duplicate);Table(duplicate,x.source._body).cell(1,col).text=str(amount*2)
     original=copy.deepcopy(x.original._element);patcher=Patcher(x.original._element,True,AUTHOR)
-    for c,old_y,new_y in ((1,year,year+1),(2,year-1,year)):
+    for c,old_y,new_y in ((col,year,year+1),(2,year-1,year)):
         node=table.cell(0,c).paragraphs[0]._p;old=paragraph_text(node);patcher.patch(node,old,unicodedata.normalize('NFKC',old).replace(str(old_y),str(new_y)))
     sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name'],x.data.get('source_reporting_periods',[]));reader.bind_original(original);reader.retention_author=AUTHOR
     return x,reader,amount,prior,original
@@ -30,7 +31,7 @@ def fixture(case='update',transform='identity'):
 
 class HeaderOnlyRotationTests(unittest.TestCase):
     def test_header_only_model_rotation_four_outcomes_and_transformations(self):
-        for transform in ('identity','rename','scale','half','unit','precision','ordinal','width'):
+        for transform in TRANSFORMS:
             for case in ('update','correct','missing','ambiguous'):
                 with self.subTest(transform=transform,case=case):
                     x,reader,amount,prior,original=fixture(case,transform);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);proposals=preservation.prepare(before,trial,reader,AUTHOR);body=trial.find(q('body'));bi=next(i for i,n in enumerate(body) if n.tag==q('tbl'));cell=body[bi].findall(q('tr'))[1].findall(q('tc'))[2];current=Decimal(paragraph_text(cell.find(q('p'))).replace(',',''))
