@@ -202,6 +202,12 @@ VOCABULARY = {
         'unit_field':r'^(?:金额单位|单位)[:：]?(?:人民币)?(?:亿元|万元|元)$',
         'basis':'A standalone display-unit line or explicit publisher declaration is metadata between a financial caption and its table. It cannot replace the observed report purpose. Publisher declarations still participate in entity proof and conflicts.',
         'counterexample':'A substantive intervening caption ends the prior purpose; unknown headings cannot be skipped, and foreign/conflicting publishers cannot inherit the requested issuer.'},
+    'relative_scoped_point': {
+        'families':('balance',),'terms':('本期','本年','期末'),
+        'side_axis':r'^(?:资产|负债(?:和|及)(?:所有者权益|股东权益)(?:\(或(?:所有者权益|股东权益)\))?)$',
+        'comparison_terms':('期初','年初','上期','上年'),
+        'basis':'Enterprise balance-sheet formats label a single account axis by project/account or by the report side (assets; liabilities and owners/shareholders equity). An explicit balance-sheet role, unique axis and absence of an entity axis are required. A strict current relative-period/reporting-scope column may bind a point to uniquely declared original report coverage. Entity literals remain opaque. Scope and measurement evidence survive presentation normalization; source coverage, never the requested target date, supplies the period. A standalone coverage line that exactly matches the unique original coverage is metadata, not a replacement for the observed statement purpose. A strict opening/prior comparison may exclude that uniquely declared current end without inventing its own date; it still vetoes any possibly equal earlier fact.',
+        'counterexample':'A point coverage declaration cannot establish a flow start. Event predicates and conflicting dates cannot be skipped as coverage metadata. Missing/conflicting report coverage, entity axes, malformed headers, note purposes and unproven opening/prior intervals remain pending.'},
     'composite_scope_header': {
         'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?(?:[-—–:/\s]+(?:合并|母公司)|\((?:合并|母公司)\))',
         'relative_prefix':r'^(?:本期|本年|上期|上年|期末|期初|年初)',

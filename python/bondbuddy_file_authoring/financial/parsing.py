@@ -3,7 +3,7 @@ from __future__ import annotations
 from .primitives import *
 from .fact_identity import make_identity
 from .semantic_rules import PERIOD_RULES,MEASURES
-from .source_structure import header_members,row_structure,value_state,identifier,consistent_header_periods,header_evidence
+from .source_structure import header_members,row_structure,value_state,identifier,consistent_header_periods,header_evidence,point_header_evidence,point_header_axes
 
 def table_layout(node):
     rows = []
@@ -111,7 +111,7 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
             header_rows+=1;continue
         started=True
         for cell in row:
-            evidence=header_evidence(cell['text'],table.get('_identity_issuer',''))
+            evidence=point_header_evidence(cell['text'],table)
             p = periods(evidence)
             for col in range(cell["col"], cell["col"] + cell["span"]):
                 dest = cols.setdefault(col, {})
@@ -121,12 +121,13 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                 elif dest.get('period') or default_period:
                     base_period=dest.get('period') or default_period
                     c = re.sub(r"[-—](?:母公司|合并)$","",compact(evidence))
-                    if re.search(r"年初|期初", c):
+                    relative=re.fullmatch(PERIOD_RULES['source_report_context']['relative'],c)
+                    if relative and relative['when'] in ('年初','期初'):
                         dest["period"] = f"{int(base_period[:4])-1}-12-31";dest['start']=None
-                    elif re.search(r"上期|上年", c):
+                    elif relative and relative['when'] in ('上期','上年'):
                         dest["period"] = str(int(base_period[:4])-1) + base_period[4:]
                         if dest.get('start'):dest['start']=str(int(dest['start'][:4])-1)+dest['start'][4:]
-                    elif re.fullmatch(r"本期(?:金额|余额|数|发生额)?(?:[:：/](?:收入|成本))?|本年(?:金额|发生额)?|期末(?:余额|账面价值)?", c):
+                    elif relative and relative['when'] in ('本期','本年','期末') or re.fullmatch(r"本期(?:金额|余额|数|发生额)?(?:[:：/](?:收入|成本))?|本年(?:金额|发生额)?|期末(?:余额|账面价值)?", c):
                         dest["period"] = base_period
                 concept=re.search(r"(?:本期|本年|上期|上年|期末|期初).*?[:：/](收入|成本)$",compact(evidence))
                 if concept:dest["concept"]="营业"+concept[1]
@@ -150,7 +151,7 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
             table['_unresolved_header_periods']=True;continue
         result[col]={**v,'scope':v.get('scope') or table.get('scope') or default_scope,
                      'unit':v.get('unit') or default_unit,'header_path':path,
-                     'measurement_path':tuple(tuple(name for name,pattern,_,_ in MEASURES if re.search(pattern,header_evidence(node['text'],table.get('_identity_issuer','')))) for node in path if any(re.search(pattern,header_evidence(node['text'],table.get('_identity_issuer',''))) for _,pattern,_,_ in MEASURES)),
+                     'measurement_path':tuple(tuple(name for name,pattern,_,_ in MEASURES if re.search(pattern,point_header_evidence(node['text'],table))) for node in path if any(re.search(pattern,point_header_evidence(node['text'],table)) for _,pattern,_,_ in MEASURES)),
                      'column_members':header_members(path,table.get('title',''))}
     return result,header_rows
 
@@ -241,7 +242,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
                          "row_members":label_cell.get('_row_members'),"row_entity_members":label_cell.get('_row_entity_members'),"value_state":value_state(cell['text']),
                          "value": str(value * SCALES[col["unit"]]) if value is not None else None,
                          "precision": max(0, -value.as_tuple().exponent) if value is not None else 2}
-            header=" ".join(header_evidence(h['text'],table.get('_identity_issuer','')) for h in col.get('header_path',[]))
+            header=" ".join(point_header_evidence(h['text'],table) for h in col.get('header_path',[]))
             value_field["identity"]=make_identity({**table,'_target_analysis':not source and '财务' in table.get('section','')},value_field,header)
             values.append(value_field)
     return values

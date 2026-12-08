@@ -1,7 +1,7 @@
 """Evidence-preserving source table structure; no project-dependent selectors."""
 import copy,re
 from .primitives import compact,entity_literal,semantic_text,periods,unit,decimal,account,PRIMARY_ACCOUNTS
-from .semantic_rules import STRUCTURE_RULES as RULES,STRUCTURE_VERSION,VOCABULARY,MEASURES,LIMITS,PERIOD_RULES,STATEMENT_ACCOUNTS
+from .semantic_rules import STRUCTURE_RULES as RULES,STRUCTURE_VERSION,VOCABULARY,MEASURES,LIMITS,PERIOD_RULES,STATEMENT_ACCOUNTS,ROLE_EQUIVALENCE
 
 
 def identifier(text):
@@ -12,6 +12,32 @@ def identifier(text):
 def header_evidence(text,issuer=''):
     if identifier(text) or re.match(r'^(?:编制单位|单位名称)[:：]',compact(text)):return ''
     return semantic_text(text,(issuer,))
+
+
+def point_header_axes(table):
+    issuer=table.get('_identity_issuer','');rule=VOCABULARY['relative_scoped_point']
+    if table.get('family') not in rule['families']:return set()
+    if re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic_text(table.get('title',''),(issuer,))):return set()
+    head=[]
+    for row in table['rows']:
+        if any(decimal(c['text']) is not None for c in row):break
+        head.extend(row)
+    grammar=VOCABULARY['composite_scope_header']
+    axis=lambda text:bool(re.fullmatch(grammar['label_axis'],text) or re.fullmatch(rule['side_axis'],text))
+    axes={c['col'] for c in head if axis(compact(semantic_text(c['text'],(issuer,))))}
+    if len(axes)!=1 or any(re.search(RULES['entity_axis']['pattern'],semantic_text(c['text'],(issuer,))) for c in head):return set()
+    return axes
+
+
+def point_header_evidence(text,table):
+    """Narrow statement context, never a global entity-identifier exception."""
+    issuer=table.get('_identity_issuer','');evidence=header_evidence(text,issuer)
+    grammar=VOCABULARY['composite_scope_header'];view=entity_literal(semantic_text(text,(issuer,)))
+    if not re.fullmatch(grammar['pattern'],view) or not point_header_axes(table):return evidence
+    relative=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),view)
+    if relative['when'] not in VOCABULARY['relative_scoped_point']['terms']:return evidence
+    stated=next(token for token in VOCABULARY['reporting_scope_labels']['values'] if token in view)
+    return relative[0]+'-'+stated
 
 
 def outline(text,issuer=''):
@@ -152,6 +178,7 @@ def row_structure(table,columns,head):
     header={col:' '.join(c['text'] for row in table['rows'][:head] for c in row if c['col']<=col<c['col']+c['span'])
             for col in range(width(table))}
     label_cols=[col for col,text in header.items() if col not in columns and any(re.fullmatch(RULES['label_axis']['pattern'],compact(part)) for part in text.split())]
+    if not label_cols:label_cols=sorted(point_header_axes(table)-set(columns))
     entity_cols=[col for col,text in header.items() if col not in columns and re.search(RULES['entity_axis']['pattern'],text) and not re.search(r'编制单位|金额单位',text)]
     stack=[];last=None
     for row in table['rows'][head:]:

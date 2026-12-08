@@ -315,6 +315,13 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
     source_period=_original_report_date(root,headers,owner) if not target else None
+    def source_coverage_metadata(value):
+        if target or not source_period:return False
+        text=semantic(value);dates=periods(text)
+        if not dates or any(d['end']!=source_period['end'] or
+            d.get('start') and d['start']!=source_period.get('start') or _event_date(text,d,owner) for d in dates):return False
+        for date in reversed(dates):text=text[:date['span'][0]]+text[date['span'][1]:]
+        return bool(re.fullmatch(PERIOD_RULES['source_report_context']['label'],compact(text)))
     result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False
     for logical_bi,node in enumerate(body):
         bi=int(node.get(origin+'block',str(logical_bi)))
@@ -331,7 +338,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             metadata=VOCABULARY['caption_metadata']
             title=next((x for x in reversed(prior) if len(x)<150 and '。' not in x and
                         not re.match(metadata['publisher_field'],compact(x)) and
-                        not re.fullmatch(metadata['unit_field'],compact(x))),'')
+                        not re.fullmatch(metadata['unit_field'],compact(x)) and not source_coverage_metadata(x)),'')
             # Metadata does not name the report purpose, but all explicit
             # publisher declarations still constrain the table's owner.
             publisher_lines=[x for x in prior if re.match(metadata['publisher_field'],compact(x))]
@@ -356,9 +363,25 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             stated_units={unit(value) for r in rows for _,_,value in r if re.fullmatch(r'\s*(?:金额单位|单位)[:：]?(?:人民币)?(?:亿元|万元|元)\s*',value)}
             if len(stated_units)>1:measure_unit=None
             elif stated_units:measure_unit=next(iter(stated_units))
+            point_headers=[]
+            for raw_row in rows:
+                if any(decimal(v) is not None for _,_,v in raw_row):break
+                point_headers.extend(raw_row)
+            point_grammar=VOCABULARY['composite_scope_header']
+            point_axis=lambda v:bool(re.fullmatch(point_grammar['label_axis'],v) or re.fullmatch(VOCABULARY['relative_scoped_point']['side_axis'],v))
+            point_axes={c for c,_,v in point_headers if point_axis(compact(semantic(v)))}
+            point_allowed=(table_owner==issuer and bool(re.search(r'资产负债表',semantic(title))) and
+                not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic(title)) and
+                len(point_axes)==1 and not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],semantic(v)) for _,_,v in point_headers))
+            def point_relative(value,current_only=True):
+                normalized=entity_literal(semantic(value))
+                if not point_allowed or not re.fullmatch(point_grammar['pattern'],normalized):return None
+                found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
+                return found[0] if found and (not current_only or found['when'] in VOCABULARY['relative_scoped_point']['terms']) else None
             for row in rows:
                 if not started and any(decimal(x[2]) is not None for x in row):break
                 label_axes=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
+                if not label_axes and point_allowed:label_axes=sorted(point_axes-set(columns))
                 row_label=next((value for col,_,value in row if len(label_axes)==1 and col==label_axes[0]),row[0][2] if row else '')
                 dated_values=[value for col,_,value in row if col in columns]
                 known_state=lambda value:decimal(value) is not None or not value.strip() or bool(re.fullmatch(STRUCTURE_RULES['dash']['pattern'],value.strip()))
@@ -371,7 +394,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                         ds=[d for d in periods(value) if not is_name and not within_declared_name(value,d['span'],(table_owner,issuer)) and not _event_date(value,d,table_owner)]
                         if len({d['end'] for d in ds})==1:columns[logical]=ds[0];started=True
                         elif not target:
-                            relative=_relative_original_date(value,source_period)
+                            relative=_relative_original_date(point_relative(value) or value,source_period)
                             if relative:
                                 explicit=columns.get(logical)
                                 if explicit and explicit['end']!=relative['end']:columns.pop(logical);relative_conflicts.add(logical)
@@ -420,6 +443,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             data_rows=rows[head_count:]
             complete=all(decimal(value) is not None for row in data_rows for col,width,value in row if col in columns)
             label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
+            if not label_cols and point_allowed:label_cols=sorted(point_axes-set(columns))
             entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
             physical_rows=node.findall(q('tr'))
             section_unknown=False
@@ -462,17 +486,24 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
                     grammar=VOCABULARY['composite_scope_header']
                     account_axes={c for c,values in header_nodes.items() if any(re.fullmatch(grammar['label_axis'],compact(v)) for v in values)}
+                    if not account_axes and point_allowed:account_axes=point_axes
                     composite_allowed=(bool(re.search(grammar['statement_title'],semantic(title))) and
                         not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic(title)) and
                         len(account_axes)==1 and not entity_cols)
                     sc=_header_reporting_scope(header_nodes.get(col,()),title_scope,composite_allowed,(table_owner,issuer))
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
-                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()),target and financial_purpose)
+                    semantic_headers=[point_relative(v) or v for v in header_nodes.get(col,())]
+                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose)
+                    comparisons=[point_relative(v,False) for v in header_nodes.get(col,())]
+                    comparisons=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],v) for v in comparisons if v]
+                    comparison_only=(comparisons and all(m['when'] in VOCABULARY['relative_scoped_point']['comparison_terms'] for m in comparisons) and
+                        not any(periods(semantic(v)) for v in header_nodes.get(col,())))
+                    excluded_end=source_period['end'] if source_period and comparison_only else None
                     unresolved_account=key[2] if key else account(label)
                     if section_unknown:key=None
                     scale=SCALES.get(mu,Decimal(1))
                     result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,
-                                   'unit':mu,'scope_claim':sc,
+                                   'unit':mu,'scope_claim':sc,'excluded_current_end':excluded_end,
                                    'logical_table':logical_block,
                                    'period_claim':(dt.get('start'),dt.get('end')),
                                    'header_claim':tuple(header_nodes.get(col,())),
@@ -559,7 +590,7 @@ def contradictions(records):
 
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
-        started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set)
+        started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set);self.unknown_account_claims=defaultdict(set)
         self.reconciliation_conflicts=set();self.states=defaultdict(list)
         populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
@@ -586,6 +617,7 @@ class OriginalReviewer:
                         elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
                             self.unknown_accounts.add(record['account'])
                             self.unknown_account_scopes[record['account']].add(record.get('scope_claim'))
+                            self.unknown_account_claims[record['account']].add((record.get('scope_claim'),record.get('excluded_current_end')))
             except Exception:self.errors.append('independent_source_unreadable')
         self.population_views=populations
         self.formulas=None;self.original_units={}
@@ -618,8 +650,9 @@ class OriginalReviewer:
         # An unknown scope may still be this fact; an explicitly different
         # scope cannot shadow it. This never approves an incomplete fact.
         if not key:return False
-        scopes=self.unknown_account_scopes.get(key[2],())
-        return None in scopes or key[1] in scopes
+        claims=self.unknown_account_claims.get(key[2])
+        if claims is None:claims={(s,None) for s in self.unknown_account_scopes.get(key[2],())}
+        return any(s in (None,key[1]) and (excluded is None or excluded!=key[10]) for s,excluded in claims)
 
     def verdict(self,record):
         if record.get('derivation'):
