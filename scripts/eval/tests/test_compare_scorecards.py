@@ -135,10 +135,10 @@ class CompareScorecardsTest(unittest.TestCase):
         self.assertIn({"new": "WXYZ"}, diff["changes"][0]["before"]["text"])
 
     def test_renamed_parts_keep_distinct_public_locations_and_recover_each_native_text(self):
-        parts = ("word/renamed-a.xml", "word/renamed-b.xml")
-        ids = ("native-target-0", "native-target-1")
-        before_words = ("ALFA", "BETA")
-        after_words = ("GAMA", "IOTA")
+        parts = ("word/renamed-a.xml", "word/renamed-b.xml", "word/renamed-a.hdr", "word/renamed-b.hdr", "rootstory")
+        ids = tuple(f"native-target-{index}" for index in range(len(parts)))
+        before_words = ("ALFA", "BETA", "ABCD", "KILO", "ECHO")
+        after_words = ("GAMA", "IOTA", "TANG", "PAPA", "LIMA")
         coords = {"paragraph": 2, "start": 2, "end": 6}
         rows = [item(item_id, locator={"part": part, **coords, "private_note": SECRET})
                 for item_id, part in zip(ids, parts)]
@@ -170,8 +170,8 @@ class CompareScorecardsTest(unittest.TestCase):
     def test_standard_parts_and_invalid_locations_keep_their_public_filter(self):
         standard = ("word/document.xml", "word/header1.xml", "word/footer2.xml", "word/footnotes.xml",
                     "word/endnotes.xml", "word/comments.xml")
-        renamed = ("word/headers/special%20part.xml", "word/headers/special:part.xml")
-        invalid = (SECRET, {"part": SECRET}, "word/../private.xml", "word//private.xml",
+        renamed = ("word/headers/special%20part.xml", "word/headers/special:part.xml", SECRET)
+        invalid = (SECRET + "#fragment", {"part": SECRET}, "word/../private.xml", "word//private.xml",
                    "word/private.xml#fragment", "word/private%2fother.xml", "word/private%5cother.xml",
                    "word/private%0aother.xml", "word/private\\name.xml", "/word/private.xml", "file:/word/private.xml")
         rows = [item(f"native-target-{i}", locator={"part": part, "paragraph": 7, "unknown": SECRET,

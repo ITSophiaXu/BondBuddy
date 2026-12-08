@@ -16,8 +16,8 @@ from string import ascii_letters, digits
 ITEM_ID = re.compile(r"(?:[A-Z]-[0-9a-f]{8}|X-[0-9a-f]{16})(?:-[1-9][0-9]*)?"
                      r"|B-[0-9a-f]{64}|(?:native-target|native-ambiguous|unmatched)-[0-9]+")
 PART = re.compile(r"word/(?:document|header[0-9]+|footer[0-9]+|footnotes|endnotes|comments)\.xml")
-# A package-relative XML member uses URI path characters. Only the standard names above are public.
-XML_MEMBER = re.compile(r"(?:[a-z0-9._~!$&'()*+,;=:@/-]|%[0-9a-f]{2})+\.xml", re.ASCII | re.IGNORECASE)
+# Relationships identify the part type independently of its filename or extension.
+PACKAGE_MEMBER = re.compile(r"(?:[a-z0-9._~!$&'()*+,;=:@/-]|%[0-9a-f]{2})+", re.ASCII | re.IGNORECASE)
 COORDINATES = {"paragraph", "table", "row", "cell", "start", "end", "section_properties", "word_section", "section"}
 RESULTS = {"pass", "fail", "pending_human"}
 # These are scorer-issued codes. An arbitrary string from a private file is never a public reason.
@@ -55,7 +55,7 @@ def public_part(part):
     if PART.fullmatch(part):
         return part
     segments = part.split("/")
-    if (not XML_MEMBER.fullmatch(part) or ":" in segments[0]
+    if (not PACKAGE_MEMBER.fullmatch(part) or ":" in segments[0]
             or any(not segment or segment.endswith(".") for segment in segments)):
         return None
     # OPC forbids escaped separators and escaped URI-unreserved characters. Exclude controls as well.
