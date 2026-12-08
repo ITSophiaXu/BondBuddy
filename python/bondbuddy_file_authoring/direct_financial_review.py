@@ -328,8 +328,16 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             result.extend(_prose_observations(text,bi,owner,current_scope,baseline_periods))
         elif node.tag==q('tbl'):
             rows=_cells(node)
-            title=next((x for x in reversed(prior) if len(x)<150 and '。' not in x),'')
-            own=_owner([title,*(x[2] for r in rows[:5] for x in r)],issuer)
+            metadata=VOCABULARY['caption_metadata']
+            title=next((x for x in reversed(prior) if len(x)<150 and '。' not in x and
+                        not re.match(metadata['publisher_field'],compact(x)) and
+                        not re.fullmatch(metadata['unit_field'],compact(x))),'')
+            # Metadata does not name the report purpose, but all explicit
+            # publisher declarations still constrain the table's owner.
+            publisher_lines=[x for x in prior if re.match(metadata['publisher_field'],compact(x))]
+            own=_owner([title,*publisher_lines,*(x[2] for r in rows[:5] for x in r)],issuer)
+            caption_owner=_owner([title],issuer)
+            if caption_owner is not None and own is not None and caption_owner!=own:own=False
             table_owner=own if own is not None else owner
             title_scope=scope(semantic(title)) or ('consolidated' if '发行人' in semantic(title) else current_scope)
             if target and financial_purpose and table_owner==issuer and title_scope is None:title_scope='consolidated'

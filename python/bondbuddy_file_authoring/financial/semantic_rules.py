@@ -197,6 +197,11 @@ VOCABULARY = {
     'member_number': {'pattern':r'^(?:[一二三四五六七八九十百\d]+[、.]|\([一二三四五六七八九十百\d]+\))+', 'basis':'An ordinal prefix presents a named member; it does not rename the legal entity', 'counterexample':'A name containing an ordinal without a delimiter remains intact.'},
     'header_context': {'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)|资产负债表|现金流量表|利润表|本期|本年|上期|上年|期初|期末|年初|金额|人民币|单位|万元|亿元|元|占比|比例|比重|公司|其中|%|倍', 'basis':'Existing parser period/scope/measure labels are not column members', 'counterexample':'An unrecognized region, counterparty or component remains unknown.'},
     'flow_component': {'pattern':r'营业收入|营业成本|收入|成本', 'basis':'An existing parsed revenue/cost concept labels the column measure', 'counterexample':'Do not remove an unknown business member.'},
+    'caption_metadata': {
+        'publisher_field':r'^(?:编制单位|单位名称)[:：]',
+        'unit_field':r'^(?:金额单位|单位)[:：]?(?:人民币)?(?:亿元|万元|元)$',
+        'basis':'A standalone display-unit line or explicit publisher declaration is metadata between a financial caption and its table. It cannot replace the observed report purpose. Publisher declarations still participate in entity proof and conflicts.',
+        'counterexample':'A substantive intervening caption ends the prior purpose; unknown headings cannot be skipped, and foreign/conflicting publishers cannot inherit the requested issuer.'},
     'composite_scope_header': {
         'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?(?:[-—–:/\s]+(?:合并|母公司)|\((?:合并|母公司)\))',
         'relative_prefix':r'^(?:本期|本年|上期|上年|期末|期初|年初)',
