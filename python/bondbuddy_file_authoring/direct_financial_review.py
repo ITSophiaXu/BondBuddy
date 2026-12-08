@@ -729,6 +729,10 @@ class OriginalReviewer:
             return 'independently_verified' if states=={record['source_state']} else 'independent_source_state_unconfirmed'
         evidence=self.lookup(record['key']) if record['key'] else []
         if not evidence:return 'independent_identity_or_source_unknown'
+        if (record.get('kind')=='cell' and
+            any(r.get('equivalence_rule')==ROLE_EQUIVALENCE['ordinary_income_topline_total']['version'] for r in evidence) and
+            tuple(record.get('row_member_path',()))!=(record['key'][2],)):
+            return 'independent_equivalent_target_hierarchy_unconfirmed'
         if self.source_identity_incomplete(record['key']):return 'independent_source_identity_incomplete'
         if record['key'] in self.reconciliation_conflicts:return 'independent_source_reconciliation_conflict'
         quantum=max(x['quantum'] for x in evidence)
