@@ -62,7 +62,7 @@ class IncompleteScopeTests(unittest.TestCase):
 
     def test_unknown_scope_is_not_treated_as_an_opposite_scope(self):
         x,col,amount,before=prepared();extra=Document();extra.add_paragraph(x.data['target']['issuer_name']);extra.add_paragraph('资产负债表 单位：万元')
-        clone=copy.deepcopy(x.source.tables[0]._tbl);extra._element.body.append(clone)
+        clone=copy.deepcopy(x.source.tables[0]._tbl);extra._element.body.insert(len(extra._element.body)-1,clone)
         table=Table(clone,extra._body);table.cell(0,col).text='';table.cell(1,col).text=format(amount*4,'f')
         plan=locked(x,extra);p=next(p for p in plan['positions'] if p['kind']=='cell')
         self.assertIsNone(p['expected'])
@@ -73,3 +73,14 @@ class IncompleteScopeTests(unittest.TestCase):
         reviewer=OriginalReviewer(sources['materials'],sources['issuer_name']);reviewer.bind_original(x.original._element)
         record=next(r for r in scan(x.original._element,sources['issuer_name'],target=True) if r['kind']=='cell' and r.get('value') is not None)
         self.assertNotEqual(reviewer.verdict(record),'independently_verified')
+
+    def test_conflicting_scope_headers_do_not_inherit_the_opposite_table_caption(self):
+        x,col,amount,before=prepared()
+        x.source.tables[1].cell(0,col).text='合并与母公司口径尚未区分'
+        plan=locked(x);p=next(p for p in plan['positions'] if p['kind']=='cell')
+        with self.subTest(stage='primary'):self.assertIsNone(p['expected'])
+        x.original.tables[0].cell(1,col).text=format(amount,'f')
+        sources=originals(x.data['target']['issuer_name'],x.source)
+        reviewer=OriginalReviewer(sources['materials'],sources['issuer_name']);reviewer.bind_original(x.original._element)
+        record=next(r for r in scan(x.original._element,sources['issuer_name'],target=True) if r['kind']=='cell' and r.get('value') is not None)
+        with self.subTest(stage='independent'):self.assertNotEqual(reviewer.verdict(record),'independently_verified')
