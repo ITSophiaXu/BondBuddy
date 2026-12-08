@@ -78,9 +78,14 @@ def _owner(texts, issuer, publisher_line=False):
     return None
 
 
-def _header_reporting_scope(headers,fallback):
+def _header_reporting_scope(headers,fallback,composite_allowed=False,owners=()):
     possible=None
-    for text in headers:
+    grammar=VOCABULARY['composite_scope_header']
+    for raw in headers:
+        text=entity_literal(semantic_text(raw,owners))
+        if re.match(grammar['relative_prefix'],text) and any(label in text for label in VOCABULARY['reporting_scope_labels']['values']):
+            if not composite_allowed or re.fullmatch(grammar['pattern'],text) is None:return None
+        elif _identifier(text) or re.match(r'^(?:编制单位|单位名称)[:：]',compact(text)):continue
         stated={scope(label) for label in VOCABULARY['reporting_scope_labels']['values'] if label in text}
         if not stated:continue
         if possible is not None and stated-possible:return None
@@ -447,9 +452,12 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     if parsed is None and not (include_empty and state):continue
                     h=header.get(col,'');mu='%' if re.search(r'占比|比例|比重|%',h) else measure_unit
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
-                    scope_headers=[semantic(value) for value in header_nodes.get(col,()) if not _identifier(value) and
-                                   not re.match(r'^(?:编制单位|单位名称)[:：]',compact(value))]
-                    sc=_header_reporting_scope(scope_headers,title_scope)
+                    grammar=VOCABULARY['composite_scope_header']
+                    account_axes={c for c,values in header_nodes.items() if any(re.fullmatch(grammar['label_axis'],compact(v)) for v in values)}
+                    composite_allowed=(bool(re.search(grammar['statement_title'],semantic(title))) and
+                        not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic(title)) and
+                        len(account_axes)==1 and not entity_cols)
+                    sc=_header_reporting_scope(header_nodes.get(col,()),title_scope,composite_allowed,(table_owner,issuer))
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
                     key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()),target and financial_purpose)
                     unresolved_account=key[2] if key else account(label)
