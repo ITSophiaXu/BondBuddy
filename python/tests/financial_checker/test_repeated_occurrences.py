@@ -49,6 +49,33 @@ class RepeatedSourceFactTests(unittest.TestCase):
                     else:self.assertEqual(actual,amount*2);self.assertEqual(before,serialized(x.original._element))
                     self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
                     after=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(after,serialized(x.original._element))
+    def test_unmapped_untouched_originals_cannot_borrow_a_demand_elsewhere(self):
+        # C20 real failure class: an unchanged original report outside the
+        # frozen selected tables was overwritten using a request from elsewhere.
+        for transform in TRANSFORMS:
+            for revised in (False,True):
+                with self.subTest(transform=transform,revised=revised):
+                    x,col,amount,_,_,_,duplicate=fixture('update',transform)
+                    for owner in (duplicate,duplicate.getprevious()):
+                        for node in list(owner.iter(q('ins'))):
+                            if node.getparent() is not None:node.getparent().remove(node)
+                    for node in duplicate.getprevious().iter(q('t')):node.text=(node.text or '').replace('发行人','')
+                    plan=locked(x);body=x.original._element.find(q('body'));block=body.index(duplicate)
+                    self.assertFalse(any(t.get('baseline_block')==block for t in plan['tables']))
+                    original=copy.deepcopy(x.original._element);stream=BytesIO();x.original.save(stream)
+                    sources={**from_fixture(x),'baseline':{'name':'original.docx','content':stream.getvalue()}}
+                    if revised:
+                        from bondbuddy_file_authoring.word_patch import Patcher
+                        paragraph=duplicate.findall(q('tr'))[1].findall(q('tc'))[col].find(q('p'))
+                        old=paragraph_text(paragraph);Patcher(x.original._element,True,AUTHOR).replace(paragraph,0,len(old),str(amount*3))
+                    before=serialized(x.original._element);ids=[r['id'] for r in plan['positions']];inventory=copy.deepcopy(plan['inventory'])
+                    f.repair_document(x.original._element,plan,AUTHOR,sources)
+                    actual=Decimal(paragraph_text(duplicate.findall(q('tr'))[1].findall(q('tc'))[col].find(q('p'))).replace(',',''))
+                    self.assertEqual(actual,amount if revised else amount*2)
+                    if not revised:self.assertEqual(before,serialized(x.original._element))
+                    self.assertEqual(ids,[r['id'] for r in plan['positions']]);self.assertEqual(inventory,plan['inventory'])
+                    self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+
     def test_partial_source_states_veto_only_a_possible_same_population(self):
         for mode in ('unknown_period','known_other_population','blank_conflict','unindexed_source'):
             with self.subTest(mode=mode):
