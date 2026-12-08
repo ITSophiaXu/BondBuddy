@@ -22,6 +22,19 @@ def _peer_reporting_scope(headers,fallback,composite_allowed=False,owners=()):
     return (next(iter(claims)) if len(claims)==1 else None) if claims is not None else fallback
 
 
+
+def _comparison_excludes_current(headers,table,report_end,issuer):
+    if not report_end or table.get('_identity_issuer')!=issuer or not point_header_axes(table):return None
+    claims=[];grammar=VOCABULARY['composite_scope_header']
+    for raw in headers:
+        text=entity_literal(semantic_text(raw,(issuer,)))
+        if periods(text):return None
+        if re.fullmatch(grammar['pattern'],text):
+            claim=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),text)
+            claims.append(claim['when'])
+    return report_end if claims and all(v in VOCABULARY['relative_scoped_point']['comparison_terms'] for v in claims) else None
+
+
 def source_facts(layouts, data):
     issuer = data.get("target", {}).get("issuer_name", "")
     facts = defaultdict(list); unresolved = []; segment_tables=[]
@@ -79,7 +92,8 @@ def source_facts(layouts, data):
             if not table_start:
                 def known_flow_start(field):
                     if field.get('identity',{}).get('measure')!='flow':return True
-                    path=[header_evidence(h['text'],issuer) for h in field.get('header_path',())]
+                    path=[point_header_evidence(h['text'],table) for h in field.get('header_path',())]
+                    path=[re.sub(r'[-—](?:合并|母公司)$','',compact(h)) for h in path]
                     if any(periods(h) for h in path):return True
                     relative=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],compact(h)) for h in path]
                     relative=[m for m in relative if m]
@@ -88,6 +102,7 @@ def source_facts(layouts, data):
                     if not known_flow_start(f):
                         f['source_flow_start_unconfirmed']=True
                         f['identity']['start']=None
+                        incomplete_source_accounts.add((f['identity'].get('account'),f.get('scope'),None))
             parsed={(f.get('_source_block',table['block']),f['row'],f['cell']) for f in source_fields}
             _,header_count=numeric_columns(table,table_period,ds,u)
             for row in table['rows']:
@@ -106,12 +121,13 @@ def source_facts(layouts, data):
                     if re.search(VOCABULARY['structural_column']['pattern'],header):continue
                     head=[h for rr in table['rows'][:header_count] for h in rr]
                     rule=VOCABULARY['composite_scope_header']
-                    axes={h['col'] for h in head if re.fullmatch(rule['label_axis'],compact(h['text']))}
+                    axes={h['col'] for h in head if re.fullmatch(rule['label_axis'],compact(h['text']))} or point_header_axes(table)
                     allowed=(table['family'] in ROLE_EQUIVALENCE['statement_item_namespace']['families'] and
                         not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic(table['title'])) and
                         len(axes)==1 and not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],h['text']) for h in head))
                     peer_scope=_peer_reporting_scope(headers,table.get('scope') or ds,allowed,(issuer,report_owner,table.get('_identity_issuer')))
-                    incomplete_source_accounts.add((candidate,peer_scope))
+                    excluded_end=_comparison_excludes_current(headers,table,table_period,issuer)
+                    incomplete_source_accounts.add((candidate,peer_scope,excluded_end))
             segment_columns,_=numeric_columns(table,table_period,ds or "unresolved",u)
             if any(c.get("concept") for c in segment_columns.values()):
                 segment_fields=fields(table,table_period,ds or "unresolved",u,True)
@@ -119,7 +135,7 @@ def source_facts(layouts, data):
                 source_fields=[f for f in source_fields if not f["account"].startswith("segment/")]
             if table.get("_unresolved_sections"):
                 unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
-                incomplete_source_accounts.update((f.get('identity',{}).get('account'),f.get('scope')) for f in source_fields)
+                incomplete_source_accounts.update((f.get('identity',{}).get('account'),f.get('scope'),None) for f in source_fields)
             names={f["account"] for f in source_fields}
             income_prefix=set()
             for row in table["rows"]:
@@ -196,8 +212,8 @@ def source_facts(layouts, data):
     for records in facts.values():
         for record in records:
             if record.get("identity",{}).get("measure")=="flow":record["identity"]["start"]=record.get("start")
-            if any((record.get('identity',{}).get('account'),s) in incomplete_source_accounts
-                   for s in (None,record.get('identity',{}).get('scope'))):
+            if any(a==record.get('identity',{}).get('account') and s in (None,record.get('identity',{}).get('scope')) and
+                   (excluded is None or excluded!=record.get('identity',{}).get('end')) for a,s,excluded in incomplete_source_accounts):
                 record['identity_incomplete_peer']=True
     by_identity=defaultdict(list)
     for records in facts.values():
