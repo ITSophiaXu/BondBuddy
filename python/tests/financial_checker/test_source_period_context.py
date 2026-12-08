@@ -15,14 +15,15 @@ from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
 def setup(transform='identity',case='update',anchor='single'):
     x=generate(transform=transform,case=case);end=x.data['target']['details']['target_reporting_periods'][0]['end'];d=date.fromisoformat(end)
     # Put declaration beyond a short front scan; no positional authority.
+    heading=x.source.paragraphs[1]._p
     if anchor=='late':
-        for _ in range(17):x.source.paragraphs[1]._p.addprevious(x.source.add_paragraph('合成报表编制说明。')._p)
+        for _ in range(17):heading.addprevious(x.source.add_paragraph('合成报表编制说明。')._p)
     if anchor!='missing':
         title='报告期间：'+str(d.year)+'年1—'+str(d.month)+'月'
-        x.source.paragraphs[1]._p.addprevious(x.source.add_paragraph(title)._p)
+        heading.addprevious(x.source.add_paragraph(title)._p)
     if anchor=='ambiguous':
         title='报告期间：'+str(d.year-1)+'年1—'+str(d.month)+'月'
-        x.source.paragraphs[1]._p.addprevious(x.source.add_paragraph(title)._p)
+        heading.addprevious(x.source.add_paragraph(title)._p)
     if case!='missing':
         for cell in x.source.tables[0].rows[0].cells:
             if cell.text!='项目':cell.text='期末余额'
@@ -58,7 +59,7 @@ class SourcePeriodContextTests(unittest.TestCase):
             p=locked(x);self.assertFalse(any(r.get('expected') is not None and r.get('account')=='资产总计' for r in p['positions']))
 
     def test_report_declaration_is_not_limited_to_first_blocks(self):
-        x,end=setup(anchor='late');reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+        x,end=setup(anchor='late');self.assertGreater(next(i for i,p in enumerate(x.source.paragraphs) if p.text.startswith('报告期间')),12);reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
         self.assertTrue(any(k[2]=='资产总计' and k[10]==end for k in reviewer.index))
         self.assertTrue(any(p.get('account')=='资产总计' and p.get('expected') is not None for p in locked(x)['positions']))
 
@@ -66,7 +67,7 @@ class SourcePeriodContextTests(unittest.TestCase):
         x,end=setup();d=date.fromisoformat(end);table=x.source.tables[0]
         table.add_column(table.columns[-1].width);table.add_column(table.columns[-1].width)
         for row in table.rows[1:]:row.cells[2].text=row.cells[1].text;row.cells[3].text=row.cells[1].text
-        table.cell(0,2).text='上期金额';table.cell(0,3).text='年初余额'
+        table.cell(0,2).text='上期余额';table.cell(0,3).text='年初余额'
         reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
         ends={k[10] for k in reviewer.index if k[2]=='资产总计'}
         self.assertEqual(ends,{end,str(d.year-1)+end[4:],str(d.year-1)+'-12-31'})
