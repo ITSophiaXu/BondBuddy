@@ -5,7 +5,7 @@ import json
 import re
 from .primitives import compact, account, periods, PRIMARY_ACCOUNTS, FLOW, RATIOS,semantic_text,entity_literal
 from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, VERSION as RULE_VERSION
-from .source_structure import identifier
+from .source_structure import identifier,outline
 
 UNKNOWN = 'unknown'
 DIMENSIONS = ('entity','scope','account','members','perimeter','measure','level','limits','start','end','dimension')
@@ -52,14 +52,31 @@ def unknown_column_member(header,field,issuer):
     return bool(re.sub(r'[^\w\u4e00-\u9fff]','',value))
 
 
+def statement_item_account(table,field,issuer=UNKNOWN):
+    """Primary-only lexical statement-row evidence, including incomplete rows."""
+    issuer=table.get('_identity_issuer',issuer)
+    title=compact(semantic_text(table.get('title',''),(issuer,)))
+    raw=field.get('label','');label=compact(raw);literal=account(label)
+    rule=ROLE_EQUIVALENCE['statement_item_namespace'];family=table.get('family','')
+    _,prefix=outline(raw,issuer);unprefixed=compact(entity_literal(raw)[prefix:])
+    if (family in rule['families'] and field.get('account') in (literal,family+'/'+literal) and
+        literal not in rule['non_items'] and not identifier(raw) and
+        not re.search(VOCABULARY['named_entity']['pattern'],label) and
+        not unprefixed.startswith(VOCABULARY['subset_prefix']['value']) and not field.get('row_entity_members') and
+        len(field.get('row_members') or ())<=1 and not re.search(rule['metadata'],literal) and
+        not re.search(rule['unconfirmed_label'],label) and
+        not re.search(rule['blocked_title'],title)):
+        return literal
+    return None
+
+
 def make_identity(table, field, header='', issuer=UNKNOWN):
     issuer=entity_literal(table.get('_identity_issuer',issuer)) or UNKNOWN
     title=compact(semantic_text(table.get('title',''),(issuer,)));label=compact(field.get('label',''))
     a=field.get('account',UNKNOWN);parts=a.split('/')
     family=table.get('family','')
     base=next((x for x in parts if x in PRIMARY_ACCOUNTS),None)
-    if base is None and family in ('income','cash') and a==account(label) and a not in ('合计','总计','小计'):
-        base=a  # A directly labelled statement flow may be an explicit formula operand.
+    if base is None:base=statement_item_account(table,field,issuer)
     if base is None:
         names=[x for x in PRIMARY_ACCOUNTS if x in title and not any(x!=y and x in y and y in title for y in PRIMARY_ACCOUNTS)]
         base=names[0] if len(names)==1 else UNKNOWN
