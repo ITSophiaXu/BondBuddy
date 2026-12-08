@@ -127,6 +127,13 @@ NARRATIVE_RULES={
 }
 PERIOD_VERSION = 'financial-period-binding-v1'
 PERIOD_RULES = {
+    'source_report_context': {
+        'label':r'^(?:报告期间|报表期间|财务报告期|截至|截止)?[:：()（）\s]*$',
+        'financial_title':r'财务报表|财务报告|资产负债表|利润表|现金流量表',
+        'title_tail':r'^(?:[\s:：()（）]|合并|母公司|年度|半年度|季度|中期|财务报表|财务报告|资产负债表|利润表|现金流量表|附注|及其|及|报告)*$',
+        'relative':r'^(?P<when>本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?$',
+        'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. Opening means the day before an explicit reporting start; prior year preserves the same interval. Explicit column dates retain their own authority.',
+        'counterexample':'Events, entity-name dates, multiple conflicting report periods and a requested target cutoff cannot supply missing source coverage.'},
     'report_period_inventory': {
         'purpose':'financial','roles':('coverage','data','interval','comparison','unbound'),
         'basis':'A literal period in a financial chapter is a frozen requirement even without a recognized amount label; an already bound fact or table carries its own period, while an unbound declaration needs explicit review.',
@@ -183,7 +190,7 @@ VOCABULARY = {
     'caption_unit': {'pattern':r'(?:金额单位|单位)[:：]?(?:人民币)?(?:亿元|万元|元)', 'basis':'Display unit is recorded separately', 'counterexample':'Do not remove the note population.'},
     'caption_number': {'pattern':r'^(?:表[零一二三四五六七八九十百\d]+(?:[-—][零一二三四五六七八九十百\d]+)*[:：.]?|(?:[一二三四五六七八九十百\d]+[、.]|\([一二三四五六七八九十百\d]+\))+)', 'basis':'Document-local enumeration is not a financial identity', 'counterexample':'Member names are not enumeration.'},
     'member_number': {'pattern':r'^(?:[一二三四五六七八九十百\d]+[、.]|\([一二三四五六七八九十百\d]+\))+', 'basis':'An ordinal prefix presents a named member; it does not rename the legal entity', 'counterexample':'A name containing an ordinal without a delimiter remains intact.'},
-    'header_context': {'pattern':r'资产负债表|现金流量表|利润表|本期|本年|上期|上年|期初|期末|年初|金额|人民币|单位|万元|亿元|元|占比|比例|比重|公司|其中|%|倍', 'basis':'Existing parser period/scope/measure labels are not column members', 'counterexample':'An unrecognized region, counterparty or component remains unknown.'},
+    'header_context': {'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)|资产负债表|现金流量表|利润表|本期|本年|上期|上年|期初|期末|年初|金额|人民币|单位|万元|亿元|元|占比|比例|比重|公司|其中|%|倍', 'basis':'Existing parser period/scope/measure labels are not column members', 'counterexample':'An unrecognized region, counterparty or component remains unknown.'},
     'flow_component': {'pattern':r'营业收入|营业成本|收入|成本', 'basis':'An existing parsed revenue/cost concept labels the column measure', 'counterexample':'Do not remove an unknown business member.'},
     'analysis_caption': {'pattern':r'结构|主要财务|偿债能力', 'basis':'Financial analysis purpose', 'counterexample':'A note caption alone does not establish a whole-account value.'},
     'explicit_gross': {'pattern':r'账面余额', 'basis':'Explicit gross measurement', 'counterexample':'A balance-sheet end-balance header describes time.'},

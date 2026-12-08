@@ -3,7 +3,7 @@ from __future__ import annotations
 from .parsing import *
 from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN
 from .semantic_rules import VOCABULARY
-from .period_binding import date_roles
+from .period_binding import date_roles,source_report_dates
 from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location
 
 def source_facts(layouts, data):
@@ -26,10 +26,12 @@ def source_facts(layouts, data):
         heading = layout.get("headers", "") + " " + " ".join(b.get("text", "") for b in layout["blocks"][:12]
                   if b["kind"] == "p" and (re.match(r"^(?:截至|截止)?\d{4}年",compact(b.get("text","")))
                   or ("财务" in b.get("text","") and len(b.get("text",""))<80)))
-        dp = [d for d in date_roles(heading,'report_heading',(report_owner,)) if d['role']=='coverage']
+        dp = source_report_dates(layout,report_owner)
         ends = set(p["end"] for p in dp)
-        default_period = next(iter(ends)) if len(ends) == 1 else None
-        default_start = next((p["start"] for p in dp if p["end"]==default_period and p["start"]),None)
+        starts={p['start'] for p in dp if p.get('start')}
+        report_period_ambiguous=len(ends)>1 or len(starts)>1
+        default_period = next(iter(ends)) if len(ends) == 1 and not report_period_ambiguous else None
+        default_start = next(iter(starts)) if len(starts)==1 and default_period else None
         semantic=lambda value:semantic_text(value,(issuer,report_owner))
         front=[]
         for block in layout['blocks']:
@@ -54,9 +56,22 @@ def source_facts(layouts, data):
                 unresolved.append(layout['file']+':'+(unit_reason or table['_structure_unresolved']));continue
             local_periods=[d for d in date_roles(table["context"]+" "+leading,'report_heading',(issuer,report_owner)) if d['role']=='coverage']
             local_ends={p["end"] for p in local_periods}
-            table_period=default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
-            table_start=next((p["start"] for p in local_periods if p["end"]==table_period and p["start"]),None) or default_start
+            table_period=None if report_period_ambiguous else default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
+            local_starts={p['start'] for p in local_periods if p.get('end')==table_period and p.get('start')}
+            table_start=(next(iter(local_starts)) if len(local_starts)==1 else default_start) if not report_period_ambiguous else None
             source_fields=fields(table, table_period, ds, u, True)
+            if not table_start:
+                def known_flow_start(field):
+                    if field.get('identity',{}).get('measure')!='flow':return True
+                    path=[header_evidence(h['text'],issuer) for h in field.get('header_path',())]
+                    if any(periods(h) for h in path):return True
+                    relative=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],compact(h)) for h in path]
+                    relative=[m for m in relative if m]
+                    return not relative or all(m['when']=='本年' for m in relative)
+                for f in source_fields:
+                    if not known_flow_start(f):
+                        f['source_flow_start_unconfirmed']=True
+                        f['identity']['start']=None
             parsed={(f.get('_source_block',table['block']),f['row'],f['cell']) for f in source_fields}
             _,header_count=numeric_columns(table,table_period,ds,u)
             for row in table['rows']:
@@ -94,7 +109,7 @@ def source_facts(layouts, data):
                 key = (f["scope"], f["period"], f["account"])
                 location=source_location(layout,table,f)
                 is_flow=f['account'] in FLOW or table['family'] in {'income','cash'} or f.get('identity',{}).get('measure')=='flow'
-                source_start=(f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
+                source_start=None if f.get('source_flow_start_unconfirmed') else (f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
                     f['period'][4:]==table_period[4:] else f['period'][:4]+'-01-01')) if is_flow else None
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
