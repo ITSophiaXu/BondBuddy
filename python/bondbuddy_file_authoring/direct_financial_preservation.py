@@ -38,7 +38,16 @@ def _views(root,reviewer,observations=None):
         # Bind the table purpose, then bind each row path and full column
         # claim separately. Independent inserted rows/bands do not relocate it.
         caption=_perimeter(title,reviewer.issuer)
-        if not caption:continue
+        if not caption:
+            if not financial:continue
+            # A captionless financial table has no inferred account perimeter.
+            # Its complete observed row structure must bind uniquely in each
+            # document; periods, units and header claims are still checked per
+            # fact. Identical anonymous tables remain ambiguous.
+            labels=tuple(sorted({(r.get('account',''),tuple(r.get('row_member_path',())),r.get('label_claim',''))
+                                 for r in records[bi].values() if r.get('label_claim')}))
+            if not labels:continue
+            caption=('uncaptioned_financial',labels)
         anchor=(entity_literal(section),caption,scope(semantic) or current_scope,owner or reviewer.issuer)
         claims=defaultdict(list)
         for position,record in records[bi].items():claims[_claim(record)].append(position)
@@ -157,3 +166,4 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
         except ValueError:return False
         return signature(rejected_before)==signature(rejected_after)
     return False
+
