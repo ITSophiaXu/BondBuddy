@@ -100,11 +100,18 @@ def commit_groups(root,candidate,reviewer,author,insertions=()):
     for i in indices:body.remove(body[i])
     originals=list(root.find(q('body')))
     transactions,outcomes=_commit_existing_groups(root,stripped,reviewer,author)
-    inserted=[];failed=[]
+    inserted=[];failed=[];next_revision_id=Patcher(root,True,author).next_id
     for item in sorted(insertions,key=lambda item:item['after']):
         trial=copy.deepcopy(root);new=trial.find(q('body'));target=root.find(q('body'))
         anchor=target.index(originals[item['after']]);at=anchor+1
-        for offset,node in enumerate(item['nodes']):new.insert(at+offset,copy.deepcopy(node))
+        prepared=[]
+        for node in item['nodes']:
+            clone=copy.deepcopy(node)
+            for marker in clone.iter():
+                if marker.tag in {q('ins'),q('del'),q('cellIns')} and marker.get(q('id')) is not None:
+                    marker.set(q('id'),str(next_revision_id));next_revision_id+=1
+            prepared.append(clone)
+        for offset,node in enumerate(prepared):new.insert(at+offset,copy.deepcopy(node))
         blocks=set(range(at,at+len(item['nodes'])))
         # Rejecting these new blocks must leave the entire previous revision
         # history unchanged; the reviewer re-reads only raw source identities.
@@ -122,7 +129,7 @@ def commit_groups(root,candidate,reviewer,author,insertions=()):
                 'independent_insert_source_unconfirmed' if not records or not covered or not population_ok or any(r['review']!='independently_verified' for r in records) else
                 'independent_insert_reconciliation_conflict' if not contradictions_ok else reviewer.errors[0])
         if passed:
-            for offset,node in enumerate(item['nodes']):
+            for offset,node in enumerate(prepared):
                 clone=copy.deepcopy(node);target.insert(at+offset,clone);inserted.append(clone)
         else:failed.append(item['disclosure'])
         transactions.append({'blocks':sorted(blocks),'status':'committed' if passed else 'rolled_back',

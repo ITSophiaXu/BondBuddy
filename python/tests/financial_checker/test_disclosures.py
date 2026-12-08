@@ -192,3 +192,16 @@ class DisclosureTests(unittest.TestCase):
         actual={row[0]['text']:row[1]['text'] for row in f.table_layout(x.original.tables[-1]._tbl)[2:]}
         self.assertEqual(Decimal(actual['合成性质乙'].replace(',','')),expected)
         self.assertEqual(signature(resolve_revisions(copy.deepcopy(root),False,'Synthetic disclosure')),signature(before))
+
+    def test_inserted_table_revision_ids_do_not_collide_with_independent_clause_commits(self):
+        x,_,_=disclosure_document();a=Decimal(x.source.tables[0].rows[1].cells[1].text)
+        row=x.source.tables[0].add_row();row.cells[0].text='货币资金';row.cells[1].text=str(a/3)
+        x.original.tables[0].rows[1].cells[1].text=str(a/2)
+        end=x.data['target']['details']['target_reporting_periods'][0]['end']
+        x.original.add_paragraph(f'截至{point(end)}，发行人资产总计为{a/2:.2f}万元；截至{point(end)}，发行人货币资金为{a/4:.2f}万元。')
+        p=document_plan(x);root=x.original._element;before=copy.deepcopy(root)
+        r=f.repair_document(root,p,'Synthetic disclosure',from_fixture(x))
+        self.assertEqual(len(x.original.tables),2,r['groups'])
+        ids=[n.get(f.q('id')) for n in root.iter() if n.tag in {f.q('ins'),f.q('del'),f.q('cellIns')}]
+        self.assertEqual(len(ids),len(set(ids)))
+        self.assertEqual(signature(resolve_revisions(copy.deepcopy(root),False,'Synthetic disclosure')),signature(before))
