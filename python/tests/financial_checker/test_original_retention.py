@@ -130,6 +130,41 @@ class OriginalRetentionTests(unittest.TestCase):
         f.repair_document(x.original._element,plan,AUTHOR,sources)
         self.assertEqual(current,serialized(x.original._element))
 
+    def test_independent_new_period_band_keeps_old_claims_bound(self):
+        x,col,amount,plan,original,sources=prepared()
+        table=x.original.tables[0];layout=next(b for b in f.layout_document(x.original._element.body) if b['kind']=='t')
+        old_end=x.data['target']['details']['target_reporting_periods'][0]['end'];new_end=str(int(old_end[:4])+1)+old_end[4:]
+        field=f.fields(layout,default_unit='万元')[0]
+        specs={'scope':'consolidated','unit':'万元','starts':{}}
+        requests=[{'period':new_end,'account':field['account'],'scope':'consolidated','unit':'万元','precision':2,
+            'expected':str(amount*3*10000),'source':{'synthetic':True},'old':{'row':1}}]
+        self.assertTrue(f.add_sourced_period_band(table._tbl,layout,specs,requests,new_end,Patcher(x.original._element,True,AUTHOR),AUTHOR))
+        current=x.original._element;report=f.repair_document(current,plan,AUTHOR,sources)
+        rows=f.table_layout(current.find(f.q('body')).find(f.q('tbl')))
+        self.assertEqual(Decimal(rows[1][2]['text'].replace(',','')),amount)
+        self.assertEqual(Decimal(rows[1][1]['text'].replace(',','')),amount*3)
+        self.assertEqual(signature(resolve_revisions(copy.deepcopy(current),False,AUTHOR)),signature(original))
+        self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
+
+    def test_reordered_rows_use_their_unchanged_claim_not_row_number(self):
+        x,col,amount,plan,original,sources=prepared()
+        from lxml import etree as E
+        table=x.original.tables[0]._tbl;extra=copy.deepcopy(table.findall(f.q('tr'))[1])
+        for n in list(extra.iter()):
+            if n.tag in (f.q('ins'),f.q('del')):n.getparent().remove(n)
+        for cell,value in zip(extra.findall(f.q('tc')),('额外合成类别','17')):
+            for n in list(cell):
+                if n.tag!=f.q('tcPr'):cell.remove(n)
+            p=E.SubElement(cell,f.q('p'));r=E.SubElement(p,f.q('r'));E.SubElement(r,f.q('t')).text=value
+        props=E.SubElement(extra,f.q('trPr'));E.SubElement(props,f.q('ins'),{f.q('author'):AUTHOR,f.q('id'):'999'})
+        table.insert(table.index(table.findall(f.q('tr'))[1]),extra)
+        report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+        rows=f.table_layout(x.original.tables[0]._tbl)
+        self.assertEqual(rows[1][0]['text'],'额外合成类别')
+        self.assertEqual(Decimal(rows[2][col]['text'].replace(',','')),amount)
+        self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+        self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
+
     def test_a_forged_original_or_untracked_mutation_never_authorizes_retention(self):
         x,col,amount,plan,original,sources=prepared()
         x.original.tables[0].cell(0,1-col).text='未跟踪的表头更改'
