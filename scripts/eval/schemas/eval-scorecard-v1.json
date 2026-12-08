@@ -11,6 +11,9 @@
     "arm": {"enum": ["bondbuddy", "codex-ref", "debug"]},
     "purpose": {"enum": ["target", "baseline", "gate", "launch", "debug"]},
     "scorer_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "code_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "git_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "worktree_clean": {"type": "boolean"},
     "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "core_metrics_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]},
     "ignore_list_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -225,13 +228,18 @@
   },
   "allOf": [
     {
-      "if": {"type": "object", "properties": {"scorer_version": {"enum": ["eval-update-scorer-10", "eval-update-scorer-11"]}}},
+      "if": {"properties": {"scorer_version": {"enum": ["eval-update-scorer-12-dev", "eval-update-scorer-12"]}}},
+      "then": {"properties": {"code_fingerprint": {}, "git_commit": {}, "worktree_clean": {}},
+               "required": ["code_fingerprint", "git_commit", "worktree_clean"]}
+    },
+    {
+      "if": {"type": "object", "properties": {"scorer_version": {"enum": ["eval-update-scorer-10", "eval-update-scorer-11", "eval-update-scorer-12-dev", "eval-update-scorer-12"]}}},
       "then": {"type": "object", "properties": {"text_audit_ref": {}, "text_review": {},
                "hard_gates": {"type": "object", "properties": {"disclosure_facts": {}}, "required": ["disclosure_facts"]}},
                "required": ["text_audit_ref", "text_review"]}
     },
     {
-      "if": {"properties": {"scorer_version": {"const": "eval-update-scorer-11"}}},
+      "if": {"properties": {"scorer_version": {"enum": ["eval-update-scorer-11", "eval-update-scorer-12-dev", "eval-update-scorer-12"]}}},
       "then": {"properties": {"material_acceptance": {}}, "required": ["material_acceptance"]}
     },
     {

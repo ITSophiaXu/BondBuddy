@@ -10,6 +10,7 @@ import { atomicWriteJson, evalPython } from '../lib/case-store.mjs';
 import { hashFile, sha256 } from '../lib/hash.mjs';
 import { resolvePrivate } from '../lib/paths.mjs';
 import { scoreCase } from '../score.mjs';
+import { loadSchema, validate } from '../lib/schema.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const evalDir = join(root, 'scripts', 'eval');
@@ -67,6 +68,35 @@ before(async () => {
 });
 after(async () => { if (area) await rm(area, { recursive: true, force: true }); });
 
+test('new frozen rulers and published scorecards identify the executing scoring code', async () => {
+  const descriptor = await json(join(registry, id + '.json'));
+  const ruler = await json(resolvePrivate(descriptor.expected_changes.ref, home));
+  const card = await json(resolvePrivate(score(gold, 'code-provenance').scorecard_ref, home));
+  const head = command('git', ['rev-parse', 'HEAD']).trim();
+  const clean = command('git', ['status', '--porcelain=v1', '--untracked-files=normal']).trim() === '';
+  for (const artifact of [ruler, card]) {
+    assert.equal(artifact.scorer_version, 'eval-update-scorer-12-dev');
+    assert.match(artifact.code_fingerprint, /^[0-9a-f]{64}$/u);
+    assert.equal(artifact.git_commit, head);
+    assert.equal(artifact.worktree_clean, clean);
+  }
+  assert.equal(ruler.extractor_version, 'eval-expect-5');
+  assert.equal(card.code_fingerprint, ruler.code_fingerprint);
+  for (const [artifact, schemaName] of [[card, 'eval-scorecard-v1'], [ruler, 'expected-changes-v1']]) {
+    const schema = loadSchema(schemaName);
+    for (const field of ['code_fingerprint', 'git_commit', 'worktree_clean']) {
+      const partial = { ...artifact };
+      delete partial[field];
+      assert.ok(validate(schema, partial).length > 0);
+    }
+    const legacy = { ...artifact };
+    for (const field of ['code_fingerprint', 'git_commit', 'worktree_clean']) delete legacy[field];
+    if (artifact === card) legacy.scorer_version = 'eval-update-scorer-11';
+    else delete legacy.scorer_version;
+    assert.deepEqual(validate(schema, legacy), []);
+  }
+});
+
 test('a frozen synthetic ruler scores gold and the historical manuscript through the debug CLI', async () => {
   const descriptor = await json(join(registry, id + '.json'));
   const ruler = await json(resolvePrivate(descriptor.expected_changes.ref, home));
@@ -88,7 +118,7 @@ test('a frozen synthetic ruler scores gold and the historical manuscript through
     assert.equal(card.hard_gates.disclosure_facts, card.text_review.pending_review ? 'pending_human' : 'pass');
     assert.equal(card.arm, 'debug');
     assert.equal(card.purpose, 'debug');
-    assert.equal(card.scorer_version, 'eval-update-scorer-11');
+    assert.equal(card.scorer_version, 'eval-update-scorer-12-dev');
     assert.equal(card.material_acceptance.review_sha256, null);
     assert.equal(card.expected_sha256, expectedSha);
     assert.equal(card.core_metrics_sha256, coreSha);
@@ -192,7 +222,7 @@ test('the material review selects the original for missing replacements, inserti
     const card = await json(resolvePrivate(receipt.scorecard_ref, home));
     const finding = card.material_acceptance;
     assert.equal(receipt.material_verdict, finding.verdict);
-    assert.equal(card.scorer_version, 'eval-update-scorer-11');
+    assert.equal(card.scorer_version, 'eval-update-scorer-12-dev');
     assert.equal(finding.review_sha256, reviewHash);
     assert.equal(receipt.verdict, card.verdict);
     const evidence = await json(join(dirname(resolvePrivate(card.changes_ref, home)), 'evidence.json'));

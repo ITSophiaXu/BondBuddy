@@ -231,10 +231,12 @@ def call_store(mode, case_id, *, case_directory=None, home=None, payload=None):
 
 def build_case(case_id, *, case_directory=None, home=None, freeze=False, accept_low=False, reason=None):
     from scripts.eval.core.draft_core import case_inputs
+    from scripts.eval.lib.code_provenance import code_provenance
     from scripts.eval.core.sources import build_source_index
     from scripts.eval.scorers.update import align, docx_format, docx_model
 
     start = time.monotonic()
+    identity = code_provenance()
     try:
         home, case, materials, gold_path = case_inputs(case_id, case_directory, home)
     except ValueError as error:
@@ -262,6 +264,7 @@ def build_case(case_id, *, case_directory=None, home=None, freeze=False, accept_
     expected, deviations = make_expected(case_id, sources, target, comparison, source_index=source_index,
                                          format_equal=docx_format.equivalent, freeze=freeze,
                                          accept_low=accept_low, reason=reason)
+    expected.update(identity)
     receipt = call_store("freeze" if freeze else "draft", case_id, case_directory=case_directory, home=home,
                          payload={"expected": expected, "deviations": deviations})
     dimensions = dict.fromkeys(DIMENSIONS, 0)

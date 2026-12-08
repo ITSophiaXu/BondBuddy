@@ -155,3 +155,19 @@ Word 原生公式按结构线性表示，例如分式 `A/B` 和上标 `A^B`。�
 页数使用本案绑定稿件 SHA-256 的 LibreOffice 回执，缺少有效回执时调用本机 Writer 与 Poppler。Windows 可将 `BB_EVAL_RENDER_WSL` 设置为已安装这两个工具的 WSL 发行版。`npm run test:eval` 用虚构文稿实际另存并核对逐页像素与格式评分。
 
 若私有临时目录无法由 WSL 的 Writer 读取，可将 `BB_EVAL_SYNTHETIC_TMP` 指向 WSL 可读的本地临时目录，供上述合成测试使用。真实案例的临时文件继续使用受控评测目录。
+
+## 评分代码追溯与逐项对比
+
+新成绩单和新冻结清单记录 `scorer_version`、`code_fingerprint`、`git_commit`、`worktree_clean`，清单同时保留 `extractor_version`。旧文件仍可读取。
+指纹按仓库相对路径排序。对每个源文件先将文本 CRLF 转为 LF 后取 SHA-256，再将每行的 SHA-256、两个空格、相对路径和 LF 拼接，取整体 SHA-256。
+在仓库根执行 `python -B -m scripts.eval.lib.code_provenance` 可打印当前身份并校验 `scripts/eval/scorer-versions.json`。发布版本必须对应登记指纹，开发版本 `-dev` 可暂未登记。
+
+将两份成绩单各自连同卡旁的不可变代次目录保存在本机。从仓库根执行：
+
+```sh
+python scripts/eval/compare_scorecards.py BEFORE/scorecard.json AFTER/scorecard.json
+```
+
+工具先核对两卡各自代次内四个明细文件的组合指纹，再从已核验的 `evidence.json` 按条目编号对齐材料验收项。一个编号含多个复核字段时，分别按其选择器和未指定选择器的剩余部分对齐。矩阵统计全部条目的前后结果和原因，包括新增、删除；清单仅列状态或原因发生变化的项。默认 JSON 输出的定位限于 Word 部件、物理坐标和字符偏移。
+
+`--out OUTPUT.json` 将结果保存到新的本机文件。需要私下查阅原文时，同时传入 `--with-text --out PRIVATE.json`，工具从对应代次的 `changes.jsonl` 和 `text-audit.jsonl` 读取同编号的原始见证，并按原稿、目标稿、成果各自的唯一物理地址回查文字和字符区间。空数组表示该条目没有可回查的文字见证。带原文的文件只在本机私有目录留存。

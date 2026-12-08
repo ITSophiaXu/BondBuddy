@@ -12,6 +12,8 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
+from scripts.eval.lib.code_provenance import code_provenance
+
 from . import align, changes, config, core, disclosure, docx_model, gates, material_acceptance, text_review
 
 
@@ -199,6 +201,7 @@ def _quality_summary(rows, core_result, doc, details, first_pass):
 
 def score_document(job, *, metrics, issuer_disclosure):
     """Score and stage only private files. Publication follows schema validation in the caller."""
+    identity = code_provenance()
     case = job["case"]
     run = job.get("run")
     paths = job["output_paths"]
@@ -337,7 +340,7 @@ def score_document(job, *, metrics, issuer_disclosure):
     ref = job["scores_ref"] + "/" + version + "/"
     card = {"version": "eval-scorecard-v1", "run_id": run["run_id"] if run else job["debug_id"],
             "case_id": case["case_id"], "arm": run["arm"] if run else "debug",
-            "purpose": run["purpose"] if run else "debug", "scorer_version": config.SCORER_VERSION,
+            "purpose": run["purpose"] if run else "debug", **identity,
             "expected_sha256": effective_hash,
             "core_metrics_sha256": job["core"]["sha256"] if table else None,
             "ignore_list_sha256": job["ignore_sha256"], "hard_gates": status, "states": states, "core": summary,

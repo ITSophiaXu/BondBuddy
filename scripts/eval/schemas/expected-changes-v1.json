@@ -4,10 +4,20 @@
   "title": "expected-changes-v1",
   "description": "对齐基础稿和目标稿后的私有应改清单。每个条件都以基础稿中的定位符为起点。",
   "type": "object",
+  "dependentRequired": {
+    "scorer_version": ["code_fingerprint", "git_commit", "worktree_clean"],
+    "code_fingerprint": ["scorer_version", "git_commit", "worktree_clean"],
+    "git_commit": ["scorer_version", "code_fingerprint", "worktree_clean"],
+    "worktree_clean": ["scorer_version", "code_fingerprint", "git_commit"]
+  },
   "properties": {
     "version": {"const": "expected-changes-v1"},
     "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
     "extractor_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "scorer_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "code_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "git_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "worktree_clean": {"type": "boolean"},
     "period_alignment": {"const": "separate_tenure"},
     "sources": {
       "type": "object",
