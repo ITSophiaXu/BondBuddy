@@ -35,7 +35,7 @@ def build_plan(data, layouts):
             elif re.search(r"有限公司|有限责任公司|股份公司",meaning):foreign_aliases.update(aliases-own_aliases)
     actor_rx=re.compile("|".join(re.escape(a) for a in sorted((own_aliases|foreign_aliases)-{""},key=len,reverse=True)))
     facts, unresolved = source_facts(layouts, data)
-    # A main statement's explicitly numbered revenue total can be represented
+    # A main statement's structurally established revenue total can be represented
     # by the prospectus total-revenue row. This is a schema-bound transformation,
     # never a global alias between ordinary and total operating revenue.
     total_scopes=set()
@@ -43,13 +43,15 @@ def build_plan(data, layouts):
         if b["kind"]=="t" and b["family"]=="income" and not b["external"] and (
             "发行人" in b["title"] or data.get("target",{}).get("issuer_name","__none__") in b["title"]
             or ("财务" in b.get("section","") and not re.search(r"子公司|参股|担保人|[\u4e00-\u9fff]{2,}有限公司",b["title"]))):
-            if any(row and account(row[0]["text"])=="营业总收入" for row in b["rows"]):
+            if any(f.get('identity',{}).get('account')=='营业总收入' and not f.get('row_entity_members') and
+                   len(f.get('row_members') or ())==1 for f in fields(b,default_unit=b.get('unit') or '万元')):
                 total_scopes.add(b.get("scope") or "consolidated")
     for key,records in list(facts.items()):
         s,p,a=key
         if a=="营业收入" and s in total_scopes and not facts.get((s,p,"营业总收入")) and records and all(r.get("reported_topline") for r in records):
             facts[(s,p,"营业总收入")]=[{**r,"mapping":"explicit_main_statement_revenue_total","original_label":"营业收入"} for r in records]
-            del facts[key]  # Do not reuse this total for a narrower component row.
+            # Keep the literal whole-account evidence. Full identity prevents
+            # its use for whereof components, and insertion deduplicates roles.
     indexed={l["file"] for l in layouts if l.get("financial")}
     unresolved.extend("financial_source_unindexed:"+m["path"] for m in data.get("materials",[])
                       if m.get("role") in {"audit","financial","interimFinancial","notes"} and m.get("path") not in indexed)
@@ -365,6 +367,10 @@ def _statement_new_positions(active, facts, fs, positions, spec, t, u):
         existing={f["account"] for f in fs}
         for s,p,a in sorted(facts):
             if s!=spec["scope"] or p not in active or a in existing or "/" in a:
+                continue
+            rule=ROLE_EQUIVALENCE['ordinary_income_topline_total']
+            if a==rule['source'] and rule['target'] in existing and any(
+                r.get('mapping')=='explicit_main_statement_revenue_total' for r in facts.get((s,p,rule['target']),())):
                 continue
             belongs=(t["family"]=="income" and a in FLOW) or (t["family"]=="balance" and a not in FLOW and a not in RATIOS and a!="折旧")
             fact=unique_fact(facts,(s,p,a))

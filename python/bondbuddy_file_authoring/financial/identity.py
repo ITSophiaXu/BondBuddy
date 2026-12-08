@@ -4,7 +4,60 @@ from .parsing import *
 from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN,statement_item_account
 from .semantic_rules import VOCABULARY,ROLE_EQUIVALENCE,STRUCTURE_RULES
 from .period_binding import date_roles,source_report_dates
-from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location
+from .source_structure import logical_tables,statement_heading,table_unit,value_state,identifier,source_location,caption_key,outline
+
+
+def _income_intermediate_roles(literal,rule):
+    """Classify presentation evidence, never turn an entity into an account."""
+    if identifier(literal) or re.search(VOCABULARY['named_entity']['pattern'],literal):return set()
+    if re.search(ROLE_EQUIVALENCE['statement_item_namespace']['unconfirmed_label'],literal):return set()
+    roles={name for name,role in rule['proposal_roles'].items() if re.search(role['pattern'],literal)}
+    if re.search(rule['outside_operating'],literal):roles.add('outside_operating')
+    return roles
+
+
+def _ordinary_income_proposal(table,head):
+    """Primary format proposal; raw-source certification remains independent."""
+    rule=ROLE_EQUIVALENCE['ordinary_income_topline_total']
+    owner=table.get('_identity_issuer','')
+    if table.get('family')!='income' or caption_key(table.get('title',''),owner)!=rule['caption']:return False
+    labels=[]
+    for row in table['rows'][head:]:
+        label=next((c for c in row if c['col']==c.get('_row_label_col')),None)
+        if label is None or not label['text'].strip():continue
+        raw=entity_literal(label['text']);rank,prefix=outline(raw,owner)
+        labels.append((account(raw),rank,compact(raw[prefix:]),
+                       max(label.get('indent',0),len(label['text'])-len(label['text'].lstrip())),label))
+    sources=[r for r in labels if r[0]==rule['source']]
+    if len(sources)!=1 or any(r[0]==rule['target'] for r in labels):return False
+    source=sources[0]
+    if source[4].get('_row_entity_members') or len(source[4].get('_row_members') or ())!=1:return False
+    # A missing word such as 'revenue' does not prove that an unknown item
+    # belongs to an ordinary-enterprise format. Require an observed economic
+    # role or explicit operation, instead of enumerating financial industries.
+    for canonical,rank,literal,indent,field in labels:
+        if canonical==rule['source'] or literal.startswith(VOCABULARY['subset_prefix']['value']):continue
+        if field.get('_row_entity_members') or not _income_intermediate_roles(literal,rule):return False
+    axis=source[4]['col']
+    for row in table['rows'][:head]:
+        for cell in row:
+            if cell['col']<=axis<cell['col']+cell['span']:
+                literal=caption_key(cell['text'],owner)
+                if literal not in ('',rule['caption']) and not re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],literal):return False
+    if any(r[0]!=rule['source'] and not r[2].startswith(VOCABULARY['subset_prefix']['value']) and
+           not re.search(rule['outside_operating'],r[0]) and re.search(rule['revenue_component'],r[0]) for r in labels):return False
+    ranks=[r[1] for r in labels if r[1] is not None]
+    top=min(ranks) if ranks else None
+    closing=[r for r in labels if r[0]==rule['closing']]
+    if not closing and len(labels)!=2:return False
+    if closing and (len(closing)!=1 or closing[0][2].startswith(VOCABULARY['subset_prefix']['value']) or
+                    ranks and closing[0][1]!=top or closing[0][3]!=source[3]):return False
+    peers=[r for r in labels if not r[2].startswith(VOCABULARY['subset_prefix']['value']) and
+           not re.fullmatch(rule['subtraction'],r[2])]
+    # A proposal can retain the legacy incomplete prefix case; the independent
+    # reader still requires a complete cost/profit close before any write.
+    return bool(peers and (not ranks or source[1]==top) and source[3]==min(r[3] for r in peers) and
+                any(re.fullmatch(rule['subtraction'],r[2]) for r in labels))
 
 def _peer_reporting_scope(headers,fallback,composite_allowed=False,owners=()):
     claims=None
@@ -137,12 +190,7 @@ def source_facts(layouts, data):
                 unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
                 incomplete_source_accounts.update((f.get('identity',{}).get('account'),f.get('scope'),None) for f in source_fields)
             names={f["account"] for f in source_fields}
-            income_prefix=set()
-            for row in table["rows"]:
-                if not row:continue
-                label=account(row[0]["text"])
-                if label in {"营业成本","营业总成本"}:break
-                income_prefix.add(label)
+            ordinary_income_proposal=_ordinary_income_proposal(table,header_count)
             is_main=(table["family"]=="balance" and bool(names & {"资产总计","负债合计"})) or (table["family"]=="income" and "净利润" in names and bool(names & {"营业收入","营业总收入"})) or (table["family"]=="cash" and "经营活动产生的现金流量净额" in names)
             for f in source_fields:
                 layout['source_value_states'].append({'state':f.get('value_state',value_state(f.get('text',''))),
@@ -160,7 +208,7 @@ def source_facts(layouts, data):
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
                                    "family": table["family"], "value_state":f.get('value_state','known'),"identity":with_entity(f.get("identity",{}),table['_identity_issuer']),
-                                   "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
+                                   "reported_topline":ordinary_income_proposal and f["account"]==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'],
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
                                    "start":source_start,"order":f['row'],"table_context":layout.get('sheet',str(table['block'])),"location":location})
         unresolved.extend(layout['file']+':'+reason for reason in dict.fromkeys(layout.get('structure_unresolved',[])))
