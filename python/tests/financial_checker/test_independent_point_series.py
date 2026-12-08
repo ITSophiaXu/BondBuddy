@@ -110,3 +110,12 @@ class IndependentPointSeriesTests(unittest.TestCase):
                     text=text.replace(f'{y-3}—{y-1}年末',f'{y-8}—{y-6}年末').replace(point(dates[-1]),point(str(y-5)+dates[-1][4:]))
                 x.source.add_paragraph(text);sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r['kind']=='prose']
                 self.assertEqual(len(found),4);self.assertTrue(all(r['review']=='independently_verified' for r in found),[(r['period_claim'],r['review']) for r in found])
+
+    def test_event_range_first_year_cannot_change_during_an_independent_numeric_fix(self):
+        x,dates,values=series(mode='event');end=dates[-1];y=int(end[:4]);unit='万元';row=x.source.tables[0].add_row();row.cells[0].text='负债合计'
+        liabilities=[(v/5).quantize(Decimal('.01')) for v in values]
+        for cell,value in zip(row.cells[1:],liabilities):cell.text=str(value)
+        suffix=f'截至{point(end)}，发行人母公司负债合计为{values[-1]:,.2f}{unit}。';correct=f'截至{point(end)}，发行人母公司负债合计为{liabilities[-1]:,.2f}{unit}。'
+        x.original.paragraphs[-1].text+=suffix;before=x.original._element;after=copy.deepcopy(before);node=after.find(review.q('body')).findall(review.q('p'))[-1].find('.//'+review.q('t'))
+        node.text=node.text.replace(f'{y-3}—{y-1}年末',f'{y-4}—{y-1}年末',1).replace(suffix,correct)
+        sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);block=after.find(review.q('body')).index(after.find(review.q('body')).findall(review.q('p'))[-1]);passed,reason,_=reader.check(before,after,{block});self.assertFalse(passed);self.assertEqual(reason,'independent_event_date_changed')
