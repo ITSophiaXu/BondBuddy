@@ -50,8 +50,8 @@ class PrimaryIncomeRoleTests(unittest.TestCase):
                     # these counterexamples intact while changing enumeration.
                     x,_=fixture('update','identity' if transform=='ordinal' else transform,mode)
                     if transform=='ordinal':
-                        for row in x.source.tables[0].rows:
-                            for cell in row.cells:cell.text=re.sub(r'^([七九])[、]',r'（\1）',cell.text) if cell.text.startswith(('七、','九、')) else cell.text
+                        for node in x.source.tables[0]._tbl.iter(q('t')):
+                            if node.text:node.text=re.sub(r'^([七九])[、]',r'（\1）',node.text)
                     plan=locked(x);found=total_positions(plan);self.assertTrue(found)
                     self.assertTrue(all(p['action']=='unresolved' and p.get('expected') is None for p in found))
                     before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element))
