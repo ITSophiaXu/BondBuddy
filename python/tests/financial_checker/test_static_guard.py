@@ -19,6 +19,10 @@ STANDARD = {
     '1100': 'OOXML monetary column minimum width in twips',
     '1024': 'KiB conversion', '12000': 'bounded summary character count',
     '32768': 'bounded diagnostic character count',
+    '5000': 'existing maximum direct edit operation count',
+    '48000': 'existing direct search output character bound',
+    '100000': 'existing per-operation direct edit text bound',
+    '250000000': 'existing Office expanded byte read bound',
     '300000': 'Python worker subprocess timeout in milliseconds',
     '660000': 'bounded dual Word rendering timeout in milliseconds',
 }
@@ -26,7 +30,7 @@ STANDARD = {
 
 def files():
     folder = ROOT / 'bondbuddy_file_authoring'
-    found = set(folder.glob('*financial*.py')) | {folder / 'direct_delivery.py'}
+    found = set(folder.glob('*financial*.py')) | {folder / 'direct_delivery.py',folder / 'direct_batch.py'}
     found |= set((folder / 'financial').glob('*.py'))
     worker = ROOT.parent / 'apps/worker/src'
     found |= set(worker.glob('*financial*.ts')) | {worker / 'file-authoring-stage.ts', worker / 'direct-docx-delivery.ts'}
@@ -78,5 +82,6 @@ class StaticGuardTests(unittest.TestCase):
     def test_guard_reaches_python_and_worker(self):
         paths = files()
         self.assertTrue(any(p.suffix == '.py' for p in paths))
+        self.assertTrue(any(p.name=='direct_batch.py' for p in paths))
         self.assertTrue(any(p.suffix == '.ts' for p in paths))
         self.assertTrue(all(STANDARD.values()))
