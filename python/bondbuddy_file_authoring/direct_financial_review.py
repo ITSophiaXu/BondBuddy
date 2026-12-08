@@ -668,7 +668,7 @@ class OriginalReviewer:
                         if record.get('uncertain_identity'):self.uncertain_literal_claims.append(record['uncertain_identity'])
                         if record['key'] and record.get('source_state'):self.states[record['key']].append(record)
                         elif record['key']:self.index[record['key']].append(record)
-                        elif record.get('value') is not None and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
+                        elif (record.get('value') is not None or record.get('source_state') and record.get('equivalence_rule')) and (record.get('account') in PRIMARY_ACCOUNTS or record.get('literal_statement_item')):
                             self.unknown_accounts.add(record['account'])
                             self.unknown_account_scopes[record['account']].add(record.get('scope_claim'))
                             self.unknown_account_claims[record['account']].add((record.get('scope_claim'),record.get('excluded_current_end')))
