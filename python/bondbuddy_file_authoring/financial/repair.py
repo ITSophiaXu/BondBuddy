@@ -325,7 +325,10 @@ def repair_prose_clauses(root,plan,report,patcher,author):
     return corrected
 
 
-def _repair_candidate(root, plan, author):
+def _repair_candidate(root, plan, author, original=None):
+    def audited(blocks, selection=None):
+        from .prose_locator import original_paragraphs
+        return audit(plan,blocks,selection,original_paragraphs(root,original,author))
     patcher=Patcher(root,True,author)
     body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
     row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
@@ -337,7 +340,7 @@ def _repair_candidate(root, plan, author):
             if table:row_cache.pop(body[table["block"]],None)
         blocks=layout_document(body,table_rows=row_cache);selection=None
         row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
-    result=audit(plan,blocks,selection)
+    result=audited(blocks,selection)
     from .prose_locator import minimal_clause
     restored=[]
     for entry in result['positions']:
@@ -348,12 +351,12 @@ def _repair_candidate(root, plan, author):
         node=body[target['block']];raw=paragraph_text(node)
         if try_replace(node,raw,raw.rstrip()+('。' if raw and raw[-1] not in '。；;' else '')+clause,patcher,author):restored.append(entry['id'])
     if restored:
-        corrected.extend(restored);blocks=layout_document(body,table_rows=row_cache);result=audit(plan,blocks)
+        corrected.extend(restored);blocks=layout_document(body,table_rows=row_cache);result=audited(blocks)
     local=repair_prose_clauses(root,plan,result,patcher,author)
     if local:
         corrected.extend(local)
         updated=[{**b,"text":paragraph_text(body[b["block"]])} if b["kind"]=="p" else b for b in blocks]
-        refreshed={p["id"]:p for p in audit(plan,updated)["positions"] if p['kind']=='prose'}
+        refreshed={p["id"]:p for p in audited(updated)["positions"] if p['kind']=='prose'}
         result["positions"]=[refreshed.get(p["id"],p) for p in result["positions"]]
     inserts=defaultdict(list);paragraphs=defaultdict(list)
     for p in result["positions"]:
@@ -467,9 +470,9 @@ def _repair_candidate(root, plan, author):
         else:table.append(row)
         corrected.extend(p["id"] for p in items)
     from .disclosures import insert_tables
-    inserted,inserted_ids=insert_tables(root,plan,audit(plan,layout_document(body,table_rows=row_cache)),patcher,author)
+    inserted,inserted_ids=insert_tables(root,plan,audited(layout_document(body,table_rows=row_cache)),patcher,author)
     corrected.extend(inserted_ids)
-    final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
+    final=audited(layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
     final['_inserted_disclosures']=inserted
     return final
 
@@ -511,13 +514,14 @@ def repair_document(root,plan,author,review_sources=None):
     reviewer.bind_original(original)
     if not review_sources.get('baseline'):reviewer.retention_original=None
     reviewer.errors.extend(review_sources.get('unchecked',[]))
-    proposed=_repair_candidate(candidate,plan,author)
+    proposed=_repair_candidate(candidate,plan,author,original if review_sources.get('baseline') else None)
     from ..direct_financial_preservation import prepare as preserve_original
     retained=preserve_original(root,candidate,reviewer,author)
     warm_started=time.perf_counter()
     transactions,outcomes=commit_groups(root,candidate,reviewer,author,proposed.get('_inserted_disclosures',()))
     body=root.find(q('body'))
-    report=audit(plan,layout_document(body))
+    from .prose_locator import original_paragraphs
+    report=audit(plan,layout_document(body),provenance=original_paragraphs(root,original if review_sources.get('baseline') else None,author))
     report['unresolved_sources']=list(report.get('unresolved_sources',[]))+list(dict.fromkeys(reviewer.errors))
     independent=reviewer.certify(root)
     # A self-audit may not overrule an independent veto, including a poisoned

@@ -85,7 +85,35 @@ def references(block,names,issuer):
     return [{**r,'block':block['block']} for r in _references(block['text'],block.get('scope'),tuple(sorted(names)),issuer)]
 
 
-def locate(plan,blocks):
+def original_paragraphs(root, original, author):
+    """Prove paragraph ancestry from immutable input, without trusting Word IDs.
+
+    Mark private copies, reject only this task's revisions, and compare the
+    whole manuscript and every body block. Return current RAW body indices;
+    accepting revisions can remove preceding paragraphs and change indices.
+    """
+    import copy
+    from ..check import resolve_revisions,signature
+    from .primitives import q
+    if original is None or not author:return {}
+    marked=copy.deepcopy(root);marker='bb-private-prose-origin'
+    for bi,node in enumerate(marked.find(q('body'))):
+        if node.tag in (q('p'),q('tbl')):node.set(marker,str(bi))
+    try:
+        rejected=resolve_revisions(copy.deepcopy(marked),False,author)
+        if signature(rejected)!=signature(original):return {}
+        old=list(original.find(q('body')));actual=list(rejected.find(q('body')))
+        if len(old)!=len(actual) or any(a.tag!=b.tag or signature(a)!=signature(b) for a,b in zip(old,actual)):return {}
+        ancestry={bi:int(node.get(marker)) for bi,node in enumerate(actual)
+                  if node.tag==q('p') and node.get(marker) is not None}
+        accepted=resolve_revisions(marked,True)
+    except ValueError:return {}
+    surviving={int(node.get(marker)) for node in accepted.find(q('body'))
+               if node.tag==q('p') and node.get(marker) is not None}
+    return {old:raw for old,raw in ancestry.items() if raw in surviving}
+
+
+def locate(plan,blocks,provenance=None):
     issuer=plan.get('reporting_entity_literal') or plan.get('issuer_name');paths,groups=contexts(blocks)
     captions={blocks[i-1]['block'] for i,b in enumerate(blocks) if i and b['kind']=='t' and blocks[i-1]['kind']=='p'}
     names={*PRIMARY_ACCOUNTS,*ALIASES,*(p['account'].split('/')[-1] for p in plan['positions'] if p['kind']=='prose')}
@@ -97,10 +125,25 @@ def locate(plan,blocks):
     for p in plan['positions']:
         if p['kind']!='prose' or not p.get('locator'):continue
         raw_path=p['locator']['path'];path=tuple(tuple(x) for x in raw_path)
-        if path not in groups:
-            result[p['id']]={'status':'ambiguous','reason':'prose_section_unconfirmed'};continue
         kind=p.get('value_type','level');wanted_qualifiers=_qualifiers(p['text'][slice(*p['clause_span'])],issuer)
         name=((p.get('fraction') or {}).get('numerator') if kind=='share' else None) or (p['account'].split('/')[0] if '/占' in p['account'] else p['account'].split('/')[-1])
+        # Only the independently supplied immutable original can provide this
+        # map. Model attributes and layout/plan JSON never supply ancestry.
+        original_block=(provenance or {}).get(p['block']);parent=paragraphs.get(original_block)
+        if (parent and not parent.get('external') and p.get('source') and p.get('expected') is not None
+                and not p.get('period_count') and not p.get('other_entity') and kind!='constraint'):
+            own=[]
+            for ref in refs.get(original_block,()):
+                actual_kind='historical' if kind=='historical' and ref['value_type']=='level' else ref['value_type']
+                if (ref['account']==name and not ref['foreign'] and ref['scope']==p['scope']
+                    and actual_kind==kind and ref['unit']==p['unit'] and ref['qualifiers']==wanted_qualifiers
+                    and ref['period'] in {p.get('old_period'),p.get('period')}):own.append(ref)
+            if len(own)==1:
+                result[p['id']]={'status':'located','reference':own[0]};continue
+            if len(own)>1:
+                result[p['id']]={'status':'ambiguous','reason':'prose_multiple_original_references'};continue
+        if path not in groups:
+            result[p['id']]={'status':'ambiguous','reason':'prose_section_unconfirmed'};continue
         candidates=[];same_identity=[]
         for ref in index.get((path,name),[]):
             if ref['foreign'] or ref['scope']!=p['scope'] or ref['qualifiers']!=wanted_qualifiers:continue
@@ -144,8 +187,8 @@ def locate(plan,blocks):
     return result
 
 
-def audit_positions(plan,blocks,items):
-    located=locate(plan,blocks)
+def audit_positions(plan,blocks,items,provenance=None):
+    located=locate(plan,blocks,provenance)
     for p in items:
         entry=located.get(p['id'])
         if not entry:continue
