@@ -66,6 +66,13 @@ class StatementItemIdentityTests(unittest.TestCase):
         note={**table,'family':'analysis:','title':'发行人按类别构成'}
         self.assertEqual(make_identity(note,{**field,'account':name},issuer=x.data['target']['issuer_name'])['account'],UNKNOWN)
 
+    def test_an_unproven_parent_path_is_not_erased_by_namespace_normalization(self):
+        x,numeric,name,amount,before=probe('cash','identity','correct')
+        table=next(b for b in f.layout_document(x.original._element.body) if b['kind']=='t')
+        field=f.fields(table,default_unit='万元')[0]
+        ident=make_identity(table,{**field,'row_members':('合成父项',name)},issuer=x.data['target']['issuer_name'])
+        self.assertTrue(ident['account']==UNKNOWN or ident.get('members'))
+
     def test_a_named_member_and_structural_row_are_not_new_statement_accounts(self):
         for label in ('entity','附注序号','subset'):
             x,numeric,name,amount,before=probe('cash','identity','update')
