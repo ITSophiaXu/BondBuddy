@@ -99,6 +99,52 @@ def _numeric_revision(node,author):
     return bool(wrappers) and all(n.tag in (q('ins'),q('del')) and n.get(q('author'))==author for n in wrappers)
 
 
+def _header_rotation(original,model,position,record,author):
+    """Prove a header revision moved an unchanged cell to a different claim.
+
+    This is preservation evidence only. Exact table rejection establishes the
+    old physical cell, then both full row/column claims are checked separately.
+    """
+    from .check import resolve_revisions,signature
+    from .direct_financial_review import _cells
+    node=_paragraph(model,position)
+    if node is None or any(n.tag in (q('ins'),q('del'),q('moveFrom'),q('moveTo')) for n in node.iter()):return False
+    rows=_cells(model['node']);ri,ci=position
+    if ri>=len(rows) or ci>=len(rows[ri]):return False
+    column,width,_=rows[ri][ci]
+    if width!=1:return False
+    # An unrelated revision does not explain this cell's changed period.
+    revised=[]
+    for row_index,row in enumerate(rows[:ri]):
+        if any(decimal(value) is not None for _,_,value in row):break
+        for cell_index,(col,span,_) in enumerate(row):
+            if not col<=column<col+span:continue
+            cell=model['node'].findall(q('tr'))[row_index].findall(q('tc'))[cell_index]
+            for paragraph in cell.findall(q('p')):
+                if not _numeric_revision(paragraph,author):continue
+                dates=periods(paragraph_text(paragraph))
+                try:prior=periods(paragraph_text(resolve_revisions(copy.deepcopy(paragraph),False,author)))
+                except ValueError:continue
+                current_claim=tuple(record.get('period_claim',()))
+                if current_claim in {(d.get('start'),d['end']) for d in dates} and [(d.get('start'),d['end']) for d in dates]!=[(d.get('start'),d['end']) for d in prior]:revised.extend(prior)
+    if not revised:return False
+    marked=copy.deepcopy(model['node']);marker='{urn:bondbuddy:independent-retention-origin}cell'
+    for cell in marked.iter(q('tc')):cell.attrib.pop(marker,None)
+    marked.findall(q('tr'))[ri].findall(q('tc'))[ci].set(marker,'selected')
+    try:resolve_revisions(marked,False,author)
+    except ValueError:return False
+    # Compare detached tables on both sides; inherited unused namespace
+    # declarations are not document structure and deepcopy drops them.
+    if signature(marked)!=signature(copy.deepcopy(original['node'])):return False
+    found=[(r,c) for r,row in enumerate(marked.findall(q('tr'))) for c,cell in enumerate(row.findall(q('tc'))) if cell.get(marker)=='selected']
+    if len(found)!=1:return False
+    prior=original['records'].get(found[0])
+    if not prior or prior.get('value')!=record.get('value'):return False
+    old_claim,new_claim=_claim(prior),_claim(record)
+    if old_claim[3]==new_claim[3] or any(old_claim[i]!=new_claim[i] for i in (0,1,2,4,5)):return False
+    return tuple(prior.get('period_claim',())) in {(d.get('start'),d['end']) for d in revised}
+
+
 def _eligible(record):
     rule=REVIEW_RULES['original_retention']
     return (record.get('value') is not None and record.get('unit') in ('元','万元','亿元','%','倍') and
@@ -114,7 +160,7 @@ def _proof(original,model,position,reviewer,author,model_position=None):
     if _claim(old)!=_claim(current):return False
     if reviewer.verdict(current)=='independently_verified' or reviewer.verdict(old)=='independent_value_mismatch':return False
     node=_paragraph(model,model_position);baseline=_paragraph(original,position)
-    if baseline is None or not _numeric_revision(node,author):return False
+    if baseline is None or not (_numeric_revision(node,author) or _header_rotation(original,model,model_position,current,author)):return False
     # A model may roll a whole band. This fact can now occupy a physical
     # column whose rejected text belongs to another period. The immutable
     # fact literal, not that column's deleted text, is preservation evidence.
