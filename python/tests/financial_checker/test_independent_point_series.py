@@ -148,3 +148,17 @@ class IndependentPointSeriesTests(unittest.TestCase):
                     self.assertTrue(all(r['review']=='independently_verified' for r in amounts[:-1]));self.assertTrue(all(r['review']=='independently_verified' for r in ratios[:-1]))
                     if case=='correct':self.assertTrue(all(r['review']=='independently_verified' for r in found))
                     else:self.assertTrue(all(r['review']!='independently_verified' for r in (amounts[-1],ratios[-1])))
+
+    def test_annual_event_range_cannot_become_a_derived_financial_series(self):
+        x,dates,values=series(mode='event')
+        for paragraph in x.original.paragraphs[:-1]:paragraph.text=paragraph.text.replace('合并','母公司')
+        for node in x.source._element.iter(review.q('t')):
+            if node.text:node.text=node.text.replace('资产总计','营业收入')
+        row=x.source.tables[0].add_row();row.cells[0].text='营业成本'
+        for cell,value in zip(row.cells[1:],values):cell.text=str(value/5)
+        x.original.paragraphs[-1].text=x.original.paragraphs[-1].text.replace('年末签署','年度签署').replace('资产总计分别为','营业收入占营业成本比重分别为')
+        import re
+        x.original.paragraphs[-1].text=re.sub(r'\d[\d,.]*万元','500%',x.original.paragraphs[-1].text)
+        sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r.get('derivation')]
+        self.assertEqual(len(found),len(dates));self.assertTrue(all(r['period_claim']==(None,None) for r in found))
+        self.assertTrue(all(r['review']!='independently_verified' for r in found))
