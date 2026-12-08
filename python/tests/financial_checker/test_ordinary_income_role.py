@@ -82,9 +82,10 @@ class OrdinaryToplineTests(unittest.TestCase):
 
     def test_incomplete_blank_or_dash_peer_cannot_vanish(self):
         for literal in ('','—'):
-            with self.subTest(state=literal):
-                x,_=fixture('correct');peer,_=fixture('correct',mode='missing_period');peer.source.tables[0].cell(1,1).text=literal
-                a=from_fixture(x);b=from_fixture(peer);r=v.OriginalReviewer([*a['materials'],*[{**m,'name':'peer-'+m['name']} for m in b['materials']]],a['issuer_name']);found=r.certify(x.original._element);self.assertEqual(len(found),1);self.assertNotEqual(found[0]['review'],'independently_verified')
+            for mode in ('missing_period','parent_missing_period'):
+                with self.subTest(state=literal,mode=mode):
+                    x,_=fixture('correct');peer,_=fixture('correct',mode=mode);peer.source.tables[0].cell(1,1).text=literal
+                    a=from_fixture(x);b=from_fixture(peer);r=v.OriginalReviewer([*a['materials'],*[{**m,'name':'peer-'+m['name']} for m in b['materials']]],a['issuer_name']);found=r.certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review']=='independently_verified',mode=='parent_missing_period')
 
     def test_uniform_flat_account_axis_has_the_same_observed_format(self):
         x,_=fixture('correct');t=x.source.tables[0]
