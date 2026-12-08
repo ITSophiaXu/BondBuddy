@@ -782,6 +782,97 @@ def calculate_relation(operator, values):
     return None
 
 
+
+def partial_formula_fact(facts, key, formulas, seen=None):
+    """A disclosed-component estimate, never a zero-filled complete formula.
+
+    Only additive inventories and a share of that same inventory in its capital
+    base have a useful partial interpretation. Missing divisors, differences,
+    conflicts and unsupported identities do not get estimates.
+    """
+    sc, period, concept = key[:3]
+    seen = set(seen or ())
+    if concept in seen or facts.get((sc, period, concept)):
+        return None
+    seen.add(concept)
+    expression = None
+    for definition in formulas:
+        normalized = compact(definition).replace("＝", "=")
+        if "=" in normalized and account(normalized.split("=", 1)[0]) == concept:
+            expression = normalized.split("=", 1)[1].rstrip("。；;")
+            break
+    if expression is None:
+        return None
+    expression = expression.replace("×", "*").replace("÷", "/").replace("%", "")
+    basis = key[5] if len(key) > 5 else None
+    if basis and (basis.get("range") != "whole" or basis.get("currency") == "unresolved"):
+        return None
+    currency = basis.get("currency", "CNY") if basis else "CNY"
+
+    def operand(name):
+        result = formula_fact(facts, (sc, period, name), formulas)
+        if result is None:
+            return None
+        identity = result.get("basis", {})
+        statement_line = result.get("main_statement") and not identity.get("parent")
+        if identity and (identity.get("range") != "whole" or identity.get("role") != "total" and not statement_line
+                         or identity.get("currency", "CNY") != currency):
+            return None
+        # Complete project formulas retain their own recursively checked inputs.
+        if result.get("source") == "project_formula" and not result.get("dependencies"):
+            return None
+        return {name: value for name, value in result.items() if name not in {"scope", "period", "account"}}
+
+    measure = key[4] if len(key) > 4 else None
+    tokens = expression.split("+")
+    if measure in {None, "元", "万元", "亿元"} and len(tokens) > 1 and all(re.fullmatch(r"[^+*/()\-]+", token) and decimal(token) is None for token in tokens):
+        names = [account(token) for token in tokens]
+        if len(set(names)) != len(names):
+            return None
+        known, missing = [], []
+        for name in names:
+            if name in seen:
+                return None
+            value = operand(name)
+            if value is not None:
+                known.append({"account": name, "value": value["value"], "evidence": value})
+            elif facts.get((sc, period, name)):
+                return None  # Conflict or incompatible evidence is not an omitted member.
+            else:
+                missing.append(name)
+        if not known or not missing:
+            return None
+        return {"value": str(sum(Decimal(item["value"]) for item in known)),
+                "definition": expression, "known": known, "missing": sorted(missing),
+                "coverage": "disclosed_components_only", "operator": "partial_sum"}
+
+    ratio = re.fullmatch(r"([^+*/()]+)/(?:\()([^+*/()]+)\+([^+*/()]+)\)(?:\*100)?", expression)
+    if ratio and (measure == "%" or measure is None and concept in RATIOS):
+        numerator, first, second = [account(name) for name in ratio.groups()]
+        if numerator not in {first, second} or first == second:
+            return None
+        other = second if numerator == first else first
+        partial = partial_formula_fact(facts, (sc, period, numerator, None, "元", basis), formulas, seen)
+        denominator = operand(other)
+        if partial is None or denominator is None:
+            return None
+        amount, capital = Decimal(partial["value"]), Decimal(denominator["value"])
+        if amount < 0 or capital <= 0:
+            return None
+        return {"value": str(amount / (amount + capital) * 100), "definition": expression,
+                "known": [{"account": numerator, "partial": partial},
+                          {"account": other, "value": denominator["value"], "evidence": denominator}],
+                "missing": partial["missing"], "coverage": "disclosed_components_only",
+                "operator": "partial_capital_share"}
+    return None
+
+
+def partial_formula_text(position):
+    estimate = position["partial_calculation"]
+    return (display(estimate["value"], position["unit"], position["precision"])
+            + "（仅按已取数项目测算；待核：" + "、".join(estimate["missing"]) + "）")
+
+
 def derived_fact(facts, operator, dependencies, formulas=None):
     """All operands carry their own period, scope and complete semantic basis."""
     records=[formula_fact(facts,tuple(dep),formulas) if formulas else unique_fact(facts,tuple(dep)) for dep in dependencies]
@@ -1257,6 +1348,13 @@ def build_plan(data, layouts):
                     "expected":None,"action":"uncovered","reason":"auxiliary_financial_reference_unlocated"})
     positions.extend(disclosure_requirements(baseline,facts,wanted,positions))
     for position in positions:
+        if position["kind"] != "cell" or position.get("expected") is not None:
+            continue
+        estimate = partial_formula_fact(facts, (position["scope"], position["period"], position["account"],
+                                               position.get("start"), position["unit"], position.get("basis")), formulas)
+        if estimate is not None:
+            position.update(partial_calculation=estimate, action="unresolved", reason="formula_dependency_unresolved")
+    for position in positions:
         position.setdefault("requirement_type","retain" if position.get("action") in {"retain","retain_absence"} else "add" if position.get("action")=="insert" or position["kind"]=="disclosure" else "update")
     return {"version":VERSION,"identity_version":"financial-identity-v2","requirements_version":"financial-requirements-v1","input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,"formula_definitions":formulas,
@@ -1525,6 +1623,20 @@ def audit(plan, blocks, selection=None):
         if p["action"]=="retain_absence" and p["expected"] is None:
             result["verdict"]="unresolved";items.append(result);continue
         absence=p["expected"] is None and p["action"]=="retain"
+        if p.get("partial_calculation") and p.get("expected") is None:
+            result.update(verdict="unresolved", reason="formula_dependency_unresolved", partial_written=False)
+            table = matched.get(p.get("table"))
+            if table:
+                candidates = [field for field in field_cache[p["table"]]
+                              if field["account"] == p["account"] and field["period"] == p["period"]
+                              and field["scope"] == p["scope"] and field["unit"] == p["unit"]
+                              and same_basis(field.get("basis"), p.get("basis"))]
+                if len(candidates) == 1:
+                    field = candidates[0]
+                    result["target"] = {"block": table["block"], "row": field["row"],
+                                        "cell": field["cell"], "text": field["text"]}
+                    result["partial_written"] = compact(field["text"]) == compact(partial_formula_text(p))
+            items.append(result);continue
         if p["expected"] is None and not absence:
             result["verdict"]="unresolved";items.append(result);continue
         if p["kind"]=="cell":
@@ -2035,6 +2147,20 @@ def _repair_document(root, plan, author, initial_blocks=None, initial_report=Non
         if len(ps)!=1:continue
         new=display(p["expected"],p["unit"],p["precision"]) if p["expected"] is not None else (p.get("old") or {}).get("text","")
         if try_replace(ps[0],target["text"],new,patcher,author):corrected.append(p["id"])
+    # Partial values remain unresolved and are visibly qualified in the cell.
+    # The final audit never counts them as corrected facts or source literals.
+    for position in result["positions"]:
+        target = position.get("target")
+        if not position.get("partial_calculation") or position.get("expected") is not None or not target or position.get("partial_written"):
+            continue
+        if target.get("insert") or "cell" not in target:
+            continue
+        table = body[target["block"]]
+        cell = table.findall(q("tr"))[target["row"]].findall(q("tc"))[target["cell"]]
+        paragraphs_in_cell = cell.findall(q("p"))
+        if len(paragraphs_in_cell) == 1 and try_replace(paragraphs_in_cell[0], target["text"], partial_formula_text(position), patcher, author):
+            row_cache.pop(table, None)
+            corrected.append(position["id"])
     from lxml import etree as E
     for (bi,a),items in inserts.items():
         table=body[bi];row_cache.pop(table,None);layout=next(t for t in blocks if t["block"]==bi)
@@ -2101,6 +2227,14 @@ def independent_plan(plan):
     for record in plan.get("source_facts",[]):
         indexed[(record.get("scope"),record.get("period"),record.get("account"))].append(record)
     for p in trusted.get("positions",[]):
+        if p.get("partial_calculation"):
+            independently_derived = partial_formula_fact(indexed, (p.get("scope"), p.get("period"), p.get("account"),
+                                                        p.get("start"), p.get("unit"), p.get("basis")),
+                                                        plan.get("formula_definitions", []))
+            if p.get("expected") is not None or independently_derived != p["partial_calculation"]:
+                rejected.append({"id": p["id"], "reason": "independent_partial_formula_disagrees"})
+                p.pop("partial_calculation", None)
+                p.update(expected=None, action="unresolved", reason="independent_partial_formula_disagrees")
         if p.get("action") not in {"update","insert"} or p.get("expected") is None:continue
         source=p.get("source") or {}
         if source.get("calculation"):
