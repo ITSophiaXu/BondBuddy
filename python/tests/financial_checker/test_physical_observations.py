@@ -30,11 +30,11 @@ def deleted(node,kind):
 def setup(transform,case,kind):
     x,col,name,amount,before=probe('balance',transform,case)
     if kind=='row':
-        table=x.original.tables[0];extra=table.add_row();extra.cells[1-col].text='合成已删除类别';extra.cells[col].text='17'
+        table=x.original.tables[0];extra=table.add_row();extra.cells[1-col].text='项目';extra.cells[col].text='17'
         table._tbl.insert(table._tbl.index(table.rows[1]._tr),extra._tr)
     elif kind=='table':
         table=x.original.add_table(rows=1,cols=1);table.cell(0,0).text='合成已删除表格'
-        body=x.original._element.body;body.insert(body.index(x.original.tables[0]._tbl),table._tbl)
+        body=x.original._element.body;body.insert(body.index(x.original.paragraphs[-1]._p),table._tbl)
     plan=locked(x)
     if kind=='paragraph':deleted(x.original.paragraphs[0]._p,'p')
     elif kind=='row':deleted(x.original.tables[0].rows[1]._tr,'row')
@@ -63,6 +63,18 @@ class PhysicalObservationTests(unittest.TestCase):
                         actual=Decimal(f.paragraph_text(target.findall(f.q('tr'))[raw_row].findall(f.q('tc'))[col].find(f.q('p'))).replace(',',''))
                         self.assertEqual(actual,amount if case in ('update','correct') else before)
                         if case=='update':self.assertTrue(any(g['status']=='committed' for g in report['groups']))
+
+    def test_a_deleted_financial_predecessor_does_not_redirect_independent_review(self):
+        x,col,name,amount,before,plan=setup('identity','update','row')
+        x.original.tables[0].rows[1].cells[1-col].text='合成已删除财务类别'
+        candidate=copy.deepcopy(x.original._element);body=candidate.find(f.q('body'))
+        block=next(i for i,n in enumerate(body) if n.tag==f.q('tbl'))
+        node=body[block].findall(f.q('tr'))[2].findall(f.q('tc'))[col].find(f.q('p'))
+        Patcher(candidate,True,AUTHOR).patch(node,f.paragraph_text(node),format(amount,'f'))
+        reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+        passed,reason,count=reviewer.check(x.original._element,candidate,{block})
+        self.assertTrue(passed)
+        self.assertEqual(count,1)
 
     def test_wrong_value_after_a_deleted_prefix_is_rejected_at_its_real_block(self):
         x,col,name,amount,before,plan=setup('identity','correct','paragraph')
