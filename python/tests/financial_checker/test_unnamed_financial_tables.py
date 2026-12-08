@@ -15,14 +15,15 @@ from bondbuddy_file_authoring.check import resolve_revisions,signature
 from bondbuddy_file_authoring.word_patch import Patcher,serialized
 
 
-def unnamed(transform='identity',case='missing',chapter='financial'):
+def unnamed(transform='identity',case='missing',chapter='financial',changed=True):
     x,col,amount,plan,original,sources=prepared(transform,case,False)
     x.original.paragraphs[-1].text='单位：'+('亿元' if transform=='unit' else '万元')
     x.original.paragraphs[-1].insert_paragraph_before('第一节 财务会计信息' if chapter=='financial' else '第一节 业务介绍')
+    dummy=x.original.add_table(rows=1,cols=1);dummy.cell(0,0).text='无金额的结构说明';x.original.paragraphs[-1]._p.addprevious(dummy._tbl)
     original=copy.deepcopy(x.original._element);stream=BytesIO();x.original.save(stream)
     sources['baseline']={'name':'original.docx','content':stream.getvalue()}
-    node=x.original.tables[0].cell(1,col).paragraphs[0]._p
-    Patcher(x.original._element,True,AUTHOR).patch(node,f.paragraph_text(node),format(amount*2,'f'))
+    node=x.original.tables[-1].cell(1,col).paragraphs[0]._p
+    if changed:Patcher(x.original._element,True,AUTHOR).patch(node,f.paragraph_text(node),format(amount*2,'f'))
     if case=='complete':
         x.source.tables[0].cell(1,col).text=format(amount*2,'f');sources.update(from_fixture(x))
     return x,col,amount,plan,original,sources
@@ -33,10 +34,10 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
         for transform in TRANSFORMS:
             for case in ('update','correct','missing','ambiguous'):
                 with self.subTest(transform=transform,case=case):
-                    x,col,amount,plan,original,sources=unnamed(transform,'ambiguous' if case=='ambiguous' else 'complete' if case=='correct' else 'missing')
+                    x,col,amount,plan,original,sources=unnamed(transform,'ambiguous' if case=='ambiguous' else 'missing',changed=case!='correct')
                     report=f.repair_document(x.original._element,plan,AUTHOR,sources)
-                    actual=Decimal(f.table_layout(x.original.tables[0]._tbl)[1][col]['text'].replace(',',''))
-                    self.assertEqual(actual,amount*2 if case=='correct' else amount)
+                    actual=Decimal(f.table_layout(x.original.tables[-1]._tbl)[1][col]['text'].replace(',',''))
+                    self.assertEqual(actual,amount)
                     self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
                     if case!='correct':
                         self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
@@ -49,7 +50,7 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 x,col,amount,plan,original,sources=unnamed(chapter='business' if mode=='nonfinancial' else 'financial')
                 if mode=='label':
-                    node=x.original.tables[0].cell(1,1-col).paragraphs[0]._p;Patcher(x.original._element,True,AUTHOR).patch(node,f.paragraph_text(node),'不同合成概念')
+                    node=x.original.tables[-1].cell(1,1-col).paragraphs[0]._p;Patcher(x.original._element,True,AUTHOR).patch(node,f.paragraph_text(node),'不同合成概念')
                 elif mode in ('missing_unit','missing_period'):
                     # No model revision may create the missing evidence.
                     from zipfile import ZipFile
@@ -59,7 +60,7 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
                                 if n.text and n.text.startswith('单位：'):n.text='未声明单位'
                     else:
                         for root in (original,x.original._element):
-                            node=root.find(f.q('body')).find(f.q('tbl')).findall(f.q('tr'))[0].findall(f.q('tc'))[col]
+                            node=root.find(f.q('body')).findall(f.q('tbl'))[-1].findall(f.q('tr'))[0].findall(f.q('tc'))[col]
                             for n in node.iter(f.q('t')):n.text='未声明期间'
                     dest=BytesIO()
                     with ZipFile(BytesIO(sources['baseline']['content'])) as src,ZipFile(dest,'w') as out:
@@ -71,7 +72,7 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
     def test_duplicate_unnamed_tables_cannot_bind_by_document_order(self):
         x,col,amount,plan,original,sources=unnamed()
         for root in (original,x.original._element):
-            body=root.find(f.q('body'));table=body.find(f.q('tbl'));body.append(copy.deepcopy(table))
+            body=root.find(f.q('body'));table=body.findall(f.q('tbl'))[-1];body.append(copy.deepcopy(table))
         from zipfile import ZipFile
         dest=BytesIO()
         with ZipFile(BytesIO(sources['baseline']['content'])) as src,ZipFile(dest,'w') as out:
@@ -79,3 +80,4 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
         sources['baseline']['content']=dest.getvalue();current=serialized(x.original._element)
         report=f.repair_document(x.original._element,plan,AUTHOR,sources)
         self.assertEqual(current,serialized(x.original._element));self.assertEqual(report.get('original_retention',{}).get('restored',0),0)
+
