@@ -78,7 +78,7 @@ class RepeatedSourceFactTests(unittest.TestCase):
                 self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
 
     def test_incomplete_or_different_identity_and_missing_demand_cannot_write(self):
-        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','member_path','whereof','other_author','retained_request','derived_request','no_frozen_demand'):
+        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','member_path','whereof','other_author','retained_request','derived_request','weak_scope','no_frozen_demand'):
             with self.subTest(mode=mode):
                 x,col,amount,plan,original,sources,duplicate=fixture('update',requested=mode!='no_frozen_demand');caption=duplicate.getprevious()
                 if mode in ('other_population','conflicting_population','other_entity'):
@@ -99,6 +99,8 @@ class RepeatedSourceFactTests(unittest.TestCase):
                     for n in list(node):
                         if n.tag!=q('pPr'):node.remove(n)
                     ins=E.SubElement(node,q('ins'),{q('author'):'Another synthetic author',q('id'):'9'});E.SubElement(E.SubElement(ins,q('r')),q('t')).text=literal
+                elif mode=='weak_scope':
+                    for n in caption.iter(q('t')):n.text=(n.text or '').replace('合并','')
                 elif mode=='derived_request':
                     for position in plan['positions']:position['value_type']='delta'
                     plan['type_counts']={'delta':len(plan['positions'])}
