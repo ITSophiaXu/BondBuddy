@@ -28,6 +28,26 @@ def fixture(transform='identity',case='update'):
 
 
 class RepurposedOriginalRowTests(unittest.TestCase):
+    def test_duplicate_current_columns_do_not_choose_a_history_cell(self):
+        from io import BytesIO
+        from docx import Document
+        x,col,amount,plan,original,sources,name,new=fixture()
+        baseline=Document(BytesIO(sources['baseline']['content']))
+        end=x.data['target']['details']['target_reporting_periods'][0]['end']
+        prior=str(int(end[:4])-1)+end[4:]
+        header=x.original.tables[0].cell(0,col).text
+        for doc in (baseline,x.original,x.source):
+            table=doc.tables[0];table.add_column(table.columns[-1].width)
+            table.cell(0,2).text=prior;table.cell(1,2).text=str(amount)
+        for ri,value in ((0,header),(1,str(amount*2))):
+            p=x.original.tables[0].cell(ri,2).paragraphs[0]._p
+            Patcher(x.original._element,True,AUTHOR).patch(p,f.paragraph_text(p),value)
+            x.source.tables[0].cell(ri,2).text=value
+        stream=BytesIO();baseline.save(stream);sources['baseline']['content']=stream.getvalue();sources.update(from_fixture(x))
+        before=serialized(x.original._element)
+        f.repair_document(x.original._element,plan,AUTHOR,sources)
+        self.assertEqual(before,serialized(x.original._element))
+
     def test_unmatched_period_is_pending_and_never_uses_the_new_account_value(self):
         from io import BytesIO
         from docx import Document
