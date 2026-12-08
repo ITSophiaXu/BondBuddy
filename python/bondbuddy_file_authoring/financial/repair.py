@@ -416,7 +416,7 @@ def _repair_candidate(root, plan, author):
         table=body[target["block"]];row_cache.pop(table,None);cell=table.findall(q("tr"))[target["row"]].findall(q("tc"))[target["cell"]]
         ps=cell.findall(q("p"))
         if len(ps)!=1:continue
-        new=display(p["expected"],p["unit"],p["precision"]) if p["expected"] is not None else (p.get("old") or {}).get("text","")
+        new=p['expected_literal'] if p.get('required_state') else display(p["expected"],p["unit"],p["precision"]) if p["expected"] is not None else (p.get("old") or {}).get("text","")
         if try_replace(ps[0],target["text"],new,patcher,author):corrected.append(p["id"])
     from lxml import etree as E
     for (bi,a),items in inserts.items():
@@ -446,7 +446,7 @@ def _repair_candidate(root, plan, author):
         cs=row.findall(q("tc"));patcher.replace(cs[0].find(q("p")),0,0,items[0]["label"])
         for i,col in enumerate(sorted(cols),1):
             match=next((x for x in items if x["period"]==cols[col]["period"] and x["unit"]==(cols[col].get("unit") or items[0]["unit"])),None)
-            if match and match["expected"] is not None:patcher.replace(cs[i].find(q("p")),0,0,display(match["expected"],match["unit"],match["precision"]))
+            if match and (match["expected"] is not None or match.get('required_state')):patcher.replace(cs[i].find(q("p")),0,0,match['expected_literal'] if match.get('required_state') else display(match["expected"],match["unit"],match["precision"]))
         props=row.find(q("trPr"))
         if props is None:props=E.Element(q("trPr"));row.insert(0,props)
         for old_marker in list(props):
@@ -466,7 +466,11 @@ def _repair_candidate(root, plan, author):
             _,ri=min(next_rows);table.insert(table.index(table.findall(q("tr"))[ri]),row)
         else:table.append(row)
         corrected.extend(p["id"] for p in items)
+    from .disclosures import insert_tables
+    inserted,inserted_ids=insert_tables(root,plan,audit(plan,layout_document(body,table_rows=row_cache)),patcher,author)
+    corrected.extend(inserted_ids)
     final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
+    final['_inserted_disclosures']=inserted
     return final
 
 
@@ -500,7 +504,7 @@ def repair_document(root,plan,author,review_sources=None):
     reviewer.errors.extend(review_sources.get('unchecked',[]))
     proposed=_repair_candidate(candidate,plan,author)
     warm_started=time.perf_counter()
-    transactions,outcomes=commit_groups(root,candidate,reviewer,author)
+    transactions,outcomes=commit_groups(root,candidate,reviewer,author,proposed.get('_inserted_disclosures',()))
     body=root.find(q('body'))
     report=audit(plan,layout_document(body))
     report['unresolved_sources']=list(report.get('unresolved_sources',[]))+list(dict.fromkeys(reviewer.errors))
@@ -515,6 +519,7 @@ def repair_document(root,plan,author,review_sources=None):
             records=[r for r in independent if r['block']==block and r['kind']==position['kind'] and
                      ((r['kind']=='prose' and r.get('span',())[0:1]==tuple(target.get('span',()))[0:1]) or
                       (r['kind']=='cell' and (r.get('row'),r.get('cell'))==(target.get('row'),target.get('cell'))))]
+            if position.get('disclosure_requirement'):records=[r for r in independent if r['block']==block]
             if not records or any(r['review']!='independently_verified' for r in records):
                 position.update(verdict='unresolved',reason='independent_final_fact_unconfirmed')
     for key in ('correct','missing','wrong','uncovered','unresolved'):

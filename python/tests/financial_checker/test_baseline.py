@@ -31,8 +31,7 @@ class BaselineTests(unittest.TestCase):
     def test_identity_repair_never_corrupts_an_originally_correct_position(self):
         self.assertEqual(self.result['totals']['broken'],0)
 
-    @unittest.expectedFailure
-    def test_R1_R2_R10_baseline_known_failures(self):
-        # Remove xfail only once all independently observed damage is repaired.
+    def test_all_independently_scored_baseline_debt_is_repaired(self):
+        # The immutable PR0 fixtures/oracle and denominator are unchanged.
         self.assertEqual(self.result['totals']['broken'], 0)
         self.assertEqual(self.result['totals']['unresolved'], 0)

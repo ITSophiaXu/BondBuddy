@@ -228,6 +228,8 @@ def audit(plan, blocks, selection=None):
             if edits or reason:result.update(verdict='wrong' if edits else 'unresolved',reason=reason)
         items.append(result)
     from .period_binding import annotate_report
+    from .disclosures import audit_disclosures
+    audit_disclosures(plan,blocks,items,matched,field_cache)
     from .prose_locator import audit_positions
     audit_positions(plan,blocks,items)
     annotate_report(items,blocks,plan.get('tables',[]))

@@ -16,7 +16,7 @@ def _transplant(node,replacement):
     node[:]=[copy.deepcopy(child) for child in replacement]
 
 
-def commit_groups(root,candidate,reviewer,author):
+def _commit_existing_groups(root,candidate,reviewer,author):
     before=copy.deepcopy(root);old=before.find(q('body'));new=candidate.find(q('body'))
     if len(old)!=len(new):raise ValueError('financial_transaction_structure_unsupported')
     changed={i for i in range(len(old)) if E.tostring(old[i])!=E.tostring(new[i])}
@@ -89,6 +89,48 @@ def commit_groups(root,candidate,reviewer,author):
         for u in items:outcomes[u]='committed' if passed else 'rolled_back'
         transactions.append({'units':[list(u) for u in sorted(items)],'blocks':sorted(blocks),
             'status':'committed' if passed else 'rolled_back','reason':reason,'independently_compared':count})
+    return transactions,outcomes
+
+
+def commit_groups(root,candidate,reviewer,author,insertions=()):
+    if not insertions:return _commit_existing_groups(root,candidate,reviewer,author)
+    from .check import resolve_revisions,signature
+    stripped=copy.deepcopy(candidate);body=stripped.find(q('body'));source=candidate.find(q('body'))
+    indices=sorted((source.index(n) for item in insertions for n in item['nodes']),reverse=True)
+    for i in indices:body.remove(body[i])
+    originals=list(root.find(q('body')))
+    transactions,outcomes=_commit_existing_groups(root,stripped,reviewer,author)
+    inserted=[];failed=[]
+    for item in sorted(insertions,key=lambda item:item['after']):
+        trial=copy.deepcopy(root);new=trial.find(q('body'));target=root.find(q('body'))
+        anchor=target.index(originals[item['after']]);at=anchor+1
+        for offset,node in enumerate(item['nodes']):new.insert(at+offset,copy.deepcopy(node))
+        blocks=set(range(at,at+len(item['nodes'])))
+        # Rejecting these new blocks must leave the entire previous revision
+        # history unchanged; the reviewer re-reads only raw source identities.
+        reversible=signature(resolve_revisions(copy.deepcopy(trial),False,author))==signature(resolve_revisions(copy.deepcopy(root),False,author))
+        records=[r for r in reviewer.certify(trial) if r['block'] in blocks]
+        from .direct_financial_review import contradictions,scan
+        contradictions_ok=not (contradictions(scan(trial,reviewer.issuer,target=True))-contradictions(scan(root,reviewer.issuer,target=True)))
+        from .financial.primitives import decimal
+        expected_cells=sum(1 for node in item['nodes'] if node.tag==q('tbl') for row in node.findall(q('tr'))[1:]
+            for cell in row.findall(q('tc'))[1:] if decimal(paragraph_text(cell)) is not None or not paragraph_text(cell).strip() or re.fullmatch(r'[-—–－]+',paragraph_text(cell).strip()))
+        covered=sum(r['kind']=='cell' for r in records)==expected_cells
+        population_ok=reviewer.population_check(records,blocks)
+        passed=reversible and bool(records) and covered and population_ok and all(r['review']=='independently_verified' for r in records) and contradictions_ok and not reviewer.errors
+        reason=('independently_verified' if passed else 'independent_insert_rejection_not_reversible' if not reversible else
+                'independent_insert_source_unconfirmed' if not records or not covered or not population_ok or any(r['review']!='independently_verified' for r in records) else
+                'independent_insert_reconciliation_conflict' if not contradictions_ok else reviewer.errors[0])
+        if passed:
+            for offset,node in enumerate(item['nodes']):
+                clone=copy.deepcopy(node);target.insert(at+offset,clone);inserted.append(clone)
+        else:failed.append(item['disclosure'])
+        transactions.append({'blocks':sorted(blocks),'status':'committed' if passed else 'rolled_back',
+            'reason':reason,'independently_compared':len(records),'disclosure':item['disclosure']})
+    target=root.find(q('body'));mapping={i:target.index(n) for i,n in enumerate(originals)}
+    outcomes={(mapping.get(bi,bi),kind,index):value for (bi,kind,index),value in outcomes.items()}
+    for node in inserted:outcomes[(target.index(node),'block',0)]='committed'
+    for i,_ in enumerate(failed):outcomes[(-1,'disclosure',i)]='rolled_back'
     return transactions,outcomes
 
 

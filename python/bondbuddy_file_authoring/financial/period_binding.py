@@ -80,6 +80,7 @@ def bound_period_edits(text,positions,allow_implicit=False,skip=None):
 
 
 def caption_pending(spec,positions):
+    if spec.get('new_disclosure'):return False
     coverage=[d for d in date_roles(spec.get('title',''),'caption',known_entities(positions)) if d['role']=='coverage']
     return (bool(coverage) and spec.get('baseline_periods')!=spec.get('periods') and
             any(p.get('expected') is None for p in positions))
