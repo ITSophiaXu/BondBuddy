@@ -63,7 +63,7 @@ class ProseOriginTests(unittest.TestCase):
             for case in ('update','correct','missing','ambiguous'):
                 with self.subTest(transform=transform,case=case):
                     x,p,amount,unit,end,plan,original,sources=prepared(case,transform)
-                    before=serialized(p);report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+                    before=serialized(p);report=f.repair_document(x.original._element,plan,AUTHOR,sources);p=x.original.paragraphs[-1]._p
                     prose=[v for v in report['positions'] if v['kind']=='prose']
                     if case=='update':
                         self.assertTrue(prose)
@@ -85,12 +85,12 @@ class ProseOriginTests(unittest.TestCase):
                 if mode=='broken_rejection':x.original.paragraphs[0].text='未被修订记录覆盖的不同主体声明'
                 if mode=='forged_marker':
                     sources.pop('baseline');p.set('bb-private-prose-origin',str(next(v['block'] for v in plan['positions'] if v['kind']=='prose')))
-                before=serialized(p);f.repair_document(x.original._element,plan,AUTHOR,sources)
+                before=serialized(p);f.repair_document(x.original._element,plan,AUTHOR,sources);p=x.original.paragraphs[-1]._p
                 self.assertEqual(before,serialized(p))
 
     def test_accepted_deleted_peer_does_not_change_raw_block_binding(self):
         x,p,amount,unit,_,plan,original,sources=prepared(mode='deleted_peer')
-        report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+        report=f.repair_document(x.original._element,plan,AUTHOR,sources);p=x.original.paragraphs[-1]._p
         self.assertIn(f'{amount:,.2f}'+unit,f.paragraph_text(p))
         self.assertTrue(all(v['verdict']=='correct' for v in report['positions'] if v['kind']=='prose'))
         self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
@@ -98,6 +98,9 @@ class ProseOriginTests(unittest.TestCase):
     def test_global_shared_citation_guard_still_applies(self):
         x,p,_,_,_,plan,_,sources=prepared()
         entry=copy.deepcopy(next(v for v in plan['positions'] if v['kind']=='prose'));entry['id']+=':another-frozen-requirement';plan['positions'].append(entry)
-        before=serialized(p);report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+        from bondbuddy_file_authoring.financial.narrative_types import inventory
+        plan['inventory']=inventory(plan['positions'])
+        before=serialized(p);report=f.repair_document(x.original._element,plan,AUTHOR,sources);p=x.original.paragraphs[-1]._p
         self.assertEqual(before,serialized(p))
         self.assertTrue(all(v['location_status']=='ambiguous' for v in report['positions'] if v['kind']=='prose'))
+
