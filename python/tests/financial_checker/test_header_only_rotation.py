@@ -23,7 +23,7 @@ def fixture(case='update',transform='identity'):
         duplicate=copy.deepcopy(x.source.tables[0]._tbl);x.source.add_paragraph(x.source.paragraphs[-1].text)._p.addnext(duplicate);Table(duplicate,x.source._body).cell(1,1).text=str(amount*2)
     original=copy.deepcopy(x.original._element);patcher=Patcher(x.original._element,True,AUTHOR)
     for c,old_y,new_y in ((1,year,year+1),(2,year-1,year)):
-        node=table.cell(0,c).paragraphs[0]._p;old=paragraph_text(node);patcher.patch(node,old,old.replace(str(old_y),str(new_y)))
+        node=table.cell(0,c).paragraphs[0]._p;old=paragraph_text(node);patcher.patch(node,old,unicodedata.normalize('NFKC',old).replace(str(old_y),str(new_y)))
     sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name'],x.data.get('source_reporting_periods',[]));reader.bind_original(original);reader.retention_author=AUTHOR
     return x,reader,amount,prior,original
 
