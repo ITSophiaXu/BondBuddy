@@ -181,6 +181,34 @@ class OriginalRetentionTests(unittest.TestCase):
         self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
         self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
 
+    def test_a_rolled_band_preserves_the_original_fact_in_its_current_period_column(self):
+        for transform in ('identity','rename','scale','half','unit','precision','ordinal','width'):
+            with self.subTest(transform=transform):
+                x,col,name,amount,before=probe('balance',transform,'correct')
+                self.assertEqual(col,1)
+                x.source.tables[0]._tbl.remove(x.source.tables[0].rows[1]._tr)
+                table=x.original.tables[0];table.add_column(table.columns[-1].width)
+                end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);new_end=str(year+1)+end[4:]
+                header=table.cell(0,1).text;table.cell(0,2).text=header.replace(str(year),str(year-1))
+                table.cell(1,2).text=format((amount/3).quantize(Decimal('.01')),'f')
+                x.data['target']['details']['target_reporting_periods']=[{'end':new_end},{'end':end}]
+                plan=locked(x);original=copy.deepcopy(x.original._element);stream=BytesIO();x.original.save(stream)
+                sources={**from_fixture(x),'baseline':{'name':'original.docx','content':stream.getvalue()}}
+                patcher=Patcher(x.original._element,True,AUTHOR)
+                for c,destination in ((1,year+1),(2,year)):
+                    node=table.cell(0,c).paragraphs[0]._p;old=f.paragraph_text(node)
+                    previous=year if c==1 else year-1
+                    patcher.patch(node,old,old.replace(str(previous),str(destination)))
+                for c,value in ((1,amount*5),(2,amount*2)):
+                    node=table.cell(1,c).paragraphs[0]._p;patcher.patch(node,f.paragraph_text(node),format(value,'f'))
+                report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+                rows=f.table_layout(x.original.tables[0]._tbl)
+                self.assertEqual(Decimal(rows[1][2]['text'].replace(',','')),amount)
+                self.assertEqual(Decimal(rows[1][1]['text'].replace(',','')),amount*5,'new period without an original fact stays pending')
+                self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+                self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
+                self.assertNotEqual(f.summary(report)['status'],'passed')
+
     def test_a_forged_original_or_untracked_mutation_never_authorizes_retention(self):
         x,col,amount,plan,original,sources=prepared()
         x.original.tables[0].cell(0,1-col).text='未跟踪的表头更改'
