@@ -132,7 +132,7 @@ PERIOD_RULES = {
         'financial_title':r'财务报表|财务报告|资产负债表|利润表|现金流量表',
         'title_tail':r'^(?:[\s:：()（）]|合并|母公司|年度|半年度|季度|中期|财务报表|财务报告|资产负债表|利润表|现金流量表|附注|及其|及|报告)*$',
         'relative':r'^(?P<when>本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?$',
-        'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. Opening means the day before an explicit reporting start; prior year preserves the same interval. Explicit column dates retain their own authority.',
+        'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. A more local literal coverage line between table boundaries applies to its following report; conflicting local declarations remain unbound. Opening means the day before an explicit reporting start; prior year preserves the same interval. Explicit column dates retain their own authority.',
         'counterexample':'Events, entity-name dates, multiple conflicting report periods and a requested target cutoff cannot supply missing source coverage.'},
     'report_period_inventory': {
         'purpose':'financial','roles':('coverage','data','interval','comparison','unbound'),
@@ -213,6 +213,10 @@ VOCABULARY = {
         'comparison_terms':('期初','年初','上期','上年'),
         'basis':'Enterprise balance-sheet formats label a single account axis by project/account or by the report side (assets; liabilities and owners/shareholders equity). An explicit balance-sheet role, unique axis and absence of an entity axis are required. A strict current relative-period/reporting-scope column may bind a point to uniquely declared original report coverage. Entity literals remain opaque. Scope and measurement evidence survive presentation normalization; source coverage, never the requested target date, supplies the period. A standalone coverage line that exactly matches the unique original coverage is metadata, not a replacement for the observed statement purpose. A strict opening/prior comparison may exclude that uniquely declared current end without inventing its own date; it still vetoes any possibly equal earlier fact.',
         'counterexample':'A point coverage declaration cannot establish a flow start. Event predicates and conflicting dates cannot be skipped as coverage metadata. Missing/conflicting report coverage, entity axes, malformed headers, note purposes and unproven opening/prior intervals remain pending.'},
+    'relative_scoped_flow': {
+        'statement_title':r'利润表|现金流量表',
+        'basis':'A literal complete table-local reporting interval belongs to its following explicit flow statement. A unique account axis and strict relative-period/population column can then bind only that original interval. Same-period comparison requires independently supported interval semantics. A strictly prior relative label may exclude the established current end without inventing its own interval.',
+        'counterexample':'A point alone, ambiguous local intervals, an unrelated caption, a legal-name date, an entity axis or a malformed scope cannot establish a flow start. Requested target periods never supply missing original coverage.'},
     'composite_scope_header': {
         'pattern':r'(?:本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?(?:[-—–:/\s]+(?:合并|母公司)|\((?:合并|母公司)\))',
         'relative_prefix':r'^(?:本期|本年|上期|上年|期末|期初|年初)',

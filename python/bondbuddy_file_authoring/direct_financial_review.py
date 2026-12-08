@@ -294,6 +294,24 @@ def _original_report_date(root,headers,owner):
     return {'end':next(iter(ends)),'start':next(iter(starts)) if starts else None}
 
 
+def _table_report_date(lines,base,owner):
+    """Use a table's own literal coverage; do not borrow an adjacent amount."""
+    rule=PERIOD_RULES['source_report_context'];declarations=[]
+    for raw in lines:
+        if _identifier(raw):continue
+        dates=[d for d in periods(raw) if not within_declared_name(raw,d['span'],(owner,)) and not _event_date(raw,d,owner)]
+        if not dates:continue
+        rest=raw
+        for date in reversed(dates):rest=rest[:date['span'][0]]+rest[date['span'][1]:]
+        if isinstance(owner,str) and owner:rest=rest.replace(owner,'')
+        if re.fullmatch(rule['label'],compact(rest)) or re.search(rule['financial_title'],raw) and re.fullmatch(rule['title_tail'],compact(rest)):declarations.extend(dates)
+    if not declarations:return base
+    ends={d['end'] for d in declarations};starts={d.get('start') or d['end'][:4]+'-01-01' for d in declarations if d.get('start') or '年度' in d['raw']}
+    if len(ends)!=1 or len(starts)>1:return None
+    end=next(iter(ends));start=next(iter(starts)) if starts else base.get('start') if base and base.get('end')==end else None
+    return {'end':end,'start':start}
+
+
 def _relative_original_date(text,base):
     match=re.fullmatch(PERIOD_RULES['source_report_context']['relative'],compact(text))
     if not match or not base:return None
@@ -328,12 +346,16 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
     owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
-    source_period=_original_report_date(root,headers,owner) if not target else None
+    report_period=_original_report_date(root,headers,owner) if not target else None
+    source_period=report_period
     def source_coverage_metadata(value):
-        if target or not source_period:return False
+        if target:return False
         text=semantic(value);dates=periods(text)
-        if not dates or any(d['end']!=source_period['end'] or
-            d.get('start') and d['start']!=source_period.get('start') or _event_date(text,d,owner) for d in dates):return False
+        if not dates or any(_event_date(text,d,owner) for d in dates):return False
+        if source_period and any(d['end']!=source_period['end'] or
+            d.get('start') and d['start']!=source_period.get('start') for d in dates):return False
+        # A conflicting pure coverage line is still metadata. Preserve the
+        # observed purpose so this unbound source can veto a possible peer.
         for date in reversed(dates):text=text[:date['span'][0]]+text[date['span'][1]:]
         return bool(re.fullmatch(PERIOD_RULES['source_report_context']['label'],compact(text)))
     result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False
@@ -348,6 +370,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             gap_page=gap_page or any(n.tag==q('lastRenderedPageBreak') or n.tag==q('br') and n.get(q('type'))=='page' for n in node.iter())
             result.extend((prose_observer or _prose_observations)(text,bi,owner,current_scope,baseline_periods))
         elif node.tag==q('tbl'):
+            if not target:source_period=_table_report_date(prior,report_period,owner)
             rows=_cells(node)
             metadata=VOCABULARY['caption_metadata']
             title=next((x for x in reversed(prior) if len(x)<150 and '。' not in x and
@@ -392,6 +415,17 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 if not point_allowed or not re.fullmatch(point_grammar['pattern'],normalized):return None
                 found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
                 return found[0] if found and (not current_only or found['when'] in VOCABULARY['relative_scoped_point']['terms']) else None
+            flow_rule=VOCABULARY['relative_scoped_flow']
+            flow_axes={c for c,_,v in point_headers if re.fullmatch(point_grammar['label_axis'],compact(semantic(v)))}
+            flow_allowed=(not target and table_owner==issuer and source_period and source_period.get('start') and
+                bool(re.search(flow_rule['statement_title'],semantic(title))) and
+                not re.search(ROLE_EQUIVALENCE['statement_item_namespace']['blocked_title'],semantic(title)) and
+                len(flow_axes)==1 and not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],semantic(v)) for _,_,v in point_headers))
+            def flow_relative(value):
+                normalized=entity_literal(semantic(value))
+                if not flow_allowed or not re.fullmatch(point_grammar['pattern'],normalized):return None
+                found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
+                return found[0] if found else None
             for row in rows:
                 if not started and any(decimal(x[2]) is not None for x in row):break
                 label_axes=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
@@ -408,7 +442,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                         ds=[d for d in periods(value) if not is_name and not within_declared_name(value,d['span'],(table_owner,issuer)) and not _event_date(value,d,table_owner)]
                         if len({d['end'] for d in ds})==1:columns[logical]=ds[0];started=True
                         elif not target:
-                            relative=_relative_original_date(point_relative(value) or value,source_period)
+                            relative=_relative_original_date(point_relative(value) or flow_relative(value) or value,source_period)
                             if relative:
                                 explicit=columns.get(logical)
                                 if explicit and explicit['end']!=relative['end']:columns.pop(logical);relative_conflicts.add(logical)
@@ -506,9 +540,9 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                         len(account_axes)==1 and not entity_cols)
                     sc=_header_reporting_scope(header_nodes.get(col,()),title_scope,composite_allowed,(table_owner,issuer))
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
-                    semantic_headers=[point_relative(v) or v for v in header_nodes.get(col,())]
+                    semantic_headers=[point_relative(v) or flow_relative(v) or v for v in header_nodes.get(col,())]
                     key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose)
-                    comparisons=[point_relative(v,False) for v in header_nodes.get(col,())]
+                    comparisons=[point_relative(v,False) or flow_relative(v) for v in header_nodes.get(col,())]
                     comparisons=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],v) for v in comparisons if v]
                     comparison_only=(comparisons and all(m['when'] in VOCABULARY['relative_scoped_point']['comparison_terms'] for m in comparisons) and
                         not any(periods(semantic(v)) for v in header_nodes.get(col,())))
