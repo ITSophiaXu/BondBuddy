@@ -10,7 +10,7 @@ from .financial.semantic_rules import FORMULA_RULES
 
 
 class OriginalFormulas:
-    def __init__(self,reviewer,baseline):
+    def __init__(self,reviewer,baseline,observations=None):
         self.reviewer=reviewer;self.expressions={};self.cache={}
         for node in baseline.iter(q('p')):
             for line in re.split(r'[；;\n]',paragraph_text(node)):
@@ -22,7 +22,8 @@ class OriginalFormulas:
                 self.expressions.setdefault(name,set()).add(right.rstrip('。'))
         from .direct_financial_review import scan,rounded
         conventions={}
-        for record in scan(baseline,reviewer.issuer,target=True,baseline_periods=reviewer.baseline_periods):
+        records=observations if observations is not None else scan(baseline,reviewer.issuer,target=True,baseline_periods=reviewer.baseline_periods)
+        for record in records:
             key=record['key']
             if not key or key[2] not in FORMULA_RULES['corroborated_totals'] or record.get('unit')=='%':continue
             choices=[]

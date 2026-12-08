@@ -61,6 +61,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
                     source_path=Path(financial_sources)
                     source_data=json.loads(source_path.read_text(encoding='utf-8'))
                     originals={'issuer_name':source_data.get('issuer_name',''),'materials':[],
+                               'baseline':{'name':baseline_path.name,'content':baseline_path.read_bytes()},
                                'baseline_periods':source_data.get('baseline_periods',[]),
                                'unchecked':source_data.get('unchecked',[])}
                     for material in source_data.get('materials',[]):

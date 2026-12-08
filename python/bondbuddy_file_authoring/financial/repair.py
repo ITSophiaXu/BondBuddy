@@ -502,7 +502,13 @@ def repair_document(root,plan,author,review_sources=None):
     from ..check import resolve_revisions
     reviewer=OriginalReviewer(review_sources.get('materials',[]),review_sources.get('issuer_name',''),
                               review_sources.get('baseline_periods',()))
-    reviewer.bind_original(resolve_revisions(copy.deepcopy(root),False,author))
+    original=resolve_revisions(copy.deepcopy(root),False,author)
+    if review_sources.get('baseline'):
+        from ..direct_financial_review import read_original
+        originals=read_original(review_sources['baseline'])
+        if len(originals)!=1:raise ValueError('independent_baseline_format_unconfirmed')
+        original=resolve_revisions(originals[0][0],True)
+    reviewer.bind_original(original)
     reviewer.errors.extend(review_sources.get('unchecked',[]))
     proposed=_repair_candidate(candidate,plan,author)
     warm_started=time.perf_counter()

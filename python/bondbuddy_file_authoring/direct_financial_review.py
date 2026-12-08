@@ -228,7 +228,7 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
     return [r for r in observations if r['span'] not in replaced]+derived
 
 
-def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False):
+def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False,original_units=None):
     """Extract identity/value observations directly from accepted XML."""
     root=resolve_revisions(parse_xml(E.tostring(root)),True)
     body=root.find(q('body'));paragraphs=[paragraph_text(n) for n in body if n.tag==q('p')]
@@ -253,6 +253,11 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             title_scope=scope(semantic(title)) or ('consolidated' if '发行人' in semantic(title) else current_scope)
             if target and financial_purpose and table_owner==issuer and title_scope is None:title_scope='consolidated'
             measure_unit=unit(semantic(title)) or current_unit
+            if target and measure_unit is None and original_units:
+                ident=re.search(r'表\s*\d+(?:\s*[-—]\s*\d+)+',title)
+                labels=tuple(sorted(account(row[0][2]) for row in rows if row and account(row[0][2]) not in ('项目','科目','类别','指标','')))
+                evidence=original_units.get((compact(ident[0]),labels),set()) if ident else set()
+                if len(evidence)==1:measure_unit=next(iter(evidence))
             columns={};started=False;head_count=0;header={};header_nodes=defaultdict(list)
             for candidate in rows:
                 names={compact(semantic(value)) for _,_,value in candidate if value.strip()}
@@ -367,6 +372,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     if section_unknown:key=None
                     scale=SCALES.get(mu,Decimal(1))
                     result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,
+                                   'unit':mu,
                                    'logical_table':logical_block,
                                    'row_member_path':path,
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
@@ -475,12 +481,23 @@ class OriginalReviewer:
                         elif record.get('value') is not None and record.get('account') in PRIMARY_ACCOUNTS:self.unknown_accounts.add(record['account'])
             except Exception:self.errors.append('independent_source_unreadable')
         self.population_views=populations
-        self.formulas=None
+        self.formulas=None;self.original_units={}
         self.cold_seconds=time.perf_counter()-started
 
     def bind_original(self,root):
         from .direct_financial_formula import OriginalFormulas
-        started=time.perf_counter();self.formulas=OriginalFormulas(self,root)
+        started=time.perf_counter()
+        records=scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)
+        self.formulas=OriginalFormulas(self,root,records)
+        evidence=defaultdict(set);body=root.find(q('body'))
+        for r in records:
+            if r['kind']!='cell' or r.get('unit') not in ('元','万元','亿元'):continue
+            bi=r['block'];title=paragraph_text(body[bi-1]) if bi and body[bi-1].tag==q('p') else ''
+            ident=re.search(r'表\s*\d+(?:\s*[-—]\s*\d+)+',title)
+            if not ident:continue
+            labels=tuple(sorted(account(row[0][2]) for row in _cells(body[bi]) if row and account(row[0][2]) not in ('项目','科目','类别','指标','')))
+            evidence[(compact(ident[0]),labels)].add(r['unit'])
+        self.original_units=dict(evidence)
         self.cold_seconds+=time.perf_counter()-started
 
     def lookup(self,key):
@@ -508,7 +525,7 @@ class OriginalReviewer:
         return 'independently_verified'
 
     def certify(self,root):
-        return [{**record,'review':self.verdict(record)} for record in scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)]
+        return [{**record,'review':self.verdict(record)} for record in scan(root,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)]
 
     def population_check(self,records,blocks):
         target=defaultdict(set)
@@ -547,8 +564,8 @@ class OriginalReviewer:
     def check(self,before,after,blocks):
         if _event_claims(before,blocks,self.issuer)!=_event_claims(after,blocks,self.issuer):
             return False,'independent_event_date_changed',0
-        old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)
-        new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True)
+        old=scan(before,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)
+        new=scan(after,self.issuer,target=True,baseline_periods=self.baseline_periods,include_empty=True,original_units=self.original_units)
         old_body=before.find(q('body'));new_body=after.find(q('body'))
         structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
                     len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
