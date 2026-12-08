@@ -10,11 +10,14 @@ import os
 from pathlib import Path
 import re
 import sys
+from string import ascii_letters, digits
 
 
 ITEM_ID = re.compile(r"(?:[A-Z]-[0-9a-f]{8}|X-[0-9a-f]{16})(?:-[1-9][0-9]*)?"
                      r"|B-[0-9a-f]{64}|(?:native-target|native-ambiguous|unmatched)-[0-9]+")
 PART = re.compile(r"word/(?:document|header[0-9]+|footer[0-9]+|footnotes|endnotes|comments)\.xml")
+# A package-relative XML member uses URI path characters. Only the standard names above are public.
+XML_MEMBER = re.compile(r"(?:[a-z0-9._~!$&'()*+,;=:@/-]|%[0-9a-f]{2})+\.xml", re.ASCII | re.IGNORECASE)
 COORDINATES = {"paragraph", "table", "row", "cell", "start", "end", "section_properties", "word_section", "section"}
 RESULTS = {"pass", "fail", "pending_human"}
 # These are scorer-issued codes. An arbitrary string from a private file is never a public reason.
@@ -46,14 +49,31 @@ def known_reasons():
     return codes
 
 
+def public_part(part):
+    if not isinstance(part, str):
+        return None
+    if PART.fullmatch(part):
+        return part
+    segments = part.split("/")
+    if (not XML_MEMBER.fullmatch(part) or ":" in segments[0]
+            or any(not segment or segment.endswith(".") for segment in segments)):
+        return None
+    # OPC forbids escaped separators and escaped URI-unreserved characters. Exclude controls as well.
+    for escape in re.findall(r"%([0-9A-Fa-f]{2})", part):
+        octet = int(escape, 16)
+        if octet < 32 or octet == 127 or chr(octet) in ascii_letters + digits + "-._~/\\":
+            return None
+    return "sha256:" + hashlib.sha256(part.encode("ascii")).hexdigest()
+
+
 def safe_location(value):
     if value is None:
         return None
     if not isinstance(value, dict):
         raise ValueError
     location = {key: value[key] for key in COORDINATES if type(value.get(key)) is int and value[key] >= 0}
-    part = value.get("part")
-    if isinstance(part, str) and PART.fullmatch(part):
+    part = public_part(value.get("part"))
+    if part is not None:
         location["part"] = part
     if value.get("implicit_section") is True:
         location["implicit_section"] = True

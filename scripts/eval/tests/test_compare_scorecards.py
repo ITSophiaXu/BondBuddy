@@ -134,6 +134,65 @@ class CompareScorecardsTest(unittest.TestCase):
         diff = json.loads(output.read_text(encoding="utf-8"))
         self.assertIn({"new": "WXYZ"}, diff["changes"][0]["before"]["text"])
 
+    def test_renamed_parts_keep_distinct_public_locations_and_recover_each_native_text(self):
+        parts = ("word/renamed-a.xml", "word/renamed-b.xml")
+        ids = ("native-target-0", "native-target-1")
+        before_words = ("ALFA", "BETA")
+        after_words = ("GAMA", "IOTA")
+        coords = {"paragraph": 2, "start": 2, "end": 6}
+        rows = [item(item_id, locator={"part": part, **coords, "private_note": SECRET})
+                for item_id, part in zip(ids, parts)]
+        changed_rows = [dict(row, result="fail", reason="native_target_mismatch") for row in rows]
+
+        def audit(words):
+            return [{"id": "B-" + str(i) * 64, "new_locator": {"part": part, "paragraph": 2},
+                     "new": "xx" + word + "yy"} for i, (part, word) in enumerate(zip(parts, words))]
+
+        before = self.card("before", rows, audit=audit(before_words))
+        after = self.card("after", changed_rows, 12, audit=audit(after_words))
+        public = self.run_tool(before, after)
+        self.assertEqual(public.returncode, 0, public.stderr)
+        output = self.root / "private-comparison.json"
+        private = self.run_tool(before, after, "--with-text", "--out", output)
+        self.assertEqual(private.returncode, 0, private.stderr)
+        for marker in (*parts, *before_words, *after_words, SECRET):
+            self.assertNotIn(marker, public.stdout + public.stderr + private.stdout + private.stderr)
+        public_rows = {row["id"]: row for row in json.loads(public.stdout)["changes"]}
+        private_rows = {row["id"]: row for row in json.loads(output.read_bytes())["changes"]}
+        for i, item_id in enumerate(ids):
+            token = "sha256:" + hashlib.sha256(parts[i].encode("ascii")).hexdigest()
+            for side, words in (("before", before_words), ("after", after_words)):
+                with self.subTest(item_id=item_id, side=side, mode="public"):
+                    self.assertEqual(public_rows[item_id][side]["locator"], {"part": token, **coords})
+                with self.subTest(item_id=item_id, side=side, mode="private"):
+                    self.assertEqual(private_rows[item_id][side]["text"], [{"new": words[i]}])
+
+    def test_standard_parts_and_invalid_locations_keep_their_public_filter(self):
+        standard = ("word/document.xml", "word/header1.xml", "word/footer2.xml", "word/footnotes.xml",
+                    "word/endnotes.xml", "word/comments.xml")
+        renamed = ("word/headers/special%20part.xml", "word/headers/special:part.xml")
+        invalid = (SECRET, {"part": SECRET}, "word/../private.xml", "word//private.xml",
+                   "word/private.xml#fragment", "word/private%2fother.xml", "word/private%5cother.xml",
+                   "word/private%0aother.xml", "word/private\\name.xml", "/word/private.xml", "file:/word/private.xml")
+        rows = [item(f"native-target-{i}", locator={"part": part, "paragraph": 7, "unknown": SECRET,
+                                                   "table": -1, "cell": True})
+                for i, part in enumerate((*standard, *renamed, *invalid))]
+        before = self.card("before", rows, audit=[])
+        after = self.card("after", [dict(row, result="fail", reason="native_target_mismatch") for row in rows],
+                          12, audit=[])
+        public = self.run_tool(before, after)
+        self.assertEqual(public.returncode, 0, public.stderr)
+        self.assertNotIn(SECRET, public.stdout + public.stderr)
+        expected_parts = [*standard, *("sha256:" + hashlib.sha256(name.encode("ascii")).hexdigest()
+                                       for name in renamed)]
+        for row in json.loads(public.stdout)["changes"]:
+            i = int(row["id"].rsplit("-", 1)[1])
+            expected = {"paragraph": 7}
+            if i < len(expected_parts):
+                expected["part"] = expected_parts[i]
+            self.assertEqual(row["before"]["locator"], expected)
+            self.assertEqual(row["after"]["locator"], expected)
+
     def test_text_requires_explicit_local_output_and_reads_its_own_generation(self):
         before = self.card("before", [item("native-target-1")])
         after = self.card("after", [item("native-target-1", "fail", "target_mismatch")], 12)
