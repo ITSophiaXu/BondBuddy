@@ -7,6 +7,9 @@ Only uniquely declared original report coverage can bind a relative column.
 import copy,unittest
 from decimal import Decimal
 from docx.table import Table
+from docx.shared import Twips
+from docx import Document
+from io import BytesIO
 from .fixtures import TRANSFORMS
 from .test_statement_item_identity import probe
 from .test_incomplete_scope import locked
@@ -29,8 +32,8 @@ def prepared(transform='identity',case='update',scope='consolidated',form='期�
     return x,col,amount,before
 
 
-def verdict(x,col,amount):
-    x.original.tables[0].cell(1,col).text=format(amount,'f');sources=originals(x.data['target']['issuer_name'],x.source)
+def verdict(x,col,amount,extra=None):
+    x.original.tables[0].cell(1,col).text=format(amount,'f');sources=originals(x.data['target']['issuer_name'],x.source,*([extra] if extra is not None else []))
     reviewer=OriginalReviewer(sources['materials'],sources['issuer_name']);reviewer.bind_original(x.original._element)
     record=next(r for r in scan(x.original._element,sources['issuer_name'],target=True) if r['kind']=='cell' and r.get('value') is not None)
     return reviewer.verdict(record)
@@ -95,3 +98,50 @@ class RelativeScopedPointTests(unittest.TestCase):
         table['_identity_issuer']=x.data['target']['issuer_name']
         for text in ('期初-母公司','年初-母公司','上期-母公司','上年-母公司'):
             with self.subTest(header=text):self.assertEqual(f.point_header_evidence(text,table),'')
+
+    def test_formal_balance_side_axes_have_four_cases_and_transformations(self):
+        for axis in ('资产','负债和所有者权益','负债及股东权益'):
+            for transform in (TRANSFORMS if axis=='资产' else ('identity',)):
+                for scope in ('consolidated','parent'):
+                    for case in ('update','correct','missing','ambiguous'):
+                        with self.subTest(axis=axis,transform=transform,scope=scope,case=case):
+                            x,col,amount,before=prepared(transform,case,scope)
+                            for table in x.source.tables:table.cell(0,1-col).text=axis
+                            plan=locked(x)
+                            self.assertEqual(next(p for p in plan['positions'] if p['kind']=='cell')['expected'] is not None,case in ('update','correct'))
+                            f.repair_document(x.original._element,plan,'Synthetic balance side axis',originals(x.data['target']['issuer_name'],x.source))
+                            actual=Decimal(f.table_layout(x.original.tables[0]._tbl)[1][col]['text'].replace(',',''))
+                            self.assertEqual(actual,amount if case in ('update','correct') else before)
+                            self.assertEqual(verdict(x,col,amount)=='independently_verified',case in ('update','correct'))
+
+    def test_unbound_comparison_period_cannot_be_the_declared_current_point(self):
+        for term in ('期初','年初','上期','上年'):
+            for transform in ('identity','columns'):
+                for scope in ('consolidated','parent'):
+                    with self.subTest(term=term,transform=transform,scope=scope):
+                        x,col,amount,_=prepared(transform=transform,scope=scope)
+                        own='合并' if scope=='consolidated' else '母公司'
+                        table=x.source.tables[0];table.cell(0,1-col).text='资产';table.add_column(Twips(1800))
+                        table.cell(0,2).text=term+'-'+own;table.cell(1,2).text=format(amount*3,'f')
+                        self.assertIsNotNone(next(p for p in locked(x)['positions'] if p['kind']=='cell')['expected'])
+                        self.assertEqual(verdict(x,col,amount),'independently_verified')
+
+    def test_unknown_or_malformed_period_still_vetoes_a_possible_current_fact(self):
+        for header in ('','其他期间','上期口径尚未确定'):
+            for scope in ('consolidated','parent'):
+                with self.subTest(header=header,scope=scope):
+                    x,col,amount,_=prepared(scope=scope);table=x.source.tables[0];table.add_column(Twips(1800))
+                    table.cell(0,2).text=header;table.cell(1,2).text=format(amount*3,'f')
+                    self.assertIsNone(next(p for p in locked(x)['positions'] if p['kind']=='cell')['expected'])
+                    self.assertNotEqual(verdict(x,col,amount),'independently_verified')
+
+    def test_unbound_comparison_still_vetoes_a_possible_earlier_point(self):
+        for scope in ('consolidated','parent'):
+            with self.subTest(scope=scope):
+                x,col,amount,_=prepared(transform='annual',scope=scope);end=x.data['target']['details']['target_reporting_periods'][0]['end'];old=str(int(end[:4])-1)+'年12月末'
+                stream=BytesIO();x.source.save(stream);earlier=Document(BytesIO(stream.getvalue()))
+                earlier.paragraphs[1].text='报告期间：'+old;earlier.tables[0].cell(0,col).text=old
+                earlier.tables[0].cell(1,col).text=format(amount/2,'f');x.original.tables[0].cell(0,col).text=old
+                own='合并' if scope=='consolidated' else '母公司';table=x.source.tables[0];table.add_column(Twips(1800))
+                table.cell(0,2).text='期初-'+own;table.cell(1,2).text=format(amount*3,'f')
+                self.assertNotEqual(verdict(x,col,amount/2,earlier),'independently_verified')
