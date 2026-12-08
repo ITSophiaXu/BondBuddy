@@ -56,13 +56,19 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     issuer=entity_literal(table.get('_identity_issuer',issuer)) or UNKNOWN
     title=compact(semantic_text(table.get('title',''),(issuer,)));label=compact(field.get('label',''))
     a=field.get('account',UNKNOWN);parts=a.split('/')
+    family=table.get('family','')
     base=next((x for x in parts if x in PRIMARY_ACCOUNTS),None)
+    if base is None and family in ('income','cash') and a==account(label) and a not in ('合计','总计','小计'):
+        base=a  # A directly labelled statement flow may be an explicit formula operand.
     if base is None:
         names=[x for x in PRIMARY_ACCOUNTS if x in title and not any(x!=y and x in y and y in title for y in PRIMARY_ACCOUNTS)]
         base=names[0] if len(names)==1 else UNKNOWN
     family=table.get('family','')
     role='supplement' if re.search(VOCABULARY['supplement_caption']['pattern'],title) else 'statement' if family in ('balance','income','cash') else 'analysis' if (
         family in ('metrics','solvency','noncurrent_composition') or re.search(VOCABULARY['analysis_caption']['pattern'],title)) else 'note'
+    if (role=='note' and table.get('_target_analysis') and base!=UNKNOWN and account(label)==base and
+        not re.search(ROLE_EQUIVALENCE['analysis_named_account']['blocked_caption'],title)):
+        role='analysis'
     header=semantic_text(header,(issuer,))
     named_label=(identifier(field.get('label','')) or bool(re.search(VOCABULARY['named_entity']['pattern'],label))) and account(label) not in PRIMARY_ACCOUNTS
     semantic_label='' if named_label else semantic_text(label,(issuer,))

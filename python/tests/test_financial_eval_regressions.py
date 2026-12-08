@@ -19,6 +19,7 @@ def plan(old,source,old_periods=('2024-12-31','2023-12-31'),new_periods=('2025-0
   'target':{'issuer_name':'松岳能源有限公司','details':{'target_reporting_periods':[{'end':p}for p in new_periods]}}},
   [{'file':'old','blocks':f.layout_document(old._element.body)},{'file':'source','financial':True,'blocks':f.layout_document(source._element.body),'headers':''}]))
  locked.originals=originals('松岳能源有限公司',source)
+ locked.originals['baseline']=originals('松岳能源有限公司',old)['materials'][0]
  locked.originals['baseline_periods']=tuple({'end':p,'start':p[:4]+'-01-01' if not p.endswith('-12-31') else None} for p in old_periods)
  return locked
 

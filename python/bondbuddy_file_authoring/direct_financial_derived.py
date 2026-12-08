@@ -27,7 +27,10 @@ def observations(text,block,owner,scope,descriptor):
             # A comparison date is an operand, never the current cutoff.
             current=[d for d in dates if not re.search(r'(?:较|比)\s*$',view[:d['span'][0]])]
             if not current:continue
-            dt=current[-1];end=dt['end'];y,m,d=map(int,end.split('-'));start=dt.get('start')
+            peers=[m for m in amounts.finditer(raw) if m[2]==match[2]]
+            ordinal=next(i for i,item in enumerate(peers) if item.span()==match.span())
+            dt=current[ordinal] if len(current)==len(peers)>1 else current[-1]
+            end=dt['end'];y,m,d=map(int,end.split('-'));start=dt.get('start')
             if name in FLOW and not start:start=end[:4]+'-01-01'
             if kind in ('delta','rate'):
                 if re.search(r'(?:较|比)(?:上年末|上年年底|年初)',local):base={'end':f'{y-1:04d}-12-31','start':None}
@@ -75,7 +78,7 @@ def review(record,reviewer):
     if spec['kind'] in ('delta','rate') and keys[0][6]=='flow':
         if keys[0][9][4:]!=keys[1][9][4:] or keys[0][10][4:]!=keys[1][10][4:]:return 'independent_derived_interval_changed'
     for key in keys:
-        rows=reviewer.index.get(key,[])
+        rows=reviewer.lookup(key)
         if not rows:return 'independent_derived_source_missing'
         if key in reviewer.reconciliation_conflicts or key[2] in reviewer.unknown_accounts:return 'independent_derived_source_unconfirmed'
         if len({r['value'] for r in rows})!=1:return 'independent_derived_source_conflict'

@@ -144,7 +144,9 @@ def audit(plan, blocks, selection=None):
         if p.get("table") in scope_conflicts:
             result.update(verdict="unresolved",reason="financial_scope_source_conflict")
             items.append(result);continue
-        if p["kind"]=="unlocated":items.append(result);continue
+        if p["kind"]=="unlocated":
+            if p.get('action')=='unresolved':result['verdict']='unresolved'
+            items.append(result);continue
         if p["action"]=="retain_absence" and p["expected"] is None:
             result["verdict"]="unresolved";items.append(result);continue
         absence=p["expected"] is None and p["action"]=="retain"

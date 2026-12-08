@@ -242,7 +242,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
                          "value": str(value * SCALES[col["unit"]]) if value is not None else None,
                          "precision": max(0, -value.as_tuple().exponent) if value is not None else 2}
             header=" ".join(header_evidence(h['text'],table.get('_identity_issuer','')) for h in col.get('header_path',[]))
-            value_field["identity"]=make_identity(table,value_field,header)
+            value_field["identity"]=make_identity({**table,'_target_analysis':not source and '财务' in table.get('section','')},value_field,header)
             values.append(value_field)
     return values
 

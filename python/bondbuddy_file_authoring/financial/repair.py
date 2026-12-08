@@ -138,7 +138,7 @@ def roll_complete_caption(body,table,spec,positions,mapping,patcher,author):
     for index in range(table['block']-1,max(-1,table['block']-8),-1):
         node=body[index]
         if node.tag!=q('p') or paragraph_text(node)!=table['title']:continue
-        old=paragraph_text(node);text=spec['title']
+        old=paragraph_text(node);text=old
         for date in reversed(date_roles(text,'caption',known_entities(positions))):
             if date['role']!='coverage' or date['end'] not in mapping:continue
             target=mapping[date['end']]
@@ -499,8 +499,16 @@ def repair_document(root,plan,author,review_sources=None):
         from .narrative_types import annotate_audit,reason_counts
         initial['inventory']=annotate_audit(plan,initial['positions']);initial['reason_counts']=reason_counts(initial['positions'])
         return initial
+    from ..check import resolve_revisions
     reviewer=OriginalReviewer(review_sources.get('materials',[]),review_sources.get('issuer_name',''),
                               review_sources.get('baseline_periods',()))
+    original=resolve_revisions(copy.deepcopy(root),False,author)
+    if review_sources.get('baseline'):
+        from ..direct_financial_review import read_original
+        originals=read_original(review_sources['baseline'])
+        if len(originals)!=1:raise ValueError('independent_baseline_format_unconfirmed')
+        original=resolve_revisions(originals[0][0],True)
+    reviewer.bind_original(original)
     reviewer.errors.extend(review_sources.get('unchecked',[]))
     proposed=_repair_candidate(candidate,plan,author)
     warm_started=time.perf_counter()

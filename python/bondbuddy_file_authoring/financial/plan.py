@@ -292,7 +292,7 @@ def _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, decla
                 denominator=unique_fact(facts,(sc,np,a));numerator=unique_fact(facts,(sc,np,last_amount))
                 a=last_amount+"/占资产总计比例"
                 fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
-                       "source":"narrative_ratio","location":txt,"priority":100}
+                           "source":"narrative_ratio","location":txt,"priority":100,'inputs':[numerator,denominator]}
                       if numerator and denominator and Decimal(denominator["value"])>0 else None)
             elif m["unit"]=="%" and raw_account=="营业收入" and re.search(r"占营业收入",clause_prior) and not other_entity:
                 clause_accounts=list(label_rx.finditer(compact(txt[lo:m["span"][0]])))
@@ -301,7 +301,7 @@ def _prose_positions(actor_rx, baseline, baseline_annual, baseline_cutoff, decla
                     a=numerator+"/占营业收入比例"
                     n=resolve_fact((sc,np,numerator,expected_start,"元")) if np else None
                     d=unique_fact(facts,(sc,np,"营业收入",expected_start)) if np else None
-                    fact=({"value":str(Decimal(n["value"])/Decimal(d["value"])*100),"source":"narrative_ratio","priority":100,"location":txt} if n and d and Decimal(d["value"]) else None)
+                    fact=({"value":str(Decimal(n["value"])/Decimal(d["value"])*100),"source":"narrative_ratio","priority":100,"location":txt,'inputs':[n,d]} if n and d and Decimal(d["value"]) else None)
             elif m["unit"] in {"元","万元","亿元"}:
                 last_amount=a if fact and not ambiguous and not constraint else None
             elif m["unit"]=="%" and a not in RATIOS and (not fact or fact.get("source") not in {"project_formula","narrative_ratio"}):
