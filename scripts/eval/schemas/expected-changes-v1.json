@@ -18,6 +18,7 @@
     "code_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "git_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "worktree_clean": {"type": "boolean"},
+    "glossary_terms": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
     "period_alignment": {"const": "separate_tenure"},
     "sources": {
       "type": "object",
@@ -161,9 +162,12 @@
   },
   "required": ["version", "case_id", "extractor_version", "sources", "target", "alignment", "counts", "items"],
   "allOf": [{
-    "if": {"type": "object", "properties": {"extractor_version": {"const": "eval-expect-5"}}},
+    "if": {"type": "object", "properties": {"extractor_version": {"enum": ["eval-expect-5", "eval-expect-6-dev"]}}},
     "then": {"type": "object", "properties": {"text_changes": {}, "text_locations": {}},
              "required": ["text_changes", "text_locations"]}
+  }, {
+    "if": {"type": "object", "properties": {"extractor_version": {"const": "eval-expect-6-dev"}}},
+    "then": {"type": "object", "properties": {"glossary_terms": {}}, "required": ["glossary_terms"]}
   }],
   "additionalProperties": false,
   "$defs": {

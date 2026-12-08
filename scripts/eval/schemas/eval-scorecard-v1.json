@@ -4,6 +4,11 @@
   "title": "eval-scorecard-v1",
   "description": "只含质量结果的私有成绩单。逐项状态和核心位置判定保存在单独的私有明细中。",
   "type": "object",
+  "dependentRequired": {
+    "glossary_source": ["glossary_sha256", "glossary_mismatch"],
+    "glossary_sha256": ["glossary_source", "glossary_mismatch"],
+    "glossary_mismatch": ["glossary_source", "glossary_sha256"]
+  },
   "properties": {
     "version": {"const": "eval-scorecard-v1"},
     "run_id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
@@ -14,6 +19,9 @@
     "code_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "git_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "worktree_clean": {"type": "boolean"},
+    "glossary_source": {"enum": ["expected", "gold", "none"]},
+    "glossary_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "glossary_mismatch": {"type": "integer", "minimum": 0},
     "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "core_metrics_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]},
     "ignore_list_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
