@@ -509,8 +509,11 @@ def repair_document(root,plan,author,review_sources=None):
         if len(originals)!=1:raise ValueError('independent_baseline_format_unconfirmed')
         original=resolve_revisions(originals[0][0],True)
     reviewer.bind_original(original)
+    if not review_sources.get('baseline'):reviewer.retention_original=None
     reviewer.errors.extend(review_sources.get('unchecked',[]))
     proposed=_repair_candidate(candidate,plan,author)
+    from ..direct_financial_preservation import prepare as preserve_original
+    retained=preserve_original(root,candidate,reviewer,author)
     warm_started=time.perf_counter()
     transactions,outcomes=commit_groups(root,candidate,reviewer,author,proposed.get('_inserted_disclosures',()))
     body=root.find(q('body'))
@@ -541,6 +544,9 @@ def repair_document(root,plan,author,review_sources=None):
     report['groups']=transactions+[{'status':'unresolved','position_id':p['id'],'reason':p.get('reason','unresolved')}
                                    for p in report['positions'] if p['verdict']=='unresolved' and
                                    outcome_at(p,outcomes,root)!='rolled_back']
+    retained=[r for r in retained if outcomes.get((r['block'],'block',0),outcomes.get((r['block'],'row',r['row'])))=='committed']
+    report['original_retention']={'restored':len(retained),'status':'pending_source_confirmation' if retained else 'unchanged','cells':retained}
+    if retained:report['unresolved_sources'].append('original_restored_pending_source')
     report['independent_review_version']=REVIEW_VERSION
     report['repair_timing']={'source_cold_seconds':round(reviewer.cold_seconds,6),
                              'review_warm_seconds':round(time.perf_counter()-warm_started,6),

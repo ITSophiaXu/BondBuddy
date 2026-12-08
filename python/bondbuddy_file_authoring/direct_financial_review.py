@@ -7,6 +7,7 @@ Unknown identity and contradictory original evidence veto a write.
 from collections import Counter, defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
+import copy
 import re
 import time
 from zipfile import ZipFile
@@ -444,6 +445,9 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,
                                    'unit':mu,
                                    'logical_table':logical_block,
+                                   'period_claim':(dt.get('start'),dt.get('end')),
+                                   'header_claim':tuple(header_nodes.get(col,())),
+                                   'label_claim':entity_literal(label),
                                    'row_member_path':path,
                                    'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
@@ -570,6 +574,7 @@ class OriginalReviewer:
             labels=tuple(sorted(account(row[0][2]) for row in _cells(body[bi]) if row and account(row[0][2]) not in ('项目','科目','类别','指标','')))
             evidence[(compact(ident[0]),labels)].add(r['unit'])
         self.original_units=dict(evidence)
+        self.retention_original=copy.deepcopy(root);self.retention_records=records
         self.cold_seconds+=time.perf_counter()-started
 
     def lookup(self,key):
@@ -644,7 +649,7 @@ class OriginalReviewer:
         if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
         signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'))
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
-        reviewed=0
+        reviewed=0;retained=0;retention_views=[]
         for r in new:
             if r['block'] not in blocks:continue
             token=signature(r)
@@ -654,11 +659,15 @@ class OriginalReviewer:
                 cell=new_body[r['block']].findall(q('tr'))[r['row']].findall(q('tc'))[r['cell']]
                 if cell.find(q('tcPr')+'/'+q('cellIns')) is not None:continue
             verdict=self.verdict(r)
-            if verdict!='independently_verified':return False,verdict,reviewed
+            if verdict!='independently_verified':
+                from .direct_financial_preservation import restored_record
+                if r['kind']=='cell' and restored_record(r,before,after,self,(old,new),retention_views):retained+=1;continue
+                return False,verdict,reviewed
             reviewed+=1
         if contradictions(new)-contradictions(old):return False,'independent_new_reconciliation_conflict',reviewed
         caption_ok,caption_reason,caption_count=self.caption_coverage(before,after,blocks,new)
         if not caption_ok:return False,caption_reason,reviewed
         reviewed+=caption_count
         if self.errors:return False,self.errors[0],reviewed
+        if retained:return True,'independent_original_restored_pending',reviewed
         return (True,'independently_verified',reviewed) if reviewed else (False,'independent_changed_fact_unresolved',0)
