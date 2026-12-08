@@ -22,7 +22,11 @@ class OriginalStateRetentionTests(unittest.TestCase):
                             cell=root.find(q('body')).find(q('tbl')).findall(q('tr'))[1].findall(q('tc'))[numeric]
                             nodes=list(cell.iter(q('t')));self.assertEqual(len(nodes),1);nodes[0].text=literal
                         reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);proposals=p.prepare(before,trial,reader,AUTHOR);body=trial.find(q('body'));bi=next(i for i,n in enumerate(body) if n.tag==q('tbl'));cell=body[bi].findall(q('tr'))[1].findall(q('tc'))[2];text=paragraph_text(cell.find(q('p')))
-                        if case=='correct':self.assertFalse(proposals);self.assertEqual(Decimal(text.replace(',','')),prior)
+                        if case=='correct' or case=='ambiguous' and literal in ('','—'):
+                            # Both conflicting raw sources are numeric. They
+                            # cannot authorize selecting an amount or clearing
+                            # it back to an old missing-value state.
+                            self.assertFalse(proposals);self.assertEqual(Decimal(text.replace(',','')),prior)
                         else:
                             self.assertTrue(proposals);self.assertEqual(text,literal);passed,reason,_=reader.check(before,trial,{bi});self.assertTrue(passed,reason);self.assertEqual(reason,'independent_original_restored_pending')
                         self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
@@ -45,7 +49,7 @@ class OriginalStateRetentionTests(unittest.TestCase):
                             if case=='ambiguous':
                                 clone=copy.deepcopy(x.source.tables[0]._tbl);x.source.add_paragraph(x.source.paragraphs[-1].text)._p.addnext(clone);Table(clone,x.source._body).cell(1,col).text=str(amount*3)
                         original=copy.deepcopy(x.original._element);node=x.original.tables[0].cell(1,col).paragraphs[0]._p;Patcher(x.original._element,True,AUTHOR).patch(node,paragraph_text(node),str(amount*2));src=from_fixture(x);reader=OriginalReviewer(src['materials'],src['issuer_name'],x.data.get('source_reporting_periods',[]));reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);proposals=p.prepare(before,trial,reader,AUTHOR);body=trial.find(q('body'));bi=next(i for i,n in enumerate(body) if n.tag==q('tbl'));text=paragraph_text(body[bi].findall(q('tr'))[1].findall(q('tc'))[col].find(q('p')))
-                        if case=='correct':self.assertFalse(proposals);self.assertEqual(Decimal(text.replace(',','')),amount*2)
+                        if case=='correct' or case=='ambiguous' and literal in ('','—'):self.assertFalse(proposals);self.assertEqual(Decimal(text.replace(',','')),amount*2)
                         else:self.assertTrue(proposals);self.assertEqual(text,literal);self.assertEqual(reader.check(before,trial,{bi})[:2],(True,'independent_original_restored_pending'))
                         self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original));self.assertFalse(p.prepare(trial,copy.deepcopy(trial),reader,AUTHOR))
 
@@ -88,6 +92,25 @@ class OriginalStateRetentionTests(unittest.TestCase):
                         before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
                         self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
                         self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
+
+    def test_original_empty_state_requires_complete_original_identity(self):
+        from financial_checker.test_statement_item_identity import probe
+        from financial_checker.raw_sources import from_fixture
+        from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
+        from bondbuddy_file_authoring.word_patch import Patcher
+        for transform in TRANSFORMS:
+            for literal in ('','—'):
+                with self.subTest(transform=transform,literal=literal):
+                    x,col,_,amount,_=probe('balance',transform,'correct');x.original.tables[0].cell(1,col).text=literal
+                    caption=x.original.tables[0]._tbl.getprevious()
+                    for text in caption.iter(q('t')):text.text=(text.text or '').replace('合并','合并及母公司')
+                    original=copy.deepcopy(x.original._element);node=x.original.tables[0].cell(1,col).paragraphs[0]._p
+                    Patcher(x.original._element,True,AUTHOR).patch(node,paragraph_text(node),str(amount*2))
+                    sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name'],x.data.get('source_reporting_periods',[]));reader.bind_original(original)
+                    records=[r for r in reader.retention_records if r.get('source_state')];self.assertTrue(records);self.assertTrue(all(r['key'] is None for r in records))
+                    before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
+                    self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
+                    self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
 
     def test_arbitrary_text_is_not_a_blank_dash_or_numeric_original(self):
         x,reader,_,_,original=fixture('missing')
