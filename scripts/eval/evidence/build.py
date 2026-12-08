@@ -101,31 +101,62 @@ def output_summary(records):
     return {'assessed':True, 'counts':{k:frequencies[k] for k in codes}, 'unassessed':frequencies['unassessed']}
 
 
-def read_output_changes(job):
+def read_output_changes(job, *, binding=None):
+    from .score_binding import ruler_binding
     from scripts.eval.compare_scorecards import verified_sidecars
     changes = Path(job['changes_path']).resolve()
     directory = changes.parent
     card = read(directory.parent / 'scorecard.json')
     if (changes.name != 'changes.jsonl' or card['case_id'] != job['case_id'] or
-            card['expected_sha256'] != job['expected_sha256'] or
             not card['changes_ref'].endswith('/' + directory.name + '/changes.jsonl')):
         raise ValueError('EVIDENCE_SCORE_GENERATION_MISMATCH')
     snapshots = verified_sidecars(directory, with_text=True)
     evidence = json.loads(snapshots['evidence.json'])
     if evidence.get('output_sha256') != sha(Path(job['output_docx']).read_bytes()):
         raise ValueError('EVIDENCE_SCORED_DOCUMENT_MISMATCH')
+    receipt = ruler_binding(job, card, directory.name)
+    if binding is not None:
+        binding.update(receipt)
     return [json.loads(line) for line in snapshots['changes.jsonl'].splitlines() if line.strip()]
 
 
+def cleared_amount(request, old_value, ctx):
+    """Distinguish a cleared required amount from a missing target or a displayed zero."""
+    from .number_support import _site
+    original = request['old_locator']
+    current = request['output_locator']
+    site = _site(current)
+    node = ctx['output_doc'].get(site)
+    cells = node[1].get('cells', []) if node and 'table' in current else []
+    cell = next((c for c in cells if _site(c.get('locator')) == site), None)
+    proof = {'old_locator':original, 'new_locator':current, 'old_amount':old_value,
+             'deletion_observation':request['observation']}
+    if _site(original) and cell is not None and not cell['text'].strip():
+        return {'class':'B4', 'evidence':dict(proof,reason='required_financial_amount_cleared')}
+    return {'class':'unassessed', 'needs_review':True,
+            'evidence':dict(proof,reason='cleared_amount_not_physically_confirmed')}
+
+
 def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
-    from .number_support import numeric_output
+    from .number_support import _canon_label, _site, numeric_output
     classes = {r['item_id']:r['class'] for r in evidence_rows if r['kind'] == 'number'}
     monetary_units = {'CNY', 'CNY_10K', 'CNY_100M', '元', '万元', '亿元'}
-    financial_tables, financial_rows = set(), set()
+    financial_tables, financial_rows, financial_amounts = set(), set(), set()
     for change in records:
         old = (change.get('detail') or {}).get('old') or {}
         loc = change.get('old_locator') or {}
-        if change.get('expect') in {'retain','change','insert'} and change.get('kind') == 'table_cell' and old.get('unit') in monetary_units and 'table' in loc:
+        if change.get('kind') not in {'table_cell','narrative_number'} or old.get('value') is None:
+            continue
+        iid = change.get('item_id', change.get('id'))
+        anchor = change.get('anchor') or (frozen_items.get(iid) or {}).get('anchor') or {}
+        label = _canon_label(anchor.get('row_label') or anchor.get('metric_label') or '')
+        metric = ctx['aliases'].get(label, label)
+        target = (target_rows.get(iid) or {}).get('gold_locator')
+        if not (old.get('unit') in monetary_units or label in ctx['aliases'] or metric in ctx['buckets']
+                or metric in ctx['formulas'] or _site(target) in ctx['positions'] or change.get('required_financial')):
+            continue
+        financial_amounts.add(iid)
+        if change.get('expect') in {'retain','change','insert'} and 'table' in loc:
             table = (loc.get('part'), loc['table'])
             financial_tables.add(table)
             if 'row' in loc:
@@ -133,7 +164,7 @@ def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
     assessed = []
     for change in records:
         iid = change.get('item_id', change.get('id'))
-        item = frozen_items.get(iid, change)
+        item = {**frozen_items.get(iid, {}), **change}
         disposition = change.get('state') or change.get('status') or change.get('verdict')
         actual = change.get('actual')
         deleted = actual in {'removed', 'deleted'} or change.get('deleted', False)
@@ -146,20 +177,29 @@ def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
         if not (numeric or financial_structure or change.get('required_financial')):
             continue
         required = change.get('required_financial', item.get('expect') in {'retain', 'change', 'insert'})
-        eligible = (disposition in {'changed_wrong', 'extra_change', 'extra_addition', 'soft_value_mismatch'} or
+        detail = change.get('detail') or {}
+        old_amount = detail.get('old') or {}
+        observed = detail.get('new') or change.get('observed') or {}
+        cleared = (kind == 'table_cell' and numeric and item.get('expect') in {'retain','change'}
+                   and actual == 'changed' and old_amount.get('value') is not None and observed.get('blank') is True)
+        if numeric and (deleted or cleared) and iid not in financial_amounts:
+            continue
+        raw_state = change.get('raw_state',disposition)
+        mismatch_states = {'changed_wrong','extra_change','extra_addition','soft_value_mismatch'}
+        eligible = (cleared or raw_state in mismatch_states or disposition in mismatch_states or
                     change.get('soft_value_mismatch') or
                     (classes.get(iid) in {'A3','A4','A5'} and actual in {'changed','added','deleted','removed'}) or
                     (deleted and required))
         if not eligible:
             continue
-        observed = (change.get('detail') or {}).get('new') or change.get('observed') or {}
         request = {**change, **observed, 'output_locator':change.get('locator') or change.get('output_locator'),
                    'target_row':target_rows.get(iid, {}), 'deleted':deleted, 'required_financial':required,
                    'physical_observation':bool(old_location and (change.get('detail') or {}).get('old') is not None),
                    'observation':{'old_locator':old_location, 'actual':actual, 'state':disposition}}
-        result = numeric_output(request, item, ctx)
+        result = cleared_amount(request, old_amount, ctx) if cleared else numeric_output(request, item, ctx)
         assessed.append({'item_id':iid, 'output_locator':request['output_locator'], 'old_locator':old_location,
-                         'judge':'codex-auto', **result})
+                         'judge':'codex-auto', 'scored_observation':{'raw_state':raw_state, 'state':disposition,
+                         'ignored':change.get('ignored', False), 'actual':actual}, **result})
     return assessed
 
 
@@ -232,8 +272,9 @@ def build(job):
              'class_counts':{k:dict((s,n) for (t,s),n in totals.items() if t==k) for k in ('number','text')},
              'recommended_status':dict(Counter(r['recommended_status'] for r in rows))}
     changes = []
+    output_binding = {}
     if job.get('changes_path'):
-        records = read_output_changes(job)
+        records = read_output_changes(job, binding=output_binding)
         changes = assess_changes(records, rows, frozen_items, numeric_ctx, {r['item_id']:r for r in inputs if r['evidence_kind']=='number'})
     base = job['case_id'] + '/'
     groups = defaultdict(Counter)
@@ -270,6 +311,8 @@ def build(job):
             'materials':[{'role':m['role'],'sha256':m['sha256']} for m in job['materials']],
             'inputs':inputs_hashes,'files':{name:sha(content) for name,content in artifacts.items()},
             'fixed_positions':len(fixed_rows),'review_rows':len(review),'spot_check_rows':len(selected)}
+    if output_binding:
+        meta['output_ruler_binding'] = output_binding
     for field in ('core_path','fixed_path','changes_path','output_docx'):
         if job.get(field):
             meta['inputs'][field.removesuffix('_path') + '_sha256'] = sha(Path(job[field]).read_bytes())

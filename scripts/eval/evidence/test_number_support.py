@@ -31,6 +31,25 @@ def document(cleanup, ctx, side, label, amount, basis, date, shifted=False):
     return view["tables"][-1]["rows"][1]["cells"][1]["locator"]
 
 
+def narrative(cleanup, ctx, text, token):
+    import tempfile
+    from pathlib import Path
+    from docx import Document
+    from number_support import read_docx, _doc_index
+    folder=tempfile.TemporaryDirectory()
+    cleanup(folder.cleanup)
+    path=Path(folder.name)/"report.docx"
+    doc=Document()
+    doc.add_heading("发行人财务信息",level=1)
+    doc.add_paragraph(text)
+    doc.save(path)
+    view=read_docx(path)
+    ctx["output_doc"]=_doc_index(view)
+    ctx["entities"]={"issuer":"entity A", "issuer_aliases":[], "related_allowed":[], "foreign_entities":[]}
+    start=text.index(token)
+    return dict(view["paragraphs"][-1]["locator"],start=start,end=start+len(token))
+
+
 class NumberSupportTests(unittest.TestCase):
     def test_identity_precision_and_unit(self):
         demand = fact("货币资金", "1.23", "target/t1/r3/c2", unit="万元")
@@ -194,3 +213,44 @@ class NumberSupportTests(unittest.TestCase):
         self.assertIn("source/c2",str(got["evidence"]["inputs"]))
         wrong = document(self.addCleanup,ctx,"output","流动比率","2.33倍","合并","2023年12月31日",shifted=True)
         self.assertNotEqual("B1", numeric_output(dict(req,output_locator=wrong),{},ctx)["class"])
+
+    def test_output_column_date_cannot_be_inherited_from_frozen(self):
+        ctx = build_numeric_context([fact("货币资金","10","material/one",unit="CNY")])
+        frozen = {"anchor":{"row_label":"货币资金","column":{"header":"2024年12月31日","period":{"end":"2024-12-31"}}}}
+        for header,verdict in (("2024年12月31日","B1"),("披露金额","unassessed"),("2023年12月31日","B3")):
+            with self.subTest(header=header):
+                loc = document(self.addCleanup,ctx,"output","货币资金","10元","合并",header)
+                result = numeric_output({"output_locator":loc,"source_anchor":frozen["anchor"],"unit":"CNY","value":"10"},frozen,ctx)
+                self.assertEqual(verdict,result["class"])
+
+    def test_output_narrative_uses_actual_account_and_date(self):
+        ctx=build_numeric_context([fact("资产总额","10","material/asset",unit="CNY"),
+                                   fact("负债总额","8","material/debt",unit="CNY")])
+        frozen={"anchor":{"metric_label":"资产总额","period":{"end":"2024-12-31"}}}
+        rows=(("截至2024年12月31日，发行人合并负债总额为10元。","B2","负债总额"),
+              ("截至2023年12月31日，发行人合并资产总额为10元。","B3","资产总额"),
+              ("发行人合并资产总额为10元。","unassessed",None),
+              ("2023年12月31日、2024年12月31日，发行人合并资产总额为10元。","unassessed",None),
+              ("2023年12月31日，2024年12月31日发行人合并资产总额为10元。","unassessed",None),
+              ("发行人合并资产总额为10元，下一报告期始于2024年12月31日。","unassessed",None),
+              ("2023年12月31日发行人合并资产总额为8元，2024年12月31日发行人合并资产总额为10元。","B1","资产总额"),
+              ("2024年12月31日。发行人合并资产总额为10元。","unassessed",None))
+        for text,verdict,label in rows:
+            with self.subTest(text=text):
+                loc=narrative(self.addCleanup,ctx,text,"10元")
+                got=numeric_output({"output_locator":loc,"unit":"CNY","value":"10","source_anchor":frozen["anchor"]},frozen,ctx)
+                self.assertEqual(verdict,got["class"])
+                if label:
+                    self.assertEqual(label,got["evidence"]["target"]["label"])
+
+    def test_output_narrative_period_series_binds_each_value_by_position(self):
+        ctx=build_numeric_context([fact("资产总额","8","material/first",unit="CNY",period="2023-12-31"),
+                                   fact("资产总额","10","material/second",unit="CNY")])
+        frozen={"anchor":{"metric_label":"资产总额","period":{"end":"2024-12-31"}}}
+        text="2023年12月31日、2024年12月31日，发行人合并资产总额分别为8元、10元。"
+        for token,source in (("8","material/first"),("10","material/second")):
+            with self.subTest(token=token):
+                loc=narrative(self.addCleanup,ctx,text,token+"元")
+                got=numeric_output({"output_locator":loc,"unit":"CNY","value":token},frozen,ctx)
+                self.assertEqual("B1",got["class"])
+                self.assertEqual(source,got["evidence"]["sources"][0]["location"])

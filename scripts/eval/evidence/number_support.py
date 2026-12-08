@@ -318,7 +318,9 @@ def build_material_context(materials, target_cutoff, target_docx, historical_doc
     context["entities"] = draft_core.infer_entities(old, target, core.get("entities"))
     context["alignment_input"] = (old, target, target_cutoff)
     context["target_doc"] = _doc_index(target)
-    context["output_doc"] = _doc_index(read_docx(output_docx)) if output_docx else {}
+    output_model = read_docx(output_docx) if output_docx else {}
+    context["output_doc"] = _doc_index(output_model) if output_model else {}
+    context["output_glossary"] = output_model.get("glossary_terms", {})
     material_locations = {(r["material_sha256"],r["location"]):r for r in source_rows}
     for metric in core.get("metrics", []):
         if metric.get("verification_status") != "verified":
@@ -502,6 +504,104 @@ def numeric_row(draft_row, frozen_item, context):
     return result
 
 
+def _output_vocabulary(context):
+    if "output_vocabulary" not in context:
+        labels = set(context["aliases"])
+        labels.update(_canon_label(s["label"]) for rows in context["buckets"].values() for s in rows)
+        labels.update(rule["label"] for rules in context["formulas"].values() for rule in rules)
+        for positions in context["positions"].values():
+            for pos, _, _ in positions:
+                anchor = pos["anchor"]
+                labels.add(anchor.get("row_label") or anchor.get("metric_label") or "")
+        context["output_vocabulary"] = {name for name in labels if len(name)>1}
+    return context["output_vocabulary"]
+
+
+def _read_narrative_identity(target, block, context):
+    from scripts.eval.scorers.update import align, disclosure, periods
+    loc = target["location"]
+    text = block["text"]
+    sentence_at = next(((i,s) for i,end,s in align._sentences(text) if i<=loc["start"] and loc["end"]<=end),None)
+    if not sentence_at:
+        return
+    offset, sentence = sentence_at
+    start, end = loc["start"]-offset, loc["end"]-offset
+    glossary = context.get("output_glossary", {})
+    compact = sources.compact(sentence)
+    names = {name:{} for name in _output_vocabulary(context) if name in compact}
+    bound = next((t for t in align._narrative_tokens(sentence,glossary,names,core_accounts=True)
+                  if (t["start"],t["end"])==(start,end)),None)
+    if not bound or not bound["label"]:
+        return
+    mentions = align._narrative_mentions(sentence,names,core_accounts=True)
+    mention = next((m for m in mentions if m[0]==bound["mention_start"]),None)
+    if not mention:
+        return
+    # A shorter dictionary name inside a qualified account cannot establish that account.
+    if re.search(r"(?:其他|受限|非流动|其中的|境外|少数股东)[的\s]*$",sentence[:mention[0]]):
+        return
+    if re.match(r"\s*(?:的)?(?:账面净额|账面余额|账面价值|减值准备|坏账准备|公允价值)",sentence[mention[1]:start]):
+        return
+    label = bound["label"]
+    target["label"] = label
+    actual_scope = align._narrative_scope(sentence,mention,start)
+    if actual_scope != "ambiguous":
+        target["basis"] = actual_scope or _scope(reversed(block.get("section",[])))
+    dates = periods.scan_periods(sentence,glossary_terms=glossary)
+    tenure = disclosure.tenure_date_spans(sentence) if dates else set()
+    dates = [d for d in dates if (d["start"],d["end"]) not in tenure]
+    values = [n for n in numbers.scan_numbers(sentence,context="narrative")
+              if n["status"] in {"value","marker","unsupported"} and not any(d["start"]<n["end"] and n["start"]<d["end"] for d in dates)]
+    series = align._series_bindings(sentence,values,dates,mentions,core_accounts=True)
+    if start in series:
+        when = series[start][0]
+    else:
+        # Distinct dates can govern distinct clauses but a comma-separated
+        # date list cannot select one endpoint without a corresponding value list.
+        left = max((i+1 for i,c in enumerate(sentence[:start]) if c in "，,；;"),default=0)
+        right = next((i for i in range(end,len(sentence)) if sentence[i] in "，,；;"),len(sentence))
+        local_dates = [d for d in dates if left<=d["start"] and d["end"]<=right]
+        when = None
+        if len(dates)==1 and (dates[0]["end"]<=start or local_dates):
+            when = dates[0].get("period")
+        elif len(local_dates)==1 and left<=mention[0]:
+            date = local_dates[0]
+            is_list_member = any(
+                (first is date or second is date)
+                and align._LIST_SEPARATOR.fullmatch(sentence[first["end"]:second["start"]])
+                for first,second in zip(dates,dates[1:]))
+            if not is_list_member:
+                when = date.get("period")
+    target["period"] = when
+    entities = context["entities"]
+    prefix = sentence[:start]
+    owner = draft_core.disclosure_owner.attribute(prefix,label,entities,draft_core.FINANCIAL_SUBJECTS,None,loc)
+    roles = {n for n in (entities.get("issuer"),*entities.get("issuer_aliases",()),"发行人","本公司") if n}
+    issuer = owner.get("status")=="issuer" if owner else draft_core.financial_owner(prefix,roles,label)
+    position = {"kind":"narrative_number","anchor":{"metric_label":label,"section":block.get("section",[]),"quote_hint":sentence},
+                "number":{"start":start,"end":end},"issuer_attribution":owner or {}}
+    if issuer and draft_core.issuer_disclosure(position,entities,target["basis"]):
+        target["subject"] = entities.get("issuer")
+
+
+def _output_identity(locator, physical, context):
+    # No frozen anchor, target-side locator or scorecard account enters this reader.
+    target = _native_context(dict(physical, output_locator=locator),{},context,"output")
+    site = _site(locator)
+    if "table" in locator:
+        table, row, column, _ = context["output_doc"][site]
+        from scripts.eval.scorers.update.periods import scan_periods
+        literal = scan_periods(column.get("header",""),glossary_terms=context.get("output_glossary",{}))
+        options = column.get("periods") or ([column["period"]] if column.get("period") else [])
+        if len({_period(d.get("period")) for d in literal})>1 or len({_period(p) for p in options})!=1:
+            target["period"] = None
+    else:
+        target.update(label=None,period=None,basis=None,subject=None)
+        _read_narrative_identity(target,context["output_doc"][site[:2]],context)
+    target["physical_period_bound"] = bool(_period(target.get("period")))
+    return target
+
+
 def _physical_amount(locator, context, side="output"):
     site = _site(locator)
     if not site:
@@ -533,6 +633,8 @@ def _unassessed(reason, **detail):
 
 
 def _document_period(target, context, side):
+    if side == "output":
+        return target.get("physical_period_bound", False)
     locator = target.get("location") or {}
     site = _site(locator)
     if not site:
@@ -619,7 +721,9 @@ def numeric_output(output_row, frozen_item, context):
             or Decimal(sources.number(observed["value"])) != Decimal(physical["value"])
             or (observed["decimal_places"] is not None and observed["decimal_places"] != physical["decimal_places"])):
         return _unassessed("output_observation_mismatch",output_locator=locator,observed=observed,physical=physical)
-    actual = _native_context(dict(output_row, **physical), frozen_item, context, "output")
+    actual = _output_identity(locator,physical,context)
+    if not actual.get("label") or not actual.get("period"):
+        return _unassessed("output_account_or_period_unresolved",output_locator=locator,physical=physical,identity=_ref(actual))
     original = output_row.get("target_row") or {}
     if not original.get("gold_locator") and frozen_item.get("id"):
         original = _recover_target(frozen_item,context)

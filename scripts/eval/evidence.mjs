@@ -60,6 +60,7 @@ async function main() {
     materials: await Promise.all(financial.map(material)), source_directory: privatePath('source-evidence/' + id),
     input_path: values.rows ? resolve(values.rows) : null, changes_path: values.changes ? resolve(values.changes) : null,
     output_docx: values.docx ? resolve(values.docx) : null,
+    decision_path: privatePath('ignore/' + id + '.jsonl'),
     fixed_path: fixedPath,
     directory: privatePath(values.destination ? 'evidence/' + safeId(values.destination) : 'evidence'),
   };
