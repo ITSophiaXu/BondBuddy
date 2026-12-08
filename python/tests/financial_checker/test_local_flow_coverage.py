@@ -58,4 +58,9 @@ class LocalFlowCoverageTests(unittest.TestCase):
         x,_=fixture('correct',mode='non_ytd');sources=from_fixture(x);reader=v.OriginalReviewer(sources['materials'],sources['issuer_name']);found=reader.certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review'],'independently_verified')
         end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);self.assertTrue(any(k[9]==f'{year}-02-01' for k in reader.index));self.assertFalse(any(k[10][:4]==str(year-1) for k in reader.index))
 
+    def test_ambiguous_local_coverage_peer_remains_possible_conflicting_evidence(self):
+        x,_=fixture('correct');other,_=fixture('ambiguous');sources=from_fixture(x);peer=from_fixture(other)
+        materials=[*sources['materials'],*[{**m,'name':'peer-'+m['name']} for m in peer['materials']]]
+        reader=v.OriginalReviewer(materials,sources['issuer_name']);found=reader.certify(x.original._element);self.assertEqual(len(found),1);self.assertNotEqual(found[0]['review'],'independently_verified')
+
 if __name__=='__main__':unittest.main()
