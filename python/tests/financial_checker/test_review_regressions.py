@@ -2,6 +2,8 @@
 import copy,unittest
 from .fixtures import generate
 from bondbuddy_file_authoring import financial_occurrences as f
+from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
+from .raw_sources import from_fixture
 
 
 class ReviewRegressions(unittest.TestCase):
@@ -24,6 +26,16 @@ class ReviewRegressions(unittest.TestCase):
         table.update(title='发行人应收账款账龄结构',family=f.family('发行人应收账款账龄结构'))
         fields=f.fields(table,source=True)
         self.assertTrue(all(p['identity']['role']=='note' for p in fields))
+
+    def test_existing_unknown_amount_cannot_be_erased_with_an_unrelated_verified_edit(self):
+        # A partial-period blank is safe only in a genuinely inserted cell.
+        x=generate();doc=copy.deepcopy(x.source);table=doc.tables[0]
+        unknown=table.add_row();unknown.cells[0].text='未识别口径';unknown.cells[1].text='7'
+        row=next(r for r in table.rows if r.cells[0].text=='货币资金');value=row.cells[1].text;row.cells[1].text='0'
+        before=copy.deepcopy(doc._element);row.cells[1].text=value;unknown.cells[1].text=''
+        reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+        blocks={i for i,n in enumerate(before.find(f.q('body'))) if n.tag==f.q('tbl')}
+        self.assertFalse(reviewer.check(before,doc._element,blocks)[0])
 
 
 if __name__=='__main__':unittest.main()
