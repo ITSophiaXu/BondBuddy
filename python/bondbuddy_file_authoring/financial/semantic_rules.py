@@ -162,6 +162,11 @@ PERIOD_RULES = {
 }
 REVIEW_VERSION = 'financial-independent-review-v1'
 REVIEW_RULES = {
+    'additional_occurrences': {
+        'version':'financial-repeated-whole-v1','roles':('statement','analysis'),'value_types':('level',),'scope_evidence':('explicit','section'),
+        'source_file_failure':r'^financial_source_unindexed:|:(?:financial_facts_unavailable|issuer_unconfirmed)$',
+        'basis':'Every additional model citation of an already frozen update/insert whole-account level request needs its own complete identity and unanimous original source representation. Prose requests must explicitly be level facts; the existing scalar monetary-cell schema carries its complete account-level measurement identity. Explicit column/table or established financial-section population evidence is required, and existing primary population vetoes remain authoritative. Primary fields and immutable source facts make proposals; separate raw-source review and dependency transactions approve writes. The frozen denominator and IDs remain unchanged, while these extra observations have their own ledger.',
+        'counterexample':'No frozen update/insert demand, an explicitly retained or derived request, weak/inherited population, a primary population veto, an unknown/foreign entity, conflicting population, a note/member/subtotal, a parent path, missing period or measurement, an unindexed source file, incomplete possibly matching source state, source conflict, an ambiguous layout or another revision author never authorizes a write. An explicitly different population does not shadow a complete fact. Checker expected is not an oracle.'},
     'original_retention': {
         'statement_caption':r'资产负债表|利润表|现金流量表',
         'non_financial_row':r'(?:项目|科目|类别|指标|序号|行次|附注|页码|页次|编制单位|金额单位|单位名称)',

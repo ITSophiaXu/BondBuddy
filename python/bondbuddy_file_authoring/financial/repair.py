@@ -515,6 +515,10 @@ def repair_document(root,plan,author,review_sources=None):
     if not review_sources.get('baseline'):reviewer.retention_original=None
     reviewer.errors.extend(review_sources.get('unchecked',[]))
     proposed=_repair_candidate(candidate,plan,author,original if review_sources.get('baseline') else None)
+    from .repeated_occurrences import prepare as repeated_proposals,summarize as repeated_summary
+    additional=repeated_proposals(candidate,plan,author,proposed)
+    original_blocks=list(root.find(q('body')))
+    for item in additional:item['_model_node']=original_blocks[item.pop('_original_block')]
     from ..direct_financial_preservation import prepare as preserve_original
     retained=preserve_original(root,candidate,reviewer,author)
     warm_started=time.perf_counter()
@@ -524,6 +528,9 @@ def repair_document(root,plan,author,review_sources=None):
     report=audit(plan,layout_document(body),provenance=original_paragraphs(root,original if review_sources.get('baseline') else None,author))
     report['unresolved_sources']=list(report.get('unresolved_sources',[]))+list(dict.fromkeys(reviewer.errors))
     independent=reviewer.certify(root)
+    if additional:
+        report['additional_occurrences']=repeated_summary(additional,root,independent,outcomes)
+        if report['additional_occurrences']['counts'].get('pending'):report['unresolved_sources'].append('additional_financial_occurrences_pending')
     # A self-audit may not overrule an independent veto, including a poisoned
     # expected that coincidentally equals the model's original output.
     for position in report['positions']:
