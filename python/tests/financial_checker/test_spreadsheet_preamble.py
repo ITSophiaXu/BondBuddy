@@ -4,7 +4,7 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from .fixtures import generate
+from .fixtures import generate,TRANSFORMS
 from .raw_sources import originals
 from bondbuddy_file_authoring import financial_occurrences as f,direct_batch
 
@@ -32,17 +32,18 @@ def locked(x,folder):
 
 class SpreadsheetPreambleTests(unittest.TestCase):
     def test_preamble_boundaries_restore_source_identity_without_guessing(self):
-        for transform in ('identity','rename','scale','perturb','half','quarter','unit','precision'):
+        for transform in TRANSFORMS:
             for case in ('update','correct','missing','ambiguous'):
                 with self.subTest(transform=transform,case=case),TemporaryDirectory() as folder:
-                    x=prepare(transform,case);before=f.table_layout(x.original.tables[0]._tbl)[1][1]['text']
+                    x=prepare(transform,case);numeric=0 if transform=='columns' else 1;label=1-numeric
+                    initial=f.table_layout(x.original.tables[0]._tbl);before=initial[1][numeric]['text'];account=f.account(initial[1][label]['text'])
                     plan,layouts=locked(x,folder)
-                    ps=[p for p in plan['positions'] if p.get('account')=='资产总计']
+                    ps=[p for p in plan['positions'] if p.get('account')==account]
                     self.assertTrue(ps)
                     if case in ('update','correct'):
                         self.assertTrue(any(p.get('expected') is not None for p in ps))
                     f.repair_document(x.original._element,plan,'Synthetic C4',originals(x.data['target']['issuer_name'],x.workbook))
-                    actual=f.table_layout(x.original.tables[0]._tbl)[1][1]['text']
+                    actual=f.table_layout(x.original.tables[0]._tbl)[1][numeric]['text']
                     expected=x.answers['cell-0']['expected'] if case in ('update','correct') else before
                     self.assertEqual(Decimal(actual.replace(',','')),Decimal(expected.replace(',','')))
 
