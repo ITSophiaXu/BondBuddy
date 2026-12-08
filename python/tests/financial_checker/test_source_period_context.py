@@ -93,6 +93,13 @@ class SourcePeriodContextTests(unittest.TestCase):
         selected=[r for r in rows if r['kind']=='cell' and r['block']==first and r['row']==1]
         self.assertTrue(selected);self.assertTrue(all(r['key'] is None for r in selected))
 
+    def test_financial_approval_sentence_cannot_replace_the_declared_report_coverage(self):
+        x,end=setup();d=date.fromisoformat(end)
+        x.source.paragraphs[1]._p.addprevious(x.source.add_paragraph('本财务报表于'+str(d.year+1)+'年4月1日经董事会批准。')._p)
+        reviewer=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+        self.assertTrue(any(k[2]=='资产总计' and k[10]==end for k in reviewer.index))
+        self.assertTrue(any(p.get('account')=='资产总计' and p.get('expected') is not None for p in locked(x)['positions']))
+
     def test_event_or_entity_dates_are_not_report_period_declarations(self):
         for mode in ('event','entity'):
             x,end=setup(anchor='missing');d=date.fromisoformat(end)
