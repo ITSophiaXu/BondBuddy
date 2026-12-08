@@ -3,7 +3,7 @@
 Origin: source headline candidates disappear when only an ordinal changes,
 although independent C19 raw format evidence already proves the same role.
 """
-import copy,unittest,unicodedata
+import copy,re,unittest,unicodedata
 from decimal import Decimal
 from financial_checker.test_ordinary_income_role import fixture
 from financial_checker.test_statement_item_identity import locked
@@ -20,8 +20,8 @@ def total_positions(plan):
 
 
 def amount_at(x):
-    table=x.original.tables[0];label=next(i for i,c in enumerate(table.rows[1].cells) if c.text=='营业总收入')
-    return Decimal(unicodedata.normalize('NFKC',table.cell(1,1-label).text).replace(',',''))
+    row=f.table_layout(x.original.tables[0]._tbl)[1];label=next(i for i,c in enumerate(row) if c['text']=='营业总收入')
+    return Decimal(unicodedata.normalize('NFKC',row[1-label]['text']).replace(',',''))
 
 
 class PrimaryIncomeRoleTests(unittest.TestCase):
@@ -45,7 +45,14 @@ class PrimaryIncomeRoleTests(unittest.TestCase):
         for transform in ('identity','columns','ordinal'):
             for mode in ('no_hierarchy','no_subtraction','extra_revenue','note','subset_closing','closing_child','flat_closing_child','outlined_subset_closing','hidden_parent','numeric_parent','parent_missing_period'):
                 with self.subTest(transform=transform,mode=mode):
-                    x,_=fixture('update',transform,mode);plan=locked(x);found=total_positions(plan);self.assertTrue(found)
+                    # The inherited ordinal transform replaces whole labels,
+                    # erasing the deliberately missing/subset hierarchy. Keep
+                    # these counterexamples intact while changing enumeration.
+                    x,_=fixture('update','identity' if transform=='ordinal' else transform,mode)
+                    if transform=='ordinal':
+                        for row in x.source.tables[0].rows:
+                            for cell in row.cells:cell.text=re.sub(r'^([七九])[、]',r'（\1）',cell.text) if cell.text.startswith(('七、','九、')) else cell.text
+                    plan=locked(x);found=total_positions(plan);self.assertTrue(found)
                     self.assertTrue(all(p['action']=='unresolved' and p.get('expected') is None for p in found))
                     before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element))
 
