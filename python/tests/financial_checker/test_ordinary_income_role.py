@@ -33,7 +33,10 @@ def fixture(case='update',transform='identity',mode='ordinary'):
     if transform=='rows':
         rows=t._tbl.findall(v.q('tr'))
         if len(rows)>3:t._tbl.insert(t._tbl.index(rows[1]),rows[-1])
-    if transform=='ordinal':t.cell(1,label).text='（七）营业收入'
+    if transform=='ordinal':
+        t.cell(1,label).text='（七）营业收入'
+        for row in t.rows:
+            if '营业利润' in row.cells[label].text:row.cells[label].text='（九）营业利润'
     if transform=='width':
         for doc in (x.source,x.original):
             for node in doc._element.iter(v.q('t')):
@@ -76,5 +79,13 @@ class OrdinaryToplineTests(unittest.TestCase):
 
     def test_proven_ordinary_and_explicit_total_sources_keep_real_conflicts(self):
         x,_=fixture('correct');peer,_=fixture('correct',mode='explicit_total');a=from_fixture(x);b=from_fixture(peer);r=v.OriginalReviewer([*a['materials'],*[{**m,'name':'peer-'+m['name']} for m in b['materials']]],a['issuer_name']);found=r.certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review'],'independent_source_conflict')
+
+    def test_uniform_flat_account_axis_has_the_same_observed_format(self):
+        x,_=fixture('correct');t=x.source.tables[0]
+        for row in t.rows:
+            for cell in row.cells:
+                if '营业收入' in cell.text:cell.text='营业收入'
+                elif '营业利润' in cell.text:cell.text='营业利润'
+        s=from_fixture(x);found=v.OriginalReviewer(s['materials'],s['issuer_name']).certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review'],'independently_verified')
 
 if __name__=='__main__':unittest.main()
