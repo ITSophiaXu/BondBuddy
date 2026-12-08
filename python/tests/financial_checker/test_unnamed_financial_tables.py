@@ -81,3 +81,22 @@ class UnnamedFinancialTablesTests(unittest.TestCase):
         report=f.repair_document(x.original._element,plan,AUTHOR,sources)
         self.assertEqual(current,serialized(x.original._element));self.assertEqual(report.get('original_retention',{}).get('restored',0),0)
 
+
+    def test_an_unrelated_tracked_row_rename_cannot_unbind_a_proven_original_table(self):
+        x,col,amount,plan,original,sources=unnamed()
+        table=x.original.tables[-1];cells=table.add_row().cells
+        cells[1-col].text='另一合成概念';cells[col].text='17'
+        # Freeze the entire true rejection view before the unrelated row rename.
+        original=resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)
+        from zipfile import ZipFile
+        dest=BytesIO()
+        with ZipFile(BytesIO(sources['baseline']['content'])) as src,ZipFile(dest,'w') as out:
+            for name in src.namelist():out.writestr(name,serialized(original) if name=='word/document.xml' else src.read(name))
+        sources['baseline']['content']=dest.getvalue()
+        node=cells[1-col].paragraphs[0]._p;Patcher(x.original._element,True,AUTHOR).patch(node,f.paragraph_text(node),'改称的合成概念')
+        report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+        actual=Decimal(f.table_layout(x.original.tables[-1]._tbl)[1][col]['text'].replace(',',''))
+        self.assertEqual(actual,amount)
+        self.assertGreater(report.get('original_retention',{}).get('restored',0),0)
+        self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+        self.assertIn('改称的合成概念',f.table_layout(x.original.tables[-1]._tbl)[2][1-col]['text'])
