@@ -119,3 +119,31 @@ class IndependentPointSeriesTests(unittest.TestCase):
         x.original.paragraphs[-1].text+=suffix;before=x.original._element;after=copy.deepcopy(before);node=after.find(review.q('body')).findall(review.q('p'))[-1].find('.//'+review.q('t'))
         node.text=node.text.replace(f'{y-3}—{y-1}年末',f'{y-4}—{y-1}年末',1).replace(suffix,correct)
         sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);block=after.find(review.q('body')).index(after.find(review.q('body')).findall(review.q('p'))[-1]);passed,reason,_=reader.check(before,after,{block});self.assertFalse(passed);self.assertEqual(reason,'independent_event_date_changed')
+
+    def test_explicit_annual_flow_range_and_mixed_ratio_keep_each_operand_period(self):
+        import unicodedata
+        for transform in TRANSFORMS:
+            for case in ('update','correct','missing','ambiguous'):
+                with self.subTest(transform=transform,case=case):
+                    x,dates,values=series(case,transform,'flow');end=dates[-1];y,m,_=end.split('-');interval=f'{y}年1-{int(m)}月'
+                    for node in x.source._element.iter(review.q('t')):
+                        if node.text:node.text=node.text.replace('资产总计','营业收入')
+                    for cell in x.source.tables[0].rows[0].cells:
+                        if unicodedata.normalize('NFKC',cell.text)==point(end):cell.text=interval
+                    text=unicodedata.normalize('NFKC',x.original.paragraphs[-1].text).replace('资产总计分别为','营业收入为').replace(point(end),interval)
+                    # The two independently declared series have different units;
+                    # a percentage series cannot absorb a monetary operand.
+                    row=x.source.tables[0].add_row();row.cells[0].text='营业成本'
+                    for cell,value in zip(row.cells[1:],values):cell.text=str(value/5)
+                    ratios=['500%']*len(dates)
+                    if case=='update':ratios[-1]='400%'
+                    text=text.rstrip('。')+'，营业收入占营业成本比重分别为'+'、'.join(ratios)+'。'
+                    if transform=='columns':
+                        row._tr.append(row._tr.findall(review.q('tc'))[0])
+                    if transform=='width':text=text.translate(str.maketrans('0123456789','０１２３４５６７８９'))
+                    x.original.paragraphs[-1].text=text;sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r['kind']=='prose'];amounts=[r for r in found if not r.get('derivation')];ratios=[r for r in found if r.get('derivation')]
+                    self.assertEqual(len(amounts),len(dates));self.assertEqual(len(ratios),len(dates))
+                    self.assertEqual([r['period_claim'][1] for r in amounts],dates);self.assertEqual([r['period_claim'][1] for r in ratios],dates)
+                    self.assertTrue(all(r['review']=='independently_verified' for r in amounts[:-1]));self.assertTrue(all(r['review']=='independently_verified' for r in ratios[:-1]))
+                    if case=='correct':self.assertTrue(all(r['review']=='independently_verified' for r in found))
+                    else:self.assertTrue(all(r['review']!='independently_verified' for r in (amounts[-1],ratios[-1])))
