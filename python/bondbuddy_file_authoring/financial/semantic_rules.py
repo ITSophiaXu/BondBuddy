@@ -87,6 +87,11 @@ DERIVED_RULES={
         'basis':'The enterprise income-statement period expense categories are mutually exclusive; an explicit project formula selects the applicable categories',
         'counterexample':'A total and one of its members, duplicate terms, or an unspecified expense category do not prove an exhaustive combination.'},
 }
+FORMULA_RULES={
+    'version':'financial-original-formulas-v1',
+    'corroborated_totals':{'期间费用':(('销售费用','管理费用','财务费用'),('销售费用','管理费用','研发费用','财务费用'))},
+    'basis':'Period-expense presentation can include research expense separately; only a unique component sum corroborated by an original historical amount establishes the applicable convention. Explicit formulas come from rejected-view original text.',
+    'counterexample':'A changed historical amount, two matching conventions, missing inputs or an unstated formula cannot authorize a computed current value.'}
 NARRATIVE_VERSION='financial-narrative-types-v1'
 NARRATIVE_RULES={
     'constraint':{'pattern':r'不(?:得)?超过|不低于|不得低于|高于|低于|超过|达到.*条件',
@@ -204,6 +209,10 @@ LIMITS = (
     ('top_members', r'前[零一二三四五六七八九十百\d]+大', 'Ranked subset is not exhaustive', 'All counterparties'),
 )
 ROLE_EQUIVALENCE = {
+    'analysis_named_account': {
+        'blocked_caption':r'账龄|受限|受到限制|前[零一二三四五六七八九十百\d]+大|按.*(?:性质|对象)|账面余额|账面原值|账面净值|原价|减值|折旧|有息|期限',
+        'basis':'A row explicitly naming an unqualified standard account in the target financial-analysis chapter cites the whole statement account; member rows and qualified note captions retain their identities.',
+        'counterexample':'A note total, ageing amount, gross/valuation column or restricted population does not establish a whole-account carrying amount.'},
     'statement_balance_carrying': {
         'basis': 'A balance-sheet line is presented at its carrying amount; an end-balance header specifies time rather than a gross note column.',
         'counterexample': 'An explicit gross balance/allowance/carrying-value note retains its separate measures.'},

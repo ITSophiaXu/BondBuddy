@@ -32,6 +32,22 @@ def verified_existing_ratio(position,index):
     return Decimal(inputs[1]['value'])>0 and Decimal(position['expected'])==Decimal(inputs[0]['value'])/Decimal(inputs[1]['value'])*100
 
 
+def verified_formula_inputs(position,index):
+    source=position.get('source') or {}
+    if source.get('source') not in ('project_formula','narrative_ratio') or not source.get('inputs'):return False
+    def leaves(record):
+        return [v for item in record['inputs'] for v in leaves(item)] if record.get('inputs') else [record]
+    for record in leaves(source):
+        ident=record.get('identity',{})
+        if not complete(ident):return False
+        if any(ident.get(k)!=position['identity'].get(k) for k in ('entity','scope','end','limits')):return False
+        if ident['measure']=='flow' and ident.get('start')!=position.get('start'):return False
+        matches=matching_records(ident,index)
+        if not matches or any(r.get('identity_incomplete_peer') for r in matches):return False
+        if any(Decimal(r['value'])!=Decimal(record['value']) for r in matches):return False
+    return source.get('value')==position.get('expected')
+
+
 def finalize_identity_plan(plan,data,baseline):
     issuer=entity_literal(data.get('target',{}).get('issuer_name',''))
     plan['issuer_name']=issuer
@@ -54,7 +70,7 @@ def finalize_identity_plan(plan,data,baseline):
         if p['kind']=='cell':
             table=tables.get(specs.get(p.get('table'),{}).get('baseline_block'),{})
             field={**p,'label':p.get('label',p['account'])}
-            identity=with_entity(p.get('identity') or make_identity(table,field),issuer)
+            identity=with_entity(p.get('identity') or make_identity({**table,'_target_analysis':'财务' in table.get('section','')},field),issuer)
         else:
             lo,hi=p.get('clause_span',(0,len(p.get('text',''))))
             text=p.get('text','')[lo:hi]
@@ -77,6 +93,9 @@ def finalize_identity_plan(plan,data,baseline):
                      reason='financial_identity_unknown:'+','.join(missing or ['period_start']))
             continue
         if verified_existing_ratio(p,index):continue
+        if verified_formula_inputs(p,index):
+            p['formula_inputs_verified']=True
+            continue
         matches=matching_records(identity,index)
         if any(r.get('identity_incomplete_peer') for r in matches):
             p.update(expected=None,action='unresolved',source=None,reason='financial_source_identity_incomplete')

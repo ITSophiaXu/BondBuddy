@@ -15,7 +15,7 @@ from lxml import etree as E
 from .check import parse_xml, resolve_revisions
 from .word_patch import q, paragraph_text
 from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name
-from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS
+from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS,ROLE_EQUIVALENCE
 
 EQUATIONS=REVIEW_RULES['statement_equations']['equations']
 
@@ -85,7 +85,7 @@ def _perimeter(title, issuer):
     return re.sub(r'[^\w\u4e00-\u9fff]','',value)
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=()):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
     if header_nodes:
@@ -93,11 +93,16 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     title=compact(semantic_text(title,(owner,)));label=compact(label);header=compact(semantic_text(header,(owner,)))
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
+    stated_flow=bool(re.search(r'利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
+    if base is None and stated_flow and canonical not in ('合计','总计','小计'):base=canonical
     if base is None:
         candidates=[a for a in PRIMARY_ACCOUNTS if a in title and not any(a!=b and a in b and b in title for b in PRIMARY_ACCOUNTS)]
         if len(candidates)==1:base=candidates[0]
     statement=bool(re.search(r'资产负债表|利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
     analysis=bool(re.search(VOCABULARY['analysis_caption']['pattern'],title))
+    if (target_analysis and canonical==base and not
+        re.search(ROLE_EQUIVALENCE['analysis_named_account']['blocked_caption'],title)):
+        analysis=True
     supplement=bool(re.search(VOCABULARY['supplement_caption']['pattern'],title))
     role='supplement' if supplement else 'whole' if statement or analysis else 'note'
     level=('subset' if label.startswith('其中') else 'subtotal' if '小计' in label else
@@ -197,7 +202,7 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             if not local and '分别' in declaration[0] and baseline_periods:
                 local=[{'end':p,'start':None} if isinstance(p,str) else p for p in baseline_periods]
             for ordinal,match in enumerate(matches):
-                candidates=local if '分别' in declaration[0] and len(local)==len(matches) else local[-1:]
+                candidates=local if len(local)==len(matches) and (len(local)>1 or '分别' in declaration[0]) else local[-1:]
                 dt=candidates[ordinal] if len(candidates)==len(matches) else candidates[0] if len(candidates)==1 else {}
                 reference_context=semantic_text(clause[min(dt.get('span',[declaration.start()])[0],declaration.start()):declaration.start()],(owner,))
                 for name in sorted(PRIMARY_ACCOUNTS|set(ALIASES),key=len,reverse=True):reference_context=reference_context.replace(name,'')
@@ -230,10 +235,11 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
     owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
-    result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False
+    result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False
     for bi,node in enumerate(body):
         if node.tag==q('p'):
             text=paragraph_text(node)
+            if re.match(r'第[一二三四五六七八九十]+[章节]',compact(text)):financial_purpose='财务' in text
             if unit(semantic(text)):current_unit=unit(semantic(text))
             if scope(semantic(text)) and len(text)<150 and '。' not in text:current_scope=scope(semantic(text))
             if text:prior.append(text)
@@ -245,6 +251,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             own=_owner([title,*(x[2] for r in rows[:5] for x in r)],issuer)
             table_owner=own if own is not None else owner
             title_scope=scope(semantic(title)) or ('consolidated' if '发行人' in semantic(title) else current_scope)
+            if target and financial_purpose and table_owner==issuer and title_scope is None:title_scope='consolidated'
             measure_unit=unit(semantic(title)) or current_unit
             columns={};started=False;head_count=0;header={};header_nodes=defaultdict(list)
             for candidate in rows:
@@ -355,7 +362,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
                     sc=scope(h) or title_scope
                     dt=columns.get(col,{})
-                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()))
+                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()),target and financial_purpose)
                     unresolved_account=key[2] if key else account(label)
                     if section_unknown:key=None
                     scale=SCALES.get(mu,Decimal(1))
@@ -468,7 +475,19 @@ class OriginalReviewer:
                         elif record.get('value') is not None and record.get('account') in PRIMARY_ACCOUNTS:self.unknown_accounts.add(record['account'])
             except Exception:self.errors.append('independent_source_unreadable')
         self.population_views=populations
+        self.formulas=None
         self.cold_seconds=time.perf_counter()-started
+
+    def bind_original(self,root):
+        from .direct_financial_formula import OriginalFormulas
+        started=time.perf_counter();self.formulas=OriginalFormulas(self,root)
+        self.cold_seconds+=time.perf_counter()-started
+
+    def lookup(self,key):
+        found=self.index.get(key,[])
+        if found:return found
+        value=self.formulas.value(key) if self.formulas and key else None
+        return [{'key':key,'value':value,'quantum':Decimal('0.01')}] if value is not None else []
 
     def verdict(self,record):
         if record.get('derivation'):
@@ -479,7 +498,7 @@ class OriginalReviewer:
         if record.get('source_state'):
             states={r['source_state'] for r in self.states.get(record['key'],[])}
             return 'independently_verified' if states=={record['source_state']} else 'independent_source_state_unconfirmed'
-        evidence=self.index.get(record['key'],[]) if record['key'] else []
+        evidence=self.lookup(record['key']) if record['key'] else []
         if not evidence:return 'independent_identity_or_source_unknown'
         if record['key'][2] in self.unknown_accounts:return 'independent_source_identity_incomplete'
         if record['key'] in self.reconciliation_conflicts:return 'independent_source_reconciliation_conflict'
@@ -541,6 +560,10 @@ class OriginalReviewer:
             if r['block'] not in blocks:continue
             token=signature(r)
             if unchanged[token]:unchanged[token]-=1;continue
+            if r.get('source_state')=='blank' and r['key'] is None:continue
+            if r.get('source_state')=='blank' and r['kind']=='cell':
+                cell=new_body[r['block']].findall(q('tr'))[r['row']].findall(q('tc'))[r['cell']]
+                if cell.find(q('tcPr')+'/'+q('cellIns')) is not None:continue
             verdict=self.verdict(r)
             if verdict!='independently_verified':return False,verdict,reviewed
             reviewed+=1

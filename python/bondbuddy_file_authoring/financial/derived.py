@@ -65,6 +65,10 @@ def apply(plan):
     prior={}
     for p in plan['positions']:
         if p['kind']!='prose':continue
+        if p.get('formula_inputs_verified') and not re.search(DERIVED_RULES['sum']['pattern'],p.get('text','')):
+            p.update(calculation_status='calculated',dependency_status='resolvable',dependency_reasons=[])
+            prior[p.get('block')]=p
+            continue
         kind=p.get('value_type');text=p['text'];at=p['span'][0]
         local=re.split(r'[，,。；;]',semantic_text(text[:at],(plan.get('reporting_entity_literal') or plan.get('issuer_name'),)))[-1]
         components=None

@@ -239,7 +239,7 @@ def formula_fact(facts, key, formulas, seen=None):
     rhs=rhs.replace("×","*").replace("÷","/").replace("－","-").replace("−","-")
     explicit_percent=bool(re.search(r"\*100%?",rhs))
     rhs=rhs.replace("%","")
-    names={};pieces=[]
+    names={};pieces=[];inputs=[]
     for token in re.split(r"([+*/()\-])",rhs):
         if not token:continue
         if token in "+-*/()":pieces.append(token);continue
@@ -251,6 +251,7 @@ def formula_fact(facts, key, formulas, seen=None):
         dependency_key=(s,p,name,key[3]) if len(key)>3 and name in FLOW else (s,p,name)
         f=formula_fact(facts,dependency_key,formulas,seen)
         if f is None:return None
+        inputs.append(f)
         identifier=f"v{len(names)}";names[identifier]=Decimal(f["value"]);pieces.append(identifier)
     try:
         import ast
@@ -270,6 +271,6 @@ def formula_fact(facts, key, formulas, seen=None):
             raise ValueError("unsupported_project_formula")
         value=calc(tree)
         if (a in RATIOS or len(key)>4 and key[4]=="%") and a not in {"流动比率","速动比率","EBITDA利息保障倍数"} and not explicit_percent:value*=100
-        return {"value":str(value),"priority":100,"source":"project_formula","location":text}
+        return {"value":str(value),"priority":100,"source":"project_formula","location":text,'inputs':inputs}
     except (ValueError,KeyError,SyntaxError,ZeroDivisionError,InvalidOperation):
         return None
