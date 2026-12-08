@@ -127,6 +127,10 @@ NARRATIVE_RULES={
 }
 PERIOD_VERSION = 'financial-period-binding-v1'
 PERIOD_RULES = {
+    'report_period_inventory': {
+        'purpose':'financial','roles':('coverage','data','interval','comparison','unbound'),
+        'basis':'A literal period in a financial chapter is a frozen requirement even without a recognized amount label; an already bound fact or table carries its own period, while an unbound declaration needs explicit review.',
+        'counterexample':'Corporate events, dates inside a legal entity name and unrelated chapter dates are not current financial-report cutoffs; absence of a bound amount does not authorize rolling a date.'},
     'entity_identifier': {'pattern':r'^[^。；;\n:：]*(?:有限责任公司|股份有限公司|有限公司|股份公司|公司|(?i:Ltd\.?|Limited|Inc\.?|LLC|Corporation|Corp\.?|Plc))$',
         'basis':'A complete publisher-name line is an identifier, not financial vocabulary or a period declaration',
         'counterexample':'Scope labels 本公司/母公司/子公司 do not establish a legal reporting entity.'},

@@ -33,6 +33,38 @@ def date_roles(text,context='prose',entities=()):
     return result
 
 
+def freeze_period_requirements(positions,tables,baseline,issuer):
+    """Keep otherwise unrepresented report periods without inventing a binding."""
+    from .prose_locator import contexts
+    rule=PERIOD_RULES['report_period_inventory'];blocks=baseline['blocks'];paths,_=contexts(blocks)
+    prose=defaultdict(list);table_periods=defaultdict(set)
+    specs={spec['id']:spec for spec in tables}
+    for position in positions:
+        if position['kind']=='prose':prose[position['block']].append(position)
+        if position['kind']=='cell' and position.get('table') in specs:
+            old=position.get('old') or {}
+            if old.get('period'):table_periods[specs[position['table']]['baseline_block']].add(old['period'])
+    for index,block in enumerate(blocks):
+        if block['kind']!='p' or block.get('external') or not any(p[1]==rule['purpose'] for p in paths.get(block['block'],())):continue
+        associated=None
+        for following in blocks[index+1:]:
+            text=compact(following.get('text',''))
+            if following['kind']=='p' and (not text or re.fullmatch(r'(?:金额单位|单位)[:：]?(?:人民币)?(?:亿元|万元|元)',text)):continue
+            if following['kind']=='t':associated=following['block']
+            break
+        for period in date_roles(block['text'],entities=(issuer,)):
+            if period['role'] not in rule['roles']:continue
+            lo,hi=period['span']
+            if any(p.get('old_period')==period['end'] and p.get('clause_span',[0,0])[0]<=lo<p.get('clause_span',[0,0])[1] for p in prose[block['block']]):continue
+            if associated is not None and period['end'] in table_periods[associated]:continue
+            positions.append({'id':f"report-period:{block['block']}:{lo}:{hi}",'kind':'unlocated',
+                'requirement_type':'report_period','block':block['block'],'span':[lo,hi],
+                'clause_span':list(clause_span(block['text'],lo)),'old_period':period['end'],
+                'account':'报告期间','scope':block.get('scope'),'period':period['end'],
+                'old_literal':period['raw'],'period_role':period['role'],
+                'expected':None,'action':'unresolved','reason':'financial_period_binding_unconfirmed'})
+
+
 def bound_period_edits(text,positions,allow_implicit=False,skip=None):
     """Return (edits, reason); None edits veto the shared numeric transaction."""
     dates=date_roles(text,entities=known_entities(positions));amounts=prose_amounts(text);bound=defaultdict(list);by_span={}
