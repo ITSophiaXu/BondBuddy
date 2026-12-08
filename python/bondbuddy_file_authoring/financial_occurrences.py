@@ -162,7 +162,7 @@ def family(text):
     for dt in reversed(periods(c)):c=c[:dt["span"][0]]+c[dt["span"][1]:]
     return "analysis:" + re.sub(r"表\d+(?:[—-]\d+)+[:：]?|最近[一二三四两\d]+年及一期|相关报告期|发行人|单位.*", "", c)[-80:]
 
-REPORT_RELATIVE=re.compile(r"最近[一二三四两0-9]+年(?:及一期)?|近[一二三四两0-9]+年(?:及一期)?|报告期内")
+REPORT_RELATIVE=re.compile(r"最近[一二三四两0-9]+年(?:及一期(?:末)?)?|近[一二三四两0-9]+年(?:及一期(?:末)?)?|报告期内")
 REPORT_SERIES=re.compile(r"(?:20\d{2}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*)?){2,}")
 
 def clause_span(text,offset):
@@ -181,7 +181,7 @@ def aggregate_account(table):
     """A whole-account total, not ageing/gross balances or a restricted subset."""
     title=compact(table.get("title", ""))
     if "账龄" in title and "应付账款" not in title:return None
-    if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|有息|期限|占比",title):return None
+    if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|坏账|关联交易|关联方|融资租赁|有息|期限|占比",title):return None
     names=list({ALIASES.get(a,a) for a in PRIMARY_ACCOUNTS|set(ALIASES) if a in title and ALIASES.get(a,a) in PRIMARY_ACCOUNTS and ALIASES.get(a,a) not in RATIOS})
     names=[a for a in names if not any(a!=b and a in b for b in names)]
     return names[0] if len(names)==1 else None
@@ -1350,9 +1350,6 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
                         node=body[idx]
                         if node.tag==q("p") and paragraph_text(node)==t["title"]:
                             raw=paragraph_text(node);new=re.sub(r"(?:最近|近)[一二三四两0-9]+年及一期","相关报告期",raw)
-                            for dt in reversed(periods(new)):
-                                if dt["end"]==latest:
-                                    new=new[:dt["span"][0]]+period_text(max(spec["periods"]),bool(dt["start"]),spec.get("starts",{}).get(max(spec["periods"])))+new[dt["span"][1]:]
                             if new!=raw:try_replace(node,raw,new,patcher,author)
                             break
             continue
@@ -1377,9 +1374,20 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
         # table was renamed as a historical-only table.
         for index in range(t["block"]-1,max(-1,t["block"]-8),-1):
             node=body[index]
-            if node.tag==q("p") and paragraph_text(node)==t["title"] and t["title"]!=spec["title"]:
+            if node.tag==q("p") and paragraph_text(node)==t["title"] and t["title"]!=spec["title"] and not re.search(r"审计|报告|附注",t["title"]+" "+spec["title"]):
                 try_replace(node,t["title"],spec["title"],patcher,author);break
     return corrections
+
+def series_annotation_offset(raw, lo, offset, label_end):
+    prefix=raw[lo:offset]
+    intro=list(re.finditer(r"分别(?:为|是|实现|取得|发生)?",prefix))
+    at=lo+intro[-1].start() if intro else label_end
+    previous=prose_amounts(raw[lo:at])
+    local_start=lo+previous[-1]["span"][1] if previous else lo
+    if periods(raw[max(local_start, label_end):offset]):return None
+    if not intro and prose_amounts(raw[label_end:offset]):return None
+    return at
+
 
 def repair_prose_clauses(root,plan,report,patcher,author):
     """Repair an independently sourced sentence, not every fact in its paragraph."""
@@ -1407,7 +1415,12 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                 # would otherwise make its old values look like current values.
                 unknown_groups=defaultdict(list)
                 for entry in blocked:unknown_groups[tuple(entry.get("group") or ())].append(entry)
+                advancing=any(key not in unknown_groups and len(entries)>=2
+                    and all(e.get("implicit_periods") and e.get("expected") is not None for e in entries)
+                    and set(entries[0].get("target_periods") or ())-set(entries[0].get("source_periods") or ())
+                    for key,entries in series_groups.items())
                 for entries in unknown_groups.values():
+                    if not advancing:continue
                     if not entries or not all(e.get("implicit_periods") and e.get("source_periods") for e in entries):continue
                     first=min(entries,key=lambda e:e["span"][0]);dates=first["source_periods"]
                     known=next((e for e in group if e["block"]==first["block"]),None)
@@ -1416,7 +1429,9 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     observed_amounts=prose_amounts(raw)
                     if index is None or index>=len(observed_amounts):continue
                     original=original_amounts[index];actual=observed_amounts[index]
-                    if actual["value"]!=original["value"] or actual["unit"]!=original["unit"]:continue
+                    old_group=[e for e in entries if e.get("span")]
+                    indices=[next((i for i,m in enumerate(original_amounts) if m["span"][0]==e["span"][0]),None) for e in old_group]
+                    if any(i is None or i>=len(observed_amounts) or observed_amounts[i]["value"]!=original_amounts[i]["value"] or observed_amounts[i]["unit"]!=original_amounts[i]["unit"] for i in indices):continue
                     old_ends=set(dates)
                     if any(dt["end"] in set(first.get("target_periods") or ())-old_ends for dt in periods(raw[lo:hi])):continue
                     offset=actual["span"][0]
@@ -1424,7 +1439,9 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     aliases=[a for a in {*ALIASES,label} if account(a)==label]
                     labels=list(re.finditer("|".join(re.escape(a) for a in sorted(aliases,key=len,reverse=True)),raw[lo:offset]))
                     if not labels:continue
-                    at=lo+labels[-1].end();flow=label in FLOW or label.endswith(("收入","成本"))
+                    at=series_annotation_offset(raw,lo,offset,lo+labels[-1].end())
+                    if at is None:continue
+                    flow=label in FLOW or label.endswith(("收入","成本"))
                     text="（"+"、".join(period_text(pe,flow,first.get("source_starts",{}).get(pe)) for pe in dates)+"）"
                     changes.append((at-lo,at-lo,text))
                 # A known series can have its own explicit dates while an unknown
@@ -1436,7 +1453,9 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     aliases=[a for a in {*ALIASES,reference_account(first["account"])} if account(a)==reference_account(first["account"])]
                     labels=list(re.finditer("|".join(re.escape(a) for a in sorted(aliases,key=len,reverse=True)),raw[lo:offset]))
                     if not labels:continue
-                    at=lo+labels[-1].end();dates=first.get("target_periods") or []
+                    at=series_annotation_offset(raw,lo,offset,lo+labels[-1].end())
+                    if at is None:continue
+                    dates=first.get("target_periods") or []
                     if not dates:continue
                     text="（"+"、".join(period_text(pe,all(e.get("start") for e in entries),next((e.get("start") for e in entries if e["period"]==pe),None)) for pe in dates)+"）"
                     changes.append((at-lo,at-lo,text))
@@ -1481,9 +1500,11 @@ def repair_prose_clauses(root,plan,report,patcher,author):
     return corrected
 
 
-def repair_document(root, plan, author):
+def _repair_document(root, plan, author, blocks=None, selection=None):
     patcher=Patcher(root,True,author)
-    body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
+    body=root.find(q("body"))
+    if blocks is None:blocks=layout_document(body)
+    if selection is None:selection=select_tables(plan,blocks)
     row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
     corrected=roll_table_periods(root,plan,patcher,author,blocks,selection)
     if corrected:
@@ -1610,6 +1631,69 @@ def repair_document(root, plan, author):
         corrected.extend(p["id"] for p in items)
     final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
     return final
+
+
+def repair_document(root, plan, author):
+    """Gate writes without changing the frozen plan; reconcile observed data."""
+    try:
+        from . import financial_safety as safety
+    except ImportError:
+        import financial_safety as safety
+    import sys
+    from types import SimpleNamespace
+    module=sys.modules.get(__name__) or SimpleNamespace(**globals())
+    body=root.find(q("body"))
+    before=copy.deepcopy(root);before_body=before.find(q("body"))
+    blocks=layout_document(body);selection=select_tables(plan,blocks)
+    denied=safety.guarded_positions(plan,blocks,selection,module)
+    execution={**plan,"positions":[{**p,"expected":None,"action":"unresolved"} if p["id"] in denied else p for p in plan["positions"]]}
+    report=_repair_document(root,execution,author,blocks,selection)
+    final_blocks=layout_document(body)
+    prior_tables={b["block"]:b for b in blocks if b["kind"]=="t"}
+    after_tables={b["block"]:b for b in final_blocks if b["kind"]=="t"}
+    rollbacks=set();period_rollbacks={};findings=[];checked=0
+    for bi,table in after_tables.items():
+        if bi not in prior_tables or serialized(before_body[bi])==serialized(body[bi]):continue
+        violations,count=safety.introduced_violations(prior_tables[bi],table,module);checked+=count
+        if violations:
+            affected={v["period"] for v in violations}
+            if safety.rollback_period_values(before_body[bi],body[bi],prior_tables[bi],table,affected,module):
+                restored={**table,"rows":table_layout(body[bi])}
+                if not safety.introduced_violations(prior_tables[bi],restored,module)[0]:
+                    period_rollbacks[bi]=affected
+                    findings.append({"reason":"financial_reconciliation_rejected","block":bi,"periods":sorted(affected),"rollback_scope":"period_values","checks":violations})
+                    continue
+            rollbacks.add(bi)
+            findings.append({"reason":"financial_reconciliation_rejected","block":bi,"checks":violations})
+            body.replace(body[bi],copy.deepcopy(before_body[bi]))
+            title=prior_tables[bi]["title"]
+            for pi in range(bi-1,max(-1,bi-8),-1):
+                if before_body[pi].tag==q("p") and paragraph_text(before_body[pi])==title:
+                    body.replace(body[pi],copy.deepcopy(before_body[pi]));break
+    matched=selection[0]
+    table_blocks={s["id"]:matched[s["id"]]["block"] for s in plan.get("tables",[]) if matched.get(s["id"]) is not None}
+    def record_block(record):
+        parts=record.split(":")
+        if parts[0]=="p":return int(parts[1])
+        if parts[0] in {"t","new","period","period-band"}:return table_blocks.get(int(parts[1]))
+        return None
+    rejected_ids={p["id"] for p in report["positions"] if p.get("period") in period_rollbacks.get(table_blocks.get(p.get("table")),set())}
+    corrected=[i for i in report.get("corrected",[]) if i not in denied and i not in rejected_ids and record_block(i) not in rollbacks]
+    report=audit(plan,layout_document(body))
+    for item in report["positions"]:
+        reason=denied.get(item["id"])
+        bi=table_blocks.get(item.get("table"))
+        if bi in rollbacks or item.get("period") in period_rollbacks.get(bi,set()):reason="financial_reconciliation_rejected"
+        if reason:item.update(verdict="unresolved",reason=reason)
+    for identity,reason in denied.items():findings.append({"position_id":identity,"reason":reason})
+    counts={k:sum(p["verdict"]==k for p in report["positions"]) for k in ["correct","missing","wrong","uncovered","unresolved"]}
+    report.update(counts);report["covered"]=sum(counts[k] for k in ["correct","missing","wrong"])
+    report["corrected"]=corrected;report["safety_findings"]=findings
+    report["reconciliation"]={"checked":checked,"rolled_back_tables":len(rollbacks)+len(period_rollbacks),
+        "whole_table_rollbacks":len(rollbacks),"rolled_back_periods":sum(len(ps) for ps in period_rollbacks.values())}
+    if findings:
+        report["unresolved_sources"]=list(dict.fromkeys([*report["unresolved_sources"],*(f["reason"] for f in findings)]))
+    return report
 
 def summary(report):
     return {"version":"direct-financial-v1","status":"mismatch" if report["missing"]+report["wrong"] else
