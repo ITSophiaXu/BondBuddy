@@ -1,0 +1,561 @@
+"""Trace reported numbers to dated, scoped, registered financial source locations."""
+from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.eval.core import sources, draft_core
+from scripts.eval.scorers.update.docx_model import read_docx
+from scripts.eval.scorers.update import numbers
+from scripts.eval.evidence.numeric_notes import supplement_notes
+
+
+def _period(value):
+    if isinstance(value, dict):
+        return tuple(sorted((k, v) for k, v in value.items() if k in {"start", "end"} and v))
+    return (("end", value),) if value else ()
+
+
+def _unit(value):
+    return sources.UNITS.get(value, value)
+
+
+def _convert(value, origin, destination):
+    origin, destination = _unit(origin), _unit(destination)
+    if value is None or not origin or not destination:
+        return None
+    raw = sources.number(value)
+    if raw is None:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 650
+        if origin == destination:
+            return Decimal(raw)
+        if origin in sources.MONEY and destination in sources.MONEY:
+            return Decimal(raw).scaleb(sources.MONEY[origin] - sources.MONEY[destination])
+    return None
+
+
+def _display_equal(value, target):
+    raw = sources.number(target.get("value"))
+    if value is None or raw is None:
+        return False
+    places = target.get("decimal_places")
+    if places is None:
+        places = max(0, -Decimal(raw).as_tuple().exponent)
+    if type(places) is not int or not 0 <= places <= 100:
+        return False
+    with localcontext() as ctx:
+        ctx.prec = 650
+        unit = Decimal(1).scaleb(-places)
+        return value.quantize(unit, rounding=ROUND_HALF_UP) == Decimal(raw)
+
+
+def _ref(record):
+    keys = ("material_sha256", "location", "label", "value", "unit", "subject", "basis", "period", "statement", "note_account")
+    return {k: record[k] for k in keys if k in record}
+
+
+def _canon_label(raw):
+    return sources.account(re.sub(r"^\*+(?=[\u3400-\u9fffA-Za-z])", "", sources.compact(raw)))
+
+
+def build_numeric_context(facts, *, formulas=(), aliases=None):
+    """Build an identity lookup from dated and located records. Aliases are explicit."""
+    known = {_canon_label(label): key for key, labels in sources.LABELS.items() for label in (key, *labels)}
+    for primary, alternates in (aliases or {}).items():
+        key = known.get(_canon_label(primary), _canon_label(primary))
+        for label in (primary, *alternates):
+            known[_canon_label(label)] = key
+    buckets = defaultdict(list)
+    for record in facts:
+        if record.get("location") and record.get("label") and record.get("value") is not None:
+            label = _canon_label(record["label"])
+            buckets[known.get(label, label)].append(record)
+    by_formula = defaultdict(list)
+    for rule in formulas:
+        label = _canon_label(rule["label"])
+        by_formula[known.get(label, label)].append(rule)
+    return dict(buckets=buckets, formulas=by_formula, aliases=known, material_receipts={},
+                target_doc={}, output_doc={}, positions={}, entities={})
+
+
+def _labelled(context, label):
+    canonical = _canon_label(label)
+    return context["aliases"].get(canonical, canonical)
+
+
+def _identical(target, source):
+    return (bool(target.get("subject") and target.get("basis") and _period(target.get("period")))
+            and sources.compact(target["subject"]) == sources.compact(source.get("subject"))
+            and target["basis"] == source.get("basis")
+            and _period(target["period"]) == _period(source.get("period"))
+            and (not source.get("note_account") or source["note_account"] in target.get("note_topics", ()))
+            and (not target.get("statement") or target["statement"] in {source.get("statement"), source.get("for_statement")}))
+
+
+def _fact(raw):
+    return dict(raw, location=raw.get("locator"), subject=raw.get("entity"), basis=raw.get("scope"))
+
+
+class _PeriodsIndex(sources.SourceIndex):
+    """The standard source reader also sees dated comparative cells; retain their locators."""
+    def __init__(self, cutoff):
+        super().__init__(cutoff)
+        self.records = {}
+
+    def add(self, source):
+        super().add(source)
+        self.records[(source["material_sha256"], source["locator"])] = source
+
+
+def _doc_index(doc):
+    by_location = {}
+    titles = draft_core.disclosure_table_titles(doc)
+    for table in doc["tables"]:
+        origin = table["locator"]
+        physical_title = titles.get((origin["part"], origin["table"]), {}).get("text", "")
+        for row in table["rows"]:
+            for cell in row["cells"]:
+                loc = cell["locator"]
+                col = next((c for c in table["columns"] if c["index"] == cell["col_start"]), {})
+                by_location[(loc["part"], loc["table"], loc["row"], loc["cell"])] = (table, row, col, physical_title)
+    for p in doc["paragraphs"]:
+        loc = p["locator"]
+        by_location[(loc["part"], loc["paragraph"])] = p
+    return by_location
+
+
+def _site(locator):
+    if not isinstance(locator, dict):
+        return None
+    if all(k in locator for k in ("part","table","row","cell")):
+        return tuple(locator[k] for k in ("part","table","row","cell"))
+    if all(k in locator for k in ("part","paragraph","start","end")):
+        return tuple(locator[k] for k in ("part","paragraph","start","end"))
+    return None
+
+
+def _scope(texts):
+    for text in texts:
+        text = sources.compact(text)
+        if text:
+            scope = sources.scope_of(text)
+            if scope:
+                return scope
+            if re.search("合并", text) and re.search("母公司|本部|单体|个别", text):
+                return None
+    return None
+
+
+def _native_context(row, frozen, context, side):
+    anchor = row.get("source_anchor") or frozen.get("anchor") or {}
+    loc = row.get("output_locator") if side == "output" else row.get("gold_locator")
+    site = _site(loc)
+    table_site = site and "table" in loc
+    node = context[side + "_doc"].get(site if table_site else site[:2] if site else None)
+    label = anchor.get("row_label") or anchor.get("metric_label")
+    period = (anchor.get("column") or {}).get("period") or anchor.get("period")
+    # The diagnostic sidecar carries source-scale and display-scale amounts separately.
+    value = row.get("display_value") if side == "target" and "display_value" in row else row.get("value")
+    if value is not None:
+        value = sources.number(value)
+    result = dict(label=label, period=period, location=loc, value=value, unit=row.get("unit"),
+                  decimal_places=row.get("decimal_places"), basis=None, subject=None)
+    if not node:
+        return result
+    entities = context["entities"]
+    if table_site:
+        table, doc_row, col, title = node
+        label = doc_row["label"]
+        header = col.get("header", "")
+        statement = sources.statement_kind(title or table.get("title") or table.get("caption", ""))
+        options = col.get("periods") or ([col["period"]] if col.get("period") else [])
+        if len(options) == 1:
+            period = options[0]
+        elif options and _period(period) not in [_period(p) for p in options]:
+            period = None
+        section = table.get("section", [])
+        basis = _scope([header, title, table.get("title"), table.get("caption"), *reversed(section)])
+        position = dict(kind="table_cell", anchor=dict(section=section, table_caption=table.get("caption", ""),
+                          row_label=label,column={"header": header}), disclosure_title={"text":title})
+        result.update(label=label, period=period, basis=basis, statement=statement,
+                      note_topics={sources.account(s) for s in [title,table.get("caption"),*section] if s})
+        # A subdivision, ownership share, ageing band or impairment column changes
+        # the financial identity even if the primary row label is a statement account.
+        headers = [header, *col.get("header_parts", [])]
+        qualified = re.search("坏账|账龄|净额|原值|跌价|减值|计提|准备金|占比|比例|占.*比重", " ".join(headers))
+        if qualified and qualified[0] not in str(label):
+            result["qualifier"] = qualified[0]
+        if entities.get("issuer") and draft_core.issuer_disclosure(position, entities, basis):
+            result["subject"] = entities["issuer"]
+    else:
+        text = node["text"]
+        prefix = text[:loc["start"]]
+        sentence = re.split("[。；;！？!?]", prefix)[-1]
+        if not label:
+            # Bind a single account immediately before the amount in the same clause.
+            names = [name for names in sources.LABELS.values() for name in names]
+            matches = re.findall("("+"|".join(re.escape(n) for n in sorted(names,key=len,reverse=True))+
+                                 r")(?:期末余额|金额|余额|数额|总额)?(?:分别)?(?:约)?(?:为|达|达到|是)?[：:，,\s]*$", sentence)
+            if len(matches) == 1:
+                result["label"] = matches[0]
+        basis = _scope([sentence, *reversed(node.get("section", []))])
+        result["basis"] = basis
+        position = dict(kind="narrative_number", anchor=dict(section=node.get("section", []),
+                        metric_label=result.get("label") or "", quote_hint=text),
+                        locator=loc, number={"start":loc["start"], "end":loc["end"]})
+        owner = draft_core.disclosure_owner.attribute(prefix, result.get("label") or "", entities,
+                    draft_core.FINANCIAL_SUBJECTS, None, loc)
+        if owner and owner["status"] == "issuer" and not draft_core.pro_forma_context(sentence):
+            result["subject"] = entities.get("issuer")
+    return result
+
+
+def _spreadsheet_candidates(data, sha):
+    for sheet, rows, percentages in sources._workbook(data):
+        meta = sources._table_meta(sheet, rows)
+        for rownum, cells in rows:
+            text_cells = {c:v for c,v in cells.items() if re.search(r"[\u3400-\u9fff]",v) and len(v)<=120 and not sources.number(v)}
+            amounts = {}
+            for col, raw in cells.items():
+                unit = "PERCENT" if (rownum,col) in percentages else meta.get("unit")
+                amount, unit = sources._cell_amount(raw,unit)
+                if amount is not None:
+                    amounts[col] = (amount,unit)
+            for label_col, label in text_cells.items():
+                label_at = f"{sheet}!{label_col}{rownum}"
+                shared = {"material_sha256":sha, "label":sources.account(label),"label_location":label_at,
+                          "subject":meta.get("entity"),"basis":meta.get("scope")}
+                if not amounts:
+                    yield {**shared, "value":None, "location":label_at}
+                for col,(amount,unit) in amounts.items():
+                    if col != label_col:
+                        yield {**shared, "value":amount,"unit":unit,"location":f"{sheet}!{col}{rownum}",
+                               "period":meta["columns"].get(col)}
+
+
+def _word_candidates(doc, sha):
+    for table in doc["tables"]:
+        columns = {c["index"]:c for c in table["columns"]}
+        for row in table["rows"]:
+            if not row.get("label") or not row["cells"]:
+                continue
+            first = row["cells"][0]
+            for cell in row["cells"][1:]:
+                col = columns.get(cell["col_start"],{})
+                amount,unit = sources._cell_amount(cell["text"],col.get("unit") or cell.get("unit") or table.get("unit"))
+                if amount is not None:
+                    yield {"material_sha256":sha,"label":sources.account(row["label"]), "value":amount,"unit":unit,
+                           "label_location":first["locator"],"location":cell["locator"],"period":col.get("period")}
+
+
+def _partial_row_evidence(target, context):
+    term = _canon_label(target.get("label"))
+    if len(term)<2:
+        return [], []
+    raw_hits, qualified_hits = [], []
+    target_unit = _unit(target.get("unit"))
+    for source in context.get("unscoped_rows", ()):
+        if term not in source["label"]:
+            continue
+        compatible = (not source.get("period") or _period(source["period"]) == _period(target.get("period")))
+        compatible &= not (source.get("basis") and target.get("basis") and source["basis"]!=target["basis"])
+        compatible &= not (source.get("subject") and target.get("subject")
+                            and sources.compact(source["subject"])!=sources.compact(target["subject"]))
+        # An undeclared scale is a hypothesis and can only place the item in review.
+        units = [source["unit"]] if source.get("unit") else list(sources.MONEY) if target_unit in sources.MONEY else []
+        possible_units = [u for u in units if _display_equal(_convert(source["value"],u,target_unit),target)]
+        candidate = {**_ref(source), "label_location":source["label_location"], "same_row_display_units":possible_units,
+                     "known_identity_compatible":compatible}
+        raw_hits.append(candidate)
+        if compatible and possible_units and (Decimal(sources.number(target["value"])) or term == source["label"]):
+            qualified_hits.append(candidate)
+    return raw_hits, qualified_hits
+
+
+def build_material_context(materials, target_cutoff, target_docx, historical_docx=None, *,
+                           core_path=None, output_docx=None, formulas=()):
+    """Read the actual source attachments and physical target/old/output document positions."""
+    source_rows, receipts, unscoped_rows = [], {}, []
+    for entry in materials:
+        if entry.get("role") not in draft_core.FINANCIAL_ROLES:
+            continue
+        data = Path(entry["path"]).read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        if sha != entry.get("sha256"):
+            raise ValueError("NUMERIC_MATERIAL_HASH_MISMATCH")
+        idx = _PeriodsIndex(target_cutoff)
+        ext = entry["ext"].lower()
+        if ext == ".xlsx":
+            sources._index_xlsx(idx, sha, data)
+            unscoped_rows.extend(_spreadsheet_candidates(data,sha))
+        elif ext == ".docx":
+            sources._index_notes(idx, sha, data)
+        else:
+            regular = sources.build_source_index([entry], target_cutoff)
+            idx.records.update(regular._locations)
+        records = list(idx.records.values())
+        if ext == ".docx" and entry.get("role") == "notes":
+            note_doc = read_docx(entry["path"])
+            records.extend(supplement_notes(note_doc,sha))
+            unscoped_rows.extend(_word_candidates(note_doc,sha))
+        source_rows.extend(_fact(r) for r in records)
+        receipts[sha] = {"role":entry["role"], "located_records":len(records)}
+    context = build_numeric_context(source_rows, formulas=formulas)
+    context["material_receipts"] = receipts
+    context["unscoped_rows"] = unscoped_rows
+    oldpath = historical_docx or next((m["path"] for m in materials if m.get("role") == "historical"), None)
+    target = read_docx(target_docx)
+    old = read_docx(oldpath) if oldpath else {}
+    core = json.loads(Path(core_path).read_text(encoding="utf-8-sig")) if core_path else {}
+    context["entities"] = draft_core.infer_entities(old, target, core.get("entities"))
+    context["alignment_input"] = (old, target, target_cutoff)
+    context["target_doc"] = _doc_index(target)
+    context["output_doc"] = _doc_index(read_docx(output_docx)) if output_docx else {}
+    material_locations = {(r["material_sha256"],r["location"]):r for r in source_rows}
+    for metric in core.get("metrics", []):
+        if metric.get("verification_status") != "verified":
+            continue
+        components = metric.get("components") or {}
+        registered = {"source":metric["source"]} if metric.get("source") else components
+        checked = {}
+        for role, record in registered.items():
+            current = material_locations.get((record.get("material_sha256"),record.get("locator")))
+            if (not current or not _identical(_fact(record), current) or current["label"] != record.get("label")
+                    or _convert(current["value"], current["unit"], record.get("unit")) != Decimal(str(record["value"]))):
+                break
+            checked[role] = current
+        if not checked or len(checked) != len(registered):
+            continue
+        for position in metric.get("positions", []):
+            value = position.get("gold_number") or {}
+            site = _site(position.get("locator"))
+            if not site or value.get("value") is None:
+                continue
+            context["positions"].setdefault(site, []).append((position, metric, checked))
+    return context
+
+
+def _compute_rule(rule, target, context):
+    operands, records = [], []
+    op = rule["op"]
+    for operand in rule.get("inputs", []):
+        identity = dict(target, **operand)
+        candidates = [s for s in context["buckets"].get(_labelled(context,identity["label"]), ())
+                      if _identical(identity, s)]
+        unit = "CNY" if op in ("share", "growth") and any(_unit(c["unit"]) in sources.MONEY for c in candidates) else identity["unit"]
+        normalized = [_convert(c["value"], c["unit"], unit) for c in candidates]
+        if len(set(normalized)) != 1 or normalized[0] is None:
+            return None
+        operands.append(normalized[0])
+        records.append(_ref(candidates[0]))
+    with localcontext() as precision:
+        precision.prec = 100
+        if op == "sum" and len(operands)>=2:
+            value = sum(operands)
+        elif op == "difference" and len(operands)==2:
+            value = operands[0] - operands[1]
+        elif op in ("share", "growth") and len(operands)==2 and operands[1] and _unit(target.get("unit"))=="PERCENT":
+            value = (operands[0] if op=="share" else operands[0]-operands[1]) / operands[1] * 100
+        else:
+            return None
+    return value, {"formula":op, "inputs":records, "result":str(value), "unit":target["unit"]}
+
+
+def _core_value(position, metric, checked, target):
+    if "source" in checked:
+        raw = checked["source"]
+        return _convert(raw["value"], raw["unit"], target["unit"]), "A1", {"sources":[_ref(raw)]}
+    parts = {k.rsplit(".",1)[-1]:draft_core.amount(v) for k,v in checked.items()}
+    fd = metric["formula"]
+    allowed = set(parts) | {"ebitda"}
+    try:
+        subtree = fd.get("ebitda_definition")
+        if subtree and "ebitda" not in parts:
+            node, used = draft_core.parse_formula(subtree["expr"],allowed)
+            if not set(used).issubset(parts):
+                return None
+            parts["ebitda"] = draft_core.evaluate(node, parts)
+        pct = _unit(metric["expected"]["unit"])=="PERCENT"
+        node, used = draft_core.parse_formula(fd["source_expression"],allowed,percentage=pct)
+        if not set(used).issubset(parts):
+            return None
+        raw = draft_core.evaluate(node,parts) * (100 if pct else 1)
+        unit = metric["expected"]["unit"] if pct or metric["expected"]["unit"]=="TIMES" else "CNY"
+        with localcontext() as precision:
+            precision.prec = 650
+            exact = Decimal(raw.numerator) / Decimal(raw.denominator)
+            value = _convert(exact,unit,target["unit"])
+    except (ValueError, KeyError, InvalidOperation, ZeroDivisionError):
+        return None
+    return value, "A2", {"formula":fd["expr"], "inputs":{k:_ref(v) for k,v in checked.items()},
+                        "result":str(raw), "unit":unit}
+
+
+def _assess(target, context, core_records=()):
+    base = {"target":_ref(target), "searched_materials":context["material_receipts"]}
+    def result(tag, reason, **detail):
+        return {"class":tag, "evidence":dict(base, reason=reason, **detail)}
+    if target.get("value") is None or not target.get("unit"):
+        return result("A5","target_amount_or_unit_unavailable")
+    label = _labelled(context, target.get("label"))
+    for position, metric, checked in core_records:
+        checks = position["anchor"]
+        oldlabel = checks.get("row_label") or checks.get("metric_label")
+        if not label or label != _labelled(context,oldlabel):
+            continue
+        anchored = (checks.get("column") or {}).get("period") or checks.get("period")
+        if not _period(anchored) or _period(anchored) != _period(target.get("period")):
+            continue
+        if len(core_records)!=1 or target.get("qualifier"):
+            continue
+        quantity = _core_value(position, metric, checked, target)
+        if quantity and quantity[0] is not None:
+            value, tag, details = quantity
+            return result(tag if _display_equal(value,target) else "A4","verified_metric_position",
+                          metric_key=metric["key"], pos_id=position["pos_id"], **details)
+    candidates = context["buckets"].get(label, ())
+    rules = context["formulas"].get(label, ())
+    if target.get("qualifier") or not (label and target.get("subject") and target.get("basis") and target.get("period")):
+        return result("A5", "unresolved_disclosure_identity", qualifier=target.get("qualifier"),
+                      candidate_count=len(candidates), candidate_locations=[_ref(c) for c in candidates])
+
+    same = [c for c in candidates if _identical(target,c)]
+    comparable = [(c,_convert(c["value"],c["unit"],target["unit"])) for c in same]
+    comparable = [(c,v) for c,v in comparable if v is not None]
+    if comparable:
+        hits = [_display_equal(v,target) for c,v in comparable]
+        with localcontext() as calc:
+            calc.prec = 650
+            places = target.get("decimal_places")
+            if places is None:
+                places = max(0,-Decimal(sources.number(target["value"])).as_tuple().exponent)
+            if type(places) is not int or not 0 <= places <= 100:
+                return result("A3", "display_precision_unavailable")
+            values = {v.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP) for c,v in comparable}
+        tag = "A5" if len(values)>1 else "A1" if all(hits) else "A4"
+        return result(tag, "dated_scoped_material", sources=[_ref(c) for c,v in comparable])
+    for rule in rules:
+        calc = _compute_rule(rule,target,context)
+        if calc:
+            value, detail = calc
+            return result("A2" if _display_equal(value,target) else "A4","identity_bound_formula", **detail)
+    lexical, equivalent = _partial_row_evidence(target,context)
+    if equivalent:
+        return result("A5","partial_account_same_row_value_identity_unresolved", candidates=equivalent,
+                      lexical_candidate_count=len(lexical))
+    return result("A3", "no_comparable_dated_source_or_formula" if candidates or rules else "no_located_account_or_explicit_formula",
+                  other_identity_count=len(candidates), lexical_candidate_count=len(lexical), lexical_candidates=lexical)
+
+
+def _recover_target(frozen_item, context):
+    """Regenerate the freezer's occurrence IDs to resolve unlabelled frozen locators."""
+    if not context.get("alignment_input"):
+        return {}
+    if "aligned_items" not in context:
+        from scripts.eval.scorers.update import align, disclosure, text_review
+        from scripts.eval.expect import build_expected as expected
+        old, target, cutoff = context["alignment_input"]
+        periods = {"stock":cutoff, "flow":{"start":cutoff[:4]+"-01-01", "end":cutoff}}
+        metrics = json.loads((ROOT/"scripts/eval/core/metric-set-core-27-v1.json").read_text(encoding="utf-8"))
+        comp = align.compare_documents(old,target,target=periods,glossary_terms=target["glossary_terms"],metrics=metrics["metrics"])
+        obs = comp["observations"]
+        if "text_blocks" in comp:
+            obs = text_review.mechanical_rows(obs,disclosure.unverified_tenure_slots(comp))
+        occurrences = Counter()
+        index = {}
+        for record in obs:
+            if record["dimension"] != "number":
+                continue
+            rule = expected.expected_action(record["kind"],record["actual"],True)
+            if not rule:
+                continue
+            anchor = expected.present(record["anchor"])
+            item_id = expected.item_id("number",record["kind"],rule[0],anchor,occurrences)
+            new = record.get("new") or {}
+            index[item_id] = dict(new,gold_locator=record.get("new_locator"),source_anchor=anchor)
+        context["aligned_items"] = index
+    return context["aligned_items"].get(frozen_item.get("id"), {})
+
+
+def numeric_row(draft_row, frozen_item, context):
+    if not draft_row.get("gold_locator") and not draft_row.get("location") and frozen_item.get("id"):
+        restored = _recover_target(frozen_item,context)
+        if restored:
+            draft_row = {**draft_row, **restored}
+    if "location" in draft_row and "label" in draft_row:
+        target = draft_row
+    else:
+        target = _native_context(draft_row, frozen_item, context, "target")
+    records = context["positions"].get(_site(draft_row.get("gold_locator")), ())
+    result = _assess(target, context, records)
+    if draft_row.get("arithmetic_join"):
+        result["evidence"]["unbound_arithmetic_candidates"] = draft_row["arithmetic_join"].get("total",0)
+    return result
+
+
+def _physical_amount(locator, context):
+    site = _site(locator)
+    if not site:
+        return None
+    if "table" in locator:
+        node = context["output_doc"].get(site)
+        if not node:
+            return None
+        table, row, column, _ = node
+        cell = next((c for c in row["cells"] if c.get("locator") == locator), None)
+        if not cell:
+            return None
+        row_unit = numbers.unit_from_text(row["label"]) if re.search(r"[（(%％]", row["label"]) else None
+        unit = row_unit or column.get("unit") or cell.get("unit") or table.get("unit")
+        parsed = numbers.parse_number(cell["text"],context="cell",unit=unit)
+    else:
+        paragraph = context["output_doc"].get(site[:2])
+        if not paragraph:
+            return None
+        tokens = numbers.scan_numbers(paragraph["text"],context="narrative")
+        parsed = next((t for t in tokens if (t["start"],t["end"]) == site[2:]), {})
+    if parsed.get("status") != "value":
+        return None
+    return {"value":str(parsed["value"]), "unit":parsed.get("unit"), "decimal_places":parsed["decimal_places"]}
+
+
+def numeric_output(output_row, frozen_item, context):
+    if output_row.get("deleted") and output_row.get("required_financial"):
+        return {"class":"B4", "evidence":{"reason":"required_financial_disclosure_deleted",
+                    "target_location":output_row.get("location") or (output_row.get("target_row") or {}).get("gold_locator"),
+                    "old_locator":output_row.get("old_locator") or (output_row.get("observation") or {}).get("old_locator"),
+                    "new_locator":output_row.get("output_locator"), "deletion_observation":output_row.get("observation")}}
+    original = output_row.get("target_row") or {}
+    if context["output_doc"]:
+        locator = output_row.get("output_locator")
+        physical = _physical_amount(locator, context)
+        if not physical or not physical.get("unit"):
+            return {"class":"B5", "evidence":{"reason":"output_location_or_amount_unresolved",
+                    "output_locator":locator, "observed":{k:output_row.get(k) for k in ("value","unit")}, "physical":physical}}
+        observed = {k:output_row.get(k) for k in ("value","unit","decimal_places")}
+        if (_unit(observed["unit"]) != physical["unit"] or sources.number(observed["value"]) is None
+                or Decimal(sources.number(observed["value"])) != Decimal(physical["value"])
+                or (observed["decimal_places"] is not None and observed["decimal_places"] != physical["decimal_places"])):
+            return {"class":"B5", "evidence":{"reason":"output_observation_mismatch","output_locator":locator,
+                                              "observed":observed,"physical":physical}}
+        target = _native_context(dict(output_row, **physical), frozen_item, context, "output")
+        records = ()
+    elif "location" in output_row and "label" in output_row:
+        target, records = output_row, ()
+    else:
+        target = _native_context(original, frozen_item, context, "target")
+        target.update({k:output_row[k] for k in ("unit","value","decimal_places") if k in output_row})
+        if "value" not in output_row:
+            target["value"] = None
+        records = context["positions"].get(_site(original.get("gold_locator")), ())
+    assessed = _assess(target,context,records)
+    mapped = {"A1":"B1","A2":"B1","A3":"B3","A4":"B2","A5":"B5"}
+    return {"class":mapped[assessed["class"]], "evidence":assessed["evidence"]}

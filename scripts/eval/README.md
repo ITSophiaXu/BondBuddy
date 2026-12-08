@@ -171,3 +171,11 @@ python scripts/eval/compare_scorecards.py BEFORE/scorecard.json AFTER/scorecard.
 工具先核对两卡各自代次内四个明细文件的组合指纹，再从已核验的 `evidence.json` 按条目编号对齐材料验收项。一个编号含多个复核字段时，分别按其选择器和未指定选择器的剩余部分对齐。矩阵统计全部条目的前后结果和原因，包括新增、删除；清单仅列状态或原因发生变化的项。默认 JSON 输出的定位限于 Word 部件、物理坐标和字符偏移。标准部件沿用原名。其他合法包部件（包括无扩展名的部件）在 `part` 中以 `sha256:` 加部件名的 SHA-256 标识，同一部件跨卡保持一致。
 
 `--out OUTPUT.json` 将结果保存到新的本机文件。需要私下查阅原文时，同时传入 `--with-text --out PRIVATE.json`，工具从对应代次的 `changes.jsonl` 和 `text-audit.jsonl` 读取同编号的原始见证，并按原稿、目标稿、成果各自的唯一物理地址回查文字和字符区间。空数组表示该条目没有可回查的文字见证。带原文的文件只在本机私有目录留存。
+
+## 材料依据台账
+
+用 `npm run eval:evidence -- --case <case_id>` 核对已冻结清单里的数值变化和期间项。命令读取 `BB_EVAL_HOME` 和 `BB_EVAL_CASES_DIR`，校验登记材料、原稿、目标稿和冻结件的 SHA-256。完整的私有依据视图保存在 `evidence/<case_id>.jsonl`。同一目录下的 `<case_id>/manifest.json` 记录输入、输出与工具摘要。重复运行校验既有结果，不覆盖不同结果。
+
+逐行复核草稿可以用 `--rows <json>` 指定。文件含 `draft`、`numeric`、`text` 三个来源，每个来源记录 `path`、`sha256` 以及可选 ZIP 成员 `member`。程序从原包核对冻结件、案例和每个编号及 selector 的原始顺序。每行保留 `item_id`、可选的 `selector` 和 `evidence_kind`。数字行可以带目标稿的物理定位、读值和显示精度。文字行带新旧片段、相应定位和分组。文字命中保留为候选，待复核人确认。人工固定位置使用 `--fixed-ledger <json>` 或登记于 `source-evidence/<case_id>/fixed-positions.json`，其全部记录可在输出包复核。
+
+对一份成稿使用 `--docx <output.docx> --changes <changes.jsonl>` 并用 `--destination <label>` 保存独立结果。程序按成稿位置和实际值写入 B 类依据。摘要、人工确认清单和 20 行分层抽检分别在 `summary.json`、`review.jsonl` 和 `spot-check.md` 中。抽检表供复核人签认。

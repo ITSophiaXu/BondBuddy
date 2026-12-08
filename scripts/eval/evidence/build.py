@@ -1,0 +1,236 @@
+"""Build the separate material-evidence view for a registered case."""
+import json
+import sys
+import zipfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from .ledger import check_denominator, stratified_sample
+from .publish import encoded, jsonlines, publish, sha
+
+VERSION = 'eval-evidence-1'
+RECOMMENDATION = {'A1': 'no_entry', 'A2': 'no_entry', 'A3': 'missing',
+                  'A4': 'erratum_candidate', 'A5': 'unresolved', 'candidate_support': 'unresolved'}
+
+
+def read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def source_rows(job, frozen):
+    if not job.get('input_path'):
+        return ([{'item_id': item['id'], 'evidence_kind': 'number'} for item in frozen['items']
+                 if item['dimension'] == 'number' and item['expect'] in {'change', 'insert', 'delete'}], {})
+    config = read(job['input_path'])
+    def load_part(spec):
+        path = Path(spec['path'])
+        if sha(path.read_bytes()) != spec['sha256']:
+            raise ValueError('EVIDENCE_REVIEW_ARCHIVE_MISMATCH')
+        if spec.get('member'):
+            with zipfile.ZipFile(path) as archive:
+                raw = archive.read(spec['member'])
+        else:
+            raw = path.read_bytes()
+        return json.loads(raw), sha(raw)
+    draft, draft_sha = load_part(config['draft'])
+    digits, digit_sha = load_part(config['numeric'])
+    texts, text_sha = load_part(config['text'])
+    required = sorted((m['role'], m['sha256']) for m in job['materials'])
+    registered = sorted((m['role'], m['sha256']) for m in draft['materials'] if m['role'] != 'historical')
+    if (draft['expected_sha256'] != job['expected_sha256'] or draft['case_id'] != job['case_id']
+            or texts['source_draft_sha256'] != draft_sha or required != registered
+            or [m['sha256'] for m in draft['materials'] if m['role']=='historical'] != [frozen['sources']['historical_sha256']]):
+        raise ValueError('EVIDENCE_REVIEW_SOURCE_MISMATCH')
+    rows = [dict(row,evidence_kind='number') for row in digits['items']] + [
+        dict(row,evidence_kind='text') for row in texts['rows']]
+    text_order_ok = all(row['text_row'] == index and row['row'] == len(digits['items']) + index
+                        for index, row in enumerate(texts['rows'], 1))
+    if not text_order_ok or [key(row) for row in draft['items']] != [key(row) for row in rows]:
+        raise ValueError('EVIDENCE_REVIEW_OCCURRENCE_MISMATCH')
+    return rows, {'draft_sha256':draft_sha, 'numeric_sha256':digit_sha, 'text_sha256':text_sha,
+                  'archive_sha256':{k:config[k]['sha256'] for k in ('draft','numeric','text')}}
+
+
+def key(row):
+    return (row['item_id'], json.dumps(row.get('selector') or None, sort_keys=True))
+
+
+def fixed_positions(job):
+    if not job.get('fixed_path'):
+        return {}, []
+    ref = read(job['fixed_path'])
+    if ref['case_id'] != job['case_id'] or ref['expected_sha256'] != job['expected_sha256']:
+        raise ValueError('EVIDENCE_FIXED_SOURCE_MISMATCH')
+    found = {}
+    for entry in ref['rows']:
+        if (key(entry) in found or entry['class'] not in RECOMMENDATION or not entry.get('evidence')
+                or not entry.get('reviewer') or entry['reviewer'] == 'codex-auto'):
+            raise ValueError('EVIDENCE_FIXED_POSITION_INVALID')
+        found[key(entry)] = entry
+    return found, ref['rows']
+
+
+def read_output_changes(job):
+    from scripts.eval.compare_scorecards import verified_sidecars
+    changes = Path(job['changes_path']).resolve()
+    directory = changes.parent
+    card = read(directory.parent / 'scorecard.json')
+    if (changes.name != 'changes.jsonl' or card['case_id'] != job['case_id'] or
+            card['expected_sha256'] != job['expected_sha256'] or
+            not card['changes_ref'].endswith('/' + directory.name + '/changes.jsonl')):
+        raise ValueError('EVIDENCE_SCORE_GENERATION_MISMATCH')
+    snapshots = verified_sidecars(directory, with_text=True)
+    evidence = json.loads(snapshots['evidence.json'])
+    if evidence.get('output_sha256') != sha(Path(job['output_docx']).read_bytes()):
+        raise ValueError('EVIDENCE_SCORED_DOCUMENT_MISMATCH')
+    return [json.loads(line) for line in snapshots['changes.jsonl'].splitlines() if line.strip()]
+
+
+def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
+    from .number_support import numeric_output
+    classes = {r['item_id']:r['class'] for r in evidence_rows if r['kind'] == 'number'}
+    monetary_units = {'CNY', 'CNY_10K', 'CNY_100M', '元', '万元', '亿元'}
+    financial_tables, financial_rows = set(), set()
+    for change in records:
+        old = (change.get('detail') or {}).get('old') or {}
+        loc = change.get('old_locator') or {}
+        if change.get('kind') == 'table_cell' and old.get('unit') in monetary_units and 'table' in loc:
+            table = (loc.get('part'), loc['table'])
+            financial_tables.add(table)
+            if 'row' in loc:
+                financial_rows.add((*table, loc['row']))
+    assessed = []
+    for change in records:
+        iid = change.get('item_id', change.get('id'))
+        item = frozen_items.get(iid, change)
+        disposition = change.get('state') or change.get('status') or change.get('verdict')
+        actual = change.get('actual')
+        deleted = actual in {'removed', 'deleted'} or change.get('deleted', False)
+        old_location = change.get('old_locator') or {}
+        physical_table = (old_location.get('part'), old_location.get('table'))
+        kind = item.get('kind')
+        financial_structure = ((kind == 'table' and physical_table in financial_tables) or
+                               (kind in {'table_row', 'row'} and (*physical_table, old_location.get('row')) in financial_rows))
+        numeric = item.get('dimension') == 'number' and kind != 'period_expr'
+        if not (numeric or financial_structure or change.get('required_financial')):
+            continue
+        required = change.get('required_financial', item.get('expect') in {'retain', 'change', 'insert'})
+        eligible = (disposition in {'changed_wrong', 'extra_change', 'extra_addition', 'soft_value_mismatch'} or
+                    change.get('soft_value_mismatch') or
+                    (classes.get(iid) in {'A3','A4','A5'} and actual in {'changed','added','deleted','removed'}) or
+                    (deleted and required))
+        if not eligible:
+            continue
+        observed = (change.get('detail') or {}).get('new') or change.get('observed') or {}
+        request = {**change, **observed, 'output_locator':change.get('locator') or change.get('output_locator'),
+                   'target_row':target_rows.get(iid, {}), 'deleted':deleted, 'required_financial':required,
+                   'observation':{'old_locator':old_location, 'actual':actual, 'state':disposition}}
+        result = numeric_output(request, item, ctx)
+        assessed.append({'item_id':iid, 'output_locator':request['output_locator'], 'old_locator':old_location,
+                         'judge':'codex-auto', **result})
+    return assessed
+
+
+def build(job):
+    from .number_support import build_material_context, numeric_row
+    from .text_support import build_text_context, text_row
+
+    frozen = read(job['expected_path'])
+    frozen_items = {item['id']:item for item in frozen['items']}
+    inputs, inputs_hashes = source_rows(job, frozen)
+    fixed, fixed_rows = fixed_positions(job)
+    numeric_ctx = build_material_context(job['materials'], frozen['target']['stock'], job['gold_path'], job['historical_path'],
+                                         core_path=job.get('core_path'), output_docx=job.get('output_docx'))
+    text_ctx = build_text_context(job['materials']) if any(r['evidence_kind'] == 'text' for r in inputs) else None
+    rows = []
+    for index, raw in enumerate(inputs, 1):
+        iid = raw['item_id']
+        kind = raw['evidence_kind']
+        item = frozen_items.get(iid, {})
+        confirmed = fixed.get(key(raw))
+        if confirmed:
+            result = confirmed
+        elif kind == 'text':
+            result = text_row(raw, item, text_ctx)
+        elif kind == 'number' and item.get('dimension') == 'number':
+            result = numeric_row(raw, item, numeric_ctx)
+        else:
+            raise ValueError('EVIDENCE_ROW_NOT_BOUND')
+        outcome = {'候选支持':'candidate_support', 'A3候选':'A3'}.get(result['class'], result['class'])
+        if outcome not in RECOMMENDATION or not result.get('evidence'):
+            raise ValueError('EVIDENCE_CLASS_OR_PROOF_MISSING')
+        row = {'row_number':index, 'item_id':iid, 'selector':raw.get('selector'), 'kind':kind,
+               'class':outcome,'recommended_status':RECOMMENDATION[outcome],
+               'method':confirmed['reviewer'] if confirmed else 'codex-auto', 'evidence':result['evidence']}
+        if kind == 'text':
+            row.update(group=raw.get('group'), group_id=raw.get('group_id'),
+                       target_locator=raw.get('new_locator'), original_locator=raw.get('old_locator'))
+        else:
+            row.update(target_locator=raw.get('gold_locator') or item.get('anchor'), v11_source=item.get('source'),
+                       v11_strength=item.get('strength'), target=raw.get('display_value') or item.get('new'))
+            previous = row['v11_source'] == 'found'
+            supported = outcome in {'A1', 'A2'}
+            row['v11_comparison'] = ('both' if previous else 'ledger_only') if supported else ('v11_only' if previous else 'neither')
+            row['comparison_reason'] = row['evidence'].get('reason', 'human_reviewed_position')
+        rows.append(row)
+    check_denominator(inputs, rows)
+    if [key(r) for r in inputs] != [key(r) for r in rows]:
+        raise ValueError('EVIDENCE_SELECTOR_MISMATCH')
+    ledger_name = job['case_id'] + '.jsonl'
+    ledger = jsonlines(rows)
+    totals = Counter((r['kind'],r['class']) for r in rows)
+    stats = {'rows':len(rows), 'distinct_ids':len({r['item_id'] for r in rows}),
+             'class_counts':{k:dict((s,n) for (t,s),n in totals.items() if t==k) for k in ('number','text')},
+             'recommended_status':dict(Counter(r['recommended_status'] for r in rows))}
+    changes = []
+    if job.get('changes_path'):
+        records = read_output_changes(job)
+        changes = assess_changes(records, rows, frozen_items, numeric_ctx, {r['item_id']:r for r in inputs if r['evidence_kind']=='number'})
+    base = job['case_id'] + '/'
+    groups = defaultdict(Counter)
+    comparison = Counter()
+    for r in rows:
+        if r['kind'] == 'text':
+            groups[r['group']][r['class']] += 1
+        else:
+            comparison[(r['v11_comparison'], r['comparison_reason'])] += 1
+    stats['text_groups'] = groups
+    stats['v11_comparison'] = {k:dict((c,v) for (p,c),v in comparison.items() if p==k)
+                               for k in ('both','v11_only','ledger_only','neither')}
+    stats['output_counts'] = dict(Counter(c['class'] for c in changes))
+    review = [r for r in rows if r['class'] in {'A4','A5','candidate_support'} or
+              (r['kind']=='text' and r['class']=='A3') or r['evidence'].get('needs_review')]
+    selected = stratified_sample(rows, sha(ledger))
+    sample = ['# 分层抽检', '', '按行号打开同包 JSONL，对照目标定位、材料证据与建议。', '',
+              '| 行号 | item_id | 类别 | 结论 | 目标定位 | 核验依据 | 复核人 | 同意或不符 | 备注 |',
+              '|---:|---|---|---|---|---|---|---|---|']
+    for r in selected:
+        location = json.dumps(r['target_locator'], ensure_ascii=False, separators=(',',':')).replace('|','&#124;')
+        reason = r['evidence'].get('reason','human_reviewed_position').replace('|','&#124;')
+        sample.append(f"| {r['row_number']} | {r['item_id']} | {r['kind']} | {r['class']} | {location} | {reason} | | | |")
+    artifacts = {ledger_name:ledger,base+'summary.json':encoded(stats),
+                 base+'review.jsonl':jsonlines(review + [c for c in changes if c['class']=='B5']),
+                 base+'spot-check.md':('\n'.join(sample)+'\n').encode()}
+    if job.get('changes_path'):
+        artifacts[base+'output-evidence.jsonl'] = jsonlines(changes)
+    if fixed_rows:
+        artifacts[base+'fixed-positions.jsonl'] = jsonlines(fixed_rows)
+    meta = {'tool_version':VERSION, 'case_id':job['case_id'],'expected_sha256':job['expected_sha256'],
+            'historical_sha256':frozen['sources']['historical_sha256'],'gold_sha256':frozen['sources']['gold_sha256'],
+            'materials':[{'role':m['role'],'sha256':m['sha256']} for m in job['materials']],
+            'inputs':inputs_hashes,'files':{name:sha(content) for name,content in artifacts.items()},
+            'fixed_positions':len(fixed_rows),'review_rows':len(review),'spot_check_rows':len(selected)}
+    for field in ('core_path','fixed_path','changes_path','output_docx'):
+        if job.get(field):
+            meta['inputs'][field.removesuffix('_path') + '_sha256'] = sha(Path(job[field]).read_bytes())
+    sources_dir = Path(__file__).parent
+    tool_files = sorted(p for p in sources_dir.glob('*.py') if not p.name.startswith('test_'))
+    tool_files.append(sources_dir.parent / 'evidence.mjs')
+    meta['tool_sha256'] = sha(encoded({p.name:sha(p.read_bytes().replace(b'\r\n', b'\n')) for p in tool_files}))
+    artifacts[base+'manifest.json'] = encoded(meta)
+    publish(job['directory'],ledger_name,artifacts)
+    return {'rows':len(rows),'ledger_sha256':sha(ledger),'review_rows':len(review),'spot_check_rows':len(selected)}
+
+
+if __name__ == '__main__':
+    print(json.dumps(build(json.load(sys.stdin))))
