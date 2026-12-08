@@ -7,6 +7,30 @@ def fact(label, value, location, **changes):
     return dict(dict(label=label, value=value, location=location, subject="entity A", period="2024-12-31", basis="consolidated", unit="元"), **changes)
 
 
+def document(cleanup, ctx, side, label, amount, basis, date, shifted=False):
+    """Read a real DOCX through the --output document reader, including changed physical slots."""
+    import tempfile
+    from pathlib import Path
+    from docx import Document
+    from number_support import read_docx, _doc_index
+    folder = tempfile.TemporaryDirectory()
+    cleanup(folder.cleanup)
+    path = Path(folder.name)/"report.docx"
+    doc = Document()
+    doc.add_heading("发行人财务信息",level=1)
+    if shifted:
+        doc.add_table(rows=1,cols=1).cell(0,0).text = "合成说明"
+    doc.add_paragraph("发行人"+basis+"财务指标")
+    table = doc.add_table(rows=2,cols=2)
+    for cell,text in zip(table._cells,("项目",date,label,amount)):
+        cell.text = text
+    doc.save(path)
+    view = read_docx(path)
+    ctx[side+"_doc"] = _doc_index(view)
+    ctx["entities"] = {"issuer":"entity A", "issuer_aliases":[], "related_allowed":[], "foreign_entities":[]}
+    return view["tables"][-1]["rows"][1]["cells"][1]["locator"]
+
+
 class NumberSupportTests(unittest.TestCase):
     def test_identity_precision_and_unit(self):
         demand = fact("货币资金", "1.23", "target/t1/r3/c2", unit="万元")
@@ -33,6 +57,9 @@ class NumberSupportTests(unittest.TestCase):
         rule = {"label":"净资产", "op":"difference", "inputs":[{"label":"资产"}, {"label":"负债"}]}
         result = numeric_row(demand, {}, build_numeric_context([left, right], formulas=[rule]))
         self.assertEqual("A2", result["class"])
+        rule["definition"] = {"locator":"rules/section1"}
+        explained = numeric_row(demand,{},build_numeric_context([left,right],formulas=[rule]))
+        self.assertEqual(rule["definition"],explained["evidence"]["definition"])
         for item in (left, right):
             self.assertIn(item["location"], str(result["evidence"]))
         self.assertEqual("A3", numeric_row(demand, {}, build_numeric_context([left, right]))["class"])
@@ -41,9 +68,15 @@ class NumberSupportTests(unittest.TestCase):
         demand = fact("货币资金", "11", "target/t1/r1/c1")
         source = fact("货币资金", "12", "material/t3/r1/c1")
         ctx = build_numeric_context([source])
-        self.assertEqual("B1", numeric_output({**demand, "value":"12"}, {}, ctx)["class"])
-        self.assertEqual("B2", numeric_output(demand, {}, ctx)["class"])
-        self.assertEqual("B4", numeric_output({**demand, "required_financial":True, "deleted":True}, {}, ctx)["class"])
+        for output, verdict in (("12","B1"), ("11","B2")):
+            loc = document(self.addCleanup,ctx,"output","货币资金",output+"元","合并","2024年12月31日")
+            request = {"output_locator":loc,"value":output,"unit":"CNY","decimal_places":0}
+            self.assertEqual(verdict,numeric_output(request,{},ctx)["class"])
+        handle = {"part":"main","table":0,"row":1,"cell":1}
+        deletion = {"required_financial":True,"deleted":True,"observation":{"actual":"deleted"}}
+        self.assertEqual("B4", numeric_output(dict(deletion,old_locator=handle), {}, ctx)["class"])
+        self.assertEqual("unassessed", numeric_output(deletion, {}, ctx)["class"])
+        self.assertEqual("unassessed", numeric_output(dict(deletion,old_locator=handle,physical_observation=False), {}, ctx)["class"])
 
     def test_r2_display_value_uses_the_stated_unit(self):
         from number_support import _native_context
@@ -74,7 +107,8 @@ class NumberSupportTests(unittest.TestCase):
         cell = {"locator":loc, "text":"14", "unit":"CNY"}
         ctx["output_doc"] = {("main",0,1,1):({"caption":"", "unit":"CNY"}, {"label":"货币资金","cells":[cell]}, {"header":"", "unit":"CNY"},"")}
         got = numeric_output({"output_locator":loc,"unit":"CNY","value":"16"}, {}, ctx)
-        self.assertEqual("B5",got["class"])
+        self.assertEqual("unassessed",got["class"])
+        self.assertTrue(got["needs_review"])
         self.assertEqual("output_observation_mismatch",got["evidence"]["reason"])
         got = numeric_output({"output_locator":{**loc,"row":3},"unit":"CNY","value":"16"}, {}, ctx)
         self.assertEqual("output_location_or_amount_unresolved",got["evidence"]["reason"])
@@ -117,3 +151,46 @@ class NumberSupportTests(unittest.TestCase):
         self.assertEqual(marked["label"],result["evidence"]["sources"][0]["label"])
         other = dict(marked,label="  ＊其他融资支出")
         self.assertNotEqual("A1",numeric_row(demand,{},build_numeric_context([other]))["class"])
+
+    def test_output_scope_disagreement_needs_two_material_witnesses(self):
+        main = fact("货币资金","10","material/one",unit="CNY",material_sha256="a"*64)
+        other = fact("货币资金","11","material/two",unit="CNY",basis="parent",material_sha256="b"*64)
+        ctx = build_numeric_context([main,other])
+        a = document(self.addCleanup,ctx,"target","货币资金","10元","合并","2024年12月31日")
+        b = document(self.addCleanup,ctx,"output","货币资金","11元","母公司","2024年12月31日")
+        req = {"target_row":{"gold_locator":a,"unit":"CNY","display_value":"10"},
+               "output_locator":b,"unit":"CNY","value":"11","decimal_places":0}
+        got = numeric_output(req,{},ctx)
+        self.assertEqual("B5",got["class"])
+        self.assertEqual("material/one",got["evidence"]["target_basis"]["sources"][0]["location"])
+        self.assertEqual("material/two",got["evidence"]["output_basis"]["sources"][0]["location"])
+        # A disclosure with no clear scope must remain open with zero or one witnessed basis.
+        b = document(self.addCleanup,ctx,"output","货币资金","11元","","2024年12月31日")
+        for single in ([],[main],[other],[main,dict(other,period="2023-12-31")]):
+            ctx["buckets"] = build_numeric_context(single)["buckets"]
+            result = numeric_output(dict(req,output_locator=b),{},ctx)
+            self.assertEqual("unassessed",result["class"])
+            self.assertTrue(result["needs_review"])
+        ctx["output_doc"] = {}
+        self.assertEqual("unassessed",numeric_output(req,{},ctx)["class"])
+
+    def test_output_recalculates_registered_formula_at_identical_disclosure(self):
+        ctx = build_numeric_context([])
+        a = document(self.addCleanup,ctx,"target","流动比率","2.00倍","合并","2024年12月31日")
+        parts = {"consolidated.current_assets":fact("流动资产合计","7","source/c1",unit="CNY",material_sha256="a"*64),
+                 "consolidated.current_liabilities":fact("流动负债合计","3","source/c2",unit="CNY",material_sha256="a"*64)}
+        pos = {"pos_id":"P1","anchor":{"row_label":"流动比率","column":{"period":{"end":"2024-12-31"}}},
+               "metric_scope":"consolidated"}
+        metric = {"key":"consolidated.current_ratio","expected":{"unit":"TIMES"},
+                  "formula":{"source_expression":"流动资产合计/流动负债合计","expr":"current_assets/current_liabilities"}}
+        ctx["positions"][(a["part"],a["table"],a["row"],a["cell"])] = [(pos,metric,parts)]
+        req = {"target_row":{"gold_locator":a,"unit":"TIMES","display_value":"2.00"},
+               "unit":"TIMES","value":"2.33","decimal_places":2}
+        b = document(self.addCleanup,ctx,"output","流动比率","2.33倍","合并","2024年12月31日",shifted=True)
+        self.assertNotEqual(a,b)
+        got = numeric_output(dict(req,output_locator=b),{},ctx)
+        self.assertEqual("B1",got["class"])
+        self.assertIn("source/c1",str(got["evidence"]["inputs"]))
+        self.assertIn("source/c2",str(got["evidence"]["inputs"]))
+        wrong = document(self.addCleanup,ctx,"output","流动比率","2.33倍","合并","2023年12月31日",shifted=True)
+        self.assertNotEqual("B1", numeric_output(dict(req,output_locator=wrong),{},ctx)["class"])

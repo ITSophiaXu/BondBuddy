@@ -366,7 +366,8 @@ def _compute_rule(rule, target, context):
             value = (operands[0] if op=="share" else operands[0]-operands[1]) / operands[1] * 100
         else:
             return None
-    return value, {"formula":op, "inputs":records, "result":str(value), "unit":target["unit"]}
+    return value, {"formula":op, "inputs":records, "result":str(value), "unit":target["unit"],
+                   **({"definition":rule["definition"]} if rule.get("definition") else {})}
 
 
 def _core_value(position, metric, checked, target):
@@ -501,23 +502,23 @@ def numeric_row(draft_row, frozen_item, context):
     return result
 
 
-def _physical_amount(locator, context):
+def _physical_amount(locator, context, side="output"):
     site = _site(locator)
     if not site:
         return None
     if "table" in locator:
-        node = context["output_doc"].get(site)
+        node = context[side + "_doc"].get(site)
         if not node:
             return None
         table, row, column, _ = node
-        cell = next((c for c in row["cells"] if c.get("locator") == locator), None)
+        cell = next((c for c in row["cells"] if _site(c.get("locator")) == site), None)
         if not cell:
             return None
         row_unit = numbers.unit_from_text(row["label"]) if re.search(r"[（(%％]", row["label"]) else None
         unit = row_unit or column.get("unit") or cell.get("unit") or table.get("unit")
         parsed = numbers.parse_number(cell["text"],context="cell",unit=unit)
     else:
-        paragraph = context["output_doc"].get(site[:2])
+        paragraph = context[side + "_doc"].get(site[:2])
         if not paragraph:
             return None
         tokens = numbers.scan_numbers(paragraph["text"],context="narrative")
@@ -527,35 +528,118 @@ def _physical_amount(locator, context):
     return {"value":str(parsed["value"]), "unit":parsed.get("unit"), "decimal_places":parsed["decimal_places"]}
 
 
-def numeric_output(output_row, frozen_item, context):
-    if output_row.get("deleted") and output_row.get("required_financial"):
-        return {"class":"B4", "evidence":{"reason":"required_financial_disclosure_deleted",
-                    "target_location":output_row.get("location") or (output_row.get("target_row") or {}).get("gold_locator"),
-                    "old_locator":output_row.get("old_locator") or (output_row.get("observation") or {}).get("old_locator"),
-                    "new_locator":output_row.get("output_locator"), "deletion_observation":output_row.get("observation")}}
-    original = output_row.get("target_row") or {}
-    if context["output_doc"]:
-        locator = output_row.get("output_locator")
-        physical = _physical_amount(locator, context)
-        if not physical or not physical.get("unit"):
-            return {"class":"B5", "evidence":{"reason":"output_location_or_amount_unresolved",
-                    "output_locator":locator, "observed":{k:output_row.get(k) for k in ("value","unit")}, "physical":physical}}
-        observed = {k:output_row.get(k) for k in ("value","unit","decimal_places")}
-        if (_unit(observed["unit"]) != physical["unit"] or sources.number(observed["value"]) is None
-                or Decimal(sources.number(observed["value"])) != Decimal(physical["value"])
-                or (observed["decimal_places"] is not None and observed["decimal_places"] != physical["decimal_places"])):
-            return {"class":"B5", "evidence":{"reason":"output_observation_mismatch","output_locator":locator,
-                                              "observed":observed,"physical":physical}}
-        target = _native_context(dict(output_row, **physical), frozen_item, context, "output")
-        records = ()
-    elif "location" in output_row and "label" in output_row:
-        target, records = output_row, ()
+def _unassessed(reason, **detail):
+    return {"class":"unassessed", "needs_review":True, "evidence":{"reason":reason, **detail}}
+
+
+def _document_period(target, context, side):
+    locator = target.get("location") or {}
+    site = _site(locator)
+    if not site:
+        return False
+    if "table" in locator:
+        node = context[side + "_doc"].get(site)
+        if not node:
+            return False
+        column = node[2]
+        periods = column.get("periods") or [column.get("period")]
     else:
-        target = _native_context(original, frozen_item, context, "target")
-        target.update({k:output_row[k] for k in ("unit","value","decimal_places") if k in output_row})
-        if "value" not in output_row:
-            target["value"] = None
-        records = context["positions"].get(_site(original.get("gold_locator")), ())
-    assessed = _assess(target,context,records)
-    mapped = {"A1":"B1","A2":"B1","A3":"B3","A4":"B2","A5":"B5"}
+        from scripts.eval.scorers.update.periods import scan_periods
+        block = context[side + "_doc"].get(site[:2]) or {}
+        # A period elsewhere in a different sentence cannot qualify this disclosure.
+        text = block.get("text", "")
+        prefix = re.split("[。；;！？!?]", text[:locator["start"]])[-1]
+        periods = [p.get("period") for p in scan_periods(prefix)]
+        if len({_period(p) for p in periods if p}) != 1:
+            return False
+    return bool(_period(target.get("period"))) and _period(target["period"]) in [_period(p) for p in periods]
+
+
+def _same_metric(before, after, context):
+    label = _labelled(context,before.get("label"))
+    return (bool(label and before.get("subject"))
+            and label == _labelled(context,after.get("label"))
+            and sources.compact(before["subject"]) == sources.compact(after.get("subject"))
+            and _period(before.get("period")) == _period(after.get("period"))
+            and _convert("1",before.get("unit"),after.get("unit")) is not None
+            and not (before.get("qualifier") or after.get("qualifier"))
+            and _document_period(before,context,"target") and _document_period(after,context,"output"))
+
+
+def _basis_witnesses(target, context):
+    records = context["buckets"].get(_labelled(context,target["label"]), ())
+    by_basis = defaultdict(list)
+    for source in records:
+        basis = source.get("basis")
+        if not basis or (target.get("basis") and target["basis"]!=basis):
+            continue
+        if not source.get("location") or not source.get("material_sha256") or not _identical(dict(target,basis=basis),source):
+            continue
+        value = _convert(source["value"],source.get("unit"),target["unit"])
+        if value is not None:
+            by_basis[basis].append((source,value))
+    # Conflicting values within one scope cannot authenticate that interpretation.
+    return {basis:{"basis":basis,"reported":_ref(target),"sources":[_ref(s) for s,v in rows]}
+            for basis,rows in by_basis.items() if all(_display_equal(v,target) for s,v in rows)}
+
+
+def _frozen_output_records(before, after, records):
+    basis = after.get("basis")
+    if not basis or basis != before.get("basis"):
+        return ()
+    compatible = []
+    end = dict(_period(after["period"])).get("end")
+    for pos, metric, inputs in records:
+        if not metric.get("formula") or pos.get("metric_scope") != basis:
+            continue
+        checked = all(s.get("material_sha256") and s.get("location") and s.get("basis")==basis
+                      and sources.compact(s.get("subject"))==sources.compact(after["subject"])
+                      and dict(_period(s.get("period"))).get("end")==end for s in inputs.values())
+        if inputs and checked:
+            compatible.append((pos,metric,inputs))
+    return compatible
+
+
+def numeric_output(output_row, frozen_item, context):
+    observation = output_row.get("observation") or {}
+    if output_row.get("deleted") and output_row.get("required_financial"):
+        old = output_row.get("old_locator") or observation.get("old_locator")
+        deletion = {"old_locator":old, "new_locator":output_row.get("output_locator"),"deletion_observation":observation,
+                    "target_location":output_row.get("location") or (output_row.get("target_row") or {}).get("gold_locator")}
+        if (not isinstance(old,dict) or not old.get("part") or not any(type(old.get(k)) is int for k in ("table","paragraph"))
+                or observation.get("actual") not in {"removed","deleted"} or output_row.get("physical_observation") is False):
+            return _unassessed("required_deletion_lacks_physical_observation", **deletion)
+        return {"class":"B4", "evidence":dict(deletion,reason="required_financial_disclosure_deleted")}
+    locator = output_row.get("output_locator")
+    observed = {k:output_row.get(k) for k in ("value","unit","decimal_places")}
+    physical = _physical_amount(locator, context)
+    if not physical or not physical.get("unit"):
+        return _unassessed("output_location_or_amount_unresolved",output_locator=locator,observed=observed,physical=physical)
+    if (_unit(observed["unit"]) != physical["unit"] or sources.number(observed["value"]) is None
+            or Decimal(sources.number(observed["value"])) != Decimal(physical["value"])
+            or (observed["decimal_places"] is not None and observed["decimal_places"] != physical["decimal_places"])):
+        return _unassessed("output_observation_mismatch",output_locator=locator,observed=observed,physical=physical)
+    actual = _native_context(dict(output_row, **physical), frozen_item, context, "output")
+    original = output_row.get("target_row") or {}
+    if not original.get("gold_locator") and frozen_item.get("id"):
+        original = _recover_target(frozen_item,context)
+    gold_locator = original.get("gold_locator")
+    target_read = _physical_amount(gold_locator,context,"target")
+    records = ()
+    if target_read and target_read.get("unit"):
+        before = _native_context({**original,**target_read,"display_value":target_read["value"]},frozen_item,context,"target")
+        if _same_metric(before, actual, context):
+            if not _display_equal(_convert(before["value"],before["unit"],actual["unit"]),actual):
+                first = _basis_witnesses(before,context)
+                second = _basis_witnesses(actual,context)
+                for target_basis, target_proof in first.items():
+                    for output_basis, output_proof in second.items():
+                        if target_basis != output_basis:
+                            return {"class":"B5","evidence":{"reason":"two_materially_supported_bases",
+                                    "target_basis":target_proof,"output_basis":output_proof}}
+            records = _frozen_output_records(before,actual,context["positions"].get(_site(gold_locator), ()))
+    assessed = _assess(actual,context,records)
+    mapped = {"A1":"B1","A2":"B1","A3":"B3","A4":"B2"}
+    if assessed["class"] not in mapped:
+        return _unassessed("insufficient_evidence_for_basis_disagreement",assessment=assessed["evidence"],physical=physical)
     return {"class":mapped[assessed["class"]], "evidence":assessed["evidence"]}

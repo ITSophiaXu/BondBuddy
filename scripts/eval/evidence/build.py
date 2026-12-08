@@ -70,6 +70,37 @@ def fixed_positions(job):
     return found, ref['rows']
 
 
+def formula_definitions(job):
+    path = Path(job['source_directory']) / 'evidence-formulas.json'
+    if not path.is_file():
+        return [], None
+    raw = path.read_bytes()
+    registration = json.loads(raw)
+    if (registration.get('case_id') != job['case_id'] or
+            registration.get('expected_sha256') != job['expected_sha256']):
+        raise ValueError('EVIDENCE_FORMULA_CASE_MISMATCH')
+    materials = {m['sha256'] for m in job['materials']}
+    rules = registration['rules']
+    for rule in rules:
+        definition = rule.get('definition') or {}
+        operands = rule.get('inputs') or []
+        if (not rule.get('label') or rule.get('op') not in {'sum','difference','share','growth'}
+                or definition.get('material_sha256') not in materials or not definition.get('location')
+                or len(operands) < 2 or not all(isinstance(x,dict) and x.get('label') for x in operands)):
+            raise ValueError('EVIDENCE_FORMULA_DEFINITION_INVALID')
+    return rules, sha(raw)
+
+
+def output_summary(records):
+    if records is None:
+        return {'assessed': False, 'counts': None, 'unassessed': None}
+    frequencies = Counter(r['class'] for r in records)
+    codes = ('B1','B2','B3','B4','B5')
+    if set(frequencies) - {*codes,'unassessed'}:
+        raise ValueError('EVIDENCE_OUTPUT_CLASS_UNKNOWN')
+    return {'assessed':True, 'counts':{k:frequencies[k] for k in codes}, 'unassessed':frequencies['unassessed']}
+
+
 def read_output_changes(job):
     from scripts.eval.compare_scorecards import verified_sidecars
     changes = Path(job['changes_path']).resolve()
@@ -94,7 +125,7 @@ def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
     for change in records:
         old = (change.get('detail') or {}).get('old') or {}
         loc = change.get('old_locator') or {}
-        if change.get('kind') == 'table_cell' and old.get('unit') in monetary_units and 'table' in loc:
+        if change.get('expect') in {'retain','change','insert'} and change.get('kind') == 'table_cell' and old.get('unit') in monetary_units and 'table' in loc:
             table = (loc.get('part'), loc['table'])
             financial_tables.add(table)
             if 'row' in loc:
@@ -109,7 +140,7 @@ def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
         old_location = change.get('old_locator') or {}
         physical_table = (old_location.get('part'), old_location.get('table'))
         kind = item.get('kind')
-        financial_structure = ((kind == 'table' and physical_table in financial_tables) or
+        financial_structure = ((kind in {'table_shape','table'} and physical_table in financial_tables) or
                                (kind in {'table_row', 'row'} and (*physical_table, old_location.get('row')) in financial_rows))
         numeric = item.get('dimension') == 'number' and kind != 'period_expr'
         if not (numeric or financial_structure or change.get('required_financial')):
@@ -124,6 +155,7 @@ def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
         observed = (change.get('detail') or {}).get('new') or change.get('observed') or {}
         request = {**change, **observed, 'output_locator':change.get('locator') or change.get('output_locator'),
                    'target_row':target_rows.get(iid, {}), 'deleted':deleted, 'required_financial':required,
+                   'physical_observation':bool(old_location and (change.get('detail') or {}).get('old') is not None),
                    'observation':{'old_locator':old_location, 'actual':actual, 'state':disposition}}
         result = numeric_output(request, item, ctx)
         assessed.append({'item_id':iid, 'output_locator':request['output_locator'], 'old_locator':old_location,
@@ -139,8 +171,23 @@ def build(job):
     frozen_items = {item['id']:item for item in frozen['items']}
     inputs, inputs_hashes = source_rows(job, frozen)
     fixed, fixed_rows = fixed_positions(job)
+    formulas, formula_sha = formula_definitions(job)
+    if formula_sha:
+        inputs_hashes['formula_definitions_sha256'] = formula_sha
     numeric_ctx = build_material_context(job['materials'], frozen['target']['stock'], job['gold_path'], job['historical_path'],
-                                         core_path=job.get('core_path'), output_docx=job.get('output_docx'))
+                                         core_path=job.get('core_path'), output_docx=job.get('output_docx'), formulas=formulas)
+    period_amounts = None
+    amount_results = {}
+    if any(frozen_items.get(row['item_id'], {}).get('kind') == 'period_expr' for row in inputs):
+        from .period_support import prepare_period_amounts
+        from .period_support import period_row
+        draft_numbers = {r['item_id']:r for r in inputs if r['evidence_kind'] == 'number'}
+        for iid, item in frozen_items.items():
+            if item.get('kind') not in {'narrative_number','table_cell'} or item.get('dimension') != 'number':
+                continue
+            raw = draft_numbers.get(iid, {'item_id':iid})
+            amount_results[iid] = numeric_row(raw,item,numeric_ctx)
+        period_amounts = prepare_period_amounts([{'item_id':iid, **result} for iid,result in amount_results.items()])
     text_ctx = build_text_context(job['materials']) if any(r['evidence_kind'] == 'text' for r in inputs) else None
     rows = []
     for index, raw in enumerate(inputs, 1):
@@ -152,8 +199,10 @@ def build(job):
             result = confirmed
         elif kind == 'text':
             result = text_row(raw, item, text_ctx)
+        elif kind == 'number' and item.get('kind') == 'period_expr':
+            result = period_row(raw, item, numeric_ctx, period_amounts)
         elif kind == 'number' and item.get('dimension') == 'number':
-            result = numeric_row(raw, item, numeric_ctx)
+            result = amount_results[iid] if iid in amount_results else numeric_row(raw, item, numeric_ctx)
         else:
             raise ValueError('EVIDENCE_ROW_NOT_BOUND')
         outcome = {'候选支持':'candidate_support', 'A3候选':'A3'}.get(result['class'], result['class'])
@@ -197,9 +246,10 @@ def build(job):
     stats['text_groups'] = groups
     stats['v11_comparison'] = {k:dict((c,v) for (p,c),v in comparison.items() if p==k)
                                for k in ('both','v11_only','ledger_only','neither')}
-    stats['output_counts'] = dict(Counter(c['class'] for c in changes))
+    stats['output_evidence'] = output_summary(changes if job.get('changes_path') else None)
     review = [r for r in rows if r['class'] in {'A4','A5','candidate_support'} or
               (r['kind']=='text' and r['class']=='A3') or r['evidence'].get('needs_review')]
+    review.extend(c for c in changes if c['class'] in {'B5','unassessed'})
     selected = stratified_sample(rows, sha(ledger))
     sample = ['# 分层抽检', '', '按行号打开同包 JSONL，对照目标定位、材料证据与建议。', '',
               '| 行号 | item_id | 类别 | 结论 | 目标定位 | 核验依据 | 复核人 | 同意或不符 | 备注 |',
@@ -209,7 +259,7 @@ def build(job):
         reason = r['evidence'].get('reason','human_reviewed_position').replace('|','&#124;')
         sample.append(f"| {r['row_number']} | {r['item_id']} | {r['kind']} | {r['class']} | {location} | {reason} | | | |")
     artifacts = {ledger_name:ledger,base+'summary.json':encoded(stats),
-                 base+'review.jsonl':jsonlines(review + [c for c in changes if c['class']=='B5']),
+                 base+'review.jsonl':jsonlines(review),
                  base+'spot-check.md':('\n'.join(sample)+'\n').encode()}
     if job.get('changes_path'):
         artifacts[base+'output-evidence.jsonl'] = jsonlines(changes)

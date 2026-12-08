@@ -37,4 +37,25 @@ test('registered evidence CLI publishes a reproducible ledger with the frozen nu
   assert.deepEqual(rows.map(r=>r.item_id),required.map(r=>r.id));
   assert.equal(receipt.ledger_sha256,await hashFile(ledger));
   assert.ok(rows.every(r=>r.recommended_status && r.evidence));
+
+  await t.test('a frozen period uses the registered amount and its material date', () => {
+    const dates = required.filter(item => item.kind === 'period_expr');
+    assert.ok(dates.length > 0);
+    const byId = new Map(rows.map(row => [row.item_id, row]));
+    const outcomes = dates.map(item => {
+      assert.ok(item.new.period && !Object.hasOwn(item.new, 'value'));
+      const row = byId.get(item.id);
+      assert.deepEqual(row.evidence.target.period, item.new.period);
+      assert.notEqual(row.evidence.reason, 'target_amount_or_unit_unavailable');
+      return row;
+    });
+    const supported = outcomes.find(row => row.evidence.reason === 'period_bound_to_verified_amount');
+    assert.ok(supported, 'Expected a dated financial amount backed by the registered workbook: ' +
+      JSON.stringify(outcomes.map(row => row.evidence.reason)));
+    assert.ok(supported.evidence.bound_amounts.some(amount => amount.item_id && amount.location));
+    assert.ok(supported.evidence.sources.some(source => source.location &&
+      descriptor.materials.some(material => material.sha256 === source.material_sha256) &&
+      JSON.stringify(source.period) === JSON.stringify(supported.evidence.target.period)));
+  });
+
 });

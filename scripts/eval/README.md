@@ -179,3 +179,5 @@ python scripts/eval/compare_scorecards.py BEFORE/scorecard.json AFTER/scorecard.
 逐行复核草稿可以用 `--rows <json>` 指定。文件含 `draft`、`numeric`、`text` 三个来源，每个来源记录 `path`、`sha256` 以及可选 ZIP 成员 `member`。程序从原包核对冻结件、案例和每个编号及 selector 的原始顺序。每行保留 `item_id`、可选的 `selector` 和 `evidence_kind`。数字行可以带目标稿的物理定位、读值和显示精度。文字行带新旧片段、相应定位和分组。文字命中保留为候选，待复核人确认。人工固定位置使用 `--fixed-ledger <json>` 或登记于 `source-evidence/<case_id>/fixed-positions.json`，其全部记录可在输出包复核。
 
 对一份成稿使用 `--docx <output.docx> --changes <changes.jsonl>` 并用 `--destination <label>` 保存独立结果。程序按成稿位置和实际值写入 B 类依据。摘要、人工确认清单和 20 行分层抽检分别在 `summary.json`、`review.jsonl` 和 `spot-check.md` 中。抽检表供复核人签认。
+
+可选的 `source-evidence/<case_id>/evidence-formulas.json` 以 `case_id`、`expected_sha256` 绑定案例。每个 `rules` 条目指定科目、`op`（sum、difference、share 或 growth）、输入科目及公式定义的材料 SHA-256 和位置。成稿汇总分别标记是否评过、B1–B5 的实际计数以及证据不足仍待人工的数量。
