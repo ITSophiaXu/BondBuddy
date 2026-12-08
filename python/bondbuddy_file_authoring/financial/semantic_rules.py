@@ -176,7 +176,7 @@ REVIEW_RULES = {
     'point_year_series': {
         'pattern':r'(?<!\d)(?P<first>\d{4})\s*(?P<left>年末|年底|年度|年)?\s*(?:至|到|[-—–－~～])\s*(?P<last>\d{4})\s*(?P<right>年末|年底|年度)',
         'point_endings':('年末','年底'),
-        'basis':'A literal closed year-end range denotes consecutive calendar year-end point observations only when the explicit respectively series has the exact corresponding cardinality. A source with ambiguous assignment remains possible conflicting evidence.',
+        'basis':'A literal closed year-end range denotes consecutive calendar year-end point observations only when the explicit series has the exact corresponding cardinality; an explicitly annual flow range provides each complete calendar-year interval. A source with ambiguous assignment remains possible conflicting evidence.',
         'counterexample':'Do not infer a flow start, reverse an unclear range, expand an entity/event date, collapse duplicate periods, or attach every unmatched amount to the final period.'},
     'reference_prefix': {'pattern':r'(?:发行人|本公司|合并|母公司|披露的|披露|所列|报告的)*',
         'basis':'Explicit owner and scope prefixes qualify an ordinary account citation',

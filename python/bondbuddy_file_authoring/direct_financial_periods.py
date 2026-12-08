@@ -17,14 +17,15 @@ def respectively_dates(text,dates,count,owners=(),point=True):
     """Return a fully observed ordered series, or None without a last-date guess."""
     if not dates or count<1:return None
     result=list(dates)
-    if point:
+    if point or any(m['right']=='年度' for m in _ranges(text,dates,owners)):
         expanded=[];spans=[];rule=REVIEW_RULES['point_year_series']
         for match in _ranges(text,dates,owners):
-            if match['right'] not in rule['point_endings'] or match['left'] not in (None,'年',*rule['point_endings']):continue
+            endings=rule['point_endings'] if point else ('年度',)
+            if match['right'] not in endings or match['left'] not in (None,'年',*endings):continue
             first,last=int(match['first']),int(match['last'])
             if first<1 or last<first or last-first+1>count:return None
             lo,hi=match.span();spans.append((lo,hi))
-            expanded.extend({'start':None,'end':f'{year:04d}-12-31','raw':match[0],'span':[lo,hi]} for year in range(first,last+1))
+            expanded.extend({'start':None if point else f'{year:04d}-01-01','end':f'{year:04d}-12-31','raw':match[0],'span':[lo,hi]} for year in range(first,last+1))
         if expanded:
             result=[d for d in result if not any(d.get('span') and d['span'][0]<hi and lo<d['span'][1] for lo,hi in spans)]+expanded
             result.sort(key=lambda d:tuple(d.get('span',(0,0))))

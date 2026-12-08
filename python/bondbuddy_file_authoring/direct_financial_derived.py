@@ -29,8 +29,9 @@ def observations(text,block,owner,scope,descriptor):
             if not current:continue
             peers=[m for m in amounts.finditer(raw) if m[2]==match[2]]
             ordinal=next(i for i,item in enumerate(peers) if item.span()==match.span())
-            if '分别' in local and (len(current)!=len(peers) or len({(d.get('start'),d['end']) for d in current})!=len(current)):
-                from .direct_financial_periods import binding_claim
+            from .direct_financial_periods import respectively_dates,binding_claim
+            sequence=respectively_dates(view,current,len(peers),(owner,),point=name not in FLOW) if '分别' in local else None
+            if '分别' in local and sequence is None:
                 parsed=decimal(match[1])
                 if parsed is not None:
                     result.append({'block':block,'key':None,'kind':'prose','span':(sentence.start()+match.start(),sentence.start()+match.end()),
@@ -38,6 +39,7 @@ def observations(text,block,owner,scope,descriptor):
                         'period_claim':(None,None),'period_binding_claim':binding_claim(view,current,(owner,)),
                         'derivation':{'kind':kind,'keys':[None],'direction':None}})
                 continue
+            if sequence:current=sequence
             dt=current[ordinal] if len(current)==len(peers)>1 else current[-1]
             end=dt['end'];y,m,d=map(int,end.split('-'));start=dt.get('start')
             if name in FLOW and not start:start=end[:4]+'-01-01'

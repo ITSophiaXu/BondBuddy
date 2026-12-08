@@ -238,7 +238,7 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             if not local and '分别' in declaration[0] and baseline_periods:
                 local=[{'end':p,'start':None} if isinstance(p,str) else p for p in baseline_periods]
             from .direct_financial_periods import respectively_dates,binding_claim,uncertain_identity
-            is_series='分别' in declaration[0]
+            is_series='分别' in declaration[0] or len(matches)>1 and len(local)>1
             sequence=respectively_dates(clause,local,len(matches),(owner,),point=account(label) not in FLOW) if is_series else None
             ambiguous_series=is_series and sequence is None
             for ordinal,match in enumerate(matches):
