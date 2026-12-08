@@ -23,6 +23,12 @@ def _ordinary_income_proposal(table,head):
     if len(sources)!=1 or any(r[0]==rule['target'] for r in labels):return False
     source=sources[0]
     if source[4].get('_row_entity_members') or len(source[4].get('_row_members') or ())!=1:return False
+    # A missing word such as 'revenue' does not prove that an unknown item
+    # belongs to an ordinary-enterprise format. Require an observed economic
+    # role or explicit operation, instead of enumerating financial industries.
+    if any(r[0]!=rule['source'] and not r[2].startswith(VOCABULARY['subset_prefix']['value']) and
+           not re.search(rule['outside_operating'],r[0]) and
+           not re.search(rule['proposal_intermediate_role'],r[2]) for r in labels):return False
     axis=source[4]['col']
     for row in table['rows'][:head]:
         for cell in row:
