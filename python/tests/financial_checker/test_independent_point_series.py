@@ -38,6 +38,15 @@ def series(case='correct',transform='identity',mode='valid'):
     if mode=='short':observed=observed[:-1]
     text=prefix+'，发行人母公司资产总计分别为'+'、'.join(f'{v:,.2f}'+unit for v in observed)+'。'
     if transform=='width':text=text.translate(str.maketrans('0123456789','０１２３４５６７８９'))
+    if transform=='columns':
+        for row in table._tbl.findall(review.q('tr')):row.append(row.findall(review.q('tc'))[0])
+    elif transform=='rows':
+        row=table.add_row();row.cells[0].text='负债合计'
+        for cell,value in zip(row.cells[1:],values):cell.text=str(value/5)
+    elif transform=='ordinal':table.rows[1].cells[0].text='（一）'+table.rows[1].cells[0].text
+    elif transform=='width':
+        for node in x.source._element.iter(review.q('t')):
+            if node.text:node.text=node.text.translate(str.maketrans('0123456789','０１２３４５６７８９'))
     x.original.paragraphs[-1].text=text
     return x,dates,values
 
@@ -66,3 +75,21 @@ class IndependentPointSeriesTests(unittest.TestCase):
         x,dates,_=series(mode='short');x.original.paragraphs[-1].text=x.original.paragraphs[-1].text.split('，',1)[1]
         sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name'],[{'end':d} for d in dates]);found=[r for r in reader.certify(x.original._element) if r['kind']=='prose']
         self.assertTrue(found);self.assertTrue(all(r['key'] is None for r in found))
+
+    def test_changing_an_unconfirmed_range_cannot_hide_behind_an_unchanged_amount(self):
+        x,dates,values=series(mode='short');unit='万元';end=dates[-1];y=int(end[:4]);row=x.source.tables[0].add_row();row.cells[0].text='负债合计'
+        liabilities=[(v/5).quantize(Decimal('.01')) for v in values]
+        for cell,value in zip(row.cells[1:],liabilities):cell.text=str(value)
+        suffix=f'截至{point(end)}，发行人母公司负债合计为{values[-1]:,.2f}{unit}。'
+        correct=f'截至{point(end)}，发行人母公司负债合计为{liabilities[-1]:,.2f}{unit}。'
+        x.original.paragraphs[-1].text+=suffix;before=x.original._element;after=copy.deepcopy(before)
+        node=after.find(review.q('body')).findall(review.q('p'))[-1].find('.//'+review.q('t'))
+        node.text=node.text.replace(f'{y-3}—{y-1}年末',f'{y-4}—{y-1}年末',1).replace(suffix,correct)
+        sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);block=after.find(review.q('body')).index(after.find(review.q('body')).findall(review.q('p'))[-1])
+        passed,_,_=reader.check(before,after,{block});self.assertFalse(passed)
+
+    def test_derived_respectively_arity_mismatch_stays_unconfirmed(self):
+        x,_,_=series(mode='short');p=x.original.paragraphs[-1]
+        p.text=p.text.replace('资产总计分别为','资产总计占负债合计的比例分别为').replace('万元','%')
+        sources=from_fixture(x);reader=review.OriginalReviewer(sources['materials'],sources['issuer_name']);found=[r for r in reader.certify(x.original._element) if r.get('derivation')]
+        self.assertTrue(found);self.assertTrue(all(r['period_claim']==(None,None) for r in found))
