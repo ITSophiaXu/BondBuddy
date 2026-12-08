@@ -282,15 +282,26 @@ def _relative_original_date(text,base):
 
 
 def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False,original_units=None):
-    """Extract identity/value observations directly from accepted XML."""
-    root=resolve_revisions(parse_xml(E.tostring(root)),True)
+    """Read accepted semantics while retaining physical tracked-XML addresses."""
+    root=parse_xml(E.tostring(root))
+    origin='{urn:bondbuddy:independent-physical-origin}'
+    # Stamp only this private clone, overwriting any input-supplied marker.
+    # Accepting row/paragraph deletions compacts the view, not these addresses.
+    for block,node in enumerate(root.find(q('body'))):
+        node.set(origin+'block',str(block))
+        if node.tag!=q('tbl'):continue
+        for row,tr in enumerate(node.findall(q('tr'))):
+            tr.set(origin+'row',str(row))
+            for cell,tc in enumerate(tr.findall(q('tc'))):tc.set(origin+'cell',str(cell))
+    root=resolve_revisions(root,True)
     body=root.find(q('body'));paragraphs=[paragraph_text(n) for n in body if n.tag==q('p')]
     owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
     source_period=_original_report_date(root,headers,owner) if not target else None
     result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False
-    for bi,node in enumerate(body):
+    for logical_bi,node in enumerate(body):
+        bi=int(node.get(origin+'block',str(logical_bi)))
         if node.tag==q('p'):
             text=paragraph_text(node)
             if re.match(r'第[一二三四五六七八九十]+[章节]',compact(text)):financial_purpose='财务' in text
@@ -441,7 +452,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                                    'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
                                    **({'source_state':state} if parsed is None else {}),
-                                   'row':ri,'cell':ci,'account':unresolved_account if section_unknown else account(label),'reconciliation_complete':complete})
+                                   'row':int(physical_rows[ri].get(origin+'row',str(ri))),
+                                   'cell':int(physical_rows[ri].findall(q('tc'))[ci].get(origin+'cell',str(ci))),'account':unresolved_account if section_unknown else account(label),'reconciliation_complete':complete})
             previous={'title':title,'width':current_width,'periods':{c:(d.get('start'),d['end']) for c,d in columns.items()},
                 'columns':columns,'header':header,'header_nodes':header_nodes,'scope':title_scope,'unit':measure_unit,'owner':table_owner,'stack':stack,'last':last,'logical_block':logical_block}
             prior=[];gap_page=False
