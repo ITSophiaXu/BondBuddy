@@ -165,7 +165,7 @@ REVIEW_RULES = {
     'original_retention': {
         'statement_caption':r'资产负债表|利润表|现金流量表',
         'non_financial_row':r'(?:项目|科目|类别|指标|序号|行次|附注|页码|页次|编制单位|金额单位|单位名称)',
-        'basis':'An unsupported model numeric revision may be rejected back to its immutable original only when the complete table context, headers, row labels, grid and reporting claim are unchanged and uniquely bound. This preserves an original pending fact; it does not certify it from a new source.',
+        'basis':'An unsupported model numeric revision may be rejected back to its immutable original only when the table purpose, row member path, literal label, full column measurement/period claim and unit are unchanged and uniquely bound, independently of inserted rows or bands. This preserves an original pending fact; it does not certify it from a new source.',
         'counterexample':'Keep source-verified model updates. A changed period, label, owner, unit, ambiguous duplicate table, metadata row, other author, missing immutable original or non-reversible original cannot authorize restoration by location.'},
     'report_entity_title': {'pattern':r'^([^:：；;]*(?:有限责任公司|股份有限公司|有限公司|股份公司))(?=(?:\d{4}年[^:：；;]*?)?(?:合并|母公司)?(?:资产负债表|利润表|现金流量表|财务报表|财务报告|审计报告))',
         'basis':'A legal entity prefix on a report title identifies that table/report owner',

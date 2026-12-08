@@ -435,6 +435,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                                    'unit':mu,
                                    'logical_table':logical_block,
                                    'period_claim':(dt.get('start'),dt.get('end')),
+                                   'header_claim':tuple(header_nodes.get(col,())),
+                                   'label_claim':entity_literal(label),
                                    'row_member_path':path,
                                    'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
