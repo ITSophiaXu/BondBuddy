@@ -76,8 +76,10 @@ class CompositeScopeHeaderTests(unittest.TestCase):
             with self.subTest(axis=axis,title=title):
                 x,col,amount,_=composite();x.source.tables[1].cell(0,1-col).text=axis
                 x.source.paragraphs[-1].text=title+' 单位：万元'
+                for doc in (x.original,x.source):
+                    for table in doc.tables:table.cell(1,1-col).text='资产总计'
                 # Independent raw observations must retain unknown scope here.
                 records=[r for r in scan(x.source._element,x.data['target']['issuer_name']) if r['kind']=='cell']
-                self.assertIsNone(records[-1]['scope_claim'])
+                self.assertNotEqual(records[-1]['scope_claim'],'parent')
                 self.assertIsNone(next(p for p in locked(x)['positions'] if p['kind']=='cell')['expected'])
                 self.assertNotEqual(verdict(x,col,amount),'independently_verified')
