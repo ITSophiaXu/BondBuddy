@@ -88,3 +88,10 @@ class RelativeScopedPointTests(unittest.TestCase):
                 else:x.source.tables[0].cell(0,1-col).text='公司名称'
                 self.assertIsNone(next(p for p in locked(x)['positions'] if p['kind']=='cell')['expected'])
                 self.assertNotEqual(verdict(x,col,amount),'independently_verified')
+
+    def test_new_compound_point_exception_does_not_expand_to_unproven_opening_or_prior(self):
+        x,col,amount,_=prepared(scope='parent')
+        table=next(b for b in f.layout_document(x.source._element.body) if b['kind']=='t')
+        table['_identity_issuer']=x.data['target']['issuer_name']
+        for text in ('期初-母公司','年初-母公司','上期-母公司','上年-母公司'):
+            with self.subTest(header=text):self.assertEqual(f.point_header_evidence(text,table),'')
