@@ -78,7 +78,7 @@ class RepeatedSourceFactTests(unittest.TestCase):
                 self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
 
     def test_incomplete_or_different_identity_and_missing_demand_cannot_write(self):
-        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','member_path','whereof','other_author','no_frozen_demand'):
+        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','member_path','whereof','other_author','retained_request','no_frozen_demand'):
             with self.subTest(mode=mode):
                 x,col,amount,plan,original,sources,duplicate=fixture('update',requested=mode!='no_frozen_demand');caption=duplicate.getprevious()
                 if mode in ('other_population','conflicting_population','other_entity'):
@@ -99,6 +99,8 @@ class RepeatedSourceFactTests(unittest.TestCase):
                     for n in list(node):
                         if n.tag!=q('pPr'):node.remove(n)
                     ins=E.SubElement(node,q('ins'),{q('author'):'Another synthetic author',q('id'):'9'});E.SubElement(E.SubElement(ins,q('r')),q('t')).text=literal
+                elif mode=='retained_request':
+                    for position in plan['positions']:position['action']='retain'
                 elif mode=='other_account':Table(duplicate,x.original._body).cell(1,1-col).text='另一合成财务账户'
                 before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(before,serialized(x.original._element));self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
 
