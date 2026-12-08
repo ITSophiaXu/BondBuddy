@@ -14,6 +14,7 @@ from bondbuddy_file_authoring.word_patch import serialized
 
 def fixture(case='update',transform='identity',mode='valid'):
     x,col,name,amount,_=probe('income',transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];y,m,d=end.split('-');start=f'{y}-01-01';period=f'{y}年1-{int(m)}月';unit='亿元' if transform=='unit' else '万元'
+    if mode=='non_ytd':period=f'{y}年2-{int(m)}月'
     doc=Document();doc.add_paragraph('编制单位：'+x.data['target']['issuer_name']);doc.add_paragraph(f'截至{y}年{int(m)}月{int(d)}日');doc.add_paragraph('合并资产负债表 单位：'+unit)
     t=doc.add_table(rows=2,cols=2);t.cell(0,0).text='项目';t.cell(0,1).text='期末';t.cell(1,0).text='资产总计';t.cell(1,1).text=str(amount*7)
     doc.add_paragraph('利润表')
@@ -52,5 +53,9 @@ class LocalFlowCoverageTests(unittest.TestCase):
         for mode in ('unknown_caption','malformed_scope','no_axis'):
             with self.subTest(mode=mode):
                 x,_=fixture('correct',mode=mode);sources=from_fixture(x);reader=v.OriginalReviewer(sources['materials'],sources['issuer_name']);found=reader.certify(x.original._element);self.assertTrue(found);self.assertTrue(all(r['review']!='independently_verified' for r in found))
+
+    def test_explicit_non_ytd_current_interval_does_not_invent_a_prior_interval(self):
+        x,_=fixture('correct',mode='non_ytd');sources=from_fixture(x);reader=v.OriginalReviewer(sources['materials'],sources['issuer_name']);found=reader.certify(x.original._element);self.assertEqual(len(found),1);self.assertEqual(found[0]['review'],'independently_verified')
+        end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);self.assertTrue(any(k[9]==f'{year}-02-01' for k in reader.index));self.assertFalse(any(k[10][:4]==str(year-1) for k in reader.index))
 
 if __name__=='__main__':unittest.main()
