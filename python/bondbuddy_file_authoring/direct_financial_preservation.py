@@ -10,12 +10,26 @@ from .financial.primitives import decimal,entity_literal,semantic_text,unit,scop
 from .financial.semantic_rules import REVIEW_RULES,VOCABULARY
 
 
+def _original_tables(root,reviewer):
+    """Prove raw table lineage by exact rejection, using a private copy only."""
+    from .check import resolve_revisions,signature
+    original=getattr(reviewer,'retention_original',None);author=getattr(reviewer,'retention_author',None)
+    if original is None or not author:return {}
+    marked=copy.deepcopy(root);marker='bb-original-table-block'
+    for bi,node in enumerate(marked.find(q('body'))):
+        if node.tag==q('tbl'):node.set(marker,str(bi))
+    try:resolve_revisions(marked,False,author)
+    except ValueError:return {}
+    old=list(original.find(q('body')));rejected=list(marked.find(q('body')))
+    if len(old)!=len(rejected) or any(a.tag!=b.tag or signature(a)!=signature(b) for a,b in zip(old,rejected)):return {}
+    return {int(node.get(marker)):bi for bi,node in enumerate(rejected) if node.tag==q('tbl') and node.get(marker) is not None}
+
 def _views(root,reviewer,observations=None):
     from .direct_financial_review import scan,_cells,_owner,_perimeter
     records=defaultdict(dict)
     for r in (observations if observations is not None else scan(root,reviewer.issuer,target=True,baseline_periods=reviewer.baseline_periods,include_empty=True,original_units=reviewer.original_units)):
         if r['kind']=='cell':records[r['block']][(r['row'],r['cell'])]=r
-    body=root.find(q('body'));result=defaultdict(list);section='';prior=[];financial=False;current_unit=None;current_scope=None
+    body=root.find(q('body'));result=defaultdict(list);section='';prior=[];financial=False;current_unit=None;current_scope=None;lineage=None
     for bi,node in enumerate(body):
         if node.tag==q('p'):
             text=paragraph_text(node)
@@ -40,12 +54,14 @@ def _views(root,reviewer,observations=None):
         caption=_perimeter(title,reviewer.issuer)
         if not caption:
             if not financial:continue
-            # A captionless financial table has no inferred account perimeter.
-            # Its complete observed row structure must bind uniquely in each
-            # document; periods, units and header claims are still checked per
-            # fact. Identical anonymous tables remain ambiguous.
+            # The complete rejected manuscript, block by block, proves which
+            # immutable table this is despite unrelated tracked row changes.
+            # Financial claims still match independently in the accepted view.
+            if lineage is None:lineage=_original_tables(root,reviewer)
+            if bi not in lineage:continue
+            original_records=(r for r in reviewer.retention_records if r['kind']=='cell' and r['block']==lineage[bi])
             labels=tuple(sorted({(r.get('account',''),tuple(r.get('row_member_path',())),r.get('label_claim',''))
-                                 for r in records[bi].values() if r.get('label_claim')}))
+                                 for r in original_records if r.get('label_claim')}))
             if not labels:continue
             caption=('uncaptioned_financial',labels)
         anchor=(entity_literal(section),caption,scope(semantic) or current_scope,owner or reviewer.issuer)
@@ -166,4 +182,3 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
         except ValueError:return False
         return signature(rejected_before)==signature(rejected_after)
     return False
-

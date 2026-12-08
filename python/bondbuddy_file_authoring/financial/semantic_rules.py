@@ -165,7 +165,7 @@ REVIEW_RULES = {
     'original_retention': {
         'statement_caption':r'资产负债表|利润表|现金流量表',
         'non_financial_row':r'(?:项目|科目|类别|指标|序号|行次|附注|页码|页次|编制单位|金额单位|单位名称)',
-        'basis':'After whole-original rejection integrity is proved, an unsupported numeric model edit may preserve the same uniquely bound original fact: table purpose, row path, literal label, full column period/measurement claim and unit. Rolled bands may move this fact to another physical column, so write its immutable original literal while preserving that physical column rejection history. A captionless table is eligible only inside an explicit financial chapter and with a unique complete observed row structure in original/model/trial; identical anonymous tables remain ambiguous. The fact remains pending, never source-certified.',
+        'basis':'After whole-original rejection integrity is proved, an unsupported numeric model edit may preserve the same uniquely bound original fact: table purpose, row path, literal label, full column period/measurement claim and unit. Rolled bands may move this fact to another physical column, so write its immutable original literal while preserving that physical column rejection history. A captionless table is eligible only inside an explicit financial chapter and with a unique complete immutable row structure, with model/trial table lineage proved by exact whole-manuscript block-by-block rejection; unrelated tracked row edits cannot remove that proof, but identical anonymous original tables remain ambiguous. The fact remains pending, never source-certified.',
         'counterexample':'Keep source-verified model updates. A changed period, label, owner, unit, ambiguous duplicate table, metadata row, other author, missing immutable original or non-reversible original cannot authorize restoration by location.'},
     'report_entity_title': {'pattern':r'^([^:：；;]*(?:有限责任公司|股份有限公司|有限公司|股份公司))(?=(?:\d{4}年[^:：；;]*?)?(?:合并|母公司)?(?:资产负债表|利润表|现金流量表|财务报表|财务报告|审计报告))',
         'basis':'A legal entity prefix on a report title identifies that table/report owner',
@@ -251,4 +251,3 @@ ROLE_EQUIVALENCE = {
         'basis': 'RMB display units are exact powers of ten; preserve source quantum and target precision.',
         'counterexample': 'A percentage cannot be compared to an RMB amount.'},
 }
-
