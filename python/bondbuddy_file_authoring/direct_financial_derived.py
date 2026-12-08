@@ -80,7 +80,7 @@ def review(record,reviewer):
     for key in keys:
         rows=reviewer.lookup(key)
         if not rows:return 'independent_derived_source_missing'
-        if key in reviewer.reconciliation_conflicts or key[2] in reviewer.unknown_accounts:return 'independent_derived_source_unconfirmed'
+        if key in reviewer.reconciliation_conflicts or reviewer.source_identity_incomplete(key):return 'independent_derived_source_unconfirmed'
         if len({r['value'] for r in rows})!=1:return 'independent_derived_source_conflict'
         values.append(rows[0]['value'])
     kind=spec['kind']
