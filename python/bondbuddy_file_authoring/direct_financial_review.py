@@ -426,6 +426,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 if not flow_allowed or not re.fullmatch(point_grammar['pattern'],normalized):return None
                 found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
                 return found[0] if found else None
+            from .direct_financial_income import format_evidence
             for row in rows:
                 if not started and any(decimal(x[2]) is not None for x in row):break
                 label_axes=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
@@ -434,6 +435,14 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 dated_values=[value for col,_,value in row if col in columns]
                 known_state=lambda value:decimal(value) is not None or not value.strip() or bool(re.fullmatch(STRUCTURE_RULES['dash']['pattern'],value.strip()))
                 if started and row_label.strip() and account(row_label) not in ('项目','科目','类别','金额','指标','') and dated_values and all(known_state(value) for value in dated_values):break
+                # A nonnumeric first amount must not be consumed as another
+                # header when the complete original income format proves its
+                # account axis. Its missing period remains missing evidence.
+                if (not started and not target and len(label_axes)==1 and
+                    account(row_label)==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'] and
+                    all(known_state(value) for col,_,value in row if col!=label_axes[0]) and
+                    not any(re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) for h in header.values()) and
+                    format_evidence(title,rows,label_axes[0],table_owner,_outline)):break
                 for col,width,value in row:
                     for logical in range(col,col+width):
                         header[logical]=header.get(logical,'')+' '+value
@@ -493,7 +502,6 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
             label_cols=[col for col,h in header.items() if col not in columns and any(re.fullmatch(STRUCTURE_RULES['label_axis']['pattern'],compact(part)) for part in h.split())]
             if not label_cols and point_allowed:label_cols=sorted(point_axes-set(columns))
             entity_cols=[col for col,h in header.items() if col not in columns and re.search(STRUCTURE_RULES['entity_axis']['pattern'],h) and not re.search(r'编制单位|金额单位',h)]
-            from .direct_financial_income import format_evidence
             income_format=(format_evidence(title,data_rows,label_cols[0],table_owner,_outline)
                            if not target and len(label_cols)==1 and not entity_cols else None)
             physical_rows=node.findall(q('tr'))
