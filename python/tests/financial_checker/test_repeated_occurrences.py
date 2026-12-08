@@ -1,0 +1,81 @@
+"""C20 tests first: every repeated model occurrence needs its own source proof.
+Origin: raw-independent residual value mismatches occur outside primary mapped blocks,
+while exact identity source-backed original requests already exist in the frozen plan.
+"""
+import copy,unittest
+from decimal import Decimal
+from io import BytesIO
+from lxml import etree as E
+from docx.table import Table
+from financial_checker.test_statement_item_identity import probe,locked
+from financial_checker.raw_sources import from_fixture
+from financial_checker.fixtures import TRANSFORMS
+from bondbuddy_file_authoring import financial_occurrences as f
+from bondbuddy_file_authoring.word_patch import q,serialized,paragraph_text
+from bondbuddy_file_authoring.check import signature,resolve_revisions
+AUTHOR='Synthetic repeated citation'
+
+def fixture(case='update',transform='identity',requested=True):
+    x,col,_,amount,_=probe('balance',transform,'correct')
+    if case=='missing':x.source.tables[0]._tbl.remove(x.source.tables[0].rows[1]._tr)
+    if case=='ambiguous':
+        clone=copy.deepcopy(x.source.tables[0]._tbl);x.source.add_paragraph(x.source.paragraphs[-1].text)._p.addnext(clone);Table(clone,x.source._body).cell(1,col).text=str(amount*3)
+    if not requested:
+        for period in x.data['target']['details']['target_reporting_periods']:
+            period['end']=str(int(period['end'][:4])+1)+period['end'][4:]
+    plan=locked(x);original=copy.deepcopy(x.original._element);stream=BytesIO();x.original.save(stream)
+    sources={**from_fixture(x),'baseline':{'name':'original.docx','content':stream.getvalue()}}
+    original_table=x.original.tables[0]._tbl;duplicate=copy.deepcopy(original_table);body=x.original._element.find(q('body'));caption=copy.deepcopy(original_table.getprevious())
+    props=caption.find(q('pPr'))
+    if props is None:props=E.SubElement(caption,q('pPr'))
+    E.SubElement(E.SubElement(props,q('rPr')),q('ins'),{q('author'):AUTHOR,q('id'):'1'})
+    for i,row in enumerate(duplicate.findall(q('tr')),2):
+        props=row.find(q('trPr'))
+        if props is None:props=E.SubElement(row,q('trPr'))
+        E.SubElement(props,q('ins'),{q('author'):AUTHOR,q('id'):str(i)})
+    Table(duplicate,x.original._body).cell(1,col).text=str(amount if case=='correct' else amount*2)
+    at=body.index(original_table)+1;body.insert(at,caption);body.insert(at+1,duplicate)
+    assert signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR))==signature(original)
+    return x,col,amount,plan,original,sources,duplicate
+
+class RepeatedSourceFactTests(unittest.TestCase):
+    def test_repeated_full_identity_four_outcomes_all_transformations(self):
+        for transform in TRANSFORMS:
+            for case in ('update','correct','missing','ambiguous'):
+                with self.subTest(transform=transform,case=case):
+                    x,col,amount,plan,original,sources,duplicate=fixture(case,transform);before=serialized(x.original._element);report=f.repair_document(x.original._element,plan,AUTHOR,sources);actual=Decimal(paragraph_text(duplicate.findall(q('tr'))[1].findall(q('tc'))[col].find(q('p'))).replace(',',''))
+                    if case=='update':self.assertEqual(actual,amount)
+                    elif case=='correct':self.assertEqual(actual,amount);self.assertEqual(before,serialized(x.original._element))
+                    else:self.assertEqual(actual,amount*2);self.assertEqual(before,serialized(x.original._element))
+                    self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+                    after=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(after,serialized(x.original._element))
+    def test_primary_expected_is_not_the_oracle_and_false_sources_are_vetoed(self):
+        for poison_sources in (False,True):
+            with self.subTest(poison_sources=poison_sources):
+                x,col,amount,plan,original,sources,duplicate=fixture('update')
+                for position in plan['positions']:
+                    if position.get('expected') is not None:position['expected']=str(Decimal(position['expected'])*9)
+                if poison_sources:
+                    for fact in plan['source_facts']:fact['value']=str(Decimal(fact['value'])*9)
+                before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);actual=Decimal(paragraph_text(duplicate.findall(q('tr'))[1].findall(q('tc'))[col].find(q('p'))).replace(',',''))
+                if poison_sources:self.assertEqual(before,serialized(x.original._element));self.assertEqual(actual,amount*2)
+                else:self.assertEqual(actual,amount)
+                self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+
+    def test_incomplete_or_different_identity_and_missing_demand_cannot_write(self):
+        for mode in ('other_population','conflicting_population','other_entity','gross','other_period','other_account','no_frozen_demand'):
+            with self.subTest(mode=mode):
+                x,col,amount,plan,original,sources,duplicate=fixture('update',requested=mode!='no_frozen_demand');caption=duplicate.getprevious()
+                if mode in ('other_population','conflicting_population','other_entity'):
+                    pnode=caption.find(q('r'))
+                    for n in caption.iter(q('t')):
+                        if mode=='other_population':n.text=(n.text or '').replace('合并','母公司')
+                        elif mode=='conflicting_population':n.text=(n.text or '').replace('合并','合并及母公司')
+                        else:n.text='另一合成主体有限公司合并资产负债表 单位：万元'
+                elif mode=='gross':Table(duplicate,x.original._body).cell(0,col).text+=' 账面余额'
+                elif mode=='other_period':
+                    end=x.data['target']['details']['target_reporting_periods'][0]['end'];cell=Table(duplicate,x.original._body).cell(0,col);cell.text=cell.text.replace(end[:4],str(int(end[:4])+1))
+                elif mode=='other_account':Table(duplicate,x.original._body).cell(1,1-col).text='另一合成财务账户'
+                before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(before,serialized(x.original._element));self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+
+if __name__=='__main__':unittest.main()
