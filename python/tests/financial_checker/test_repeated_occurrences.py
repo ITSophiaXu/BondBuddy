@@ -60,6 +60,8 @@ class RepeatedSourceFactTests(unittest.TestCase):
                         for node in list(owner.iter(q('ins'))):
                             if node.getparent() is not None:node.getparent().remove(node)
                     for node in duplicate.getprevious().iter(q('t')):node.text=(node.text or '').replace('发行人','')
+                    heading=x.original.add_heading('合成补充信息',level=1)._p
+                    duplicate.getprevious().addprevious(heading)
                     plan=locked(x);body=x.original._element.find(q('body'));block=body.index(duplicate)
                     self.assertFalse(any(t.get('baseline_block')==block for t in plan['tables']))
                     original=copy.deepcopy(x.original._element);stream=BytesIO();x.original.save(stream)
