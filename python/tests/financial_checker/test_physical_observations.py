@@ -30,7 +30,7 @@ def deleted(node,kind):
 def setup(transform,case,kind):
     x,col,name,amount,before=probe('balance',transform,case)
     if kind=='row':
-        table=x.original.tables[0];extra=table.add_row();extra.cells[1-col].text='项目';extra.cells[col].text='17'
+        table=x.original.tables[0];extra=table.add_row();extra.cells[1-col].text='项目';extra.cells[col].text='' # deleted repeated-label/spacer row, not a monetary header
         table._tbl.insert(table._tbl.index(table.rows[1]._tr),extra._tr)
     elif kind=='table':
         table=x.original.add_table(rows=1,cols=1);table.cell(0,0).text='合成已删除表格'
