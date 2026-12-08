@@ -145,6 +145,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     limits=tuple(sorted(name for name,pattern,_,_ in LIMITS if re.search(pattern,header+label_evidence+title)))
     if re.search(VOCABULARY['unresolved_exclusion']['pattern'],header+label_evidence+title) and 'excluded_special' not in limits:return None
     if not dt.get('end'):return None
+    if measure=='flow' and dt.get('relative_original') and not dt.get('start'):return None
     start=(dt.get('start') or dt['end'][:4]+'-01-01') if measure=='flow' else None
     if not all((owner,sc,base,measure,dt.get('end'),measure_unit)):return None
     # Unrecognized column members must not collapse into an account total.
@@ -228,6 +229,43 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
     return [r for r in observations if r['span'] not in replaced]+derived
 
 
+def _original_report_date(root,headers,owner):
+    """Independent XML coverage parser; no plan or primary period selector."""
+    declarations=[];body=root.find(q('body'));prefix=[]
+    for node in body:
+        if node.tag==q('tbl'):break
+        if node.tag==q('p'):prefix.append(paragraph_text(node))
+    rule=PERIOD_RULES['source_report_context']
+    for text,header in [(headers,True),*((v,False) for v in prefix)]:
+        if _identifier(text):continue
+        ds=[d for d in periods(text) if not within_declared_name(text,d['span'],(owner,)) and not _event_date(text,d,owner)]
+        if not ds:continue
+        rest=text
+        for d in reversed(ds):rest=rest[:d['span'][0]]+rest[d['span'][1]:]
+        if header or re.fullmatch(rule['label'],compact(rest)) or len(text)<150 and re.search(rule['financial_title'],text):declarations.extend(ds)
+    ends={d['end'] for d in declarations}
+    starts={d.get('start') or d['end'][:4]+'-01-01' for d in declarations if d.get('start') or '年度' in d['raw']}
+    if len(ends)!=1 or len(starts)>1:return None
+    return {'end':next(iter(ends)),'start':next(iter(starts)) if starts else None}
+
+
+def _relative_original_date(text,base):
+    match=re.fullmatch(PERIOD_RULES['source_report_context']['relative'],compact(text))
+    if not match or not base:return None
+    from datetime import date,timedelta
+    when=match['when'];result={k:base.get(k) for k in ('end','start')}
+    if when in ('期初','年初'):
+        if not base.get('start'):return None
+        result={'end':(date.fromisoformat(base['start'])-timedelta(days=1)).isoformat(),'start':None}
+    elif when in ('上期','上年'):
+        if not base.get('start') or base['start'][5:]!='01-01':return None
+        try:
+            result={k:date.fromisoformat(v).replace(year=int(v[:4])-1).isoformat() if v else None for k,v in result.items()}
+        except ValueError:return None
+    if when=='本年' and not result.get('start'):result['start']=result['end'][:4]+'-01-01'
+    return {**result,'raw':text,'span':[0,len(text)],'relative_original':True}
+
+
 def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=False,original_units=None):
     """Extract identity/value observations directly from accepted XML."""
     root=resolve_revisions(parse_xml(E.tostring(root)),True)
@@ -235,6 +273,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
     owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
+    source_period=_original_report_date(root,headers,owner) if not target else None
     result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False
     for bi,node in enumerate(body):
         if node.tag==q('p'):
@@ -258,7 +297,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 labels=tuple(sorted(account(row[0][2]) for row in rows if row and account(row[0][2]) not in ('项目','科目','类别','指标','')))
                 evidence=original_units.get((compact(ident[0]),labels),set()) if ident else set()
                 if len(evidence)==1:measure_unit=next(iter(evidence))
-            columns={};started=False;head_count=0;header={};header_nodes=defaultdict(list)
+            columns={};relative_conflicts=set();started=False;head_count=0;header={};header_nodes=defaultdict(list)
             for candidate in rows:
                 names={compact(semantic(value)) for _,_,value in candidate if value.strip()}
                 if len(names)==1 and re.fullmatch(r'(?:\ue000)*(?:合并|母公司)?(?:资产负债表|利润表|现金流量表)',next(iter(names))):
@@ -281,6 +320,12 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                         is_name=entity_literal(value) not in PERIOD_RULES['entity_role_aliases']['values'] and re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entity_literal(value))
                         ds=[d for d in periods(value) if not is_name and not within_declared_name(value,d['span'],(table_owner,issuer)) and not _event_date(value,d,table_owner)]
                         if len({d['end'] for d in ds})==1:columns[logical]=ds[0];started=True
+                        elif not target:
+                            relative=_relative_original_date(value,source_period)
+                            if relative:
+                                explicit=columns.get(logical)
+                                if explicit and explicit['end']!=relative['end']:columns.pop(logical);relative_conflicts.add(logical)
+                                else:columns[logical]=explicit or relative;started=True
                 head_count+=1
                 if head_count>=12:break
             header_invalid=False
@@ -366,7 +411,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     h=header.get(col,'');mu='%' if re.search(r'占比|比例|比重|%',h) else measure_unit
                     if re.search(VOCABULARY['structural_column']['pattern'],h):continue
                     sc=scope(h) or title_scope
-                    dt=columns.get(col,{})
+                    dt=columns.get(col,{}) if col not in relative_conflicts else {}
                     key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,header_nodes.get(col,()),target and financial_purpose)
                     unresolved_account=key[2] if key else account(label)
                     if section_unknown:key=None

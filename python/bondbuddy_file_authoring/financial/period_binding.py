@@ -33,6 +33,27 @@ def date_roles(text,context='prose',entities=()):
     return result
 
 
+def source_report_dates(layout,owner):
+    """Primary-only report coverage from original declarations, never targets."""
+    rule=PERIOD_RULES['source_report_context'];front=[]
+    for block in layout['blocks']:
+        if block['kind']=='t':break
+        if block['kind']=='p':front.append(block.get('text',''))
+    found=[]
+    for text,is_header in [(layout.get('headers',''),True),*((t,False) for t in front)]:
+        value=compact(text)
+        if re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],value):continue
+        dates=date_roles(text,'report_heading',(owner,))
+        dates=[d for d in dates if d['role']=='coverage']
+        if not dates:continue
+        residual=text
+        for d in reversed(dates):residual=residual[:d['span'][0]]+residual[d['span'][1]:]
+        permitted=(is_header or re.fullmatch(rule['label'],compact(residual)) or
+            len(text)<150 and re.search(rule['financial_title'],value))
+        if permitted:found.extend({**d,'start':d.get('start') or (d['end'][:4]+'-01-01' if '年度' in d['raw'] else None)} for d in dates)
+    return found
+
+
 def freeze_period_requirements(positions,tables,baseline,issuer):
     """Keep otherwise unrepresented report periods without inventing a binding."""
     from .prose_locator import contexts
