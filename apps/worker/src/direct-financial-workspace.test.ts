@@ -177,3 +177,19 @@ test('trusted helper changes are caught at actual collection before model artifa
     assert.equal((await stage.run(ctx)).kind,'done');
   }finally{await rm(root,{recursive:true,force:true});}
 });
+test('a damaged PR0 source stops actual workspace preparation before any supplier call',{skip:!python},async()=>{
+  const root=await mkdtemp(join(tmpdir(),'bb-financial-refusal-'));
+  try{
+    const {input,ctx}=await fixture(root,'identity','correct',8117),cwd=join(root,'task');await mkdir(cwd);
+    const get=ctx.blobs.getIfExistsBounded.bind(ctx.blobs),source=await get('source',100*1024*1024);assert.ok(source);
+    const damaged=source.subarray(0,100);input.materials[0]!.pin.sha256=digest(damaged);
+    ctx.blobs.getIfExistsBounded=async(key,max)=>key==='source'?damaged:get(key,max);
+    let supplierCalls=0;
+    const stage=fileAuthoringStage({load:async()=>input,model:options=>({name:'model_generation',run:async()=>{
+      await options.fileWorkspace!.prepare(cwd);supplierCalls++;
+      return {kind:'done',value:{synthetic:true}};
+    }})});
+    await assert.rejects(stage.run(ctx));assert.equal(supplierCalls,0);
+    await assert.rejects(readFile(join(cwd,'scratch/.host-financial-occurrences.json')),{code:'ENOENT'});
+  }finally{await rm(root,{recursive:true,force:true});}
+});
