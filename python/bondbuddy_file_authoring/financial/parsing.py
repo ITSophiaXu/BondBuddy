@@ -252,6 +252,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
                 key="segment/"+segment_name(a)+"/"+col["concept"]
             value_field={**cell, **col, "account": key, "label": label,
                          "row_members":label_cell.get('_row_members'),"row_entity_members":label_cell.get('_row_entity_members'),"value_state":value_state(cell['text']),
+                         "row_path_plain":label_cell.get('_row_path_plain',False),
                          "value": str(value * SCALES[col["unit"]]) if value is not None else None,
                          "precision": max(0, -value.as_tuple().exponent) if value is not None else 2}
             header=" ".join(point_header_evidence(h['text'],table) for h in col.get('header_path',[]))

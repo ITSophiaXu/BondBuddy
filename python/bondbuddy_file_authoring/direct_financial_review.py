@@ -119,9 +119,9 @@ def _literal_statement_item(title,raw_label,member_path=(),member_entities=(),ow
         not re.search(rule['blocked_title'],title))
 
 
-def _qualified_statement_item(title,label,path=(),entities=(),owner=None):
+def _qualified_statement_item(title,label,path=(),entities=(),owner=None,path_plain=False):
     """Independent original path proof; no primary identity or account selection."""
-    if len(path or ())<=1 or entities or not _literal_statement_item(title,label,(),(),owner):return None
+    if path_plain is not True or len(path or ())<=1 or entities or not _literal_statement_item(title,label,(),(),owner):return None
     if account(path[-1])!=account(label):return None
     vocabulary=ROLE_EQUIVALENCE['statement_item_namespace']
     for part in path:
@@ -132,7 +132,7 @@ def _qualified_statement_item(title,label,path=(),entities=(),owner=None):
     return families[0] if len(families)==1 else None
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
     if header_nodes:
@@ -143,7 +143,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     stated_flow=bool(re.search(r'利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
     literal_statement_item=base is None and _literal_statement_item(title,raw_label,member_path,member_entities,owner)
     if literal_statement_item:base=canonical
-    qualified_statement_item=_qualified_statement_item(title,raw_label,member_path,member_entities,owner) if base is None else None
+    qualified_statement_item=_qualified_statement_item(title,raw_label,member_path,member_entities,owner,path_plain) if base is None else None
     if qualified_statement_item:base=canonical
     if base is None:
         candidates=[a for a in PRIMARY_ACCOUNTS if a in title and not any(a!=b and a in b and b in title for b in PRIMARY_ACCOUNTS)]
@@ -581,8 +581,9 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 if subset:token=re.sub(r'^其中[:：]?','',token).strip()
                 if not named:token=account(token)
                 entities=tuple(entity_literal(value) for col,_,value in row if col in entity_cols and col!=label_item[0] and value.strip())
-                path=(*entities,*(s for _,s,_ in stack),token)
-                if account(label) not in ('合计','总计','小计'):stack.append((level,token,rank));last=(level,token)
+                path=(*entities,*(entry[1] for entry in stack),token)
+                path_plain=not subset and all(not entry[3] for entry in stack)
+                if account(label) not in ('合计','总计','小计'):stack.append((level,token,rank,subset));last=(level,token)
                 for ci,(col,width,value) in enumerate(row):
                     if col==label_item[0]:continue
                     parsed=decimal(value)
@@ -599,7 +600,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     sc=_header_reporting_scope(header_nodes.get(col,()),title_scope,composite_allowed,(table_owner,issuer))
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
                     semantic_headers=[point_relative(v) or flow_relative(v) or v for v in header_nodes.get(col,())]
-                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose)
+                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose,path_plain)
                     comparisons=[point_relative(v,False) or flow_relative(v) for v in header_nodes.get(col,())]
                     comparisons=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],v) for v in comparisons if v]
                     comparison_only=(comparisons and all(m['when'] in VOCABULARY['relative_scoped_point']['comparison_terms'] for m in comparisons) and
@@ -615,7 +616,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                                    'header_claim':tuple(header_nodes.get(col,())),
                                    'label_claim':entity_literal(label),
                                    'row_member_path':path,
-                                   'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner) or bool(_qualified_statement_item(title,label,path,entities,table_owner)),
+                                   'row_path_plain':path_plain,
+                                   'literal_statement_item':_literal_statement_item(title,label,path,entities,table_owner) or bool(_qualified_statement_item(title,label,path,entities,table_owner,path_plain)),
                                    **({'ordinary_income_format':income_format} if income_format and account(label)==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'] else {}),
                                    'quantum':scale*Decimal(1).scaleb(parsed.as_tuple().exponent if parsed is not None else -2),'kind':'cell',
                                    **({'source_state':state} if parsed is None else {}),

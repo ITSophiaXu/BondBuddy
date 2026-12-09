@@ -198,9 +198,10 @@ def row_structure(table,columns,head):
         if subset and last and level<=last[0]:level=(last[0][0],last[0][1]+1)
         while stack and stack[-1][0]>=level:stack.pop()
         path=tuple(x[1] for x in stack)+(token,)
+        path_plain=not subset and all(not x[3] for x in stack)
         entities=tuple(entity_literal(c['text']) for c in row if c['col'] in entity_cols and c is not label and c['text'].strip())
         for c in row:
-            c['_row_label_col']=label['col'];c['_row_members']=(*entities,*path);c['_row_entity_members']=entities
+            c['_row_label_col']=label['col'];c['_row_members']=(*entities,*path);c['_row_entity_members']=entities;c['_row_path_plain']=path_plain
         if name not in ('合计','总计','小计'):
-            stack.append((level,token,rank));last=(level,token)
+            stack.append((level,token,rank,subset));last=(level,token)
     return header

@@ -73,7 +73,7 @@ def statement_item_account(table,field,issuer=UNKNOWN):
 def qualified_statement_account(table,field,issuer=UNKNOWN):
     """Primary-only classification; preserve every observed parent as membership."""
     path=field.get('row_members') or ()
-    if len(path)<=1 or field.get('row_entity_members'):return None
+    if len(path)<=1 or field.get('row_entity_members') or field.get('row_path_plain') is not True:return None
     literal=statement_item_account(table,{**field,'row_members':None},issuer)
     if literal is None or account(path[-1])!=literal:return None
     vocabulary=ROLE_EQUIVALENCE['statement_item_namespace']
