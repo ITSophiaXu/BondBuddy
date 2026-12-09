@@ -437,6 +437,9 @@ class _MetricLookup:
                 return "unit_unparsed"
             if title and any(numbers.unparsed_caption_title(t["caption"], self.options["unit"]) == title for t in section):
                 return "unit_unparsed"
+            # A caption-only candidate already matches the frozen section.
+            if candidates and all(c["relaxed"] == ["table_caption"] for c in candidates):
+                return "table_not_found"
             if any(same_title(t) for t in tables):
                 return "section_not_found"
             return "table_not_found"

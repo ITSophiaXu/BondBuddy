@@ -144,6 +144,23 @@ class CoreGoldAnchorTest(unittest.TestCase):
                     self.position["anchor"]["table_caption"] = "，"
                 self.assert_no_completion(self.score_row(self.gold))
 
+    def test_caption_only_candidate_precedes_a_namesake_in_another_section(self):
+        for other_label in ("合成独立行", LABEL):
+            with self.subTest(other_label=other_label):
+                doc, body = document()
+                for section, title, label in ((SECTION, OTHER_TITLE, LABEL),
+                                              ("第二章 合成资料", GOLD_TITLE, other_label)):
+                    fixture.paragraph(body, section, "Heading1")
+                    fixture.paragraph(body, title)
+                    fixture.paragraph(body, NOTE)
+                    fixture.table(body, [("项目", TARGET), (label, VALUE)], [2400, 2400])
+                row = self.score_row(write_document(self.output, doc))
+                candidate = self.assert_candidate(row, "table_not_found")
+                self.assertEqual(candidate["relaxed"], ["table_caption"])
+                self.assertEqual(candidate["anchor"]["section"], self.position["anchor"]["section"])
+                self.assertEqual(candidate["locator"], self.position["locator"])
+                self.assert_completed(row)
+
     def test_gold_title_in_another_section_only_gives_a_candidate(self):
         row = self.score_row(separate_title(self.output, GOLD_TITLE, section="第二章 其他资料"))
         candidate = self.assert_candidate(row, "section_not_found")
