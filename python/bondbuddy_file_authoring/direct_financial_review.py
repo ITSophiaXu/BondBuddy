@@ -178,6 +178,8 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     if measure is None and (statement or analysis):measure='flow' if base in FLOW or literal_statement_item and stated_flow else 'carrying'
     if measure_unit in ('%','倍'):measure='ratio'
     limits=tuple(sorted(name for name,pattern,_,_ in LIMITS if re.search(pattern,header+label_evidence+title)))
+    if dt.get('observation_basis'):
+        limits=tuple(sorted((*limits,dt['observation_basis'])))
     if re.search(VOCABULARY['unresolved_exclusion']['pattern'],header+label_evidence+title) and 'excluded_special' not in limits:return None
     if not dt.get('end'):return None
     if measure=='flow' and dt.get('relative_original') and not dt.get('start'):return None
@@ -331,6 +333,8 @@ def _relative_original_date(text,base):
         try:
             result={k:date.fromisoformat(v).replace(year=int(v[:4])-1).isoformat() if v else None for k,v in result.items()}
         except ValueError:return None
+    opening_rule=PERIOD_RULES['calendar_opening_point']
+    if when in opening_rule['observation_terms']:result['observation_basis']=opening_rule['observation_basis']
     if when=='本年' and not result.get('start'):result['start']=result['end'][:4]+'-01-01'
     return {**result,'raw':text,'span':[0,len(text)],'relative_original':True}
 
@@ -422,7 +426,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
                 if not found:return None
                 if not current_only or found['when'] in VOCABULARY['relative_scoped_point']['terms']:return found[0]
-                if (not target and found['when'] in PERIOD_RULES['calendar_opening_point']['terms'] and
+                if (not target and found['when'] in PERIOD_RULES['calendar_opening_point']['observation_terms'] and
                     _relative_original_date(found[0],source_period) is not None):return found[0]
                 return None
             flow_rule=VOCABULARY['relative_scoped_flow']
@@ -465,7 +469,11 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                             if relative:
                                 explicit=columns.get(logical)
                                 if explicit and explicit['end']!=relative['end']:columns.pop(logical);relative_conflicts.add(logical)
-                                else:columns[logical]=explicit or relative;started=True
+                                else:
+                                    columns[logical]=explicit or relative
+                                    if relative.get('observation_basis'):
+                                        columns[logical]={**columns[logical],'observation_basis':relative['observation_basis']}
+                                    started=True
                 head_count+=1
                 if head_count>=12:break
             header_invalid=False
