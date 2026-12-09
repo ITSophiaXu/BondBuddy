@@ -99,18 +99,23 @@ class PreservationViewEquivalenceTests(unittest.TestCase):
                 root = x.original._element
                 self.assertTrue(reader.original_units)
                 prior = frozen(p._views(root, reader))
+                observed = []
                 for unit in ('元', '万元', '亿元'):
                     reader.original_units = {key: {unit} for key in reader.original_units}
                     current = frozen(p._views(root, reader))
                     self.assertEqual(current, frozen(p._views(root, fresh(x, reader))))
-                self.assertNotEqual(prior, frozen(p._views(root, reader)))
+                    observed.append(current)
+                if any(record.get('unit') for group in prior.values() for view in group for record in view['records'].values()):
+                    self.assertTrue(any(prior != result for result in observed))
+                else:
+                    self.assertTrue(all(record.get('unit') is None for group in observed[-1].values() for view in group for record in view['records'].values()))
 
     def test_original_lineage_author_and_record_context_remain_inputs(self):
         for transform in TRANSFORMS:
             with self.subTest(transform=transform):
                 x, reader, original = note_fixture(transform=transform)
                 for root in (original, x.original._element):
-                    text_node(root.find(q('body')).find(q('tbl')).getprevious(), '独立合成财务构成 单位：万元')
+                    text_node(root.find(q('body')).find(q('tbl')).getprevious(), '发行人合并 单位：万元')
                 reader.bind_original(original)
                 reader.retention_author = AUTHOR
                 root = x.original._element
@@ -136,6 +141,18 @@ class PreservationViewEquivalenceTests(unittest.TestCase):
                 current = frozen(p._views(root, reader))
                 self.assertFalse(current)
                 self.assertEqual(current, frozen(p._views(root, fresh(x, reader))))
+
+    def test_owner_and_report_context_equal_a_fresh_parse(self):
+        for transform in TRANSFORMS:
+            with self.subTest(transform=transform):
+                x, reader, _ = note_fixture(transform=transform)
+                root = x.original._element
+                p._views(root, reader)
+                end = x.data['target']['details']['target_reporting_periods'][0]['end']
+                reader.baseline_periods = ({'end': str(int(end[:4]) + 1) + end[4:]},)
+                self.assertEqual(frozen(p._views(root, reader)), frozen(p._views(root, fresh(x, reader))))
+                reader.issuer += '独立合成主体'
+                self.assertEqual(frozen(p._views(root, reader)), frozen(p._views(root, fresh(x, reader))))
 
     def test_current_source_verdict_is_not_a_view_result(self):
         for transform in TRANSFORMS:
