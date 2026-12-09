@@ -293,6 +293,7 @@ def score_document(job, *, metrics, issuer_disclosure):
         reference_changes=reference_changes, reference_observations=prior["observations"] if prior else ())
     material_score["review_sha256"] = job.get("material_review_sha256")
     core_result = (core.evaluate_core(case, table, base, actual, metrics=metrics, decisions=decisions,
+                                       reference_doc=reference if gold_hash else None,
                                        issuer_disclosure=issuer_disclosure) if table else
                    {"verdicts": [], "unresolved_metrics": [], "unparsed_stale": [], "stale_hits": []})
     stage = Path(job["stage"])
@@ -313,7 +314,10 @@ def score_document(job, *, metrics, issuer_disclosure):
     first_pass = run.get("first_pass") if run and run["arm"] == "bondbuddy" else None
     states, dimensions, summary, stats, totals, flags = _quality_summary(rows, core_result, actual,
                                                                         checked["details"], first_pass)
-    evidence = {"gate_codes": checked["codes"], "gate_details": checked["details"],
+    summary["locate_failures"] = dict(Counter(v["locate_failure"] for v in core_result["verdicts"]
+                                            if v.get("locate_failure")))
+    evidence = {"core_locate_failures": summary["locate_failures"],
+                "gate_codes": checked["codes"], "gate_details": checked["details"],
                 "unverified_additions": [{"id": r["id"], "observed": r["detail"]["new"], "locator": r["locator"]}
                                          for r in rows if r["raw_state"] == "extra_addition" and not r["ignored"]
                                          and r["dimension"] == "number" and "value" in (r["detail"]["new"] or {})],
