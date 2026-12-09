@@ -302,8 +302,8 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
     # state/value. Reject an absent necessary witness before constructing
     # document-wide views. This filter never grants restoration authority.
     claim=_claim(record)
-    if not any(_same_value_and_state(record,raw) and claim==_claim(raw)
-               for group in originals.values() for view in group for raw in view['records'].values()):return False
+    if not any(_same_value_and_state(record,view['records'][position])
+               for group in originals.values() for view in group for position in view['claims'].get(claim,())):return False
     if views is None:views=[]
     if not views:
         old_records,new_records=observations or (None,None)
