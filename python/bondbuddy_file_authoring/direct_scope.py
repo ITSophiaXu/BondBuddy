@@ -45,7 +45,8 @@ def financial_fact(text):
     try:
         try:from .financial_occurrences import PRIMARY_ACCOUNTS,ALIASES
         except ImportError:from financial_occurrences import PRIMARY_ACCOUNTS,ALIASES
-        return any(name in re.sub(r"\s","",text) for name in PRIMARY_ACCOUNTS|set(ALIASES))
+        compact=re.sub(r"\s","",text)
+        return any(name in compact for name in PRIMARY_ACCOUNTS|set(ALIASES))
     except (ValueError,TypeError):return False
 
 def readable(value):
@@ -349,17 +350,21 @@ def document_records(parts):
         if body is None:continue
         sections=sections_for_body(body);rows=[]
         for i,node in enumerate(body):
+            node_context=node_text(node)
+            financial_table=node.tag==q("tbl") and financial_fact(node_context)
+            row_contexts={}
             for para in node.iter(q("p")) if node.tag!=q("p") else [node]:
                 pf,rf=paragraph_formats(para)
-                context=node_text(node)
+                context=node_context
                 cell=next((n for n in para.iterancestors() if n.tag==q("tc")),None)
                 if cell is not None:
                     row=cell.getparent();table=row.getparent()
-                    context=table_row_context(table,row)
+                    if row not in row_contexts:row_contexts[row]=table_row_context(table,row)
+                    context=row_contexts[row]
                 location=f"docx/p/{i}"
                 if cell is not None:
                     location=f"docx/t/{i}/{list(table.findall(q('tr'))).index(row)}/{list(row.findall(q('tc'))).index(cell)}"
-                rows.append({"text":paragraph_text(para),"section":sections.get(i),"context":context,"block":i,"location":location,"paragraph_format":pf,"run_formats":rf,"financial_table":node.tag==q("tbl") and financial_fact(node_text(node))})
+                rows.append({"text":paragraph_text(para),"section":sections.get(i),"context":context,"block":i,"location":location,"paragraph_format":pf,"run_formats":rf,"financial_table":financial_table})
         result[name]=rows
     return result
 

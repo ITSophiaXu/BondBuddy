@@ -104,6 +104,18 @@ class ScopeTests(unittest.TestCase):
             self.assertTrue(financial_period_label(text))
         with self.assertRaisesRegex(ScopeError,"实际财务事实"):
             validate_operation(self.data,self.op(old="10001",new="10002"),"finance","工商登记编号 项目",records=self.records,financial_table=True)
+    def test_large_table_audit_does_not_reread_whole_table_per_cell(self):
+        from bondbuddy_file_authoring import direct_scope
+        doc=Document();doc.add_heading("财务会计信息",1)
+        table=doc.add_table(rows=81,cols=8)
+        for col in range(8):table.cell(0,col).text="项目" if col==0 else f"202{col}年末"
+        for row in range(1,81):
+            for col in range(8):table.cell(row,col).text="货币资金" if col==0 else "10.25"
+        doc.save(self.root/"materials/baseline.docx")
+        with patch.object(direct_scope,"node_text",wraps=direct_scope.node_text) as read:
+            records=direct_scope.document_records(package(self.root/"materials/baseline.docx"))
+        self.assertEqual(len(records["word/document.xml"]),1+81*8)
+        self.assertLess(read.call_count,10*81,"whole-table reads must scale with rows, not every cell")
     def test_financial_edit_preserves_registered_capital_in_same_paragraph(self):
         op=self.op(old="注册资本100万元，资产200万元",new="注册资本100万元，资产300万元")
         validate_operation(self.data,op,"issuer","公司基本情况",records=self.records)
