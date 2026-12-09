@@ -47,6 +47,30 @@ class ScopeTests(unittest.TestCase):
         from bondbuddy_file_authoring.direct_scope import financial_fact
         self.assertTrue(financial_fact("报告期商誉余额"))
         self.assertTrue(financial_fact("货币资金余额"))
+    def test_statement_account_cells_are_updated_without_unlocking_other_numeric_cells(self):
+        # Regression from the real UI run: both labels are standard statement
+        # facts, but neither happened to contain a FIN_WORDS keyword.
+        doc=Document();doc.add_heading("财务会计信息",1)
+        table=doc.add_table(rows=4,cols=2)
+        for row,values in enumerate((("项目","2024年末"),("保险合同准备金","10.25"),
+                                     ("支付的各项税费","11.25"),("工商登记编号","12.25"))):
+            for col,text in enumerate(values):table.cell(row,col).text=text
+        doc.save(self.root/"materials/baseline.docx")
+        quote="2025年保险合同准备金20.25万元，支付的各项税费21.25万元。"
+        doc=Document();doc.add_heading("公司甲审计报告",1);doc.add_paragraph(quote);doc.save(self.root/"materials/audit.docx")
+        records=[self.records[0],{**self.records[1],"text":quote}]
+        ops=[self.op(location=f"docx/t/1/{row}/1",old=f"{row+9}.25",new=f"{row+19}.25",
+                     sources=[{"kind":"material","material_id":"audit","location":"docx/p/1","quote":quote}])
+             for row in (1,2,3)]
+        (self.root/"input.json").write_text(json.dumps(self.data),encoding="utf-8")
+        (self.root/"scratch/edit-plan.json").write_text(json.dumps({"version":"direct-batch-v2","operations":ops}),encoding="utf-8")
+        with redirect_stdout(io.StringIO()):apply(self.root,"scratch/edit-plan.json")
+        ledger=json.loads((self.root/"output/scope-ledger.json").read_text("utf-8"))
+        self.assertEqual([op["location"] for op in ledger["operations"]],["docx/t/1/1/1","docx/t/1/2/1"])
+        self.assertEqual([e["code"] for e in ledger["rejected"]],["SCOPE_FINANCIAL_FACT"])
+        baseline=package(self.root/"materials/baseline.docx");tracked=package(self.root/"output/tracked.docx")
+        self.assertEqual(stories(tracked,False,"BondBuddy-test"),stories(baseline,True))
+        self.assertEqual(audit_document(self.data,baseline,tracked,ledger,records)["status"],"passed")
     def test_financial_edit_preserves_registered_capital_in_same_paragraph(self):
         op=self.op(old="注册资本100万元，资产200万元",new="注册资本100万元，资产300万元")
         validate_operation(self.data,op,"issuer","公司基本情况",records=self.records)
