@@ -198,7 +198,8 @@ def _pending_state_refuted(record,reviewer):
           claim['perimeter'],claim['level'],tuple(claim['limits']),claim['period'][1],claim['currency'])
     currencies=('元','万元','亿元')
     for source in getattr(reviewer,'preservation_source_records',()):
-        key=source.get('key')
+        scope_conflict=source.get('preservation_scope_conflict',False)
+        key=None if scope_conflict else source.get('key')
         if key:
             # A complete different identity cannot be this missing-measure
             # claim. Agreement here can only veto preservation, never approve.
@@ -208,7 +209,7 @@ def _pending_state_refuted(record,reviewer):
             if not old_path or not path:continue
             width=min(len(old_path),len(path))
             if old_path[-width:]!=path[-width:]:continue
-            if source.get('scope_claim') not in (None,claim['scope']):continue
+            if not scope_conflict and source.get('scope_claim') not in (None,claim['scope']):continue
             if (source.get('period_claim') or (None,None))[1] not in (None,claim['period'][1]):continue
             if source.get('unit') not in (None,record.get('unit')) and not (source.get('unit') in currencies and record.get('unit') in currencies):continue
         if source.get('value') is not None:return True

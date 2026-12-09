@@ -624,6 +624,12 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     unresolved_account=key[2] if key else account(label)
                     if section_unknown:key=None;preservation={}
                     scale=SCALES.get(mu,Decimal(1))
+                    # A pre-existing key cannot hide contradictory raw scope
+                    # declarations when deciding whether it may veto retention.
+                    declared={scope(label) for raw in (title,*header_nodes.get(col,()))
+                              if not _identifier(semantic(raw)) and not re.match(r'^(?:编制单位|单位名称)[:：]',compact(raw))
+                              for label in VOCABULARY['reporting_scope_labels']['values'] if label in semantic(raw)}
+                    if len(declared)>1:preservation['preservation_scope_conflict']=True
                     result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,**preservation,
                                    'unit':mu,'scope_claim':sc,'excluded_current_end':excluded_end,
                                    'logical_table':logical_block,
