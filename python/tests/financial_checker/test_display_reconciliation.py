@@ -93,6 +93,7 @@ def prepared(case='tail',transform='identity',source_format='docx',target_unit=N
     sources=originals(x.data['target']['issuer_name'],x.workbook if source_format=='xlsx' else x.source);stream=BytesIO();x.original.save(stream);context={**sources,'baseline':{'name':'original.docx','content':stream.getvalue()},'baseline_periods':x.data['source_reporting_periods']}
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);x.original.save(root/'original.docx');material=sources['materials'][0];name='source.xlsx' if source_format=='xlsx' else 'source.docx';(root/name).write_bytes(material['content']);data={**x.data,'materials':[{'path':'original.docx','role':'baseline'},{'path':name,'role':'financial'}]};(root/'input.json').write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8');plan=f.build_plan(data,[r['financial_layout'] for r in direct_batch._records(root) if r.get('financial_layout')])
+    x._display_table_index=next(i for i,t in enumerate(x.original.tables) if t._tbl is table._tbl)
     return x,table,col,expected,context,plan,unit
 
 
@@ -115,7 +116,7 @@ class DisplayReconciliationTests(unittest.TestCase):
                     x,table,col,expected,context,plan,unit=prepared(transform=transform,source_format=source_format);before=serialized(x.original._element);ids=[r['id'] for r in plan['positions']]
                     f.repair_document(x.original._element,plan,AUTHOR,context)
                     self.assertEqual(serialized(x.original._element),before)
-                    self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+                    self.assertEqual(amounts(x.original.tables[x._display_table_index],col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
                     self.assertEqual(ids,[r['id'] for r in plan['positions']])
                     first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(first,serialized(x.original._element))
 
@@ -128,7 +129,7 @@ class DisplayReconciliationTests(unittest.TestCase):
                         with self.subTest(case=case,transform=transform,source_format=source_format,unit=unit):
                             x,table,col,expected,context,plan,unit=prepared(case,transform,source_format,unit);before=copy.deepcopy(x.original._element)
                             report=f.repair_document(x.original._element,plan,AUTHOR,context)
-                            self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+                            self.assertEqual(amounts(x.original.tables[x._display_table_index],col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
                             if case!='update':self.assertEqual(serialized(before),serialized(x.original._element))
                             self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
                             first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(first,serialized(x.original._element))
@@ -156,17 +157,18 @@ class DisplayReconciliationTests(unittest.TestCase):
 
     def test_a_model_invented_residual_cannot_override_the_original_point_presentation(self):
         from bondbuddy_file_authoring.word_patch import Patcher
-        x,table,col,expected,context,plan,unit=prepared('correct');values=amounts(table,col);residual=values[NAMES[0]]-values[NAMES[1]]
+        x,table,col,expected,context,plan,unit=prepared('correct');values=amounts(x.original.tables[x._display_table_index],col);residual=values[NAMES[0]]-values[NAMES[1]]
         row=next(row for row in table.rows[1:] if f.account(row.cells[1-col].text)==NAMES[-1]);paragraph=row.cells[col].paragraphs[0]._p;old=f.paragraph_text(paragraph);Patcher(x.original._element,True,AUTHOR).patch(paragraph,old,format(residual,'f'))
-        self.assertNotEqual(amounts(table,col)[NAMES[-1]],expected[-1]/SCALES[unit])
+        self.assertNotEqual(amounts(x.original.tables[x._display_table_index],col)[NAMES[-1]],expected[-1]/SCALES[unit])
         f.repair_document(x.original._element,plan,AUTHOR,context)
-        self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+        self.assertEqual(amounts(x.original.tables[x._display_table_index],col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
 
     def test_repeated_original_identities_require_tracked_table_lineage(self):
         x,table,col,expected,context,_,unit=prepared();other=Table(copy.deepcopy(table._tbl),x.original._body)
         for row in other.rows[1:]:row.cells[col].text=format(Decimal(row.cells[col].text)*2,'f')
         x.original.add_paragraph('发行人合并利润表 单位：'+unit)._p.addnext(other._tbl);baseline=copy.deepcopy(x.original._element);blob=BytesIO();x.original.save(blob);context['baseline']['content']=blob.getvalue()
         plan=f.build_plan(x.data,[{'file':'original.docx','blocks':f.layout_document(x.original._element.body)},{'file':'source.docx','financial':True,'blocks':f.layout_document(x.source._element.body)}])
+        self.assertTrue(any(z['kind']=='cell' and z.get('expected') is not None and z['account']==NAMES[-1] for z in plan['positions']))
         f.repair_document(x.original._element,plan,AUTHOR,context)
-        self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+        self.assertEqual(amounts(x.original.tables[x._display_table_index],col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
         self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(baseline))
