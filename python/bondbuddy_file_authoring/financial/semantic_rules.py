@@ -132,8 +132,12 @@ PERIOD_RULES = {
         'financial_title':r'财务报表|财务报告|资产负债表|利润表|现金流量表',
         'title_tail':r'^(?:[\s:：()（）]|合并|母公司|年度|半年度|季度|中期|财务报表|财务报告|资产负债表|利润表|现金流量表|附注|及其|及|报告)*$',
         'relative':r'^(?P<when>本期|本年|上期|上年|期末|期初|年初)(?:金额|余额|数|发生额|账面价值)?$',
-        'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. A more local literal coverage line between table boundaries applies to its following report; conflicting local declarations remain unbound. Opening means the day before an explicit reporting start; prior year preserves the same interval. Explicit column dates retain their own authority.',
+        'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. A more local literal coverage line between table boundaries applies to its following report; conflicting local declarations remain unbound. A period opening needs an explicit reporting start; a calendar opening follows calendar_opening_point. Prior year preserves the same interval. Explicit column dates retain their own authority.',
         'counterexample':'Events, entity-name dates, multiple conflicting report periods and a requested target cutoff cannot supply missing source coverage.'},
+    'calendar_opening_point': {
+        'version':'calendar-opening-point-v1','terms':('年初',),
+        'basis':'An explicit calendar-year opening denotes the balance immediately preceding January 1 of the uniquely declared source reporting year. It does not invent a reporting interval; requested target periods and primary proposals are not evidence.',
+        'counterexample':'An unknown period opening, a missing/conflicting source year, an explicit noncalendar or multiyear start, adjustments, fiscal-year wording or a flow interval cannot be inferred from this point label.'},
     'report_period_inventory': {
         'purpose':'financial','roles':('coverage','data','interval','comparison','unbound'),
         'basis':'A literal period in a financial chapter is a frozen requirement even without a recognized amount label; an already bound fact or table carries its own period, while an unbound declaration needs explicit review.',

@@ -317,7 +317,13 @@ def _relative_original_date(text,base):
     if not match or not base:return None
     from datetime import date,timedelta
     when=match['when'];result={k:base.get(k) for k in ('end','start')}
-    if when in ('期初','年初'):
+    if when in PERIOD_RULES['calendar_opening_point']['terms']:
+        try:opening=date.fromisoformat(base['end']).replace(month=1,day=1)
+        except (ValueError,TypeError):return None
+        if base.get('start') and base['start']!=opening.isoformat():return None
+        try:result={'end':(opening-timedelta(days=1)).isoformat(),'start':None}
+        except OverflowError:return None
+    elif when=='期初':
         if not base.get('start'):return None
         result={'end':(date.fromisoformat(base['start'])-timedelta(days=1)).isoformat(),'start':None}
     elif when in ('上期','上年'):
@@ -414,7 +420,11 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                 normalized=entity_literal(semantic(value))
                 if not point_allowed or not re.fullmatch(point_grammar['pattern'],normalized):return None
                 found=re.match(PERIOD_RULES['source_report_context']['relative'].removesuffix('$'),normalized)
-                return found[0] if found and (not current_only or found['when'] in VOCABULARY['relative_scoped_point']['terms']) else None
+                if not found:return None
+                if not current_only or found['when'] in VOCABULARY['relative_scoped_point']['terms']:return found[0]
+                if (not target and found['when'] in PERIOD_RULES['calendar_opening_point']['terms'] and
+                    _relative_original_date(found[0],source_period) is not None):return found[0]
+                return None
             flow_rule=VOCABULARY['relative_scoped_flow']
             flow_axes={c for c,_,v in point_headers if re.fullmatch(point_grammar['label_axis'],compact(semantic(v)))}
             flow_allowed=(not target and table_owner==issuer and source_period and source_period.get('start') and
