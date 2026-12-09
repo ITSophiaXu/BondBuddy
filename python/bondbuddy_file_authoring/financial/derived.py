@@ -28,6 +28,11 @@ def literal_share_operands(position,issuer):
     prefixes=(left[:a[-1].start()],right[:b[-1].start()])
     claimed=reporting_scope(' '.join(prefixes))
     if claimed and claimed!=position.get('scope'):return False
+    leading=prefixes[0];boundary=max(leading.rfind(','),leading.rfind('，'))
+    if boundary>=0:
+        previous=leading[:boundary].rstrip();observed=prose_amounts(previous)
+        if observed and observed[-1]['span'][1]==len(previous):
+            prefixes=(leading[boundary+1:],prefixes[1])
     for context in prefixes:
         context=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',context)
         for date in reversed(periods(context)):

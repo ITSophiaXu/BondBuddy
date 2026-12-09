@@ -63,6 +63,11 @@ def observations(text,block,owner,scope,descriptor):
                 beginnings=(left[:ns[-1].start()],right[:ds[-1].start()])
                 claimed_scope=reporting_scope(' '.join(beginnings))
                 if claimed_scope and claimed_scope!=(scope or 'consolidated'):operand_unknown=True
+                opening=beginnings[0];separator=max(opening.rfind(','),opening.rfind('，'))
+                if separator>=0:
+                    preceding=opening[:separator].rstrip();stated=list(amounts.finditer(preceding))
+                    if stated and stated[-1].end()==len(preceding):
+                        beginnings=(opening[separator+1:],beginnings[1])
                 for beginning in beginnings:
                     remaining=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',beginning)
                     for observed_date in reversed(periods(remaining)):
