@@ -129,3 +129,30 @@ class MergedNoteHeaderTests(unittest.TestCase):
     def test_original_complex_template_is_still_pending(self):
         x,_=fixture();x.original.tables[0].cell(0,0).merge(x.original.tables[0].cell(0,1));before=serialized(x.original._element);plan=document_plan(x)
         self.assertFalse(any(z['safe'] for z in plan.get('disclosures',[])));f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element))
+
+
+    def test_horizontal_measure_headers_keep_each_measure_and_member(self):
+        from .test_source_structure import note
+        from .test_period_binding import point
+        x,_,raw=note();end=x.data['target']['details']['target_reporting_periods'][0]['end'];u='万元'
+        for t in list(x.original.tables):t._tbl.getparent().remove(t._tbl)
+        x.original.add_paragraph('独立合成格式参考 单位：'+u);template=x.original.add_table(rows=2,cols=4)
+        labels=('账面余额','坏账准备','账面价值')
+        for c,v in zip(template.rows[0].cells,('项目',*(point(end)+' '+label for label in labels))):c.text=v
+        for c,v in zip(template.rows[1].cells,('合成格式参照项','1','2','3')):c.text=v
+        x.original.add_paragraph(f'截至{point(end)}，发行人其他应收款构成明细分析。')
+        plan=document_plan(x);states=[z for z in plan['source_value_states'] if z.get('identity',{}).get('role')=='note'];self.assertEqual(len(states),9);self.assertTrue(all(complete(z['identity']) for z in states))
+        self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe'])
+        before=copy.deepcopy(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(len(x.original.tables),2)
+        table=x.original.tables[-1];headers=[c.text for c in table.rows[0].cells];members=('性质甲','性质乙','合计')
+        expected={(member,label):Decimal(raw[ri][ci]) for ri,member in enumerate(members) for ci,label in enumerate(labels)}
+        for row in table.rows[1:]:
+            for hi,cell in enumerate(row.cells[1:],1):
+                label=next((v for v in labels if headers[hi].endswith(v.replace('坏账准备','减值准备'))),None);self.assertIsNotNone(label);self.assertEqual(f.decimal(cell.text),expected[(row.cells[0].text,label)])
+        self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
+        first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(first,serialized(x.original._element))
+
+    def test_poisoned_merged_header_blueprint_is_independently_rolled_back(self):
+        x,expected=fixture();plan=document_plan(x);self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe'])
+        plan['disclosures'][0]['rows'][1][1]=str(Decimal(expected[0][1])*2);before=serialized(x.original._element)
+        report=f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element));self.assertTrue(any(g['status']=='rolled_back' for g in report['groups']))
