@@ -37,7 +37,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
                  for node in parse_xml(raw).iter() if node.tag in REV and node.get(Q('author')) == author]
     if not revisions and scope_input is None:
         raise ValueError('WORD_NO_REVISIONS')
-    scope_data=None;scope_report=None;scope_original=tracked
+    scope_data=None;scope_report=None
     if scope_input is not None:
         from .direct_scope import audit_document,read_records,POLICY_PATH
         scope_data=json.loads(Path(scope_input).read_text('utf-8'))
@@ -52,7 +52,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
     finance=None
     rejection_checked=False
     if financial_plan is not None:
-        from .financial_occurrences import repair_document,summary,VERSION
+        from .financial_occurrences import repair_document,audit,layout_document,summary,VERSION
         from .word_patch import serialized
         plan=json.loads(Path(financial_plan).read_text(encoding='utf-8'))
         if plan.get('version')!=VERSION or plan.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest():
@@ -73,6 +73,26 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
                     "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
                     "unresolved_sources":["financial_repair_rolled_back"]}
             candidate=tracked;revised=tracked['word/document.xml']
+        if scope_data is not None and candidate != tracked:
+            # Host repair is a transaction. Validate the candidate before writing
+            # it; a rejected host delta must never invalidate a verified model
+            # draft or leak into the delivered bytes.
+            host_report=audit_document(scope_data,tracked,candidate,
+                {"version":"direct-batch-v2","operations":[]},scope_evidence,plan)
+            if host_report['status']!='passed':
+                rejected={"status":"rolled_back","scope_check":host_report,
+                          "attempted_corrected":report.get("corrected",[])}
+                report=audit(plan,layout_document(parse_xml(tracked['word/document.xml']).find(Q('body'))))
+                report['corrected']=[]
+                report['repair_rollback']=rejected
+                report['unresolved_sources']=[*report.get('unresolved_sources',[]),'financial_repair_scope_rolled_back']
+                candidate=tracked;revised=tracked['word/document.xml']
+                rejection_checked=False
+                scope_report={**scope_report,"host_repair":rejected,"pending":[*scope_report["pending"],"宿主财务自动补改未通过来源或格式检查，已全部撤回；交付保留原模型稿，财务漏改及待核项按固定清单重新计算，需人工复核。"]}
+            else:
+                scope_report={**scope_report,"changed":scope_report['changed']+host_report['changed'],
+                              "host_changes":host_report['changed']}
+            if scope_audit:Path(scope_audit).write_text(json.dumps(scope_report,ensure_ascii=False),encoding='utf-8')
         if financial_audit is not None:
             Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
         finance=summary(report)
@@ -85,15 +105,6 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
             finally:
                 temporary.unlink(missing_ok=True)
             tracked=candidate
-    if scope_data is not None and tracked!=scope_original:
-        # Distinguish model edits from host numerical repair: do not make a correct
-        # model patch fail just because its final number was repaired by the host.
-        host_report=audit_document(scope_data,scope_original,tracked,{"version":"direct-batch-v2","operations":[]},scope_evidence,json.loads(Path(financial_plan).read_text('utf-8')) if financial_plan else None)
-        scope_report={**scope_report,"status":host_report["status"],"changed":scope_report["changed"]+host_report["changed"],
-                      "host_changes":host_report["changed"],"problems":scope_report["problems"]+host_report["problems"]}
-        if scope_audit:Path(scope_audit).write_text(json.dumps(scope_report,ensure_ascii=False),encoding='utf-8')
-        if scope_report['status']!='passed':
-            raise ValueError('WORD_SCOPE_REJECTED:'+json.dumps(scope_report,ensure_ascii=False))
     if not rejection_checked and stories(tracked, False, author) != stories(baseline, True):
         raise ValueError('WORD_REJECT_MISMATCH')
     if clean_path is not None:

@@ -279,6 +279,13 @@ def layout_document(body, headers="", issuer="", table_rows=None):
             preceding=[]  # A preceding table caption must not identify a later table.
     return blocks
 
+def historical_adjustment(table):
+    """An accounting-transition bridge is not a rolling reporting-period table."""
+    header=" ".join(c["text"] for row in table.get("rows",[])[:12] for c in row)
+    return bool(re.search(r"累计影响金额|累积影响金额",header) or
+                re.search(r"调整前|原列报",header) and re.search(r"调整后|重述后",header))
+
+
 def numeric_columns(table, default_period=None, default_scope=None, default_unit=None):
     cols = {}; header_rows = 0; started = False
     for row in table["rows"]:
@@ -758,7 +765,7 @@ def build_plan(data, layouts):
         wanted = sorted({cutoff, *[p for p in all_source if cutoff and p[:4] < cutoff[:4]]}, reverse=True) if cutoff else all_source
     default_unit = None; positions=[]; table_specs=[]; known_accounts=set(CORE)|PRIMARY_ACCOUNTS|{a for (sc,pe,a),rs in facts.items() if any(x["priority"]==100 for x in rs) and not re.search(r"有限公司|有限责任公司|股份公司",a)}
     for t in (b for b in baseline["blocks"] if b["kind"]=="t"):
-        if t["external"] or t["family"] == "proforma":
+        if t["external"] or t["family"] == "proforma" or historical_adjustment(t):
             continue
         own=("发行人" in t["title"] or data.get("target",{}).get("issuer_name","__none__") in t["title"]
              or ("财务" in t.get("section","") and not re.search(r"子公司|担保人|参股",t["title"])))
@@ -1039,6 +1046,9 @@ def select_tables(plan, blocks):
             if identifier:
                 anchored=[(t,fs) for t,fs in chosen if (candidate_id:=re.search(r"表\s*\d+(?:\s*[-—]\s*\d+)+",t["title"])) and compact(identifier[0])==compact(candidate_id[0])]
                 if len(anchored)==1:chosen=anchored
+        # Old frozen plans may already contain an adjustment bridge. Keep
+        # those positions uncovered; never roll its dates or insert new facts.
+        if len(chosen)==1 and historical_adjustment(chosen[0][0]):chosen=[]
         matched[spec["id"]]=chosen[0][0] if len(chosen)==1 else None
         if len(chosen)==1:cache[spec["id"]]=chosen[0][1]
     assigned=defaultdict(list)

@@ -49,6 +49,24 @@ class FinancialOccurrenceTests(unittest.TestCase):
                 p=cell.find(q("p"));patcher.patch(p,paragraph_text(p),value)
         return root
 
+    def test_historical_adjustment_bridge_never_rolls_or_uses_current_facts(self):
+        root,_,plan=self.fixture();body=root.find(q("body"));table=body.find(q("tbl"))
+        cell=table.findall(q("tr"))[0].findall(q("tc"))[1].find(q("p"))
+        cell.find(".//"+q("t")).text="调整前2024年末（累计影响金额）"
+        before=serialized(table)
+        report=f.repair_document(root,plan,"BondBuddy-test")
+        self.assertEqual(serialized(table),before)
+        cell_positions=[p for p in report["positions"] if p["kind"]=="cell"]
+        self.assertTrue(cell_positions)
+        self.assertTrue(all(p["verdict"]=="uncovered" and p["target"] is None for p in cell_positions))
+        self.assertEqual(report["total"],len(plan["positions"]))
+
+    def test_adjustment_detection_does_not_exclude_ordinary_comparative_statement(self):
+        def table(*rows):return {"rows":[[{"text":text} for text in row] for row in rows]}
+        self.assertTrue(f.historical_adjustment(table(("项目","调整前","调整后"))))
+        self.assertTrue(f.historical_adjustment(table(("项目","2021年末","累计影响金额","2022年初"))))
+        self.assertFalse(f.historical_adjustment(table(("项目","2025年6月末","2024年末（重述）"))))
+
     def test_unchanged_prose_is_in_frozen_denominator_and_detected(self):
         root,_,plan=self.fixture();self.model_table_only(root)
         report=f.audit(plan,f.layout_document(root.find(q("body"))))

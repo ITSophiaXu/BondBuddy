@@ -300,6 +300,50 @@ class ScopeTests(unittest.TestCase):
         self.assertGreater(report["financial_check"]["corrected"],0)
         self.assertEqual(stories(package(tracked),False,"BondBuddy-test"),stories(base,True))
 
+    def test_rejected_host_repair_is_atomic_and_coverage_is_recomputed(self):
+        from bondbuddy_file_authoring.direct_delivery import deliver
+        from bondbuddy_file_authoring.direct_scope import POLICY_PATH
+        from bondbuddy_file_authoring.word_patch import q, Patcher, paragraph_text
+        (self.root/"input.json").write_text(json.dumps(self.data),encoding="utf-8")
+        (self.root/"scratch/edit-plan.json").write_text(json.dumps({"version":"direct-batch-v2","operations":[self.op()]}),encoding="utf-8")
+        with redirect_stdout(io.StringIO()):apply(self.root,"scratch/edit-plan.json")
+        baseline=self.root/"materials/baseline.docx";tracked=self.root/"output/tracked.docx"
+        original=tracked.read_bytes()
+        self.data.update(baseline_sha256=hashlib.sha256(baseline.read_bytes()).hexdigest(),
+                         scope_policy_sha256=hashlib.sha256(POLICY_PATH.read_bytes()).hexdigest())
+        (self.root/"input.json").write_text(json.dumps(self.data),encoding="utf-8")
+        (self.root/"records.jsonl").write_text("\n".join(json.dumps(x) for x in self.records),encoding="utf-8")
+        plan={"version":"financial-occurrences-v1","baseline_sha256":self.data["baseline_sha256"],"tables":[],
+              "positions":[{"id":"fixed-position","kind":"unlocated","account":"资产总计","scope":"consolidated",
+                            "period":None,"expected":None,"action":"uncovered"}]}
+        (self.root/"plan.json").write_text(json.dumps(plan),encoding="utf-8")
+        for mode in ("unbound_text","format"):
+            def unsafe_repair(root,*_args):
+                p=root.find(q("body")).find(q("p"))
+                if mode=="unbound_text":Patcher(root,True,"BondBuddy-test").patch(p,paragraph_text(p),"不应改写的发行计划")
+                else:
+                    from lxml import etree as E
+                    run=p.find(q("r"));prop=run.find(q("rPr"))
+                    if prop is None:prop=E.SubElement(run,q("rPr"))
+                    E.SubElement(prop,q("b"))
+                return {"corrected":["fixed-position"]}
+            with self.subTest(mode=mode),patch("bondbuddy_file_authoring.financial_occurrences.repair_document",side_effect=unsafe_repair), \
+                 patch("bondbuddy_file_authoring.direct_delivery.render_pages",return_value=3), \
+                 patch("bondbuddy_file_authoring.direct_delivery.shutil.which",return_value="synthetic"), \
+                 patch("bondbuddy_file_authoring.direct_delivery.subprocess.run",return_value=SimpleNamespace(stdout="synthetic")):
+                report=deliver(tracked,baseline,None,"BondBuddy-test",0.7,financial_plan=self.root/"plan.json",
+                    financial_audit=self.root/"finance.json",scope_input=self.root/"input.json",scope_records=self.root/"records.jsonl",
+                    scope_ledger=self.root/"output/scope-ledger.json",scope_audit=self.root/"scope.json")
+            self.assertEqual(tracked.read_bytes(),original)
+            self.assertEqual(report["scope_check"]["status"],"passed")
+            self.assertEqual(report["scope_check"]["host_repair"]["status"],"rolled_back")
+            self.assertTrue(report["scope_check"]["host_repair"]["scope_check"]["problems"])
+            self.assertEqual(report["financial_check"]["coverage"]["total"],1)
+            self.assertEqual(report["financial_check"]["coverage"]["uncovered"],1)
+            self.assertEqual(report["financial_check"]["corrected"],0)
+            self.assertEqual(report["financial_check"]["status"],"not_checked")
+            self.assertIn("financial_repair_scope_rolled_back",report["financial_check"]["unchecked"])
+
     def test_malformed_scope_ledger_reports_failure_without_crashing(self):
         parts=package(self.root/"materials/baseline.docx")
         for ledger in (None,[],{"version":"direct-batch-v2","operations":"invalid"},{"version":"direct-batch-v2","operations":[None]}):
