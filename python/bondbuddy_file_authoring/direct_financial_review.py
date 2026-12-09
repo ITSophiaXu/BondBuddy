@@ -306,7 +306,7 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 if nominal:
                     population_words=semantic_text(qualifier+' '+reference_context,(owner,))
                     declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in population_words}
-                    promotion_safe=(len(declared)==1 and None not in declared and reference_scope in declared and
+                    promotion_safe=((is_series or len(local)==1) and len(declared)==1 and None not in declared and reference_scope in declared and
                                     match[2] in ('元','万元','亿元') and not re.search(r'[（(]',declaration[0]) and
                                     VOCABULARY['subset_prefix']['value'] not in population_words and
                                     (is_series or not re.search(REVIEW_RULES['point_year_series']['pattern'],semantic_text(clause[:match.start()],(owner,)))))
