@@ -520,8 +520,10 @@ def repair_document(root,plan,author,review_sources=None):
     additional=repeated_proposals(candidate,plan,author,proposed,model_edits)
     original_blocks=list(root.find(q('body')))
     for item in additional:item['_model_node']=original_blocks[item.pop('_original_block')]
+    from ..direct_financial_rows import prepare as preserve_rows
+    retained_rows=preserve_rows(root,candidate,reviewer,author)
     from ..direct_financial_preservation import prepare as preserve_original
-    retained=preserve_original(root,candidate,reviewer,author)
+    retained=retained_rows+preserve_original(root,candidate,reviewer,author)
     warm_started=time.perf_counter()
     transactions,outcomes=commit_groups(root,candidate,reviewer,author,proposed.get('_inserted_disclosures',()))
     body=root.find(q('body'))

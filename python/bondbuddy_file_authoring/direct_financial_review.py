@@ -827,7 +827,7 @@ class OriginalReviewer:
         if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
         signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'))
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
-        reviewed=0;retained=0;retention_views=[]
+        reviewed=0;retained=0;retention_views=[];row_retention_context=[]
         for r in new:
             if r['block'] not in blocks:continue
             token=signature(r)
@@ -840,6 +840,8 @@ class OriginalReviewer:
             if verdict!='independently_verified':
                 from .direct_financial_preservation import restored_record
                 if r['kind']=='cell' and restored_record(r,before,after,self,(old,new),retention_views):retained+=1;continue
+                from .direct_financial_rows import restored_record as restored_row_record
+                if r['kind']=='cell' and restored_row_record(r,before,after,self,(old,new),retention_views,row_retention_context):retained+=1;continue
                 return False,verdict,reviewed
             reviewed+=1
         if contradictions(new)-contradictions(old):return False,'independent_new_reconciliation_conflict',reviewed
