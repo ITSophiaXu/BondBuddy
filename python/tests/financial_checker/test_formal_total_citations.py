@@ -149,3 +149,28 @@ class FormalTotalCitationTests(unittest.TestCase):
                 sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose'];self.assertEqual(len(rows),1)
                 if mode.startswith('other_'):self.assertEqual(rows[0]['review'],'independently_verified')
                 else:self.assertNotEqual(rows[0]['review'],'independently_verified')
+
+    def test_nominal_scalar_requires_a_unique_literal_point_date(self):
+        # Failure class: a new total noun must not inherit the legacy scalar
+        # parser's last-date shortcut when one amount follows multiple points.
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for separator in ('、','及','和'):
+                with self.subTest(transform=transform,separator=separator):
+                    x,_,_,p=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];earlier=str(int(end[:4])-1)+end[4:]
+                    p.text=p.text.replace('截至'+point(end),'截至'+point(earlier)+separator+point(end),1)
+                    sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                    self.assertEqual(len(rows),1);self.assertNotEqual(rows[0]['review'],'independently_verified')
+
+    def test_ambiguous_source_scalar_does_not_create_a_single_period_total(self):
+        # An otherwise missing aggregate is not supplied by an ambiguous
+        # two-date/one-amount source claim, even when its value matches.
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            with self.subTest(transform=transform):
+                x,amount,canonical,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];earlier=str(int(end[:4])-1)+end[4:]
+                for table in x.source.tables:
+                    for row in list(table.rows):
+                        if any(f.account(cell.text)==canonical for cell in row.cells):table._tbl.remove(row._tr)
+                unit='亿元' if transform=='unit' else '万元'
+                x.source.add_paragraph(f'截至{point(earlier)}及{point(end)}，发行人合并所有者权益总额为{amount:,.2f}{unit}。')
+                sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                self.assertEqual(len(rows),1);self.assertNotEqual(rows[0]['review'],'independently_verified')
