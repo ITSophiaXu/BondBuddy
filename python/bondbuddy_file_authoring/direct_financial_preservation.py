@@ -25,7 +25,41 @@ def _original_tables(root,reviewer):
     return {int(node.get(marker)):bi for bi,node in enumerate(rejected) if node.tag==q('tbl') and node.get(marker) is not None}
 
 def _views(root,reviewer,observations=None):
+    """Reuse only pure structural metadata for exactly the same raw inputs.
+
+    Original bytes, author, observed records and every scan context invalidate
+    the three-entry reviewer-local cache. XML nodes are never cached: returned
+    views attach live nodes from this call's root. Source verdicts and write
+    authority are always recomputed by the caller's independent proofs.
+    """
+    if observations is not None and not isinstance(observations,(list,tuple)):
+        return _read_views(root,reviewer,observations)
+    from collections import OrderedDict
+    from lxml import etree as E
+    original=getattr(reviewer,'retention_original',None)
+    key=(E.tostring(root),reviewer.issuer,repr(reviewer.baseline_periods),repr(reviewer.original_units),
+         getattr(reviewer,'retention_author',None),E.tostring(original) if original is not None else None,
+         repr(getattr(reviewer,'retention_records',())),repr(observations) if observations is not None else None)
+    cache=getattr(reviewer,'_preservation_view_cache',None)
+    if cache is None:cache=OrderedDict();reviewer._preservation_view_cache=cache
+    if key in cache:
+        cache.move_to_end(key)
+        result=copy.deepcopy(cache[key]);body=root.find(q('body'))
+        for group in result.values():
+            for view in group:view['node']=body[view['block']]
+        return result
+    result=_read_views(root,reviewer,observations)
+    metadata=defaultdict(list,{anchor:[{name:value for name,value in view.items() if name!='node'}
+                                      for view in group] for anchor,group in result.items()})
+    cache[key]=copy.deepcopy(metadata)
+    while len(cache)>3:cache.popitem(last=False)
+    return result
+
+
+def _read_views(root,reviewer,observations=None):
     from .direct_financial_review import scan,_cells,_owner,_perimeter
+    from .direct_financial_population import original_bindings
+    populations=original_bindings(root,reviewer.issuer)
     records=defaultdict(dict)
     for r in (observations if observations is not None else reviewer.observations(root,baseline_periods=reviewer.baseline_periods,include_empty=True,original_units=reviewer.original_units)):
         if r['kind']=='cell':records[r['block']][(r['row'],r['cell'])]=r
@@ -67,7 +101,7 @@ def _views(root,reviewer,observations=None):
         anchor=(entity_literal(section),caption,scope(semantic) or current_scope,owner or reviewer.issuer)
         claims=defaultdict(list)
         for position,record in records[bi].items():claims[_claim(record)].append(position)
-        result[anchor].append({'block':bi,'node':node,'records':records[bi],'claims':claims,'scope_title':semantic})
+        result[anchor].append({'block':bi,'node':node,'records':records[bi],'claims':claims,'scope_title':semantic,'population_context':populations.get(bi)})
     return result
 
 
@@ -172,18 +206,67 @@ def _original_refuted(record,reviewer):
     return bool(states) and record['source_state'] not in states
 
 
-def _state_population_proven(view,record,reviewer):
+def _population_literals(view,record,reviewer):
     def claims(texts):
         return {scope(label) for text in texts for label in VOCABULARY['reporting_scope_labels']['values']
                 if label in semantic_text(text,(reviewer.issuer,))}
     declared=claims(record.get('header_claim',()))
     if not declared:declared=claims((view.get('scope_title',''),))
-    return declared=={record['key'][1]}
+    return declared
+
+
+def _state_population_proven(view,record,reviewer,expected_scope=None):
+    expected=expected_scope or (record['key'][1] if record.get('key') else (record.get('preservation_gap') or {}).get('scope'))
+    declared=_population_literals(view,record,reviewer)
+    if declared:return declared=={expected}
+    context=view.get('population_context') or {}
+    return bool(_pending_state_claim(record) and context.get('version')==REVIEW_RULES['original_population_context']['version'] and
+                context.get('status')=='proven' and context.get('scope')==expected)
+
+
+def _pending_state_claim(record):
+    claim=record.get('preservation_gap')
+    rule=REVIEW_RULES['original_retention']
+    return claim if (record.get('key') is None and isinstance(claim,dict) and
+        claim.get('version')==rule['pending_state_version'] and claim.get('role')=='note' and
+        claim.get('level') in ('member','subset') and claim.get('members')) else None
+
+
+def _pending_state_refuted(record,reviewer):
+    """Unknown source dimensions can veto, never supply a financial match."""
+    claim=_pending_state_claim(record)
+    if not claim:return True
+    core=(claim['owner'],claim['scope'],claim['account'],tuple(claim['members']),claim['role'],
+          claim['perimeter'],claim['level'],tuple(claim['limits']),claim['period'][1],claim['currency'])
+    currencies=('元','万元','亿元')
+    for source in getattr(reviewer,'preservation_source_records',()):
+        scope_conflict=source.get('preservation_scope_conflict',False)
+        context=source.get('preservation_population_context') or {};raw_key=source.get('key')
+        if context.get('status')=='ambiguous':scope_conflict=True
+        elif context.get('status')=='proven':
+            bound=raw_key[1] if raw_key else source.get('scope_claim')
+            if bound is not None and bound!=context.get('scope'):scope_conflict=True
+        key=None if scope_conflict else raw_key
+        if key:
+            # A complete different identity cannot be this missing-measure
+            # claim. Agreement here can only veto preservation, never approve.
+            if (*key[:6],*key[7:9],key[10],key[11])!=core:continue
+        else:
+            old_path=tuple(record.get('row_member_path',()));path=tuple(source.get('row_member_path',()))
+            if not old_path or not path:continue
+            width=min(len(old_path),len(path))
+            if old_path[-width:]!=path[-width:]:continue
+            if not scope_conflict and source.get('scope_claim') not in (None,claim['scope']):continue
+            if (source.get('period_claim') or (None,None))[1] not in (None,claim['period'][1]):continue
+            if source.get('unit') not in (None,record.get('unit')) and not (source.get('unit') in currencies and record.get('unit') in currencies):continue
+        if source.get('value') is not None:return True
+        if source.get('source_state') and source['source_state']!=record['source_state']:return True
+    return False
 
 
 def _eligible(record):
     rule=REVIEW_RULES['original_retention']
-    return ((record.get('value') is not None or record.get('source_state') in rule['restorable_states'] and bool(record.get('key'))) and record.get('unit') in ('元','万元','亿元','%','倍') and
+    return ((record.get('value') is not None or record.get('source_state') in rule['restorable_states'] and bool(record.get('key') or _pending_state_claim(record))) and record.get('unit') in ('元','万元','亿元','%','倍') and
         (record.get('period_claim') or (None,None))[1] and
         bool(re.search(r'[A-Za-z\u4e00-\u9fff]',record.get('account',''))) and
         not re.fullmatch(rule['non_financial_row'],record.get('account','')))
@@ -194,7 +277,13 @@ def _proof(original,model,position,reviewer,author,model_position=None):
     old=original['records'].get(position);current=model['records'].get(model_position)
     if not old or not current or not _eligible(old) or _same_value_and_state(old,current):return False
     if _claim(old)!=_claim(current):return False
-    if old.get('source_state') and (not _state_population_proven(original,old,reviewer) or reviewer.source_identity_incomplete(old['key'])):return False
+    gap=_pending_state_claim(old)
+    if old.get('source_state'):
+        if not _state_population_proven(original,old,reviewer):return False
+        if not _population_literals(original,old,reviewer) and not _state_population_proven(model,current,reviewer,gap['scope']):return False
+        if gap:
+            if _pending_state_refuted(old,reviewer) or not _header_rotation(original,model,model_position,current,author):return False
+        elif reviewer.source_identity_incomplete(old['key']):return False
     if reviewer.verdict(current)=='independently_verified' or _original_refuted(old,reviewer):return False
     node=_paragraph(model,model_position);baseline=_paragraph(original,position)
     if baseline is None or not (_numeric_revision(node,author) or _header_rotation(original,model,model_position,current,author)):return False
@@ -223,6 +312,7 @@ def prepare(root,candidate,reviewer,author):
             record=trial['records'][trial_position];current=model['records'][model_position]
             if not _same_value_and_state(record,current):continue
             if not _proof(raw,model,position,reviewer,author,model_position):continue
+            if old.get('source_state') and not _population_literals(raw,old,reviewer) and not _state_population_proven(trial,record,reviewer,old['preservation_gap']['scope']):continue
             node=_paragraph(trial,trial_position)
             if node is None:continue
             if any(n.tag in (q('ins'),q('del')) and n.get(q('author'))!=author for n in node.iter()):continue
@@ -240,6 +330,12 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
     """Re-read raw before/after/original anchors; no proposal grants approval."""
     if not hasattr(reviewer,'retention_views'):return False
     originals=reviewer.retention_views
+    # Restoration must ultimately find this exact original claim and literal
+    # state/value. Reject an absent necessary witness before constructing
+    # document-wide views. This filter never grants restoration authority.
+    claim=_claim(record)
+    if not any(_same_value_and_state(record,view['records'][position])
+               for group in originals.values() for view in group for position in view['claims'].get(claim,())):return False
     if views is None:views=[]
     if not views:
         old_records,new_records=observations or (None,None)
@@ -255,6 +351,7 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
         raw=original['records'][origin_position]
         if not _same_value_and_state(record,raw):return False
         if not _proof(original,prior,origin_position,reviewer,reviewer.retention_author,prior_position):return False
+        if raw.get('source_state') and not _population_literals(original,raw,reviewer) and not _state_population_proven(views[0],record,reviewer,raw['preservation_gap']['scope']):return False
         from .check import signature,resolve_revisions
         a=_paragraph(views[0],position);b=_paragraph(original,origin_position);previous=_paragraph(prior,prior_position)
         if a is None or b is None or previous is None:return False

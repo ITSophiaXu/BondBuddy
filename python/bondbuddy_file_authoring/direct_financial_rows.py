@@ -153,6 +153,14 @@ def prepare(before,candidate,reviewer,author):
 
 def restored_record(record,before,after,reviewer,observations=None,views=None,context=None):
     if record.get('kind')!='cell':return False
+    # A history row must already carry this author's tracked insertion.
+    # Reject absent proof before expensive document-wide lineage parsing;
+    # the complete original/source/row proofs below remain mandatory.
+    node=after.find(q('body'))[record['block']]
+    if node.tag!=q('tbl'):return False
+    row=node.findall(q('tr'))[record['row']]
+    marker=row.find(q('trPr')+'/'+q('ins'))
+    if marker is None or marker.get(q('author'))!=getattr(reviewer,'retention_author',None):return False
     if context is None:context=[]
     if not context:context.append(_contexts(before,after,reviewer,observations,views))
     for spec in context[0]:
