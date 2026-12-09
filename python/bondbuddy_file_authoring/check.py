@@ -105,14 +105,13 @@ def resolve_revisions(root, accept, only_new=False):
 def signature(root):
     # Ignore run splits introduced by genuine text revisions; preserve paragraph order,
     # tables/cell merges, section properties and every embedded drawing/object reference.
-    def text(n):return ''.join((e.text or '') if e.tag==Q('t') else '\t' if e.tag==Q('tab') else '\n'
-        for e in n.iter() if e.tag in {Q('t'),Q('tab'),Q('br'),Q('cr')} )
+    text_tag,tab_tag,break_tag,return_tag=(Q(name) for name in ('t','tab','br','cr'))
+    def text(n):return ''.join((e.text or '') if e.tag==text_tag else '\t' if e.tag==tab_tag else '\n'
+        for e in n.iter(text_tag,tab_tag,break_tag,return_tag))
     paragraphs=[text(p) for p in root.iter(Q('p'))]
     tables=[[(len(r.findall(Q('tc'))),[text(c) for c in r.findall(Q('tc'))]) for r in t.findall(Q('tr'))] for t in root.iter(Q('tbl'))]
-    structure=[]
-    for n in root.iter():
-        if n.tag in {Q('gridSpan'),Q('vMerge'),Q('gridCol'),Q('sectPr'),Q('drawing'),Q('pict'),Q('object')}:
-            structure.append(ET.tostring(n,method='c14n'))
+    structure_tags=tuple(Q(name) for name in ('gridSpan','vMerge','gridCol','sectPr','drawing','pict','object'))
+    structure=[ET.tostring(n,method='c14n') for n in root.iter(*structure_tags)]
     return paragraphs,tables,structure
 
 def stories(parts,accept=None,only_new=False):

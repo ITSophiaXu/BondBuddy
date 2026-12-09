@@ -28,7 +28,7 @@ def _views(root,reviewer,observations=None):
     """Reuse only pure structural metadata for exactly the same raw inputs.
 
     Original bytes, author, observed records and every scan context invalidate
-    the two-entry reviewer-local cache. XML nodes are never cached: returned
+    the three-entry reviewer-local cache. XML nodes are never cached: returned
     views attach live nodes from this call's root. Source verdicts and write
     authority are always recomputed by the caller's independent proofs.
     """
@@ -52,7 +52,7 @@ def _views(root,reviewer,observations=None):
     metadata=defaultdict(list,{anchor:[{name:value for name,value in view.items() if name!='node'}
                                       for view in group] for anchor,group in result.items()})
     cache[key]=copy.deepcopy(metadata)
-    while len(cache)>2:cache.popitem(last=False)
+    while len(cache)>3:cache.popitem(last=False)
     return result
 
 
