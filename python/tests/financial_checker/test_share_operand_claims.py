@@ -134,7 +134,7 @@ class ShareOperandTests(unittest.TestCase):
    for side in ('numerator','denominator'):
     with self.subTest(transform=transform,side=side):
      x,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];u='亿元' if transform=='unit' else '万元'
-     t=x.source.tables[0];label=next(i for i,c in enumerate(t.rows[0].cells) if f.account(c.text)=='项目');col=1-label
+     t=next(t for t in x.source.tables if any(f.account(c.text)=='项目' for c in t.rows[0].cells));label=next(i for i,c in enumerate(t.rows[0].cells) if f.account(c.text)=='项目');col=1-label
      total=next(f.decimal(r.cells[col].text) for r in t.rows[1:] if f.account(r.cells[label].text)=='资产总计')
      leaf='存货' if side=='numerator' else '无形资产';row=t.add_row();row.cells[label].text=leaf;row.cells[col].text=str(total/5 if side=='numerator' else total/2)
      a='货币资金中存货' if side=='numerator' else '货币资金';b='资产总计中无形资产' if side=='denominator' else '资产总计';answer=Decimal(20 if side=='numerator' else 50)
