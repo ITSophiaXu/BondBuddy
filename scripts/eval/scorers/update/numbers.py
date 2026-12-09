@@ -1,6 +1,7 @@
 """Financial number parsing and comparison for the update evaluator."""
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from functools import lru_cache
 import re
 import unicodedata
 
@@ -29,6 +30,92 @@ _SCAN_TOKEN = re.compile(
     rf"|(?:[+-]{_SPACE})?{_SCAN_VALUE}{_SUFFIX})(?![A-Za-z0-9_]|\.[0-9])"
 )
 _LIST_LINK = re.compile(r"\s*(?:、|,|，|和|及|以及|与|或)\s*")
+
+
+_CURRENCY = r"(?:人民币)?(?:亿元|万元|元)"
+_CURRENCY_NOTE = re.compile(
+    rf"(?:\((?:(?:金额|货币)?单位:?)?{_CURRENCY}\)|(?:金额|货币)?单位:?{_CURRENCY})[。.，,]?$"
+)
+
+
+@lru_cache(maxsize=2048)
+def without_currency_note(text):
+    """Remove only an explicit, supported currency declaration from a title or axis label."""
+    compact = "".join(unicodedata.normalize("NFKC", text or "").split())
+    return _CURRENCY_NOTE.sub("", compact).rstrip("，,")
+
+
+@lru_cache(maxsize=2048)
+def caption_key(text):
+    """Distinguish a table title from a standalone line of supported display units."""
+    title = without_currency_note(text)
+    note = title.strip("().。")
+    note = re.sub(r"^(?:金额|货币)?单位:?", "", note)
+    if note and all(word.removeprefix("人民币") in UNIT_LABELS for word in re.split(r"[、,/和及]", note)):
+        return ""
+    return title
+
+
+@lru_cache(maxsize=2048)
+def _unit_note(text, allow_bare):
+    compact = "".join(unicodedata.normalize("NFKC", text or "").split()).rstrip("。.")
+    match = re.search(r"\(([^()]*)\)$|((?:金额|货币)?单位):?([^():]+)$", compact)
+    if not match and not allow_bare:
+        return None
+    if match:
+        spelling = match[1] if match[1] is not None else match[3]
+        explicit = bool(match[2]) or bool(re.match(r"^(?:金额|货币)?单位", spelling))
+        spelling = re.sub(r"^(?:金额|货币)?单位:?", "", spelling)
+        stem = compact[:match.start()].rstrip("，,")
+    else:
+        spelling, stem, explicit = compact, "", False
+    words = [word.removeprefix("人民币") for word in re.split(r"[、,/和及]", spelling)]
+    if not explicit:
+        # Only a recognisable unit can make unlabelled parentheses a unit declaration.
+        foreign = {"USD", "HKD", "EUR", "JPY", "GBP", "AUD", "CAD", "CHF", "SGD", "NZD", "CNY", "RMB",
+                   "$", "US$", "HK$", "€", "£", "¥"}
+        if not all(word in UNIT_LABELS or word.upper() in foreign or
+                   re.fullmatch(r"[十百千万亿]*(?:美|港|澳|欧|日|加|新台)?元|[十百千万亿]*(?:人民币|港币|外币)", word)
+                   for word in words):
+            return None
+    return stem, frozenset(UNIT_LABELS.get(word) for word in words)
+
+
+@lru_cache(maxsize=2048)
+def location_unit(row_label, header, caption, metric_unit):
+    """Read the most specific printed unit, preserving unknown denominations."""
+    for index, text in enumerate((row_label, header, caption)):
+        note = _unit_note(text, index == 2)
+        if note is None:
+            continue
+        _, units = note
+        if index == 2 and metric_unit in ("PERCENT", "TIMES") and metric_unit not in units:
+            continue
+        if len(units) > 1 and None not in units:
+            units = units & ({metric_unit} if metric_unit in ("PERCENT", "TIMES") else CURRENCY_SCALE.keys())
+        return True, next(iter(units)) if len(units) == 1 else None
+    return False, None
+
+
+_UNSUPPORTED_SUFFIX = re.compile(
+    r"\s*(?:[十百千万亿]*(?:(?:美|港|澳|欧|日|加|新台)元|港币|外币)"
+    r"|(?:[十百千][十百千万亿]*|[万亿][十百千万亿]+)(?:人民币)?元"
+    r"|(?:USD|HKD|EUR|JPY|GBP|AUD|CAD|CHF|SGD|NZD|CNY|RMB)(?![A-Za-z])|US\$|HK\$|\$|€|£|¥)",
+    re.IGNORECASE,
+)
+
+
+def unsupported_amount_suffix(text):
+    """Return a printed denomination the numeric scanner left after a bare amount."""
+    match = _UNSUPPORTED_SUFFIX.match(text)
+    return match[0] if match else ""
+
+
+def unparsed_caption_title(caption, metric_unit):
+    note = _unit_note(caption, True)
+    if note is not None and location_unit("", "", caption, metric_unit) == (True, None):
+        return note[0]
+    return None
 
 
 def unit_from_text(text):
