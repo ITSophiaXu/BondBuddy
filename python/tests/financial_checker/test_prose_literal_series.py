@@ -91,6 +91,9 @@ def prepared(transform='identity',case='update',mode='normal'):
             'implicit':'报告期内，','double_scope':prefix}[mode]
         rewritten=rewritten.replace(prefix,replacement)
         if mode=='double_scope':rewritten=rewritten.replace('发行人合并','发行人合并及母公司')
+    if mode.startswith('gap_'):
+        joiner={'gap_space':'  、  ','gap_letter':'s','gap_slash':chr(92)}[mode]
+        rewritten=rewritten.replace(unit+'、',unit+joiner)
     Patcher(x.original._element,True,AUTHOR).patch(p._p,raw,rewritten)
     if mode=='no_baseline':sources.pop('baseline')
     if mode=='broken_rejection':x.original.paragraphs[0].text='虚构未经修订的不同原稿'
@@ -143,3 +146,12 @@ class ProseLiteralSeriesTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 x,plan,sources,_,_,_,_=prepared(mode=mode)
                 before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(before,serialized(x.original._element))
+
+    def test_literal_enumeration_gaps_accept_spaces_and_refuse_letters_or_backslashes(self):
+        for mode in ('gap_space','gap_letter','gap_slash'):
+            with self.subTest(mode=mode):
+                x,plan,sources,_,_,values,p=prepared(mode=mode);before=serialized(x.original._element);report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+                if mode=='gap_space':
+                    self.assertEqual([m['value'] for m in f.prose_amounts(f.paragraph_text(p._p))],values)
+                    self.assertTrue(all(z['verdict']=='correct' for z in report['positions'] if z['kind']=='prose'))
+                else:self.assertEqual(before,serialized(x.original._element))
