@@ -14,7 +14,9 @@ from . import direct_financial_preservation as original
 
 
 def _row_origins(view,baseline,author):
-    marked=copy.deepcopy(view['node']);marker='{urn:bondbuddy:original-row-origin}row'
+    # A namespace declaration on a row also enters descendant gridSpan c14n.
+    # Keep proof-only coordinates unqualified so untouched structure stays exact.
+    marked=copy.deepcopy(view['node']);marker='bb-original-row-origin'
     for i,row in enumerate(marked.findall(q('tr'))):row.set(marker,str(i))
     try:resolve_revisions(marked,False,author)
     except ValueError:return {}
