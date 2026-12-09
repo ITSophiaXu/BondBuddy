@@ -45,7 +45,9 @@ def incomplete_claim(owner,canonical,qualifier,declaration,dates,unit,clause):
 
 
 def possible_claim(claim,key):
-    if not key or claim['owner']!=key[0] or claim['account']!=key[2]:return False
+    if not key or claim['account']!=key[2]:return False
+    # Unknown publishers remain possible counterevidence, never authority.
+    if claim['owner'] and claim['owner']!=key[0]:return False
     for name,index in (('scope',1),('measure',6),('limits',8),('currency',11)):
         value=claim[name]
         if value is not None and value!=key[index]:return False
