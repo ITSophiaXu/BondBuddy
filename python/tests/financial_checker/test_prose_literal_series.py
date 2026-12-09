@@ -52,7 +52,7 @@ def prepared(transform='identity',case='update',mode='normal'):
         for table in list(x.source.tables):table._tbl.getparent().remove(table._tbl)
     elif case=='ambiguous':
         table=next(t for t in x.source.tables if any(f.account(c.text)==f.account(label) for r in t.rows for c in r.cells));clone=copy.deepcopy(table._tbl)
-        conflict=next(row for row in clone.findall(f.q('tr')) if any(f.account(f.paragraph_text(cell))==f.account(label) for cell in row.findall(f.q('tc'))))
+        conflict=next(row for row in clone.findall(f.q('tr')) if any(f.account(''.join(n.text or '' for n in cell.iter(f.q('t'))))==f.account(label) for cell in row.findall(f.q('tc'))))
         for node in conflict.iter(f.q('t')):
             if f.decimal(node.text) is not None:node.text=str(f.decimal(node.text)*3)
         cap=x.source.add_paragraph('发行人合并资产负债表 单位：'+unit)._p;cap.addnext(clone)
