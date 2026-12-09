@@ -9,7 +9,7 @@ noncalendar coverage remain pending. Only synthetic materials are used.
 """
 import copy, unittest
 from docx.table import Table
-from financial_checker.fixtures import TRANSFORMS
+from financial_checker.fixtures import TRANSFORMS, SCALES
 from financial_checker.test_statement_item_identity import probe
 from financial_checker.raw_sources import from_fixture
 from bondbuddy_file_authoring import financial_occurrences as f
@@ -63,7 +63,9 @@ class CalendarOpeningTests(unittest.TestCase):
                         baseline = copy.deepcopy(x.original._element)
                         reader = OriginalReviewer(from_fixture(x)['materials'], x.data['target']['issuer_name'])
                         record = next((r for r in scan(x.original._element, x.data['target']['issuer_name'], target=True) if r['kind'] == 'cell' and r['row'] == 1 and (r['cell'] == col)))
-                        proven = {**record, 'value': amount * f.SCALES[record['unit']]}
+                        measure = '亿元' if transform == 'unit' else '万元'
+                        self.assertEqual(record['unit'], measure)
+                        proven = {**record, 'value': amount * SCALES[measure]}
                         self.assertEqual(reader.verdict(proven) == 'independently_verified', case in ('update', 'correct'))
                         f.repair_document(x.original._element, plan, AUTHOR, from_fixture(x))
                         self.assertEqual(f.decimal(f.table_layout(x.original.tables[0]._tbl)[1][col]['text']), amount if case in ('update', 'correct') else before)
