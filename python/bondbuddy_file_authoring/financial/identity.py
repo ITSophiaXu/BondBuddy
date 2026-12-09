@@ -141,6 +141,7 @@ def source_facts(layouts, data):
             table_period=None if report_period_ambiguous else default_period or (next(iter(local_ends)) if len(local_ends)==1 else None)
             local_starts={p['start'] for p in local_periods if p.get('end')==table_period and p.get('start')}
             table_start=(next(iter(local_starts)) if len(local_starts)==1 else default_start) if not report_period_ambiguous else None
+            table['_source_report_period']={'end':table_period,'start':table_start}
             source_fields=fields(table, table_period, ds, u, True)
             if not table_start:
                 def known_flow_start(field):
