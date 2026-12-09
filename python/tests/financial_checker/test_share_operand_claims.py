@@ -143,6 +143,31 @@ class ShareOperandTests(unittest.TestCase):
      reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);rs=[z for z in scan(x.original._element,x.data['target']['issuer_name'],target=True) if z.get('derivation')]
      self.assertTrue(rs);self.assertTrue(all(reader.verdict(z)!='independently_verified' for z in rs))
 
+ def test_new_explicit_numerator_after_a_complete_amount_claim_has_its_own_context(self):
+  for transform in TRANSFORMS:
+   for case in ('update','correct','missing','ambiguous'):
+    with self.subTest(transform=transform,case=case):
+     x,answer=prepared(transform,case,anaphora=True);p=x.original.paragraphs[-1];p.text=p.text.replace('，占','，货币资金占').replace(',占',',货币资金占')
+     plan=document_plan(x);ps=[z for z in plan['positions'] if z.get('value_type')=='share'];self.assertEqual(len(ps),1)
+     self.assertEqual(ps[0].get('expected') is not None,case in ('update','correct'))
+     before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));text=f.paragraph_text(x.original.paragraphs[-1]._p)
+     if case=='update':self.assertTrue(any(z['unit']=='%' and z['value']==answer for z in f.prose_amounts(text)))
+     elif case=='correct':self.assertTrue(before==serialized(x.original._element))
+     p=x.original.paragraphs[-1];p.text=p.text.replace('3.21%','25.00%').replace('3.2100%','25.0000%')
+     reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);rs=[z for z in scan(x.original._element,x.data['target']['issuer_name'],target=True) if z.get('derivation')]
+     self.assertTrue(rs);self.assertEqual(all(reader.verdict(z)=='independently_verified' for z in rs),case in ('update','correct'))
+
+ def test_a_comma_after_a_dangling_parent_is_not_a_complete_numeric_claim(self):
+  for transform in TRANSFORMS:
+   for link in ('中，','中的，'):
+    with self.subTest(transform=transform,link=link):
+     x,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];t=next(t for t in x.source.tables if any(f.account(c.text)=='项目' for c in t.rows[0].cells));label=next(i for i,c in enumerate(t.rows[0].cells) if f.account(c.text)=='项目');col=1-label
+     total=next(f.decimal(r.cells[col].text) for r in t.rows[1:] if f.account(r.cells[label].text)=='资产总计');row=t.add_row();row.cells[label].text='存货';row.cells[col].text=str(total/5)
+     x.original.paragraphs[-1].text=f'截至{point(end)}，发行人货币资金{link}存货占资产总计的比例为20.00%。';plan=document_plan(x)
+     self.assertTrue(all(z.get('expected') is None for z in plan['positions'] if z.get('value_type')=='share'))
+     reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);rs=[z for z in scan(x.original._element,x.data['target']['issuer_name'],target=True) if z.get('derivation')]
+     self.assertTrue(rs);self.assertTrue(all(reader.verdict(z)!='independently_verified' for z in rs))
+
  def test_frozen_valid_primary_operands_cannot_authorize_changed_model_membership(self):
   for transform in TRANSFORMS:
    for side in ('numerator','denominator'):
