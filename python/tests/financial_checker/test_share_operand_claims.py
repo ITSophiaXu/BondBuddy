@@ -153,13 +153,13 @@ class ShareOperandTests(unittest.TestCase):
      before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));text=f.paragraph_text(x.original.paragraphs[-1]._p)
      if case=='update':self.assertTrue(any(z['unit']=='%' and z['value']==answer for z in f.prose_amounts(text)))
      elif case=='correct':self.assertTrue(before==serialized(x.original._element))
-     p=x.original.paragraphs[-1];p.text=p.text.replace('3.21%','25.00%').replace('3.2100%','25.0000%')
+     p=x.original.paragraphs[-1];p.text=f.paragraph_text(p._p).replace('3.21%','25.00%').replace('3.2100%','25.0000%')
      reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);rs=[z for z in scan(x.original._element,x.data['target']['issuer_name'],target=True) if z.get('derivation')]
      self.assertTrue(rs);self.assertEqual(all(reader.verdict(z)=='independently_verified' for z in rs),case in ('update','correct'))
 
  def test_a_comma_after_a_dangling_parent_is_not_a_complete_numeric_claim(self):
   for transform in TRANSFORMS:
-   for link in ('中，','中的，'):
+   for link in ('中，','中的，','中1万元，','中存货为1万元，'):
     with self.subTest(transform=transform,link=link):
      x,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];t=next(t for t in x.source.tables if any(f.account(c.text)=='项目' for c in t.rows[0].cells));label=next(i for i,c in enumerate(t.rows[0].cells) if f.account(c.text)=='项目');col=1-label
      total=next(f.decimal(r.cells[col].text) for r in t.rows[1:] if f.account(r.cells[label].text)=='资产总计');row=t.add_row();row.cells[label].text='存货';row.cells[col].text=str(total/5)
