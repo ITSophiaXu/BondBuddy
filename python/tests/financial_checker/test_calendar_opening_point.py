@@ -1,8 +1,9 @@
 """C25 tests-first: bind an explicit source calendar opening without guessing a period opening.
 
 Origin: source-side balance comparisons with a known report year still veto
-complete facts because their calendar opening is unbound. The candidate plan is
-frozen using an equivalent absolute header; only raw-source presentation changes.
+complete facts because their calendar opening is unbound. A real counterexample
+disproved the initial assumption that an opening can corroborate an unqualified
+historical closing. Bind its date while preserving a distinct observation basis.
 The oracle is the generator amount, never the primary expected or a source index.
 Missing/conflicting years, events, ambiguous period openings and adjusted or
 noncalendar coverage remain pending. Only synthetic materials are used.
@@ -54,7 +55,7 @@ def prepared(transform='identity', case='update', scope='consolidated', form='�
 
 class CalendarOpeningTests(unittest.TestCase):
 
-    def test_source_calendar_opening_has_four_outcomes_all_transformations(self):
+    def test_source_calendar_opening_cannot_corroborate_a_historical_closing(self):
         for transform in TRANSFORMS:
             for scope in ('consolidated', 'parent'):
                 for case in ('update', 'correct', 'missing', 'ambiguous'):
@@ -66,9 +67,9 @@ class CalendarOpeningTests(unittest.TestCase):
                         measure = '亿元' if transform == 'unit' else '万元'
                         self.assertEqual(record['unit'], measure)
                         proven = {**record, 'value': amount * SCALES[measure]}
-                        self.assertEqual(reader.verdict(proven) == 'independently_verified', case in ('update', 'correct'))
+                        self.assertNotEqual(reader.verdict(proven), 'independently_verified')
                         f.repair_document(x.original._element, plan, AUTHOR, from_fixture(x))
-                        self.assertEqual(f.decimal(f.table_layout(x.original.tables[0]._tbl)[1][col]['text']), amount if case in ('update', 'correct') else before)
+                        self.assertEqual(f.decimal(f.table_layout(x.original.tables[0]._tbl)[1][col]['text']), before)
                         self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element), False, AUTHOR)), signature(baseline))
                         saved = serialized(x.original._element)
                         f.repair_document(x.original._element, plan, AUTHOR, from_fixture(x))
