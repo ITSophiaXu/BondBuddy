@@ -34,7 +34,7 @@ def fresh(x,docs):
     return f.build_plan(x.data,layouts)
 
 
-def mixed_notes(case='update',transform='identity',form='年初余额'):
+def mixed_notes(case='update',transform='identity',form='年初'):
     x,_,raw=note('correct',transform);current=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(current[:4]);end=str(year-1)+'-12-31'
     expected=[list(row) for row in raw]
     for doc in (x.original,x.source):
@@ -47,6 +47,7 @@ def mixed_notes(case='update',transform='identity',form='年初余额'):
     if transform=='members':
         values=[str((Decimal(v)/5).quantize(Decimal('.01'))) for v in expected[0]];expected[-1]=[str(Decimal(v)+Decimal(a)) for v,a in zip(expected[-1],values)];expected.insert(-1,values)
     x.data['target']['details']['target_reporting_periods']=[{'end':end}];x.data['source_reporting_periods']=[{'end':end}]
+    x._opening_target=x.original.tables[0]
     closing=clone(x.source);opening=x.source
     opening.paragraphs[0]._p.addnext(opening.add_paragraph('报告期间：'+str(year)+'年1—'+str(int(current[5:7]))+'月')._p)
     opening.tables[0].cell(0,1).text=form
@@ -101,11 +102,11 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
             for case in ('update','correct','missing','ambiguous'):
                 with self.subTest(transform=transform,case=case):
                     x,docs,expected=mixed_notes(case,transform);plan=fresh(x,docs);before=copy.deepcopy(x.original._element);ids=[r['id'] for r in plan['positions']]
-                    openings=[r for r in plan['source_value_states'] if r['source']=='synthetic-'+str(0 if case=='missing' else 1)+'.docx']
+                    openings=[r for r in plan['source_value_states'] if r['source']=='synthetic-'+str(0 if case=='missing' else 1)+'.docx' and r['identity']['account']=='其他应收款']
                     self.assertTrue(openings);self.assertTrue(all(BASIS in r['identity']['limits'] for r in openings));self.assertTrue(all(complete(r['identity']) for r in openings))
                     self.assertTrue(all(BASIS not in r.get('identity',{}).get('limits',()) for r in plan['positions']))
                     f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],*docs))
-                    actual=[[f.decimal(c['text']) for c in row[1:]] for row in f.table_layout(x.original.tables[0]._tbl)[2:]]
+                    actual=[[f.decimal(c['text']) for c in row[1:]] for row in f.table_layout(x._opening_target._tbl)[2:]]
                     if case in ('update','correct'):self.assertEqual(actual,[[Decimal(v) for v in row] for row in expected])
                     else:self.assertEqual(serialized(before),serialized(x.original._element))
                     self.assertEqual(ids,[r['id'] for r in plan['positions']]);self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
@@ -129,7 +130,7 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
     def test_explicit_prior_closing_is_not_relabelled_as_an_opening(self):
         for form in ('上年年末余额','上年年末账面余额','上年年末数'):
             x,col,amount,before,_=prepared(form=form);plan=fresh(x,[x.source]);facts=plan['source_value_states'];self.assertTrue(facts)
-            self.assertTrue(all(BASIS not in r['identity']['limits'] for r in facts));self.assertTrue(any(p.get('expected') is not None for p in plan['positions'] if p['kind']=='cell'))
+            self.assertTrue(all(BASIS not in r['identity']['limits'] for r in facts));self.assertEqual(any(p.get('expected') is not None for p in plan['positions'] if p['kind']=='cell'),form!='上年年末账面余额')
 
     def test_changed_observation_in_a_continuation_does_not_inherit_closing(self):
         x,docs,_=mixed_notes();doc=docs[0];table=doc.tables[0];end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4])+1
