@@ -146,11 +146,11 @@ class MergedNoteHeaderTests(unittest.TestCase):
         plan=document_plan(x);states=[z for z in plan['source_value_states'] if z.get('identity',{}).get('role')=='note'];self.assertEqual(len(states),9);self.assertTrue(all(complete(z['identity']) for z in states));self.assertTrue(any(z['kind']=='prose' and z['account']=='其他应收款' for z in plan['positions']))
         self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe'])
         before=copy.deepcopy(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(len(x.original.tables),2)
-        table=x.original.tables[-1];headers=[c.text for c in table.rows[0].cells];members=('性质甲','性质乙','合计')
+        table=x.original.tables[-1];visible=f.table_layout(table._tbl);headers=[c['text'] for c in visible[0]];members=('性质甲','性质乙','合计')
         expected={(member,label):Decimal(raw[ri][ci]) for ri,member in enumerate(members) for ci,label in enumerate(labels)}
-        for row in table.rows[1:]:
-            for hi,cell in enumerate(row.cells[1:],1):
-                label=next((v for v in labels if headers[hi].endswith(v.replace('坏账准备','减值准备'))),None);self.assertIsNotNone(label);self.assertEqual(f.decimal(cell.text),expected[(row.cells[0].text,label)])
+        for row in visible[1:]:
+            for hi,cell in enumerate(row[1:],1):
+                label=next((v for v in labels if headers[hi].endswith(v.replace('坏账准备','减值准备'))),None);self.assertIsNotNone(label);self.assertEqual(f.decimal(cell['text']),expected[(row[0]['text'],label)])
         self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
         first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(first,serialized(x.original._element))
 
