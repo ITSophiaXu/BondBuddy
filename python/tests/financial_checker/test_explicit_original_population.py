@@ -61,7 +61,7 @@ class ExplicitOriginalPopulationTests(unittest.TestCase):
 
  def test_weak_partial_ambiguous_wrong_or_late_domains_never_authorize(self):
   for transform in ('identity','rename','columns','unit'):
-   for mode in ('weak','partial','both','wrong_reference','late','other_chapter','duplicate_reference','missing'):
+   for mode in ('weak','partial','both','wrong_reference','late','other_chapter','duplicate_reference','missing','partial_after_default','both_after_default','conflict_after_default','unknown_after_default'):
     with self.subTest(transform=transform,mode=mode):
      kind='named' if mode in ('wrong_reference','duplicate_reference') else 'chapter' if mode=='other_chapter' else 'document';x,reader,original,decls,name=fixture(kind,transform)
      for root,decl in zip((original,x.original._element),decls):
@@ -74,7 +74,14 @@ class ExplicitOriginalPopulationTests(unittest.TestCase):
       elif mode=='other_chapter':body.find(q('tbl')).getprevious().addprevious(paragraph('第六节 独立合成财务章节'))
       elif mode=='duplicate_reference':
        heading=next(n for n in body if n.tag==q('p') and re.match(r'第[一二三四五六七八九十]+[章节]',paragraph_text(n)) and name in paragraph_text(n));body.insert(len(body)-1,copy.deepcopy(heading))
-      else:body.remove(decl)
+      elif mode=='missing':body.remove(decl)
+      else:
+       extra=paragraph_text(decl)
+       if mode=='partial_after_default':extra=extra.replace('财务数据','部分财务数据').replace('合并口径','母公司口径')
+       elif mode=='both_after_default':extra=extra.replace('合并口径','合并及母公司口径')
+       elif mode=='conflict_after_default':extra=extra.replace('合并口径','母公司口径')
+       else:extra=extra.replace('合并口径','未确定口径')
+       decl.addnext(paragraph(extra))
      reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
 
  def test_model_cannot_change_remove_or_retarget_immutable_population_evidence(self):
@@ -123,5 +130,12 @@ class ExplicitOriginalPopulationTests(unittest.TestCase):
     self.assertTrue(any(k[4]=='note' for k in reader.index));changes=p.prepare(before,trial,reader,AUTHOR)
     if source_case=='matching_population':self.assertFalse(changes);self.assertEqual(serialized(before),serialized(trial))
     else:self.assertTrue(changes);self.assertEqual(reader.check(before,trial,{r['block'] for r in changes})[:2],(True,'independent_original_restored_pending'))
+
+
+ def test_another_unique_referenced_section_does_not_replace_this_document_default(self):
+  x,reader,original,_,_=fixture('document');other='其他合成财务事项'
+  for root in (original,x.original._element):
+   body=root.find(q('body'));heading=next(n for n in body if n.tag==q('p') and re.match(r'第[一二三四五六七八九十]+[章节]',paragraph_text(n)) and '财务' in paragraph_text(n));heading.addprevious(paragraph(f'本报告下述“{other}”章节中如无特别说明，则财务数据及财务指标均为母公司口径。'));body.insert(len(body)-1,paragraph('第六节 '+other))
+  reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);changes=p.prepare(before,trial,reader,AUTHOR);self.assertTrue(changes);self.assertEqual(reader.check(before,trial,{r['block'] for r in changes})[:2],(True,'independent_original_restored_pending'));self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
 
 if __name__=='__main__':unittest.main()
