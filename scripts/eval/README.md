@@ -90,7 +90,7 @@ npm run eval:score -- --case upd-synthetic-001 --run sealed-example-001
 npm run eval:score -- --case upd-synthetic-001 --docx /private/example/candidate.docx --label candidate
 ```
 
-**填写材料复核单。** 在评分机的 `$BB_EVAL_CASES_DIR/<case_id>.json` 读取 `expected_changes.sha256`，并从 `materials` 逐条复制全部 `role` 和 `sha256`，包含历史稿。在 `expected_changes.ref` 指向的私有文件里查找位置，取 `items[].id` 或文字块 `text_changes[].id`。混合段落用原文中唯一的 `prefix`、`suffix` 限定一个字段，同段内有依据的其他事实仍逐项比对。以下是只有旧稿和一份报表的虚构示例，使用时替换占位符。
+**填写材料复核单。** 在评分机的 `$BB_EVAL_CASES_DIR/<case_id>.json` 读取 `expected_changes.sha256`，并从 `materials` 逐条复制全部 `role` 和 `sha256`，包含历史稿。在 `expected_changes.ref` 指向的私有文件里查找位置，取 `items[].id` 或文字块 `text_changes[].id`。同一物理位置登记一个编号即可。已有位置按旧稿定位，新增位置按目标稿定位。例如只登记金额格的数字项，同格的显示格式和文字块会跟随。登记整块文字时，块内的数字、格式和期间也会跟随。某个编号有单独登记时，使用该编号自己的结论。只有部分字段缺件时，在文字块上用唯一的 `prefix`、`suffix` 限定字段，块内其余披露继续按目标稿验收。跟随项在明细的 `review_inherited_from` 记录登记来源。以下是只有旧稿和一份报表的虚构示例，使用时替换占位符。
 
 ```json
 {

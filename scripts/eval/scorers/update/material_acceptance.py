@@ -49,7 +49,10 @@ def _summary(items, runnable):
         rows = [r for r in rows if r.get("counted", True)]
         return {"correct": sum(entry["result"] == PASS for entry in rows), "total": len(rows)}
 
-    pending = sum(entry["result"] == PENDING for entry in items)
+    pending_rows = [entry for entry in items if entry["result"] == PENDING]
+    direct = [entry["id"] for entry in pending_rows if "review_inherited_from" not in entry]
+    inherited = {entry["review_inherited_from"] for entry in pending_rows if "review_inherited_from" in entry}
+    pending = len(direct) + len(inherited.difference(direct))
     if not runnable or not items:
         verdict = "not_run"
     elif any(entry["result"] == FAIL for entry in items):
@@ -343,16 +346,75 @@ def _text_result(block, value, *, projected=False):
     return PENDING, "wording_needs_review"
 
 
-def _linked_review(block, spans, rules):
-    """A B-field review can also identify the exact same N position in all three views."""
-    for rule in rules:
-        fields = {s: _field_span(block.get(s), rule.get("selector")) for s in SIDES}
-        if spans:
-            for scope in [fields, *_time_fields(block, fields)]:
-                if all(scope[s] is not None and scope[s][0] <= spans[s][0] and spans[s][1] <= scope[s][1] for s in SIDES):
-                    if rule.get("selector") or all(scope[s] == spans[s] for s in SIDES):
-                        return rule
-    return None
+def _review_locations(items, rows, blocks, rules, reference_by_slot):
+    """Match signed rules on the historical locator, or the target locator for an insertion."""
+    if not rules:
+        return {}
+    places = {}
+    for item_id, item in (rows | items).items():
+        if item.get("dimension") not in ("number", "format"):
+            continue
+        slot = align.slot_key(item["dimension"], item["kind"], item["anchor"])
+        refs = reference_by_slot.get(slot, ())
+        row_old = rows.get(item_id, {}).get("old_locator")
+        if len(refs) > 1:
+            refs = [r for r in refs if (not row_old or r.get("old_locator") == row_old)
+                    and ("old" not in item or item["old"] == r.get("old"))
+                    and ("new" not in item or item["new"] in (r.get("new"), r.get("reference")))]
+        if len(refs) == 1:
+            ref = refs[0]
+            side, loc = ("old", ref["old_locator"]) if ref.get("old_locator") else ("reference", ref.get("new_locator"))
+        else:
+            side, loc = "old", row_old if item.get("expect") != "insert" else None
+        address = _key(loc)
+        if address:
+            span = (loc["start"], loc["end"]) if "start" in loc and "end" in loc else None
+            places[item_id] = (side, address, span)
+
+    # A paragraph or cell can have a different address in the target. Retain the side
+    # in the key so another field at that address on the opposite side cannot match.
+    sources = defaultdict(list)
+    for item_id, entries in rules.items():
+        block = blocks.get(item_id)
+        if block:
+            for side, field in (("old", "old_locator"), ("reference", "reference_locator")):
+                address = _key(block.get(field))
+                if not address:
+                    continue
+                for rule in entries:
+                    selector = rule.get("selector")
+                    if not selector:
+                        sources[side, address].append((None, rule))
+                    else:
+                        value = block.get(side)
+                        span = _field_span(value, selector)
+                        if span is not None:
+                            sources[side, address].append((span, rule))
+                            for dates in _qualifiers(value, span).values():
+                                sources[side, address].append((dates, rule))
+        elif item_id in places:
+            side, address, span = places[item_id]
+            sources[side, address].append((span, entries[0]))
+
+    inherited = {}
+    for block_id, block in blocks.items():
+        side, loc = ("old", block["old_locator"]) if block.get("old_locator") else ("reference", block.get("reference_locator"))
+        if _key(loc):
+            places[block_id] = (side, _key(loc), None)
+    for item_id, (side, address, span) in places.items():
+        if item_id in rules:
+            continue
+        matches = []
+        for scope, rule in sources.get((side, address), ()):
+            if scope is None or (span is not None and scope[0] <= span[0] and span[1] <= scope[1]):
+                # Prefer the narrowest applicable field. Equally specific conflicting
+                # decisions keep the unregistered peer unresolved.
+                rank = (scope[1] - scope[0] if scope is not None else float("inf"),
+                        rule["status"] != "unresolved", rule["item_id"])
+                matches.append((rank, rule))
+        if matches:
+            inherited[item_id] = min(matches, key=lambda match: match[0])[1]
+    return inherited
 
 
 def _numeric_coordinates(item, row, reference_by_slot, indexes):
@@ -366,6 +428,11 @@ def _numeric_coordinates(item, row, reference_by_slot, indexes):
     if len(blocks) != 1:
         return None, {}
     block = next(iter(blocks.values()))
+    # Only the historical location (or the frozen target for an insertion) identifies
+    # the field. An output-only coordinate can coincide with an unrelated moved block.
+    source = "old" if locs["old"] else "reference"
+    if indexes[source].get(_key(locs[source])) is not block:
+        return None, {}
     spans = {s: span for s, loc in locs.items()
              if loc and _key(loc) == _key(block.get("reference_locator" if s == "reference" else s+"_locator"))
              and (span := _locator_span(loc, block[s])) is not None}
@@ -474,7 +541,8 @@ def _projected_numeric_results(evidence, candidates, reviewed_fields, remainder_
                 continue
             entry.update(policy=decision["policy"], result=decision["result"], reason="same_reviewed_text_field",
                          review_reason=decision["review_reason"], counted=False, extra_change=False,
-                         required_change=False, block_id=block["id"])
+                         required_change=False, block_id=block["id"],
+                         review_inherited_from=decision.get("review_inherited_from", decision["id"]))
             break
         else:
             remainder = remainder_results.get(block["id"])
@@ -598,6 +666,7 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
         reference_by_slot[align.slot_key(obs["dimension"], obs["kind"], obs["anchor"])].append(obs)
         if obs["kind"] in changes.AMOUNTS and obs["actual"] == "deleted" and obs.get("old_locator"):
             deleted_amounts[_key(obs["old_locator"])].append(obs)
+    inherited = _review_locations(items, raw_rows, blocks, rules, reference_by_slot)
     projections = defaultdict(list)
     unbound_projections = set()
     represented = set()
@@ -609,8 +678,8 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
     for item_id in dict.fromkeys([*items, *raw_rows, *pending_ids]):
         row = raw_rows.get(item_id)
         item = items.get(item_id) or row or {}
-        rule = rules.get(item_id, [None])[0]
-        linked = False
+        linked = item_id in inherited
+        rule = inherited[item_id] if linked else next(iter(rules.get(item_id, ())), None)
         block = physical.get(_key((row or {}).get("old_locator")))
         spans = None
         mirrored, coordinates = None, {}
@@ -620,22 +689,21 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
             block = mirrored
         if item.get("kind") and item.get("expect") is not None:
             represented.add(align.slot_key(item["dimension"], item["kind"], item["anchor"]))
-        if block and (rule or rules.get(block["id"])) and row["dimension"] == "number":
+        if block and rule and row and row["dimension"] == "number":
             if row.get("old_locator") and _key(row.get("locator")) == _key(block.get("new_locator")):
                 spans = _numeric_spans(block, item, row, reference_by_slot)
-                if rule is None:
-                    rule = _linked_review(block, spans, rules[block["id"]])
-                    linked = rule is not None
-                elif spans:
+                if spans and not linked:
                     projections[block["id"]].append((spans, item_id))
                     projections[block["id"]].extend((dates, f"{item_id}-time-{i}")
                         for i, dates in enumerate(_time_fields(block, spans)))
-                elif block["old"] != block["reference"]:
+                elif not linked and block["old"] != block["reference"]:
                     unbound_projections.add(block["id"])
         if rule and rule.get("selector") and not linked:
             raise ValueError("SCORE_MATERIAL_REVIEW_SELECTOR_INVALID")
+        origin = {"review_inherited_from": rule["item_id"]} if linked else {}
         if (rule and rule["status"] == "unresolved") or item_id in pending_ids:
-            evidence.append(_entry(item_id, "unresolved", PENDING, "material_or_position_unresolved", row or {}))
+            evidence.append(_entry(item_id, "unresolved", PENDING, "material_or_position_unresolved", row or {},
+                                   **({"counted": False, **origin} if linked else {})))
             continue
         if rule and rule["status"] == "missing":
             detail = (row or {}).get("detail", {})
@@ -674,7 +742,7 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
                     new_loc=row.get("locator"), absent=all_text_retained and item["dimension"] in ("text", "number"),
                     changed_scope=bool(block and _scope_changed(block, local_spans)))
             evidence.append(_entry(item_id, "missing", result, reason, row or {}, counted=not linked,
-                                   review_reason=rule["reason"]))
+                                   review_reason=rule["reason"], **origin))
             if mirrored and not linked:
                 if inserted and inserted["entire"]:
                     reviewed_fields[mirrored["id"]].append((None, evidence[-1]))
@@ -701,9 +769,11 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
         if mirrored and not rule:
             numeric_candidates.append((evidence[-1], mirrored, coordinates))
 
+    registered = {entry["id"]: entry for entry in evidence if entry["id"] in rules}
     for block_id, block in blocks.items():
-        fields = list(projections.get(block_id, ()))
-        block_rules = rules.get(block_id, ())
+        fields = []
+        linked = block_id in inherited
+        block_rules = [inherited[block_id]] if linked else rules.get(block_id, ())
         if block_rules and any(rule.get("selector") is None for rule in block_rules) and len(block_rules) != 1:
             raise ValueError("SCORE_MATERIAL_REVIEW_OVERLAP")
         entire = False
@@ -722,7 +792,8 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
                     new_loc=block.get("new_locator"), absent=_absence_supported(block, surviving) or all_text_retained,
                     changed_scope=_scope_changed(block, spans))
             evidence.append(_entry(block_id, rule["status"], result, reason, block, selector=selector,
-                                   review_reason=rule["reason"]))
+                                   review_reason=rule["reason"],
+                                   **({"review_inherited_from": rule["item_id"], "counted": False} if linked else {})))
             decision = evidence[-1]
             reviewed_fields[block_id].append((None if entire else spans, decision))
             if not entire:
@@ -738,6 +809,10 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
                 incomplete = True
         if entire or block_id in entire_omissions:
             continue
+        for spans, source in projections.get(block_id, ()):
+            if not any(all(field[s][0] <= spans[s][0] and spans[s][1] <= field[s][1] for s in SIDES)
+                       for field, _ in fields):
+                fields.append((spans, source))
         # Only a reviewed and located equivalent field is masked. Other words remain accountable.
         for decision in block.get("decisions", ()):
             spans = decision.get("field_spans")
@@ -750,9 +825,19 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
         if incomplete and result != PASS:
             result, reason = PENDING, "field_projection_unverified"
         extra = remaining["old"] is None and remaining["reference"] is None and remaining["new"] is not None
-        evidence.append(_entry(block_id, "extra" if extra else "baseline", result, reason, block, required=required))
+        entry = _entry(block_id, "extra" if extra else "baseline", result, reason, block, required=required)
         if block_rules or projections.get(block_id):
-            remainder_results[block_id] = evidence[-1]
+            remainder_results[block_id] = dict(entry)
+        # When just one registered field accounts for the complete difference, the block
+        # corroborates that field. Keep an independent residual disclosure on its own rule.
+        sources = {source for _, source in projections.get(block_id, ()) if source in registered}
+        if not block_rules and len(sources) == 1 and not required and result == PASS:
+            source = sources.pop()
+            decision = registered[source]
+            entry.update(policy=decision["policy"], result=decision["result"], reason="same_reviewed_text_field",
+                         counted=False, extra_change=False, review_inherited_from=source,
+                         review_reason=rules[source][0]["reason"])
+        evidence.append(entry)
 
     _projected_numeric_results(evidence, numeric_candidates, reviewed_fields, remainder_results)
     evidence.extend(_native_remainder(actual_observations, reference_observations, represented, blocks))
