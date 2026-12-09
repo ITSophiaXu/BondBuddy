@@ -187,6 +187,8 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     if not all((owner,sc,base,measure,dt.get('end'),measure_unit)):return None
     # Unrecognized column members must not collapse into an account total.
     residual=header
+    if dt.get('explicit_prior_closing'):
+        residual=re.sub(PERIOD_RULES['explicit_prior_closing']['label'],'',residual)
     for date in reversed(periods(residual)):residual=residual[:date['span'][0]]+residual[date['span'][1]:]
     for _,pattern,_,_ in (*MEASURES,*LIMITS):residual=re.sub(pattern,'',residual)
     for name in ('caption_owner','caption_unit','header_context'):residual=re.sub(VOCABULARY[name]['pattern'],'',residual)
@@ -315,6 +317,16 @@ def _table_report_date(lines,base,owner):
 
 
 def _relative_original_date(text,base):
+    closing=PERIOD_RULES['explicit_prior_closing']
+    if re.fullmatch(closing['pattern'],compact(text)):
+        if not base or not base.get('end'):return None
+        from datetime import date
+        try:
+            year=date.fromisoformat(base['end']).year
+            if base.get('start') and base['start']!=date(year,1,1).isoformat():return None
+            end=date(year-1,12,31).isoformat()
+        except (ValueError,TypeError):return None
+        return {'end':end,'start':None,'raw':text,'span':[0,len(text)],'relative_original':True,'explicit_prior_closing':True}
     match=re.fullmatch(PERIOD_RULES['source_report_context']['relative'],compact(text))
     if not match or not base:return None
     from datetime import date,timedelta

@@ -139,6 +139,11 @@ PERIOD_RULES = {
         'observation_terms':('年初','期初'),'observation_basis':'opening_observation',
         'basis':'An explicit calendar-year opening binds the boundary immediately preceding January 1 of the uniquely declared source reporting year. A period opening needs an explicit reporting start. Both retain an opening observation qualifier in the complete fact identity: a bound date alone does not establish equivalence to a historical closing. Requested target periods and primary proposals are not evidence.',
         'counterexample':'An opening can differ from a historical closing even at the same nominal boundary, including through adjustments. It cannot corroborate or conflict with an unqualified closing. An unknown period opening, a missing/conflicting source year, an explicit noncalendar or multiyear start, adjustments, fiscal-year wording or a flow interval cannot be inferred from this point label.'},
+    'explicit_prior_closing': {
+        'version':'explicit-prior-closing-v1','label':r'上年年末',
+        'pattern':r'^上年年末(?:余额|数|账面价值|账面余额)?$',
+        'basis':'A literal prior calendar-year closing names December 31 preceding the uniquely declared original report year. It is a closing observation, never an equivalence inferred from an opening. Primary and independent readers bind original coverage separately; requested target periods cannot supply a missing year.',
+        'counterexample':'Missing/conflicting source coverage, event dates, explicit noncalendar or multiyear starts, adjusted wording, entity names and flow intervals cannot establish this closing. Unknown text beside the period label remains an identity dimension.'},
     'report_period_inventory': {
         'purpose':'financial','roles':('coverage','data','interval','comparison','unbound'),
         'basis':'A literal period in a financial chapter is a frozen requirement even without a recognized amount label; an already bound fact or table carries its own period, while an unbound declaration needs explicit review.',

@@ -100,13 +100,15 @@ def layout_document(body, headers="", issuer="", table_rows=None):
 
 def numeric_columns(table, default_period=None, default_scope=None, default_unit=None):
     cols = {}; header_rows = 0; started = False
+    closing_rule=PERIOD_RULES['explicit_prior_closing'];source_period=table.get('_source_report_period')
     for row in table["rows"]:
         if not row:
             continue
         # Only consecutive header rows, not arbitrary later rows containing dates.
         if started and account(row[0]["text"]) not in {"项目", "金额", "比例", "占比", "指标", "科目", "类别", ""} and (any(decimal(c["text"]) is not None for c in row) or account(row[0]["text"]) in PRIMARY_ACCOUNTS or len(row)>1 and all(compact(c["text"]) in {"","-","—","–"} for c in row[1:])):
             break
-        if not started and not any(periods(c["text"]) or re.search(r"本期|本年|期末|年初|上期|期初", c["text"]) for c in row):
+        if not started and not any(periods(c["text"]) or re.search(r"本期|本年|期末|年初|上期|期初", c["text"]) or
+            source_period is not None and re.fullmatch(closing_rule['pattern'],compact(c['text'])) for c in row):
             if header_rows>=12 or any(decimal(c["text"]) is not None for c in row[1:]):break
             header_rows+=1;continue
         started=True
@@ -118,6 +120,15 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                 if p and len({x["end"] for x in p}) == 1 and len({x["start"] for x in p if x["start"]})<=1:
                     dest["period"] = p[0]["end"]
                     dest["start"] = next((x["start"] for x in p if x["start"]),None)
+                elif source_period is not None and re.fullmatch(closing_rule['pattern'],compact(evidence)):
+                    from datetime import date
+                    try:
+                        current=date.fromisoformat(source_period.get('end') or '')
+                        if source_period.get('start') and source_period['start']!=current.replace(month=1,day=1).isoformat():raise ValueError('Noncalendar source coverage')
+                        closing=date(current.year-1,12,31).isoformat()
+                        if dest.get('period') and dest['period']!=closing:raise ValueError('Conflicting column date')
+                        dest.update(period=closing,start=None,explicit_prior_closing=True)
+                    except (ValueError,TypeError):dest['_prior_closing_unbound']=True
                 elif dest.get('period') or default_period:
                     base_period=dest.get('period') or default_period
                     c = re.sub(r"[-—](?:母公司|合并)$","",compact(evidence))
@@ -144,15 +155,16 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
         header_rows += 1
     result={}
     for col,v in cols.items():
-        if not v.get('period'):continue
+        if not v.get('period') or v.get('_prior_closing_unbound'):continue
         path=[{'text':h['text'],'row':ri,'col':h['col'],'span':h['span'],'vmerge':h.get('vmerge')}
               for ri,row in enumerate(table['rows'][:header_rows]) for h in row if h['col']<=col<h['col']+h['span']]
         if not consistent_header_periods(path,table.get('_identity_issuer','')):
             table['_unresolved_header_periods']=True;continue
+        member_path=[{**h,'text':re.sub(closing_rule['label'],'',h['text'])} for h in path] if v.get('explicit_prior_closing') else path
         result[col]={**v,'scope':v.get('scope') or table.get('scope') or default_scope,
                      'unit':v.get('unit') or default_unit,'header_path':path,
                      'measurement_path':tuple(tuple(name for name,pattern,_,_ in MEASURES if re.search(pattern,point_header_evidence(node['text'],table))) for node in path if any(re.search(pattern,point_header_evidence(node['text'],table)) for _,pattern,_,_ in MEASURES)),
-                     'column_members':header_members(path,table.get('title',''))}
+                     'column_members':header_members(member_path,table.get('title',''))}
     return result,header_rows
 
 
@@ -243,6 +255,8 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
                          "value": str(value * SCALES[col["unit"]]) if value is not None else None,
                          "precision": max(0, -value.as_tuple().exponent) if value is not None else 2}
             header=" ".join(point_header_evidence(h['text'],table) for h in col.get('header_path',[]))
+            if col.get('explicit_prior_closing'):
+                header=re.sub(PERIOD_RULES['explicit_prior_closing']['label'],'',header)
             value_field["identity"]=make_identity({**table,'_target_analysis':not source and '财务' in table.get('section','')},value_field,header)
             values.append(value_field)
     return values
