@@ -207,7 +207,7 @@ def source_facts(layouts, data):
                 key = (f["scope"], f["period"], f["account"])
                 location=source_location(layout,table,f)
                 is_flow=f['account'] in FLOW or table['family'] in {'income','cash'} or f.get('identity',{}).get('measure')=='flow'
-                source_start=None if f.get('source_flow_start_unconfirmed') else (f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
+                source_start=None if f.get('source_flow_start_unconfirmed') or f.get('observation_basis') else (f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
                     f['period'][4:]==table_period[4:] else f['period'][:4]+'-01-01')) if is_flow else None
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],

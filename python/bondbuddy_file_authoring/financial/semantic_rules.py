@@ -158,9 +158,9 @@ PERIOD_RULES = {
         'basis':'A unique report coverage declaration in original front matter/headers binds relative source columns. A more local literal coverage line between table boundaries applies to its following report; conflicting local declarations remain unbound. A period opening needs an explicit reporting start; a calendar opening follows calendar_opening_point. Prior year preserves the same interval. Explicit column dates retain their own authority.',
         'counterexample':'Events, entity-name dates, multiple conflicting report periods and a requested target cutoff cannot supply missing source coverage.'},
     'calendar_opening_point': {
-        'version':'calendar-opening-point-v2','terms':('年初',),
+        'version':'calendar-opening-point-v3','terms':('年初',),
         'observation_terms':('年初','期初'),'observation_basis':'opening_observation',
-        'basis':'An explicit calendar-year opening binds the boundary immediately preceding January 1 of the uniquely declared source reporting year. A period opening needs an explicit reporting start. Both retain an opening observation qualifier in the complete fact identity: a bound date alone does not establish equivalence to a historical closing. Requested target periods and primary proposals are not evidence.',
+        'basis':'An explicit calendar-year opening binds the boundary immediately preceding January 1 of the uniquely declared source reporting year. A period opening needs an explicit reporting start. Primary source columns and independent raw records each retain an opening observation qualifier in the complete fact identity; continuation and repeated-header signatures preserve the observation label: a bound date alone does not establish equivalence to a historical closing. Requested target periods and primary proposals are not evidence.',
         'counterexample':'An opening can differ from a historical closing even at the same nominal boundary, including through adjustments. It cannot corroborate or conflict with an unqualified closing. An unknown period opening, a missing/conflicting source year, an explicit noncalendar or multiyear start, adjustments, fiscal-year wording or a flow interval cannot be inferred from this point label.'},
     'explicit_prior_closing': {
         'version':'explicit-prior-closing-v1','label':r'上年年末',

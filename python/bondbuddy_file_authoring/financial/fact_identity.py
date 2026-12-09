@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from .primitives import compact, account, periods, PRIMARY_ACCOUNTS, FLOW, RATIOS,semantic_text,entity_literal
-from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, STRUCTURE_RULES, VERSION as RULE_VERSION
+from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, STRUCTURE_RULES, PERIOD_RULES, VERSION as RULE_VERSION
 from .source_structure import identifier,outline
 
 UNKNOWN = 'unknown'
@@ -128,6 +128,8 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
         measure='flow' if base in FLOW or family in ('income','cash') else 'carrying'
     if dimension=='ratio':measure='ratio'
     limits=tuple(sorted({name for name,pattern,_,_ in LIMITS if re.search(pattern,evidence)}))
+    opening_basis=PERIOD_RULES['calendar_opening_point']['observation_basis']
+    if field.get('observation_basis')==opening_basis:limits=tuple(sorted({*limits,opening_basis}))
     if re.search(VOCABULARY['unresolved_exclusion']['pattern'],evidence) and 'excluded_special' not in limits:
         limits=tuple(sorted((*limits,UNKNOWN)))
     if label.startswith(VOCABULARY['subset_prefix']['value']):level='subset'
@@ -162,7 +164,7 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
         named=field['row_members'][-1] if field.get('row_members') else entity_literal(field.get('label',''))
         if not field.get('row_members'):members=(named,UNKNOWN) if UNKNOWN in members else (named,)
     start=field.get('start')
-    if measure=='flow' and not start and field.get('period'):start=field['period'][:4]+'-01-01'
+    if measure=='flow' and not start and field.get('period') and not field.get('observation_basis'):start=field['period'][:4]+'-01-01'
     perimeter='whole_account'
     if role in ('note','supplement'):
         perimeter=note_perimeter(perimeter_title,issuer)
