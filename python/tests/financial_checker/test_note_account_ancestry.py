@@ -49,6 +49,9 @@ def note_fixture(transform='identity',case='update',mode=None):
             doc.add_paragraph('其他说明');t=doc.add_table(rows=1,cols=1);t.cell(0,0).text='合成非财务文本'
     x.original.add_paragraph('发行人合并其他应收款按性质构成 单位：'+u)
     target=table(x.original,members,old)
+    if mode=='foreign_ancestor':x.source.add_paragraph('虚构独立财务所有者有限公司','Heading 1')
+    if mode=='foreign_role_ancestor':x.source.add_paragraph('第三节 子公司财务附注','Heading 1')
+    if mode in ('parent_scope_ancestor','ancestor_scope_conflict'):x.source.add_paragraph('第三节 母公司财务附注','Heading 1')
     heading=x.source.add_paragraph('一、其他应收款','Heading 2')
     if mode=='no_ancestor':heading.text='一、其他事项'
     elif mode=='plain_text':heading.text='其他应收款';heading.style='Normal'
@@ -61,6 +64,7 @@ def note_fixture(transform='identity',case='update',mode=None):
     caption='（一）发行人合并按性质分类明细 单位：'+u
     if transform=='alias':caption='（一）发行人合并性质构成明细 单位：'+u
     if transform=='ordinal':heading.text='17、其他应收款';caption='29、发行人合并按性质分类明细 单位：'+u
+    if mode=='parent_scope_ancestor':caption=caption.replace('合并','')
     if mode=='qualifier':caption=caption.replace('按性质','按账龄')
     if mode=='foreign':caption=caption.replace('发行人','虚构独立所有者有限公司')
     if mode=='scope':caption=caption.replace('合并','母公司')
@@ -123,6 +127,16 @@ class NoteAccountAncestryTests(unittest.TestCase):
                 self.assertNotEqual(reader.verdict({**record,'value':amount*SCALES['万元']}),'independently_verified')
                 pos=next(p for p in locked(x)['positions'] if p['kind']=='cell' and (p.get('old') or {}).get('row')==2)
                 self.assertIsNone(pos.get('expected'))
+
+    def test_ancestor_entity_and_population_cannot_be_overridden_by_a_generic_caption(self):
+        for transform in TRANSFORMS:
+            for mode in ('foreign_ancestor','foreign_role_ancestor','parent_scope_ancestor','ancestor_scope_conflict'):
+                with self.subTest(transform=transform,mode=mode):
+                    x,target,amount,old=note_fixture(transform=transform,mode=mode);record=original_record(x,target)
+                    reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+                    self.assertNotEqual(reader.verdict({**record,'value':amount*SCALES['亿元' if transform=='unit' else '万元']}),'independently_verified')
+                    pos=next(p for p in locked(x)['positions'] if p['kind']=='cell' and (p.get('old') or {}).get('row')==2)
+                    self.assertIsNone(pos.get('expected'))
 
     def test_requested_period_and_poisoned_plan_cannot_supply_missing_source_proof(self):
         for mode in ('no_ancestor','period','measurement'):
