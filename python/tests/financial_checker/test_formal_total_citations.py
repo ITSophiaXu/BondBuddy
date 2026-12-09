@@ -252,3 +252,26 @@ class FormalTotalCitationTests(unittest.TestCase):
         x,_,canonical,_=prepared('width','correct',mode='opaque_owner');sources=from_fixture(x)
         rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
         self.assertEqual(len(rows),1);self.assertIsNotNone(rows[0]['key']);self.assertEqual(rows[0]['key'][2],canonical);self.assertEqual(rows[0]['review'],'independently_verified')
+
+    def test_unknown_source_publisher_retains_possible_counterevidence(self):
+        # Failure class: a separate source without publisher evidence was
+        # wrongly considered a proven different owner. Roundtrip real bytes
+        # so the test cannot pass on an unmodified deepcopy of a DOCX part.
+        from docx import Document
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for owner in ('unknown','distinct'):
+                with self.subTest(transform=transform,owner=owner):
+                    x,amount,_,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];unit='亿元' if transform=='unit' else '万元'
+                    stream=BytesIO();x.source.save(stream);extra=Document(BytesIO(stream.getvalue()))
+                    for child in list(extra._element.body):
+                        if child.tag!=f.q('sectPr'):extra._element.body.remove(child)
+                    prefix='公司合并' if owner=='unknown' else '虚构外部公司有限公司合并'
+                    extra.add_paragraph(f'截至{point(end)}，{prefix}所有者权益总额为{amount*2:,.2f}{unit}。')
+                    stream=BytesIO();extra.save(stream);content=stream.getvalue();actual=Document(BytesIO(content))
+                    self.assertEqual(len(actual.tables),0);self.assertEqual(len(actual.paragraphs),1);self.assertEqual(actual.paragraphs[0].text,extra.paragraphs[0].text)
+                    sources=from_fixture(x);sources['materials'].append({'name':'unattributed-notes.docx','content':content})
+                    reader=OriginalReviewer(sources['materials'],sources['issuer_name']);rows=[r for r in reader.certify(x.original._element) if r['kind']=='prose']
+                    self.assertEqual(len(rows),1);self.assertEqual(len(reader.incomplete_nominal_claims),1)
+                    if owner=='unknown':
+                        self.assertIsNone(reader.incomplete_nominal_claims[0]['owner']);self.assertNotEqual(rows[0]['review'],'independently_verified')
+                    else:self.assertEqual(rows[0]['review'],'independently_verified')
