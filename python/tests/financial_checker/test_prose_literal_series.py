@@ -41,11 +41,7 @@ def prepared(transform='identity',case='update',mode='normal'):
         if transform=='columns':
             for row in table._tbl.findall(f.q('tr')):row.append(row.findall(f.q('tc'))[0])
         if transform in ('continued','omitted_header'):
-            row=table.add_row();row.cells[0].text='负债合计'
-            for cell,v in zip(row.cells[1:],values):cell.text=str(v/3)
             clone=copy.deepcopy(table._tbl);continued=Table(clone,doc._body)
-            while len(continued.rows)>1:continued._tbl.remove(continued.rows[1]._tr)
-            continued._tbl.append(copy.deepcopy(row._tr));table._tbl.remove(row._tr)
             if transform=='omitted_header':continued._tbl.remove(continued.rows[0]._tr)
             cap=doc.add_paragraph('发行人合并资产负债表（续）')._p;table._tbl.addnext(cap);cap.addnext(clone)
         if transform in ('tables','sections'):
