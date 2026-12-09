@@ -4,6 +4,9 @@ Failure class: applicability and parsed source identities are complete, but
 raw header merges alone discard the entire source note. No client literals.
 """
 import copy,re,unittest
+from unittest.mock import patch
+from contextlib import nullcontext
+from bondbuddy_file_authoring.financial.fact_identity import make_identity
 from decimal import Decimal
 from collections import Counter
 from docx.table import Table
@@ -186,7 +189,15 @@ class MergedNoteHeaderTests(unittest.TestCase):
     def test_unknown_extra_observations_do_not_disappear_in_projection(self):
         for mode in ('missing_year','unknown_measure','unknown_value','untyped_opening'):
             with self.subTest(mode=mode):
-                x,_=extra_observation(mode=mode);before=serialized(x.original._element);plan=document_plan(x)
+                x,_=extra_observation(mode=mode);before=serialized(x.original._element)
+                def legacy_untyped_producer(*args,**kwargs):
+                    ident=make_identity(*args,**kwargs)
+                    ident['limits']=tuple(v for v in ident['limits'] if v!='opening_observation')
+                    return ident
+                # C35 fixes the real producer. Preserve the original C34 veto
+                # against legacy/fault-injected input that still omits basis.
+                guard=patch('bondbuddy_file_authoring.financial.parsing.make_identity',side_effect=legacy_untyped_producer) if mode=='untyped_opening' else nullcontext()
+                with guard:plan=document_plan(x)
                 if mode=='untyped_opening':
                     states=[z for z in plan['source_value_states'] if z.get('identity',{}).get('role')=='note'];self.assertTrue(all(complete(z['identity']) for z in states));self.assertFalse(any(z['identity']['limits'] for z in states))
                 self.assertFalse(any(z['safe'] for z in plan.get('disclosures',[])));f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element))

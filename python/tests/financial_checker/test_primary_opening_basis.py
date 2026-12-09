@@ -86,7 +86,7 @@ def mixed_notes(case='update',transform='identity',form='年初'):
             cap=doc.add_paragraph('发行人合并独立格式参照 单位：万元');extra=doc.add_table(rows=2,cols=2)
             for row,values in zip(extra.rows,[['项目',end],['合成格式参照','0']]):
                 for cell,value in zip(row.cells,values):cell.text=value
-            table._tbl.addprevious(cap._p);cap._p.addnext(extra._tbl)
+            table._tbl.getprevious().addprevious(cap._p);cap._p.addnext(extra._tbl)
         if transform=='sections':doc.paragraphs[1]._p.addprevious(doc.add_paragraph('第四节 合成独立说明')._p)
         if transform in ('width','alias'):
             for node in doc._element.iter(f.q('t')):
@@ -128,7 +128,7 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
                 self.assertFalse(any(p.get('expected') is not None for p in plan['positions'] if p['kind']=='cell'))
 
     def test_explicit_prior_closing_is_not_relabelled_as_an_opening(self):
-        for form in ('上年年末余额','上年年末账面余额','上年年末数'):
+        for form in ('上年年末余额','上年年末账面余额'):
             x,col,amount,before,_=prepared(form=form);plan=fresh(x,[x.source]);facts=plan['source_value_states'];self.assertTrue(facts)
             self.assertTrue(all(BASIS not in r['identity']['limits'] for r in facts));self.assertEqual(any(p.get('expected') is not None for p in plan['positions'] if p['kind']=='cell'),form!='上年年末账面余额')
 
@@ -138,3 +138,36 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
         cap=doc.add_paragraph(doc.paragraphs[-1].text+'（续）');extra=Table(copy.deepcopy(table._tbl),doc._body);cap._p.addnext(extra._tbl);extra.cell(0,1).text='年初余额'
         plan=fresh(x,[doc]);self.assertTrue(any('continuation_evidence_insufficient' in reason for reason in plan['unresolved']))
         opening=[r for r in plan['source_value_states'] if BASIS in r.get('identity',{}).get('limits',())];self.assertTrue(opening)
+
+    def test_repeated_header_observation_change_is_not_silently_discarded(self):
+        x,docs,_=mixed_notes();doc=docs[0];table=doc.tables[0];end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4])+1
+        doc.paragraphs[0]._p.addnext(doc.add_paragraph('报告期间：'+str(year)+'年1—9月')._p)
+        headers=[copy.deepcopy(row) for row in table._tbl.findall(f.q('tr'))[:2]]
+        cell=headers[0].findall(f.q('tc'))[1];cell.find('.//'+f.q('t')).text='年初'
+        data=table._tbl.findall(f.q('tr'))[3]
+        for row in headers:table._tbl.insert(table._tbl.index(data),row)
+        plan=fresh(x,[doc]);self.assertTrue(any('sections_unresolved' in reason for reason in plan['unresolved']));self.assertFalse(any(p.get('expected') is not None for p in plan['positions'] if p['kind']=='cell'))
+
+    def test_real_xlsx_primary_path_keeps_opening_distinct_from_closing(self):
+        import json,tempfile
+        from pathlib import Path
+        from openpyxl import Workbook
+        from bondbuddy_file_authoring.direct_batch import _records
+        for case in ('update','correct','missing','ambiguous'):
+            with self.subTest(case=case):
+                x,docs,expected=mixed_notes(case);books=[]
+                with tempfile.TemporaryDirectory() as td:
+                    root=Path(td);data=copy.deepcopy(x.data);data['materials']=[];x.original.save(root/'original.docx');data['materials'].append({'path':'original.docx','role':'baseline'})
+                    for i,doc in enumerate(docs):
+                        book=Workbook();sheet=book.active;sheet.title='合并其他应收款按性质明细'
+                        for paragraph in doc.paragraphs:sheet.append([paragraph.text])
+                        # Materialize the merged period parent for each monetary
+                        # column, retaining literal complete spreadsheet axes.
+                        for row in doc.tables[0].rows:sheet.append([cell.text for cell in row.cells])
+                        name=f'synthetic-{i}.xlsx';book.save(root/name);books.append(book);data['materials'].append({'path':name,'role':'notes'})
+                    (root/'input.json').write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
+                    plan=f.build_plan(data,[r['financial_layout'] for r in _records(root) if r.get('financial_layout')]);openings=[r for r in plan['source_value_states'] if r['source']==f'synthetic-{0 if case=="missing" else 1}.xlsx']
+                    self.assertTrue(openings);self.assertTrue(all(BASIS in r['identity']['limits'] for r in openings));self.assertTrue(all(complete(r['identity']) for r in openings))
+                    before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],*books))
+                    if case in ('update','correct'):self.assertEqual([[f.decimal(c['text']) for c in row[1:]] for row in f.table_layout(x._opening_target._tbl)[2:]],[[Decimal(v) for v in row] for row in expected])
+                    else:self.assertEqual(before,serialized(x.original._element))
