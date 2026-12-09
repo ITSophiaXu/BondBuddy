@@ -227,3 +227,25 @@ class SurvivingOriginalClaimTests(unittest.TestCase):
                 self.assertTrue(cash_cells);self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original));saved=serialized(x.original._element)
                 with patch.object(repair,'_repair_candidate',bad_primary):f.repair_document(x.original._element,plan,AUTHOR,context)
                 self.assertEqual(saved,serialized(x.original._element))
+
+    def test_pending_manifest_cannot_omit_inflate_or_mislocate_rows_or_change_existing_content(self):
+        from unittest.mock import patch
+        from bondbuddy_file_authoring import direct_financial_surviving as surviving
+        for role in ('whole','note'):
+            for mode in ('empty_report','wrong_row','duplicate_report','delete_existing','change_existing'):
+                with self.subTest(role=role,mode=mode):
+                    x,plan,context,original,name,new,amount,label_col,old_col=fixture(role=role);before=serialized(x.original._element);real=surviving.prepare;calls=[]
+                    def tamper(left,right,reviewer,author):
+                        result=real(left,right,reviewer,author)
+                        if not result:return result
+                        calls.append(True)
+                        if mode=='empty_report':return []
+                        if mode=='wrong_row':result[0]['row']+=3
+                        elif mode=='duplicate_report':result.extend(copy.deepcopy(result))
+                        else:
+                            table=right.find(f.q('body')).find(f.q('tbl'));old=table.findall(f.q('tr'))[1]
+                            if mode=='delete_existing':table.remove(old)
+                            else:next(old.findall(f.q('tc'))[1-label_col].iter(f.q('t'))).text=format(amount*7,'f')
+                        return result
+                    with patch.object(surviving,'prepare',tamper):report=f.repair_document(x.original._element,plan,AUTHOR,context)
+                    self.assertTrue(calls);self.assertEqual(before,serialized(x.original._element));self.assertEqual(report.get('original_retention',{}).get('restored',0),0);self.assertNotEqual(f.summary(report)['status'],'passed')
