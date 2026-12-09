@@ -158,7 +158,7 @@ class SurvivingOriginalClaimTests(unittest.TestCase):
 
     def test_independent_review_rejects_tampered_pending_history(self):
         from unittest.mock import patch
-        from bondbuddy_file_authoring import direct_financial_rows as rows
+        from bondbuddy_file_authoring import direct_financial_surviving as rows
         for role in ('whole','note'):
             for mode in ('value','label','author','source','immutable_original'):
                 with self.subTest(role=role,mode=mode):
@@ -180,3 +180,48 @@ class SurvivingOriginalClaimTests(unittest.TestCase):
                         return result
                     with patch.object(rows,'prepare',tamper):f.repair_document(x.original._element,plan,AUTHOR,context)
                     self.assertEqual(before,serialized(x.original._element))
+
+    def test_rejected_primary_write_cannot_suppress_independently_valid_pending_history(self):
+        from unittest.mock import patch
+        from bondbuddy_file_authoring.financial import repair
+        for transform in TRANSFORMS:
+            for role in ('whole','note'):
+                for case in ('update','correct','missing','ambiguous'):
+                    with self.subTest(transform=transform,role=role,case=case):
+                        x,plan,context,original,name,new,amount,label_col,old_col=fixture(transform,role,case);before=serialized(x.original._element);real=repair._repair_candidate;calls=[]
+                        def bad_primary(candidate,locked,author,baseline=None):
+                            report=real(candidate,locked,author,baseline);wanted=name if case=='correct' else new;rows=[row for table in candidate.find(f.q('body')).iter(f.q('tbl')) for row in table.findall(f.q('tr')) if f.paragraph_text(row.findall(f.q('tc'))[label_col].find(f.q('p')))==wanted];self.assertEqual(len(rows),1);p=rows[0].findall(f.q('tc'))[1-label_col].find(f.q('p'));self.assertTrue(repair.try_replace(p,f.paragraph_text(p),format(amount*7,'f'),Patcher(candidate,True,author),author));calls.append(True);return report
+                        with patch.object(repair,'_repair_candidate',bad_primary):report=f.repair_document(x.original._element,plan,AUTHOR,context)
+                        self.assertTrue(calls);self.assertTrue(any(g.get('status')=='rolled_back' for g in report['groups']))
+                        if case=='update':
+                            history=matching_rows(x.original,label_col,name);self.assertEqual(len(history),1);self.assertEqual(f.decimal(history[0][old_col]['text']),amount);self.assertEqual(len(matching_rows(x.original,label_col,new)),1);self.assertTrue(any(g.get('status')=='committed' and g.get('reason')=='independent_original_restored_pending' for g in report['groups']));self.assertNotEqual(f.summary(report)['status'],'passed')
+                        else:self.assertEqual(before,serialized(x.original._element))
+                        if case!='missing':self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+                        saved=serialized(x.original._element)
+                        with patch.object(repair,'_repair_candidate',bad_primary):f.repair_document(x.original._element,plan,AUTHOR,context)
+                        self.assertEqual(saved,serialized(x.original._element))
+
+    def test_later_pending_row_insertion_keeps_prior_retention_locations_and_rollback_truthful(self):
+        from unittest.mock import patch
+        from bondbuddy_file_authoring.financial import repair
+        for transform in ('identity','columns'):
+            with self.subTest(transform=transform):
+                x,plan,context,_,name,new,amount,label_col,old_col=fixture(transform);baseline=Document(BytesIO(context['baseline']['content']));cash=(amount/5).quantize(Decimal('.01'));prior=(cash/3).quantize(Decimal('.01'));first=1-label_col
+                for doc in (baseline,x.original):
+                    row=doc.tables[0].add_row();row.cells[label_col].text='货币资金';row.cells[first].text=format(cash,'.2f');row.cells[old_col].text=format(prior,'.2f')
+                cash_row=x.original.tables[0].rows[-1]
+                for ci,value in ((first,cash*4),(old_col,cash*2)):
+                    p=cash_row.cells[ci].paragraphs[0]._p;Patcher(x.original._element,True,AUTHOR).patch(p,f.paragraph_text(p),format(value,'.2f'))
+                stream=BytesIO();baseline.save(stream);context['baseline']['content']=stream.getvalue();original=copy.deepcopy(baseline._element);self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+                data=copy.deepcopy(x.data);end=context['baseline_periods'][0]['end'];data['source_reporting_periods']=context['baseline_periods'];data['target']['details']['target_reporting_periods']=[{'end':str(int(end[:4])+1)+end[4:]},{'end':end}];plan=f.build_plan(data,[{'file':'original.docx','blocks':f.layout_document(original.find(f.q('body')))},{'file':'source.docx','financial':True,'blocks':f.layout_document(x.source._element.body)}]);real=repair._repair_candidate
+                def bad_primary(candidate,locked,author,raw=None):
+                    report=real(candidate,locked,author,raw);rows=[row for table in candidate.find(f.q('body')).iter(f.q('tbl')) for row in table.findall(f.q('tr')) if f.paragraph_text(row.findall(f.q('tc'))[label_col].find(f.q('p')))=='合成格式参照项'];self.assertEqual(len(rows),1);p=rows[0].findall(f.q('tc'))[first].find(f.q('p'));self.assertTrue(repair.try_replace(p,f.paragraph_text(p),format(amount*7,'f'),Patcher(candidate,True,author),author));return report
+                with patch.object(repair,'_repair_candidate',bad_primary):report=f.repair_document(x.original._element,plan,AUTHOR,context)
+                history=matching_rows(x.original,label_col,name);self.assertEqual(len(history),1);self.assertEqual(f.decimal(history[0][old_col]['text']),amount);self.assertEqual(report.get('repair_status'),'rolled_back');self.assertNotEqual(f.summary(report)['status'],'passed');cash_cells=[]
+                body=x.original._element.find(f.q('body'))
+                for item in report.get('original_retention',{}).get('cells',[]):
+                    row=body[item['block']].findall(f.q('tr'))[item['row']];label=f.paragraph_text(row.findall(f.q('tc'))[label_col].find(f.q('p')))
+                    if label=='货币资金':cash_cells.append(item);self.assertEqual(f.decimal(f.paragraph_text(row.findall(f.q('tc'))[item['cell']].find(f.q('p')))),cash)
+                self.assertTrue(cash_cells);self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original));saved=serialized(x.original._element)
+                with patch.object(repair,'_repair_candidate',bad_primary):f.repair_document(x.original._element,plan,AUTHOR,context)
+                self.assertEqual(saved,serialized(x.original._element))
