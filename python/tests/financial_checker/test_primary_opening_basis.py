@@ -103,7 +103,7 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
                 with self.subTest(transform=transform,case=case):
                     x,docs,expected=mixed_notes(case,transform);plan=fresh(x,docs);before=copy.deepcopy(x.original._element);ids=[r['id'] for r in plan['positions']]
                     openings=[r for r in plan['source_value_states'] if r['source']=='synthetic-'+str(0 if case=='missing' else 1)+'.docx' and r['identity']['account']=='其他应收款']
-                    self.assertTrue(openings);self.assertTrue(all(BASIS in r['identity']['limits'] for r in openings));self.assertTrue(all(complete(r['identity']) for r in openings));self.assertTrue(all(r['observation_status']=='distinct_opening_observation' for r in openings))
+                    self.assertTrue(openings);self.assertTrue(all(BASIS in r['identity']['limits'] for r in openings));self.assertTrue(all(complete(r['identity']) for r in openings));self.assertTrue(all(r.get('observation_status')=='distinct_opening_observation' for r in openings))
                     self.assertTrue(all(BASIS not in r.get('identity',{}).get('limits',()) for r in plan['positions']))
                     f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],*docs))
                     actual=[[f.decimal(c['text']) for c in row[1:]] for row in f.table_layout(x._opening_target._tbl)[2:]]
@@ -167,7 +167,7 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
                         name=f'synthetic-{i}.xlsx';book.save(root/name);books.append(book);data['materials'].append({'path':name,'role':'notes'})
                     (root/'input.json').write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
                     plan=f.build_plan(data,[r['financial_layout'] for r in _records(root) if r.get('financial_layout')]);openings=[r for r in plan['source_value_states'] if r['source']==f'synthetic-{0 if case=="missing" else 1}.xlsx']
-                    self.assertTrue(openings);self.assertTrue(all(BASIS in r['identity']['limits'] for r in openings));self.assertTrue(all(complete(r['identity']) for r in openings));self.assertTrue(all(r['observation_status']=='distinct_opening_observation' for r in openings))
+                    self.assertTrue(openings);self.assertTrue(all(BASIS in r['identity']['limits'] for r in openings));self.assertTrue(all(complete(r['identity']) for r in openings));self.assertTrue(all(r.get('observation_status')=='distinct_opening_observation' for r in openings))
                     before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],*books))
                     if case in ('update','correct'):self.assertEqual([[f.decimal(c['text']) for c in row[1:]] for row in f.table_layout(x._opening_target._tbl)[2:]],[[Decimal(v) for v in row] for row in expected])
                     else:self.assertEqual(before,serialized(x.original._element))
