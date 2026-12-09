@@ -27,7 +27,7 @@ def fixture(case='update',transform='identity',name='投资收益',negative=None
     if transform=='members':
         value=(Decimal(expected[0][1])/7).quantize(Decimal('.01'));expected[0][1]=str(Decimal(expected[0][1])-value);expected.insert(1,['额外合成类别',str(value)])
         for doc,t in notes:
-            t.rows[2].cells[1].text=expected[0][1];row=t.add_row();row.cells[0].text='额外合成类别';row.cells[1].text=str(value);t.rows[2]._tr.addnext(row._tr)
+            t.rows[2].cells[1].text=str(Decimal(t.rows[2].cells[1].text)-value);row=t.add_row();row.cells[0].text='额外合成类别';row.cells[1].text=str(value);t.rows[2]._tr.addnext(row._tr)
     if transform=='alias':
         for doc in (x.original,x.source):
             for node in doc._element.iter(f.q('t')):
@@ -135,13 +135,15 @@ class MergedNoteHeaderTests(unittest.TestCase):
         from .test_source_structure import note
         from .test_period_binding import point
         x,_,raw=note();end=x.data['target']['details']['target_reporting_periods'][0]['end'];u='万元'
-        for t in list(x.original.tables):t._tbl.getparent().remove(t._tbl)
-        x.original.add_paragraph('独立合成格式参考 单位：'+u);template=x.original.add_table(rows=2,cols=4)
+        for child in list(x.original._element.body):
+            if child.tag!=f.q('sectPr'):x.original._element.body.remove(child)
+        x.original.add_paragraph(x.data['target']['issuer_name']);x.original.add_paragraph('第五节 财务信息')
+        x.original.add_paragraph('发行人合并主要财务指标 单位：'+u);template=x.original.add_table(rows=2,cols=4)
         labels=('账面余额','坏账准备','账面价值')
         for c,v in zip(template.rows[0].cells,('项目',*(point(end)+' '+label for label in labels))):c.text=v
         for c,v in zip(template.rows[1].cells,('合成格式参照项','1','2','3')):c.text=v
-        x.original.add_paragraph(f'截至{point(end)}，发行人其他应收款构成明细分析。')
-        plan=document_plan(x);states=[z for z in plan['source_value_states'] if z.get('identity',{}).get('role')=='note'];self.assertEqual(len(states),9);self.assertTrue(all(complete(z['identity']) for z in states))
+        x.original.add_paragraph(f'截至{point(end)}，发行人其他应收款构成明细分析：其他应收款为{raw[2][2]}万元。')
+        plan=document_plan(x);states=[z for z in plan['source_value_states'] if z.get('identity',{}).get('role')=='note'];self.assertEqual(len(states),9);self.assertTrue(all(complete(z['identity']) for z in states));self.assertTrue(any(z['kind']=='prose' and z['account']=='其他应收款' for z in plan['positions']))
         self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe'])
         before=copy.deepcopy(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(len(x.original.tables),2)
         table=x.original.tables[-1];headers=[c.text for c in table.rows[0].cells];members=('性质甲','性质乙','合计')
