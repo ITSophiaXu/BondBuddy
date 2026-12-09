@@ -33,7 +33,7 @@ test('authoring billing: queue zero, safe pause freezes, resume reuses, cancel s
  const send=(method:string,url:string,payload?:any,headers:Record<string,string>={})=>app.inject({method:method as any,url,payload,headers:{origin:'http://bondbuddy.test',...headers}});
  const ok=(r:any)=>{assert.ok(r.statusCode>=200&&r.statusCode<300,r.body);return r.json();};
  const create=async()=>{
-   const p=ok(await send('POST','/api/v1/projects',{kind:'update',name:'Synthetic progress',issuer_name:'Synthetic issuer',market:'sse',offering:'private',update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1',reporting_cutoff:'2026-09-30'}}));
+   const p=ok(await send('POST','/api/v1/projects',{kind:'generation',name:'Synthetic progress',issuer_name:'Synthetic issuer',market:'sse',offering:'private',update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1',reporting_cutoff:'2026-09-30'}}));
    const b=Buffer.from('Synthetic issuer information'),d={byte_size:b.length,sha256:digest(b)};
    const u=ok(await send('POST','/api/v1/projects/'+p.project_id+'/materials/uploads',{...d,filename:'synthetic.txt',media_type:'text/plain',role:'audit'}));
    assert.equal((await send('PUT',u.upload_url,b,{'content-type':'application/octet-stream'})).statusCode,204);
@@ -41,7 +41,7 @@ test('authoring billing: queue zero, safe pause freezes, resume reuses, cancel s
    const reference=await uploadSyntheticReference(app,p.project_id);
    const i=ok(await send('POST','/api/v1/projects/'+p.project_id+'/input-revisions',{...reference,material_versions:[...reference.material_versions,{material_id:m.material_id,material_version:1}]}));
    const q=ok(await send('POST','/api/v1/projects/'+p.project_id+'/credit-quote',{input_revision:i.input_revision,input_hash:i.input_hash}));
-   const run=ok(await send('POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:p.project_id,input_revision:i.input_revision,input_hash:i.input_hash,task_kind:'update',input_manifest_ref:i.input_hash,storage_origin:'cloud',workspace_id:p.project_id,quote_id:q.quote.quote_id}));
+   const run=ok(await send('POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:p.project_id,input_revision:i.input_revision,input_hash:i.input_hash,task_kind:'generation',input_manifest_ref:i.input_hash,storage_origin:'cloud',workspace_id:p.project_id,quote_id:q.quote.quote_id}));
    // Synthetic persisted v1 reservation, representing a task created before this policy rollout.
    await pool.query("UPDATE bb_credit_reservations SET billing_policy='authoring_progress_v1',charged_points=NULL WHERE run_id=$1",[run.run_id]);
    const lot=(await pool.query('SELECT id FROM bb_credit_lots WHERE owner_user_id=$1 AND remaining-frozen>=10000 ORDER BY created_at LIMIT 1',[owner])).rows[0];

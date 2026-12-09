@@ -13,6 +13,25 @@ export async function debitAuthoringCredits(c: PoolClient, run: any, target: num
     [run.reservation_id, run.owner_user_id])).rows[0];
   if (!reservation || reservation.billing_policy !== DYNAMIC_AUTHORING_POLICY) return null;
   const previous = int64(reservation.charged_points ?? 0), ceiling = int64(reservation.points);
+  // Private delivery recovery keeps the platform-failure refund. The original
+  // SQL finalizer already enforces this policy; do not turn a released hold
+  // into an impossible 'insufficient credits' loop before reaching it. Require
+  // the matching protected authorization and original failure, not a flag alone.
+  if (reservation.state === 'released' && (await c.query(`SELECT 1 FROM bb_jobs j
+    JOIN bb_run_events failed ON failed.run_id=j.run_id AND failed.owner_user_id=j.owner_user_id
+      AND failed.seq::text=j.checkpoint#>>'{word_pair_delivery_recovery,failure_event_seq}'
+    JOIN bb_run_events authorized ON authorized.run_id=j.run_id AND authorized.owner_user_id=j.owner_user_id
+      AND authorized.state='queued' AND authorized.payload->>'reason'='word_pair_delivery_requeued'
+      AND authorized.payload->>'actor'=j.checkpoint#>>'{word_pair_delivery_recovery,actor}'
+      AND authorized.payload->>'attempt_id'=j.checkpoint#>>'{word_pair_delivery_recovery,attempt_id}'
+      AND authorized.payload->>'policy'='generated_pair_v1'
+      AND authorized.payload->>'failure_event_seq'=failed.seq::text
+    WHERE j.run_id=$1 AND j.owner_user_id=$2
+      AND j.checkpoint#>>'{word_pair_delivery_recovery,policy}'='generated_pair_v1'
+      AND failed.state='failed' AND failed.payload->>'reason'='processor_failed'
+      AND failed.payload->>'error_code' IN ('WORD_QUALITY_REJECTED','WORD_DELIVERY_UNAVAILABLE')
+      AND authorized.seq>failed.seq AND authorized.seq<=$3`,[run.id,run.owner_user_id,run.event_cursor])).rowCount)
+    return null;
   if (reservation.state !== 'held') return { charged: previous, available: (await creditBalanceExact(c, run.owner_user_id)).available, ceiling };
   const balance = await creditBalanceExact(c, run.owner_user_id);
   // The host has accepted an explanation for this exact authoring attempt. The
