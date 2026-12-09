@@ -202,3 +202,37 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
         plan=fresh(x,[doc]);self.assertEqual(len(plan['source_value_states']),18)
         unknown=[r for r in plan['source_value_states'] if r['identity']['end']=='unknown'];self.assertEqual(len(unknown),9)
         self.assertTrue(all(BASIS in r['identity']['limits'] for r in unknown));self.assertTrue(all(r['observation_status']=='source_opening_period_unconfirmed' for r in unknown))
+
+    def test_unqualified_new_statement_rows_use_closing_and_retain_missing_requirements(self):
+        from .fixtures import generate
+        for case in ('update','correct','missing','ambiguous'):
+            with self.subTest(case=case):
+                x=generate(case='correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);wanted=str(year-1)+'-12-31';amount=None
+                for doc in (x.original,x.source):
+                    table=doc.tables[0];table.cell(0,1).text=wanted
+                    for row in table.rows[1:]:
+                        if row.cells[0].text=='货币资金':amount=Decimal(row.cells[1].text)
+                    seen=False
+                    for node in list(doc._element.body):
+                        if node is table._tbl:seen=True;continue
+                        if seen and node.tag!=f.q('sectPr'):doc._element.body.remove(node)
+                x.data['target']['details']['target_reporting_periods']=[{'end':wanted}];x.data['source_reporting_periods']=[{'end':wanted}]
+                closing=clone(x.source);opening=x.source;opening.paragraphs[0]._p.addnext(opening.add_paragraph('报告期间：'+str(year)+'年1—9月')._p);opening.tables[0].cell(0,1).text='年初余额'
+                for row in opening.tables[0].rows[1:]:
+                    if row.cells[0].text=='货币资金':row.cells[1].text=str(amount*3)
+                if case!='correct':
+                    for row in list(x.original.tables[0].rows)[1:]:
+                        if row.cells[0].text=='货币资金':x.original.tables[0]._tbl.remove(row._tr)
+                docs=[closing,opening]
+                if case=='missing':docs=[opening]
+                elif case=='ambiguous':
+                    other=clone(closing)
+                    for row in other.tables[0].rows[1:]:
+                        if row.cells[0].text=='货币资金':row.cells[1].text=str(amount*2)
+                    docs.append(other)
+                before=serialized(x.original._element);plan=fresh(x,docs);new=[p for p in plan['positions'] if p['kind']=='cell' and p['account']=='货币资金' and p.get('old') is None]
+                if case=='update':self.assertTrue(new);self.assertEqual({f.decimal(p['expected']) for p in new},{amount*10000})
+                else:self.assertFalse(any(p.get('expected') is not None for p in new))
+                f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],*docs))
+                if case=='update':self.assertTrue(any(row[0]['text']=='货币资金' and f.decimal(row[1]['text'])==amount for row in f.table_layout(x.original.tables[0]._tbl)[1:]))
+                else:self.assertEqual(before,serialized(x.original._element))
