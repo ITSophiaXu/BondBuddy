@@ -2,6 +2,7 @@ import { validProjectMessageSetRef, type ProjectMessageSetRef } from '@bondbuddy
 import { ApiClient, ApiError, friendlyError, type Dto } from './api';
 import { prototypeIcon as icon } from './prototype-design';
 import type { ProjectCreate } from './form-model';
+import { DEFAULT_UPDATE_SUPPLEMENTARY_NOTES } from './update-default-notes';
 import { date, esc } from './ui';
 import './project-conversation.css';
 
@@ -47,12 +48,18 @@ export class ProjectConversation {
   get ready() { return !!this.ref && !this.loading; }
   get blockReason() {
     if (this.saveFailed || this.pending && !this.saving) return '补充说明自动保存失败，内容已保留，请重试。';
-    if (this.dirty && !this.composer.trim()) return '补充说明不能为空，请填写内容。';
+    if (this.dirty && !this.composer.trim() && !(this.editingInitial && this.saveInitialNote)) return '补充说明不能为空，请填写内容。';
     if (!this.ready) return '项目补充要求尚未读取，请在材料页末尾重新读取。';
     return '';
   }
   mount(host: HTMLElement, value: ProjectCreate) {
     this.host = host;
+    // The creation default is already saved with the project, but remains directly editable.
+    if (this.saveInitialNote && !this.composer && value.update_details?.supplementary_notes === DEFAULT_UPDATE_SUPPLEMENTARY_NOTES) {
+      this.editingInitial = true;
+      this.composer = DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+      this.savedComposer = this.composer;
+    }
     this.render(value);
     host.addEventListener('input', event => {
       if ((event.target as HTMLElement).id !== 'project-message') return;
@@ -219,7 +226,7 @@ export class ProjectConversation {
   }
   private async persist() {
     if (this.saving || this.loading || !this.ref && !this.pending || !this.dirty && !this.pending) return;
-    if (!this.composer.trim() && !this.pending) { this.saveFailed = true; this.status = '补充说明不能为空，已保存的内容仍保留。'; this.controls(); return; }
+    if (!this.composer.trim() && !this.pending && !(this.editingInitial && this.saveInitialNote)) { this.saveFailed = true; this.status = '补充说明不能为空，已保存的内容仍保留。'; this.controls(); return; }
     this.saveFailed = false;
     const sent = this.composer.trim();
     if (this.editingInitial && this.saveInitialNote) {

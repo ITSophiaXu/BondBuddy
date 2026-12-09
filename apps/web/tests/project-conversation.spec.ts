@@ -1,4 +1,5 @@
 import { taskPage } from './collection-fixtures';
+import { DEFAULT_UPDATE_SUPPLEMENTARY_NOTES } from '../src/update-default-notes';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { emptyUpdateDetails, reportingWindow, schemas } from '@bondbuddy/contracts';
 import { Value } from '@sinclair/typebox/value';
@@ -6,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import type { Dto } from '../src/api';
 
 // Real Chromium against synthetic, owner-aware HTTP. No model, database or Word acceptance.
@@ -440,7 +442,7 @@ test('create and material conversation use the prototype desktop and mobile work
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole('button', { name: '创建项目，继续提供材料' }).click();
   await expect(page.locator('#conversation-status')).toContainText('自动保存');
-  await expect(page.getByLabel('补充募集书更新说明')).toHaveValue('');
+  await expect(page.getByLabel('补充募集书更新说明')).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
   if(evidence){
     for(const [device,width,height] of [['desktop',1440,960],['mobile',390,844]] as const){
       await page.setViewportSize({width,height});
@@ -473,9 +475,10 @@ test('latest period derives source-independent windows; supplementary notes are 
   await page.getByRole('button',{name:'创建项目，继续提供材料'}).click();
   await send(page,'上传后补充要求：重点更新经营情况');
   expect(state.project.update_details?.target_reporting_periods?.map(p=>p.end)).toEqual(['2024-12-31','2025-12-31','2026-06-30']);
-  expect(state.saves).toHaveLength(1); expect(state.executes).toHaveLength(0);
+  expect(state.project.update_details?.supplementary_notes).toBe('上传后补充要求：重点更新经营情况');
+  expect(state.saves).toHaveLength(0); expect(state.executes).toHaveLength(0);
   await page.reload();
-  await page.locator('[data-edit-message]').click();
+  await page.getByRole('button',{name:'修改创建时的补充说明'}).click();
   await page.getByLabel('补充募集书更新说明').fill('修改后要求：补充业务变化');
   await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
   await page.locator('#new-project-message').click();
@@ -591,4 +594,61 @@ for(const width of [1440,390])test('autosave presentation at '+width,async({page
   await mkdir('test-evidence/upload-autosave',{recursive:true});await page.locator('#project-conversation-root').scrollIntoViewIfNeeded();
   await page.screenshot({path:'test-evidence/upload-autosave/note-'+width+'.png'});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+for (const width of [1440, 390]) test('new update default is editable and stays cleared after reload at '+width, async ({page}) => {
+  await page.setViewportSize({width,height:960});
+  const {state}=await setup(page);
+  await page.goto('/#/new');
+  await page.getByLabel('发行人全称').fill('合成默认说明发行人');
+  await page.getByRole('button',{name:'创建项目，继续提供材料'}).click();
+  const note=page.getByLabel('补充募集书更新说明');
+  await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  expect(state.project.update_details?.supplementary_notes).toBe(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  if(process.env.BB_UX_EVIDENCE_DIR){
+    await mkdir(process.env.BB_UX_EVIDENCE_DIR,{recursive:true});
+    await page.locator('#project-conversation-root').screenshot({path:join(process.env.BB_UX_EVIDENCE_DIR,'default-implementation-'+width+'.png')});
+  }
+  await page.reload();
+  await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  await note.fill('');
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  expect(state.project.update_details?.supplementary_notes).toBeNull();
+  expect(state.saves).toHaveLength(0);
+  expect(state.executes).toHaveLength(0);
+  await page.reload();
+  await expect(note).toHaveValue('');
+  await expect(page.locator('.cowork-initial')).toHaveCount(0);
+  expect(state.project.update_details?.supplementary_notes).toBeNull();
+  if(process.env.BB_UX_EVIDENCE_DIR){
+    const prototype=fileURLToPath(new URL('../../../product-prototype/public/authoring-materials-entry.html',import.meta.url)).replaceAll('\\','/');
+    await page.goto('/@fs/'+prototype);
+    await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+    await page.locator('#project-conversation-root').screenshot({path:join(process.env.BB_UX_EVIDENCE_DIR,'default-prototype-'+width+'.png')});
+  }
+});
+
+test('clearing the default retries failed autosave without restoring saved text',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {state}=await setup(page,f);
+  state.notePatchFailOnce=true;
+  await page.getByLabel('补充募集书更新说明').fill('');
+  await expect(page.locator('#conversation-status')).toContainText('保存失败');
+  expect(state.project.update_details?.supplementary_notes).toBe(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  await expect(page.getByLabel('补充募集书更新说明')).toHaveValue('');
+  await page.locator('#send-project-message').click();
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  expect(state.project.update_details?.supplementary_notes).toBeNull();
+  expect(state.saves).toHaveLength(0);expect(state.executes).toHaveLength(0);
+});
+
+for(const cleared of [false,true])test('explicit start saves '+(cleared?'a cleared':'the default')+' initial note',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {state}=await setup(page,f);
+  if(cleared)await page.getByLabel('补充募集书更新说明').fill('');
+  await page.locator('#execute-input').click();
+  await expect.poll(()=>state.executes.length).toBe(1);
+  expect(state.project.update_details?.supplementary_notes).toBe(cleared?null:DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  expect(state.saves).toHaveLength(0);
 });

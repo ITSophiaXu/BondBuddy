@@ -26,6 +26,7 @@ import { ProjectBrowser, clearProjectBrowserCache } from './project-browser';
 import { ArtifactPage } from './artifact-page';
 import { ProjectExecution } from './project-execution';
 import { ProjectConversation } from './project-conversation';
+import { DEFAULT_UPDATE_SUPPLEMENTARY_NOTES } from './update-default-notes';
 import { ReviewWorkspace, renderNewReview, reviewProjectFields, bindReviewProjectFields } from './review-workspace';
 import { FileWorkspace } from './file-workspace';
 import { FileConsistency } from './file-consistency';
@@ -556,6 +557,7 @@ async function renderRoute() {
 
 function renderNew(handoffQuery=new URLSearchParams()) {
   const value = blankDraft();
+  value.update_details!.supplementary_notes = DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
   const creationRequestId=crypto.randomUUID();
   shell(`<div class="page-head"><div><div class="eyebrow">PROSPECTUS WORKSPACE</div><h1>更新募集说明书</h1><p>先保存项目，再上传历史／参考募集书并填写原稿信息。</p></div><a class="btn secondary" href="#tasks">查看任务进度与结果</a></div>${workspaceSteps(1)}<div id="business-handoff"></div>
     <form id="create-form" class="update-form"><div class="workspace-layout authoring-workspace"><section class="panel form-panel form-card">${updateFormFields(value, true)}
