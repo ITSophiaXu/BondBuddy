@@ -175,4 +175,16 @@ class ShareOperandTests(unittest.TestCase):
      x,_=prepared(transform);plan=document_plan(x);p=x.original.paragraphs[-1];name='货币资金' if side=='numerator' else '总资产' if transform=='alias' else '资产总计';p.text=p.text.replace(name,name+'中合成子项')
      before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertTrue(before==serialized(x.original._element))
 
+ def test_primary_cannot_erase_two_explicit_populations(self):
+  for transform in TRANSFORMS:
+   for scope in ('合并及母公司','母公司及合并','合并，母公司'):
+    with self.subTest(transform=transform,scope=scope):
+     x,_=prepared(transform,'correct');p=x.original.paragraphs[-1];p.text=p.text.replace('发行人货币资金','发行人'+scope+'货币资金');ps=[r for r in document_plan(x)['positions'] if r.get('value_type')=='share'];self.assertEqual(len(ps),1);self.assertIsNone(ps[0].get('expected'))
+
+ def test_independent_raw_review_cannot_erase_two_explicit_populations(self):
+  for transform in TRANSFORMS:
+   for scope in ('合并及母公司','母公司及合并','合并，母公司'):
+    with self.subTest(transform=transform,scope=scope):
+     x,_=prepared(transform,'correct');p=x.original.paragraphs[-1];p.text=p.text.replace('发行人货币资金','发行人'+scope+'货币资金');reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);rs=[r for r in scan(x.original._element,x.data['target']['issuer_name'],target=True) if r.get('derivation')];self.assertTrue(rs);self.assertTrue(all(reader.verdict(r)!='independently_verified' for r in rs))
+
 if __name__=='__main__':unittest.main()
