@@ -4,7 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from lxml import etree
+
 from scripts.eval.fixtures.synthetic import make_fixture as fixture
+from scripts.eval.scorers.update.docx_model import read_docx
 from scripts.eval.scorers.update.score import file_hash, score_document
 from scripts.eval.tests.test_update_docx_model import document, write_document
 
@@ -36,19 +39,30 @@ class TableStructureTests(unittest.TestCase):
         self.addCleanup(private.cleanup)
         self.root = Path(private.name)
 
-    def score(self, base_sections, output_sections):
+    def score(self, base_sections, output_sections, *, reference=None):
         base = manuscript(self.root / "base.docx", base_sections)
         output = manuscript(self.root / "output.docx", output_sections)
         expected = self.root / "expected.json"
         base_hash = file_hash(base)
+        sources = {"historical_sha256": base_hash}
+        gold_path = None
+        if reference is not None:
+            if isinstance(reference, Path):
+                gold_path = reference
+            elif reference is output_sections:
+                gold_path = output
+            else:
+                gold_path = manuscript(self.root / "gold.docx", reference)
+            sources["gold_sha256"] = file_hash(gold_path)
         expected.write_text(json.dumps({
             "case_id": "sample", "items": [], "text_changes": [],
-            "target": {"stock": "2024-12-31"}, "sources": {"historical_sha256": base_hash},
+            "target": {"stock": "2024-12-31"}, "sources": sources,
         }), encoding="utf-8")
         job = {
             "case": {"case_id": "sample", "pending_policy": "other"},
             "base_path": base, "base_sha256": base_hash, "output_paths": {"clean": output},
             "expected": {"path": expected, "sha256": file_hash(expected)}, "ignore_sha256": None,
+            "gold_path": gold_path,
             "stage": self.root, "scores_ref": "private://scores/debug/sample/tables", "debug_id": "debug-synthetic",
         }
         with patch("scripts.eval.scorers.update.score._render_pages", return_value=None):
@@ -57,8 +71,8 @@ class TableStructureTests(unittest.TestCase):
         return (card["hard_gates"]["structure_preserved"], evidence["gate_codes"]["structure_preserved"],
                 evidence["gate_details"])
 
-    def check(self, base, output, expected_states, expected_types, *, cleared=0):
-        status, codes, details = self.score(base, output)
+    def check(self, base, output, expected_states, expected_types, *, cleared=0, reference=None):
+        status, codes, details = self.score(base, output, reference=reference)
         self.assertEqual(status, "fail" if cleared else "pass")
         self.assertEqual(codes, ["GATE_SECTION_EMPTIED"] if cleared else [])
         self.assertEqual(len(details["empty_tables"]), cleared)
@@ -243,3 +257,125 @@ class TableStructureTests(unittest.TestCase):
         self.assertEqual(table.get("net_row_loss"), 3)
         self.assertCountEqual(table["removed_rows"], ["项目", "总资产", "总负债"])
         self.assertEqual(table.get("removed_row_candidates", []), [])
+
+    def test_reference_gold_self_score_allows_its_own_table_deletion(self):
+        base = [(None, [("办理说明", OTHER)])]
+        gold = [(None, [])]
+        status, codes, details = self.score(base, gold, reference=gold)
+        self.assertEqual((status, codes, details["empty_tables"]), ("pass", [], []))
+        self.assertEqual([t["status"] for t in details["tables"]], ["deleted_expected"])
+        self.assertEqual(details["table_counts"]["deleted_expected"], 1)
+
+    def test_reference_d15_retained_table_missing_from_delivery_still_fails(self):
+        base = [(None, [("资产负债情况", FINANCIAL)])]
+        self.check(base, [(None, [])], ["deleted"], ["financial"], cleared=1, reference=base)
+
+    def test_reference_moved_table_missing_from_delivery_still_fails(self):
+        table = ("资产负债情况", FINANCIAL)
+        base = [("第一章 概览", [table]), ("第二章 附录", [])]
+        moved = [("第一章 概览", []), ("第二章 附录", [table])]
+        missing = [("第一章 概览", []), ("第二章 附录", [])]
+        self.check(base, missing, ["deleted"], ["financial"], cleared=1, reference=moved)
+
+    def test_reference_kept_by_delivery_after_gold_deletion_is_not_a_structure_failure(self):
+        base = [(None, [("办理说明", OTHER)])]
+        self.check(base, base, ["unchanged"], ["other"], reference=[(None, [])])
+
+    def test_reference_only_the_table_removed_from_gold_is_exempt(self):
+        first, second = ("办理说明", OTHER), ("资产负债情况", FINANCIAL)
+        base = [(None, [first, second])]
+        gold = [(None, [second])]
+        status, codes, details = self.score(base, [(None, [])], reference=gold)
+        self.assertEqual((status, codes), ("fail", ["GATE_SECTION_EMPTIED"]))
+        self.assertEqual([t["status"] for t in details["tables"]], ["deleted_expected", "deleted"])
+        self.assertEqual(details["empty_tables"], [details["tables"][1]["source"]])
+        self.assertEqual(details["table_counts"]["deleted_expected"], 1)
+        self.assertEqual(details["table_counts"]["deleted"], 1)
+
+    def test_reference_equal_counts_cannot_exempt_a_different_missing_table(self):
+        first, second = ("办理说明", OTHER), ("资产负债情况", FINANCIAL)
+        base = [(None, [first, second])]
+        self.check(base, [(None, [first])], ["unchanged", "deleted"], ["other", "financial"],
+                   cleared=1, reference=[(None, [second])])
+
+    def test_reference_cleared_gold_table_is_still_present_when_delivery_deletes_it(self):
+        base = [(None, [("资产负债情况", FINANCIAL)])]
+        cleared = (FINANCIAL[0], ("总资产", ""), ("总负债", ""))
+        gold = [(None, [("资产负债情况", cleared)])]
+        self.check(base, [(None, [])], ["deleted"], ["financial"], cleared=1, reference=gold)
+
+    def test_reference_clearing_a_retained_table_still_fails(self):
+        base = [(None, [("资产负债情况", FINANCIAL)])]
+        cleared = (FINANCIAL[0], ("总资产", ""), ("总负债", ""))
+        self.check(base, [(None, [("资产负债情况", cleared)])], ["emptied"], ["financial"],
+                   cleared=1, reference=base)
+
+    def test_reference_expected_deletion_vacates_a_table_only_chapter(self):
+        base = [("第一章 概览", [("办理说明", OTHER)], ()), ("第二章 附录", [])]
+        gold = [("第一章 概览", [], ()), ("第二章 附录", [])]
+        status, codes, details = self.score(base, gold, reference=gold)
+        self.assertEqual((status, codes), ("pass", []))
+        self.assertEqual(details["empty_chapter_slots"], [])
+        self.assertEqual(details["empty_tables"], [])
+        self.assertEqual([t["status"] for t in details["tables"]], ["deleted_expected"])
+
+    def test_reference_expected_deletion_does_not_hide_unexpected_loss_of_chapter_prose(self):
+        prose = ("该章还有独立的办理说明。",)
+        base = [("第一章 概览", [("办理说明", OTHER)], prose), ("第二章 附录", [])]
+        gold = [("第一章 概览", [], prose), ("第二章 附录", [])]
+        output = [("第一章 概览", [], ()), ("第二章 附录", [])]
+        status, codes, details = self.score(base, output, reference=gold)
+        self.assertEqual((status, codes), ("fail", ["GATE_SECTION_EMPTIED"]))
+        self.assertEqual(len(details["empty_chapter_slots"]), 1)
+        self.assertEqual(details["empty_tables"], [])
+        self.assertEqual([t["status"] for t in details["tables"]], ["deleted_expected"])
+
+    def test_reference_deleting_a_table_in_contents_does_not_replace_required_toc_entries(self):
+        base = [("目录", [(None, OTHER)], ()), ("第二章 附录", [])]
+        gold = [("目录", [], ()), ("第二章 附录", [])]
+        status, codes, details = self.score(base, gold, reference=gold)
+        self.assertEqual((status, codes), ("fail", ["GATE_SECTION_EMPTIED"]))
+        self.assertEqual(details["empty_chapter_slots"], [1])
+        self.assertEqual(details["empty_tables"], [])
+        self.assertEqual([t["status"] for t in details["tables"]], ["deleted_expected"])
+
+    def test_reference_table_moved_to_a_new_header_cannot_authorize_its_deletion(self):
+        doc, body = document()
+        fixture.paragraph(body, "本节另有合成正文。")
+        relation = fixture.word("headerReference", fixture.word("sectPr", body), type="default")
+        relation.set(f"{{{fixture.R}}}id", "rHeader")
+        header = etree.Element(f"{{{fixture.W}}}hdr", nsmap={"w": fixture.W})
+        fixture.table(header, OTHER, [1800, 1800])
+        content_types = fixture.content_types({"word/document.xml": fixture.DOC + ".document.main+xml",
+                                              "word/header1.xml": fixture.DOC + ".header+xml"})
+        gold = write_document(self.root / "with-header.docx", doc, links=[("rHeader", "header", "header1.xml")],
+                              extras={"word/header1.xml": header, "[Content_Types].xml": etree.fromstring(content_types)})
+        table, = read_docx(gold)["tables"]
+        self.assertEqual(table["story"], "header:1:default")
+        self.assertEqual([[cell["text"] for cell in row["cells"]] for row in table["rows"]],
+                         [list(row) for row in OTHER])
+        self.check([(None, [(None, OTHER)])], [(None, [])], ["deleted"], ["other"], cleared=1, reference=gold)
+
+    def test_reference_rewritten_table_with_unique_caption_and_grid_cannot_authorize_deletion(self):
+        caption = "合成财务变动"
+        rewritten = (("字母", "颜色"), ("山雀", "赤色"), ("知更", "墨色"))
+        base = [(None, [(caption, FINANCIAL)])]
+        gold = [(None, [(caption, rewritten)])]
+        self.check(base, [(None, [])], ["deleted"], ["financial"], cleared=1, reference=gold)
+
+    def test_reference_moved_and_cleared_table_with_unique_caption_cannot_authorize_deletion(self):
+        caption = "合成财务变动"
+        cleared = tuple(tuple("" for _ in row) for row in FINANCIAL)
+        base = [("第一章 概览", [(caption, FINANCIAL)]), ("第二章 附录", [])]
+        gold = [("第一章 概览", []), ("第二章 附录", [(caption, cleared)])]
+        output = [("第一章 概览", []), ("第二章 附录", [])]
+        self.check(base, output, ["deleted"], ["financial"], cleared=1, reference=gold)
+
+    def test_reference_consumed_exact_table_does_not_block_expected_deletion_of_its_namesake(self):
+        caption = "合成交接清单"
+        first = (caption, OTHER)
+        second = (caption, (("档号", "类别"), ("背景", "橙色"), ("底色", "朱红")))
+        base = [(None, [first, second])]
+        gold = [(None, [second])]
+        self.check(base, [(None, [])], ["deleted_expected", "deleted"], ["other", "other"],
+                   cleared=1, reference=gold)

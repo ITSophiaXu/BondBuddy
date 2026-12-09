@@ -332,6 +332,7 @@ class _StructureTable:
 
     def __init__(self, table, scope):
         self.table, self.scope = table, scope
+        self.locator_key = (table["locator"]["part"], table["locator"]["table"])
         title = _compact(table.get("title") or table["caption"])
         # The reader offers the preceding paragraph even when it is ordinary prose.
         self.title = ("" if title in map(_compact, table["section"]) or len(title) > 120
@@ -517,29 +518,68 @@ def _table_row_loss(before, after):
     return removed, candidates, retained_text, retained_data, retained_signing
 
 
-def _chapter_vacated_by_tables(base, chapter, originals, pairs, slots):
-    # A moved table can have provided all the content under a retained heading.
+def _chapter_vacated_by_tables(base, chapter, originals, pairs, slots, expected_deleted):
+    # A removed or moved table may be the only content below a retained heading.
     end = next((s for s in base["chapters"] if s > chapter), len(base["headings"]) + 1)
     members = [t for t in originals if chapter <= t.scope[1] < end]
-    if not members or not all(t in pairs and pairs[t].scope != (t.scope[0], slots.get(t.scope[1]))
-                              and pairs[t].texts for t in members):
+    if not members:
         return False
-    captions = {t.title for t in members if t.title and pairs[t].title
-                and SequenceMatcher(None, t.title, pairs[t].title, autojunk=False).ratio() >= config.TABLE_THRESHOLD}
+    captions = set()
+    for table in members:
+        if table in expected_deleted:
+            captions.add(table.title)
+            continue
+        target = pairs.get(table)
+        if target is None or not target.texts or target.scope == (table.scope[0], slots.get(table.scope[1])):
+            return False
+        if table.title and target.title:
+            similarity = SequenceMatcher(None, table.title, target.title, autojunk=False).ratio()
+            if similarity >= config.TABLE_THRESHOLD:
+                captions.add(table.title)
     prose = {_compact(p["text"]) for slot in range(chapter, end) for p in base["paragraphs_by_section"][slot]
              if p.get("role") != "heading"}
     return not (prose - captions - {""})
 
 
-def _structure(base, output, slots, outline, details):
+def _reference_absences(base, base_doc, reference_doc):
+    """Align the verified target against the same original, including cross-chapter moves."""
+    reference = _layout(reference_doc)
+    outline = source_outline.compare_outlines(_outline(base_doc), _outline(reference_doc), flexible_text=True)
+    slots = _section_slots(base, reference, outline["status"])
+    originals, pairs = _structure_table_pairs(base, reference, slots)
+    used = {target.table["order"] for target in pairs.values()}
+    unpaired = [_StructureTable(raw, scope) for scope, tables in reference["tables"].items()
+                for raw in tables if raw["order"] not in used]
+
+    def could_be_retained(original, candidate):
+        # The target may have moved into a different Word story, or all its
+        # cell text may have changed. Either witness precludes a deletion exemption.
+        return (_table_affinity(original, candidate, local=False) > 0
+                or bool(original.title and original.title == candidate.title and original.shape == candidate.shape))
+
+    absent = {table.locator_key for table in originals if table not in pairs
+              and not any(could_be_retained(table, candidate) for candidate in unpaired)}
+    vacant = {slot for slot in base["chapters"] if reference["chapters"].get(slots.get(slot)) is False}
+    return absent, vacant
+
+
+def _structure(base, output, slots, outline, details, *, base_doc, reference_doc):
     changed = outline["status"] != "unchanged"
     details["outline_changes"] = {k: len(outline[k]["changes"]) for k in ("headings", "toc")}
     originals, pairs = _structure_table_pairs(base, output, slots)
+    expected_deleted, reference_vacant = set(), set()
+    if reference_doc is not None and len(pairs) < len(originals):
+        absent, reference_vacant = _reference_absences(base, base_doc, reference_doc)
+        expected_deleted = {table for table in originals if table not in pairs and table.locator_key in absent}
     chapters = [slot for slot in base["chapters"] if not output["chapters"].get(slots.get(slot))
                 and not (slots.get(slot) in output["chapters"]
-                         and _chapter_vacated_by_tables(base, slot, originals, pairs, slots))]
+                         and _compact(output["headings"][slots[slot] - 1][0]["text"]) != "目录"
+                         and _chapter_vacated_by_tables(base, slot, originals, pairs, slots,
+                                                        expected_deleted if slot in reference_vacant else ()))]
     tables, empty = [], []
     counts = dict.fromkeys(("unchanged", "changed", "moved", "rows_removed", "emptied", "deleted"), 0)
+    if reference_doc is not None:
+        counts["deleted_expected"] = 0
     for before in originals:
         after = pairs.get(before)
         entry = {"type": before.kind, "source": before.table["locator"],
@@ -559,7 +599,7 @@ def _structure(base, output, slots, outline, details):
         if lost_fields:
             entry["missing_signature_fields"] = sorted(lost_fields)
         if not after:
-            status = "deleted"
+            status = "deleted_expected" if before in expected_deleted else "deleted"
         elif (not after.texts and retained_text or signature_cleared
               or before.kind != "signature" and before.values and not after.values and retained_data):
             status = "emptied"
@@ -835,7 +875,7 @@ def _pending_policy(case, output, details):
 
 
 def evaluate_gates(case, core_table, base_doc, output_doc, core_result, *, base_path, output_path,
-                   run=None, output_paths=None, review=None, rendered_pages=None, temp_root=None):
+                   run=None, output_paths=None, review=None, rendered_pages=None, temp_root=None, reference_doc=None):
     """Score one artifact. All locators and details belong in private evidence.
 
     output_paths maps resolved clean/tracked/note roles to files. rendered_pages
@@ -878,7 +918,8 @@ def evaluate_gates(case, core_table, base_doc, output_doc, core_result, *, base_
             base = output if base_doc is output_doc else _layout(base_doc)
             outline = source_outline.compare_outlines(_outline(base_doc), _outline(output_doc), flexible_text=True)
             slots = _section_slots(base, output, outline["status"])
-            checks["structure_preserved"] = _structure(base, output, slots, outline, details)
+            checks["structure_preserved"] = _structure(base, output, slots, outline, details, base_doc=base_doc,
+                                                       reference_doc=reference_doc)
             checks["size_floor"] = _size(base, output, rendered_pages, details)
             if frozen:
                 checks["no_cross_entity_facts"] = _entities(core_table, base, output, outline["status"], findings, details)
