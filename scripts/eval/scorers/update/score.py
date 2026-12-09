@@ -299,7 +299,7 @@ def score_document(job, *, metrics, issuer_disclosure):
     pages = _page_counts(base_path, output_path, job.get("page_receipts", []), stage, case["case_id"]) if output else {}
     checked = gates.evaluate_gates(case, table, base, output, core_result, base_path=base_path, output_path=output_path,
                                    run=run, output_paths=paths, review=job.get("review"), rendered_pages=pages,
-                                   temp_root=stage)
+                                   temp_root=stage, reference_doc=reference if gold_hash else None)
     status = checked["hard_gates"]
     pending_legacy = display_gaps or any(r["pending_decisions"] for r in period_replay)
     text_gate = ("not_run" if output is None else "fail" if text_summary["incorrect"] else
