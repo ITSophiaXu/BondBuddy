@@ -291,7 +291,10 @@ def source_facts(layouts, data):
 
 
 def unique_fact(facts, key):
-    records = facts.get(tuple(key[:3]), [])
+    # This legacy tuple names an unqualified closing/flow, never an opening.
+    # Typed identity lookup below handles explicitly qualified observations.
+    opening=PERIOD_RULES['calendar_opening_point']['observation_basis']
+    records = [r for r in facts.get(tuple(key[:3]), []) if opening not in r.get('identity',{}).get('limits',())]
     expected_start=key[3] if len(key)>3 else key[1][:4]+"-01-01" if key[2] in FLOW and key[1] else None
     if expected_start:
         records=[r for r in records if r.get("start") in {None,expected_start}]
