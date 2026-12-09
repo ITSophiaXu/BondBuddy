@@ -20,7 +20,7 @@ AUTHOR='Synthetic literal prose series'
 
 
 def prepared(transform='identity',case='update',mode='normal'):
-    x,_,a,_,end,_,unit=period_document('correct',transform)
+    x,_,a,_,end,_,unit=period_document('correct',transform);p=x.original.paragraphs[-1]
     y=int(end[:4]);dates=[f'{y-2}-12-31',f'{y-1}-12-31',end]
     if mode=='reverse':dates=dates[::-1]
     precision=4 if transform=='precision' else 2
@@ -62,8 +62,8 @@ def prepared(transform='identity',case='update',mode='normal'):
     observed=values if case=='correct' else [v/2 for v in values]
     dates_text='、'.join(point(d) for d in dates)
     text=f'截至{dates_text}，发行人合并{label}分别为'+'、'.join(f'{v:,.{precision}f}{unit}' for v in observed)+'。保留独立说明。'
-    p=x.original.paragraphs[-1]
     # The target paragraph must be in the financial section after the tables.
+    body=x.original._element.body;body.remove(p._p);body.insert(len(body)-1,p._p)
     p.text=text
     x.data['source_reporting_periods']=[{'end':d} for d in dates]
     x.data['target']['details']['target_reporting_periods']=[{'end':d} for d in dates]
@@ -76,7 +76,7 @@ def prepared(transform='identity',case='update',mode='normal'):
     if mode=='scope':rewritten=rewritten.replace('合并','母公司')
     if mode=='foreign':rewritten=rewritten.replace('发行人合并','其他公司合并')
     if mode=='measure':rewritten=rewritten.replace(label+'金额',label+'账面余额')
-    if mode=='short':rewritten=rewritten.replace('、'+point(dates[0]),'',1) if False else rewritten.replace(point(dates[0])+'、','',1)
+    if mode=='short':rewritten=rewritten.replace(point(dates[0])+'、','',1)
     if mode=='duplicate_date':rewritten=rewritten.replace(point(dates[0]),point(dates[1]))
     if mode=='duplicate_claim':rewritten=rewritten+rewritten
     Patcher(x.original._element,True,AUTHOR).patch(p._p,raw,rewritten)
