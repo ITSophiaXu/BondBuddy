@@ -28,6 +28,18 @@ def prepared(role='cash',transform='identity',case='update',other_parent=False):
  return x,col,name,amount,before,parent
 
 class QualifiedStatementTests(unittest.TestCase):
+ def test_income_and_cash_paths_remain_different_even_with_equal_leaf_and_amount(self):
+  for transform in ('identity','columns','unit'):
+   for role,other in (('income','cash'),('cash','income')):
+    with self.subTest(transform=transform,role=role):
+     x,col,name,amount,before,parent=prepared(role,transform)
+     titles={'income':'利润表','cash':'现金流量表'}
+     x.source.paragraphs[-1].text=x.source.paragraphs[-1].text.replace(titles[role],titles[other])
+     a=next(z for z in scan(x.original._element,x.data['target']['issuer_name'],target=True) if z['kind']=='cell' and z['row']==2 and z['cell']==col)
+     b=next(z for z in scan(x.source._element,x.data['target']['issuer_name']) if z['kind']=='cell' and z['row']==2 and z['cell']==col)
+     self.assertIsNotNone(a['key']);self.assertIsNotNone(b['key']);self.assertNotEqual(a['key'],b['key'])
+     baseline=serialized(x.original._element);f.repair_document(x.original._element,locked(x),AUTHOR,from_fixture(x));self.assertEqual(baseline,serialized(x.original._element))
+
  def test_note_entity_disclaimer_metadata_and_whereof_paths_remain_pending(self):
   for transform in ('identity','columns','unit'):
    for mode in ('note','entity_parent','disclaimer_parent','metadata_parent','whereof'):
