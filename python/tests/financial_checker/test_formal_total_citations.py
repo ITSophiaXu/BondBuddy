@@ -237,3 +237,18 @@ class FormalTotalCitationTests(unittest.TestCase):
                         x.source.add_paragraph(text)
                     sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
                     self.assertEqual(len(rows),1);self.assertNotEqual(rows[0]['review'],'independently_verified')
+    def test_unowned_total_claims_cannot_disappear_beside_complete_issuer_source(self):
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for mode in ('generic_company','unknown_prefix','omitted_owner','borrowed_other_scope'):
+                with self.subTest(transform=transform,mode=mode):
+                    x,amount,_,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];unit='亿元' if transform=='unit' else '万元'
+                    prefix={'generic_company':'公司合并','unknown_prefix':'相关主体合并','omitted_owner':'合并','borrowed_other_scope':'发行人'}[mode]
+                    lead=(f'虚构外部公司有限公司母公司辅助项目为{amount*3:,.2f}{unit}，' if mode=='borrowed_other_scope' else '')
+                    x.source.add_paragraph(f'截至{point(end)}，{lead}{prefix}所有者权益总额为{amount*2:,.2f}{unit}。')
+                    sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                    self.assertEqual(len(rows),1);self.assertNotEqual(rows[0]['review'],'independently_verified')
+
+    def test_opaque_declared_issuer_spelling_keeps_explicit_total_ownership(self):
+        x,_,canonical,_=prepared('width','correct',mode='opaque_owner');sources=from_fixture(x)
+        rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+        self.assertEqual(len(rows),1);self.assertIsNotNone(rows[0]['key']);self.assertEqual(rows[0]['key'][2],canonical);self.assertEqual(rows[0]['review'],'independently_verified')
