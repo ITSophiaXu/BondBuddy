@@ -743,6 +743,11 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
                     changed_scope=bool(block and _scope_changed(block, local_spans)))
             evidence.append(_entry(item_id, "missing", result, reason, row or {}, counted=not linked,
                                    review_reason=rule["reason"], **origin))
+            # A number or reporting date in a wholly new prose disclosure is evidence
+            # of that disclosure. Preserve its block witness and its proof of absence.
+            if (linked and mirrored and mirrored["id"] == rule["item_id"] and mirrored["old"] is None
+                    and not rule.get("selector") and item["kind"] in ("narrative_number", "period_expr")):
+                numeric_candidates.append((evidence[-1], mirrored, coordinates))
             if mirrored and not linked:
                 if inserted and inserted["entire"]:
                     reviewed_fields[mirrored["id"]].append((None, evidence[-1]))

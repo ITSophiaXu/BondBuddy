@@ -233,16 +233,31 @@ test('the material review selects the original for missing replacements, inserti
     assert.deepEqual(new Set(scored.map(row => row.id)), requested);
     assert.equal(scored.filter(row => row.result === 'pass').length, correct);
     const witnesses = results.filter(row => row.counted === false);
-    assert.deepEqual(witnesses.map(row => row.id), [addedPeriods[0].id]);
-    const [witness] = witnesses;
+    const changes = await lines(resolvePrivate(card.changes_ref, home));
+    const formats = changes.filter(row => row.kind === 'paragraph_format' &&
+      row.old_locator?.part === replacement.old_locator.part && row.old_locator?.paragraph === replacement.old_locator.paragraph);
+    assert.equal(formats.length, 1);
+    const formatId = formats[0].id;
+    assert.ok(ruler.items.some(item => item.kind === 'paragraph_format' && item.id === formatId));
+    assert.deepEqual(witnesses.map(row => row.id).sort(), [addedPeriods[0].id, formatId].sort());
+    const format = witnesses.find(row => row.id === formatId);
+    assert.equal(format.review_inherited_from, replacement.id);
+    assert.equal(format.review_reason, scored.find(row => row.id === replacement.id).review_reason);
+    assert.deepEqual(format.old_locator, replacement.old_locator);
+    assert.equal(format.result, 'pass');
+    assert.equal(format.reason, 'unchanged_at_historical_position');
+    assert.equal(format.required_change, false);
+    assert.equal(format.extra_change, false);
+    const witness = witnesses.find(row => row.id === addedPeriods[0].id);
     const owner = scored.find(row => row.id === addition.id);
     assert.equal(witness.block_id, owner.id);
+    assert.equal(witness.review_inherited_from, owner.id);
     assert.equal(witness.reason, 'same_reviewed_text_field');
     assert.equal(witness.review_reason, owner.review_reason);
     assert.equal(witness.result, owner.result);
     assert.equal(witness.required_change, false);
     assert.equal(witness.extra_change, false);
-    assert.ok(results.every(row => row.result === (correct === 3 ? 'pass' : 'fail')));
+    assert.ok(scored.every(row => row.result === (correct === 3 ? 'pass' : 'fail')));
     assert.equal(card.expected_sha256, expectedSha);
   }
   const goldCardPath = resolvePrivate(goldReceipt.scorecard_ref, home);
