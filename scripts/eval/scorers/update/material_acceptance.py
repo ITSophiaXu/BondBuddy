@@ -8,6 +8,7 @@ from . import align, changes, disclosure, numbers, periods, text_review
 
 PASS, FAIL, PENDING = "pass", "fail", "pending_human"
 SIDES = ("old", "reference", "new")
+INLINE_KINDS = {"narrative_number", "period_expr"}
 
 
 def _key(locator):
@@ -231,6 +232,13 @@ def _locator_span(locator, value):
     return (start, end) if 0 <= start <= end <= len(value) else None
 
 
+def _readout_span(item, locator, value):
+    # Inline readouts need token offsets within the enclosing paragraph.
+    if item["kind"] in INLINE_KINDS and (not locator or "start" not in locator or "end" not in locator):
+        return None
+    return _locator_span(locator, value)
+
+
 def _token_positions(value, item):
     target = item.get("new") or {}
     if item["kind"] in changes.AMOUNTS:
@@ -248,15 +256,15 @@ def _numeric_spans(block, item, row, reference_by_slot):
     old, target, output = (block.get(s) for s in SIDES)
     if old is None or target is None or output is None:
         return None
-    old_span = _locator_span(row.get("old_locator"), old)
-    new_span = _locator_span(row.get("locator"), output)
+    old_span = _readout_span(item, row.get("old_locator"), old)
+    new_span = _readout_span(item, row.get("locator"), output)
     if old_span is None or new_span is None:
         return None
     ref_rows = [r for r in reference_by_slot.get(align.slot_key(item["dimension"], item["kind"], item["anchor"]), ())
                 if r.get("old_locator") == row.get("old_locator") and
                 _key(r.get("new_locator")) == _key(block.get("reference_locator"))]
     if len(ref_rows) == 1:
-        target_span = _locator_span(ref_rows[0]["new_locator"], target)
+        target_span = _readout_span(item, ref_rows[0]["new_locator"], target)
     else:
         candidates = list(_token_positions(target, item))
         if len(candidates) != 1:
@@ -352,7 +360,8 @@ def _review_locations(items, rows, blocks, rules, reference_by_slot):
         return {}
     places = {}
     for item_id, item in (rows | items).items():
-        if item.get("dimension") not in ("number", "format"):
+        kind = item.get("kind")
+        if item.get("dimension") not in ("number", "format") and kind != "period_column":
             continue
         slot = align.slot_key(item["dimension"], item["kind"], item["anchor"])
         refs = reference_by_slot.get(slot, ())
@@ -367,6 +376,12 @@ def _review_locations(items, rows, blocks, rules, reference_by_slot):
         else:
             side, loc = "old", row_old if item.get("expect") != "insert" else None
         address = _key(loc)
+        if address and kind in ("period_column", "new_column_format"):
+            # These native locators identify only a table. Its frozen column anchor
+            # distinguishes both the column and the occurrence of a repeated header.
+            if not item["anchor"].get("column"):
+                continue
+            address = (address, align.slot_key("structure", "period_column", item["anchor"]))
         if address:
             span = (loc["start"], loc["end"]) if "start" in loc and "end" in loc else None
             places[item_id] = (side, address, span)
@@ -394,7 +409,9 @@ def _review_locations(items, rows, blocks, rules, reference_by_slot):
                                 sources[side, address].append((dates, rule))
         elif item_id in places:
             side, address, span = places[item_id]
-            sources[side, address].append((span, entries[0]))
+            item = items.get(item_id) or rows[item_id]
+            if span is not None or item["kind"] not in INLINE_KINDS:
+                sources[side, address].append((span, entries[0]))
 
     inherited = {}
     for block_id, block in blocks.items():
@@ -435,7 +452,7 @@ def _numeric_coordinates(item, row, reference_by_slot, indexes):
         return None, {}
     spans = {s: span for s, loc in locs.items()
              if loc and _key(loc) == _key(block.get("reference_locator" if s == "reference" else s+"_locator"))
-             and (span := _locator_span(loc, block[s])) is not None}
+             and (span := _readout_span(item, loc, block[s])) is not None}
     return block, spans
 
 
@@ -746,7 +763,7 @@ def evaluate(expected, rows, audit, review, *, readable=True, pending_ids=(), ac
             # A number or reporting date in a wholly new prose disclosure is evidence
             # of that disclosure. Preserve its block witness and its proof of absence.
             if (linked and mirrored and mirrored["id"] == rule["item_id"] and mirrored["old"] is None
-                    and not rule.get("selector") and item["kind"] in ("narrative_number", "period_expr")):
+                    and not rule.get("selector") and item["kind"] in INLINE_KINDS):
                 numeric_candidates.append((evidence[-1], mirrored, coordinates))
             if mirrored and not linked:
                 if inserted and inserted["entire"]:

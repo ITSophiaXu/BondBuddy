@@ -1,7 +1,12 @@
 """Material-review decisions follow the signed position and keep independent fields in scope."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
-from scripts.eval.scorers.update import changes, material_acceptance, periods
+from scripts.eval.expect.build_expected import make_expected
+from scripts.eval.scorers.update import align, changes, docx_format, docx_model, material_acceptance, periods, text_review
+from scripts.eval.tests.test_update_docx_model import document, fixture, write_document
 from scripts.eval.tests.test_material_acceptance import ANCHOR, CURRENT, OLD, amount, block, numeric, review
 
 
@@ -159,6 +164,33 @@ class MaterialReviewInheritanceTest(unittest.TestCase):
         self.assertEqual((unrelated["policy"], unrelated["result"]), ("baseline", "fail"))
         self.assertNotIn("review_inherited_from", unrelated)
 
+    def test_number_without_offsets_does_not_exempt_another_number_in_the_same_paragraph(self):
+        old = "余额10万元，收入20万元。"
+        target = "余额15万元，收入30万元。"
+        for offsets in (True, False):
+            with self.subTest(offsets=offsets):
+                expected, _, audit = block(old, target, old)
+                rows = []
+                fields = [("N-balance", 10, 15, 2), ("N-income", 20, 30, 9)]
+                for ordinal, (item_id, previous, wanted, start) in enumerate(fields, 1):
+                    span = {"start": start, "end": start + 4} if offsets else {}
+                    item, observed = numeric(amount(previous), amount(wanted), amount(previous), identifier=item_id,
+                                             old_loc={**OLD, **span}, new_loc={**CURRENT, **span})
+                    anchor = {"section": ["财务"], "old_paragraph": 4, "ordinal": ordinal}
+                    item["items"][0]["anchor"] = observed[0]["anchor"] = anchor
+                    expected["items"].extend(item["items"])
+                    rows.extend(observed)
+                _, regular = material_acceptance.evaluate(expected, rows, audit, [])
+                self.assertEqual([entry(regular, key)["result"] for key in ("N-balance", "N-income")],
+                                 ["fail", "fail"])
+                summary, evidence = material_acceptance.evaluate(expected, rows, audit, [review("N-balance")])
+                signed = entry(evidence, "N-balance")
+                self.assertEqual((signed["policy"], signed["result"]), ("missing", "pass"))
+                neighbor = entry(evidence, "N-income")
+                self.assertEqual((neighbor["policy"], neighbor["result"]), ("baseline", "fail"))
+                self.assertNotIn("review_inherited_from", neighbor)
+                self.assertEqual(summary["verdict"], "fail")
+
     def test_existing_period_follows_historical_block_after_a_move(self):
         old, target = "截至2024年6月末。", "截至2025年6月末。"
         _, _, audit = block(old, target, old)
@@ -181,6 +213,98 @@ class MaterialReviewInheritanceTest(unittest.TestCase):
         self.assertEqual(summary["verdict"], "pass")
         self.assertEqual(entry(evidence, "N-period").get("review_inherited_from"), bid)
 
+
+
+def manuscripts_with_two_added_columns(root, duplicate_heading):
+    latest = "2026年6月末"
+    headings = ["项目", "2025年12月末", latest, latest if duplicate_heading else "2026年9月末"]
+
+    def write(name, headers, values):
+        doc, body = document()
+        fixture.paragraph(body, "财务信息", "Heading1")
+        fixture.paragraph(body, "合并资产负债表")
+        fixture.paragraph(body, "单位：万元")
+        fixture.table(body, [headers, ["存货", *values]], [1800] * len(headers))
+        return docx_model.read_docx(write_document(root / name, doc))
+
+    historical = write("historical.docx", headings[:2], ["10"])
+    gold = write("target.docx", headings, ["10", "12", "15"])
+    target = {"stock": "2026-09-30", "flow": {"start": "2026-01-01", "end": "2026-09-30"}}
+    comparison = align.compare_documents(historical, gold, target=target)
+    index = Mock()
+    index.contains.return_value = False
+    expected, _ = make_expected("sample", {"historical_sha256": "a" * 64, "gold_sha256": "b" * 64,
+                                            "financial_sha256": []}, target, comparison, source_index=index,
+                                format_equal=docx_format.equivalent, freeze=True)
+    rows = changes.evaluate_changes(expected, comparison)
+    audit, facts, _ = text_review.evaluate(expected, expected["text_changes"], comparison["text_blocks"],
+                                           decisions=[], ruler_sha256="b" * 64)
+    native = {"actual_blocks": comparison["text_blocks"], "actual_observations": comparison["observations"],
+              "reference_changes": expected["text_changes"], "reference_observations": comparison["observations"]}
+    return expected, rows + facts, audit, native
+
+
+class MaterialReviewColumnInheritanceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with TemporaryDirectory() as tmp:
+            cls.rulers = {duplicate: manuscripts_with_two_added_columns(Path(tmp), duplicate)
+                          for duplicate in (False, True)}
+
+    def compare_columns(self, duplicate, source_kind, explicit=False):
+        expected, rows, audit, native = self.rulers[duplicate]
+        baseline, _ = material_acceptance.evaluate(expected, rows, audit, None, **native)
+        fields = [i for i in expected["items"] if i["kind"] in {"new_column_format", "period_column"}
+                  and i["expect"] == "insert"]
+        anchors = []
+        for field in fields:
+            if field["anchor"] not in anchors:
+                anchors.append(field["anchor"])
+        self.assertEqual(len(fields), 4)
+        self.assertEqual(len(anchors), 2)
+        if duplicate:
+            self.assertEqual(anchors[0]["column"], anchors[1]["column"])
+            self.assertEqual({a.get("column_occurrence", 1) for a in anchors}, {1, 2})
+        for owner_anchor in anchors:
+            with self.subTest(owner_anchor=owner_anchor, source=source_kind, duplicate=duplicate):
+                same_column = [i for i in fields if i["anchor"] == owner_anchor]
+                owner = next(i["id"] for i in same_column if i["kind"] == source_kind)
+                peer = next(i["id"] for i in same_column if i["id"] != owner)
+                rules = [review(owner, "unresolved")]
+                if explicit:
+                    rules.append(review(peer))
+                summary, evidence = material_acceptance.evaluate(expected, rows, audit, rules, **native)
+                source = entry(evidence, owner)
+                self.assertEqual((source["policy"], source["result"]), ("unresolved", "pending_human"))
+                self.assertNotIn("review_inherited_from", source)
+                for other in fields:
+                    if other["anchor"] != owner_anchor:
+                        neighbor = entry(evidence, other["id"])
+                        self.assertEqual(neighbor["policy"], "baseline")
+                        self.assertNotIn("review_inherited_from", neighbor)
+                child = entry(evidence, peer)
+                if explicit:
+                    self.assertEqual((child["policy"], child["result"]), ("missing", "fail"))
+                    self.assertNotIn("review_inherited_from", child)
+                else:
+                    self.assertEqual((child["result"], child.get("review_inherited_from")),
+                                     ("pending_human", owner))
+                    self.assertIs(child.get("counted"), False)
+                self.assertEqual(summary["pending_count"], baseline["pending_count"] + 1)
+
+    def test_column_format_review_follows_only_its_period(self):
+        self.compare_columns(False, "new_column_format")
+
+    def test_column_period_review_follows_only_its_format(self):
+        self.compare_columns(False, "period_column")
+
+    def test_columns_with_repeated_headings_keep_their_occurrence(self):
+        for kind in ("new_column_format", "period_column"):
+            self.compare_columns(True, kind)
+
+    def test_column_peer_explicit_review_takes_precedence(self):
+        for kind in ("new_column_format", "period_column"):
+            self.compare_columns(False, kind, explicit=True)
 
 if __name__ == "__main__":
     unittest.main()
