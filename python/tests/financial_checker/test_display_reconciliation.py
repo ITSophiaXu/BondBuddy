@@ -117,18 +117,21 @@ class DisplayReconciliationTests(unittest.TestCase):
                     self.assertEqual(serialized(x.original._element),before)
                     self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
                     self.assertEqual(ids,[r['id'] for r in plan['positions']])
+                    first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(first,serialized(x.original._element))
 
     def test_source_backed_updates_correct_outputs_missing_and_conflicting_sources(self):
         for case in ('update','correct','missing','ambiguous'):
-            for source_format in ('docx','xlsx'):
-                for unit in ('元','万元','亿元'):
-                    with self.subTest(case=case,source_format=source_format,unit=unit):
-                        x,table,col,expected,context,plan,unit=prepared(case,source_format=source_format,target_unit=unit);before=copy.deepcopy(x.original._element)
-                        report=f.repair_document(x.original._element,plan,AUTHOR,context)
-                        self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
-                        if case!='update':self.assertEqual(serialized(before),serialized(x.original._element))
-                        self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
-                        first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(first,serialized(x.original._element))
+            for transform in TRANSFORMS:
+                formats=('docx',) if transform in ('continued','omitted_header') else ('docx','xlsx')
+                for source_format in formats:
+                    for unit in (('元','万元','亿元') if transform=='identity' else (None,)):
+                        with self.subTest(case=case,transform=transform,source_format=source_format,unit=unit):
+                            x,table,col,expected,context,plan,unit=prepared(case,transform,source_format,unit);before=copy.deepcopy(x.original._element)
+                            report=f.repair_document(x.original._element,plan,AUTHOR,context)
+                            self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+                            if case!='update':self.assertEqual(serialized(before),serialized(x.original._element))
+                            self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
+                            first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(first,serialized(x.original._element))
 
     def test_income_statement_default_measure_is_an_interval_with_explicit_overrides(self):
         from bondbuddy_file_authoring.direct_financial_review import scan
