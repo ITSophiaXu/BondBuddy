@@ -164,11 +164,12 @@ class DisplayReconciliationTests(unittest.TestCase):
         self.assertEqual(amounts(x.original.tables[x._display_table_index],col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
 
     def test_repeated_original_identities_require_tracked_table_lineage(self):
-        x,table,col,expected,context,_,unit=prepared();other=Table(copy.deepcopy(table._tbl),x.original._body)
+        from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
+        from bondbuddy_file_authoring.word_patch import Patcher
+        x,table,col,_,context,_,unit=prepared();other=Table(copy.deepcopy(table._tbl),x.original._body)
         for row in other.rows[1:]:row.cells[col].text=format(Decimal(row.cells[col].text)*2,'f')
-        x.original.add_paragraph('发行人合并利润表（简表） 单位：'+unit)._p.addnext(other._tbl);baseline=copy.deepcopy(x.original._element);blob=BytesIO();x.original.save(blob);context['baseline']['content']=blob.getvalue()
-        plan=f.build_plan(x.data,[{'file':'original.docx','blocks':f.layout_document(x.original._element.body)},{'file':'source.docx','financial':True,'blocks':f.layout_document(x.source._element.body)}])
-        self.assertTrue(any(z['kind']=='cell' and z.get('expected') is not None and z['account']==NAMES[-1] for z in plan['positions']))
-        f.repair_document(x.original._element,plan,AUTHOR,context)
-        self.assertEqual(amounts(x.original.tables[x._display_table_index],col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
-        self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(baseline))
+        x.original.add_paragraph('发行人合并利润表（简表） 单位：'+unit)._p.addnext(other._tbl)
+        before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);body=trial.find(f.q('body'));node=body.find(f.q('tbl'));block=list(body).index(node)
+        raw=Decimal(x.source.tables[0].cell(3,1).text);point=(raw/SCALES[unit]).quantize(Decimal('.01'),rounding=ROUND_HALF_UP);paragraph=node.findall(f.q('tr'))[3].findall(f.q('tc'))[col].find(f.q('p'));Patcher(trial,True,AUTHOR).patch(paragraph,f.paragraph_text(paragraph),format(point,'f'))
+        reader=OriginalReviewer(context['materials'],context['issuer_name'],context['baseline_periods']);reader.bind_original(before);reader.retention_author=AUTHOR
+        ok,reason,_=reader.check(before,trial,{block});self.assertFalse(ok);self.assertEqual(reason,'independent_existing_display_reconciliation_preserved')
