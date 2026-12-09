@@ -201,7 +201,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
             measure=next(iter(hits)) if len(hits)==1 else None
             break
     if statement and '资产负债表' in title and measure=='gross' and '账面余额' not in header+label_evidence+title:measure='carrying'
-    if measure is None and (statement or analysis):measure='flow' if base in FLOW or (literal_statement_item or qualified_statement_item) and stated_flow else 'carrying'
+    if measure is None and (statement or analysis):measure='flow' if base in FLOW or statement and stated_flow else 'carrying'
     if measure_unit in ('%','倍'):measure='ratio'
     limits=tuple(sorted(name for name,pattern,_,_ in LIMITS if re.search(pattern,header+label_evidence+title)))
     if dt.get('observation_basis'):
@@ -781,13 +781,14 @@ class OriginalReviewer:
         started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set);self.unknown_account_claims=defaultdict(set)
         self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[];self.incomplete_nominal_claims=[]
         self.preservation_source_records=[]
-        populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
+        populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set);display_batches=[]
         self.baseline_periods=tuple(baseline_periods)
         for source_ordinal,source in enumerate(sources or []):
             try:
                 for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
                     from .direct_financial_income import expand_source_evidence
                     raw_records=scan(root,self.issuer,headers,include_empty=True)
+                    display_batches.append(raw_records)
                     self.incomplete_nominal_claims.extend(r['incomplete_nominal_claim'] for r in raw_records if r.get('incomplete_nominal_claim'))
                     self.preservation_source_records.extend(r for r in raw_records if r['kind']=='cell')
                     records=expand_source_evidence(raw_records)
@@ -813,6 +814,8 @@ class OriginalReviewer:
                             self.unknown_account_scopes[record['account']].add(record.get('scope_claim'))
                             self.unknown_account_claims[record['account']].add((record.get('scope_claim'),record.get('excluded_current_end')))
             except Exception:self.errors.append('independent_source_unreadable')
+        from .direct_financial_display import source_groups
+        self.display_source_groups=source_groups(display_batches)
         self.population_views=populations
         self.formulas=None;self.original_units={}
         self.cold_seconds=time.perf_counter()-started
@@ -832,6 +835,8 @@ class OriginalReviewer:
             evidence[(compact(ident[0]),labels)].add(r['unit'])
         self.original_units=dict(evidence)
         self.retention_original=copy.deepcopy(root);self.retention_records=records
+        from .direct_financial_display import source_groups
+        self.display_original_groups=source_groups([records])
         self.cold_seconds+=time.perf_counter()-started
 
     def lookup(self,key):
@@ -978,6 +983,8 @@ class OriginalReviewer:
                 if r['kind']=='cell' and restored_row_record(r,before,after,self,(old,new),retention_views,row_retention_context):retained+=1;continue
                 return False,verdict,reviewed
             reviewed+=1
+        from .direct_financial_display import preserves_display
+        if preserves_display(old,new,blocks,self,before):return False,'independent_existing_display_reconciliation_preserved',reviewed
         if contradictions(new)-contradictions(old):return False,'independent_new_reconciliation_conflict',reviewed
         caption_ok,caption_reason,caption_count=self.caption_coverage(before,after,blocks,new)
         if not caption_ok:return False,caption_reason,reviewed

@@ -195,6 +195,13 @@ PERIOD_RULES = {
 }
 REVIEW_VERSION = 'financial-independent-review-v1'
 REVIEW_RULES = {
+    'display_reconciliation': {
+        'version':'independent-display-reconciliation-v1',
+        'basis':'Financial statements may display a balancing residual after a total and its other components are rounded. Existing CAS 30 statement equations, a uniquely identified immutable original display (using structural rejection-view table lineage when financial identities repeat), an exact existing displayed sum, one proposed point change, unchanged siblings individually compatible with a complete independently read source cohort that closes at its own precision prove this presentation. An independent veto preserves it rather than forcing individually rounded amounts. Incomplete sibling identities are veto-only counterevidence, never permission to rewrite the sum. The changed term still requires the unchanged strict source verdict. The maximum difference is derived from the component quanta, never a project amount or a looser point-verification tolerance.',
+        'counterexample':'Missing or repeated displayed/source terms, an ambiguous or changed original representation, conflicting changed-term evidence, different owners/scopes/intervals/measures, opaque members, an already inconsistent existing sum, multiple changed components and differences beyond propagated display precision do not prove an existing rounding allocation. The guard never invents or writes a residual.'},
+    'statement_flow_default': {
+        'basis':'An explicitly identified income or cash-flow statement supplies the default interval measurement for its reported accounting items, including canonical items absent from a legacy account subset. This follows the existing versioned statement-item role schema. Explicit measurement terms retain priority; the source interval is established separately from original declarations.',
+        'counterexample':'A balance sheet, an analysis without that statement role, an explicit carrying/gross column and a relative source column without a proved interval cannot borrow a flow start from an account list or a requested target date.'},
     'formal_total_citation': {'version':'formal-balance-total-citation-v2','statement_family':'balance',
         'heading_endings':('合计','总计'),'nominal_endings':('总额',),
         'issuer_references':('发行人','本公司'),'quotation_pairs':(('“','”'),('‘','’'),('"','"')),
