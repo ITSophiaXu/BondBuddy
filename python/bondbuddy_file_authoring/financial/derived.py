@@ -3,7 +3,7 @@ import copy,re
 from decimal import Decimal
 from .primitives import PRIMARY_ACCOUNTS,ALIASES,account,periods,semantic_text,SCALES,prose_amounts,clause_span,scope as reporting_scope
 from .fact_identity import complete,identity_key
-from .semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES
+from .semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES,VOCABULARY
 
 
 def calculate(kind,values):
@@ -34,8 +34,9 @@ def literal_share_operands(position,issuer):
     if not a or not b:return False
     rule=DERIVED_RULES['share_operand_grammar']
     prefixes=(left[:a[-1].start()],right[:b[-1].start()])
-    claimed=reporting_scope(' '.join(prefixes))
-    if claimed and claimed!=position.get('scope'):return False
+    declared={reporting_scope(label) for label in VOCABULARY['reporting_scope_labels']['values']
+              if any(label in context for context in prefixes)}
+    if declared and declared!={position.get('scope')}:return False
     leading=prefixes[0];boundary=max(leading.rfind(','),leading.rfind('，'))
     if boundary>=0:
         previous=leading[:boundary].rstrip();subjects=list(labels.finditer(previous))

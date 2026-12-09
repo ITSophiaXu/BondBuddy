@@ -2,7 +2,7 @@
 import calendar,re
 from decimal import Decimal
 from .financial.primitives import account,PRIMARY_ACCOUNTS,ALIASES,periods,decimal,SCALES,semantic_text,FLOW,scope as reporting_scope
-from .financial.semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES
+from .financial.semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES,VOCABULARY
 
 
 def _literal_operand_context(value,grammar):
@@ -69,8 +69,9 @@ def observations(text,block,owner,scope,descriptor):
                 # Re-read literal words from this actual output, not the plan.
                 grammar=DERIVED_RULES['share_operand_grammar']
                 beginnings=(left[:ns[-1].start()],right[:ds[-1].start()])
-                claimed_scope=reporting_scope(' '.join(beginnings))
-                if claimed_scope and claimed_scope!=(scope or 'consolidated'):operand_unknown=True
+                stated={reporting_scope(label) for label in VOCABULARY['reporting_scope_labels']['values']
+                        if any(label in words for words in beginnings)}
+                if stated and stated!={scope or 'consolidated'}:operand_unknown=True
                 opening=beginnings[0];separator=max(opening.rfind(','),opening.rfind('，'))
                 if separator>=0:
                     preceding=opening[:separator].rstrip();subjects=list(labels.finditer(preceding))
