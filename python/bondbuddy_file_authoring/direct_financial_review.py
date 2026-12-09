@@ -158,8 +158,8 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     perimeter_title=title
     if (base is None and role=='note' and note_context and
         note_context.get('version')==STRUCTURE_RULES['note_account_ancestry']['version'] and note_context.get('account') in PRIMARY_ACCOUNTS):
-        declared={name for name in VOCABULARY['reporting_scope_labels']['values'] if name in title+header}
-        if len(declared)<=1:
+        declared={name for name in VOCABULARY['reporting_scope_labels']['values'] if name in title+header+' '.join(note_context.get('scope_claims',()))}
+        if len(declared)<=1 and (not declared or sc==('parent' if '母公司' in declared else 'consolidated')):
             base=note_context['account'];perimeter_title=note_context['perimeter_title']
     level=('subset' if label.startswith('其中') else 'subtotal' if '小计' in label else
            'table_total' if label in ('合计','总计') else 'account' if canonical==base else 'member')

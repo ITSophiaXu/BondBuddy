@@ -22,6 +22,7 @@ STATEMENT_ACCOUNTS={
 }
 STRUCTURE_RULES={
     'note_account_ancestry': {'version':'source-note-account-ancestry-v1',
+        'foreign_context':r'子公司|参股公司|担保人|担保方',
         'heading_levels':((r'^第[一二三四五六七八九十]+[章节]',1),(r'^[一二三四五六七八九十]+[、.]',2),
                           (r'^[（(][一二三四五六七八九十]+[）)]',3),(r'^[0-9]+[、.]',4)),
         'basis':'A literal canonical account heading with explicit outline/style/numbering can identify only original note tables inside its bounded ancestry. All active canonical account ancestors must agree. Child caption and intervening heading qualifiers remain in the note perimeter. Source layout and raw XML readers prove this separately; requested dates, units, measurement and population are never supplied by this account context. Existing complete identities and target registry identities remain unchanged.',

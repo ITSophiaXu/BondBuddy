@@ -19,7 +19,10 @@ def source_note_contexts(layout,issuer):
             continue
         if block['kind']!='t':continue
         names={entry[2] for entry in stack if entry[2]}
-        if len(names)==1:
+        foreign=any(re.search(rule['foreign_context'],entry[1]) or
+                    entry[1] not in PERIOD_RULES['entity_role_aliases']['values'] and
+                    re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entry[1]) for entry in stack)
+        if len(names)==1 and not foreign:
             parent=next(iter(names));index=max(i for i,entry in enumerate(stack) if entry[2]==parent)
             pieces=[parent,*[entry[1] for entry in stack[index+1:]]]
             for raw in pending[-1:]:
@@ -31,6 +34,7 @@ def source_note_contexts(layout,issuer):
                     dates and re.fullmatch(PERIOD_RULES['source_report_context']['label'],compact(rest))):continue
                 _,prefix=outline(raw,issuer);literal=compact(raw[prefix:])
                 if literal and literal not in pieces:pieces.append(literal)
-            result[block['block']]={'version':rule['version'],'account':parent,'perimeter_title':' '.join(pieces)}
+            result[block['block']]={'version':rule['version'],'account':parent,'perimeter_title':' '.join(pieces),
+                'scope_claims':tuple(sorted({label for entry in stack for label in VOCABULARY['reporting_scope_labels']['values'] if label in entry[1]}))}
         pending=[]
     return result

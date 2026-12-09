@@ -36,7 +36,10 @@ def source_note_contexts(root,issuer,origin):
             continue
         if node.tag!=q('tbl'):continue
         accounts={entry[2] for entry in active if entry[2]}
-        if len(accounts)==1:
+        foreign=any(re.search(rule['foreign_context'],entry[1]) or
+                    entry[1] not in PERIOD_RULES['entity_role_aliases']['values'] and
+                    re.fullmatch(PERIOD_RULES['entity_identifier']['pattern'],entry[1]) for entry in active)
+        if len(accounts)==1 and not foreign:
             name=next(iter(accounts));last=max(i for i,entry in enumerate(active) if entry[2]==name)
             path=[name,*[entry[1] for entry in active[last+1:]]]
             if between:
@@ -48,6 +51,7 @@ def source_note_contexts(root,issuer,origin):
                     dates and re.fullmatch(PERIOD_RULES['source_report_context']['label'],compact(residual)))
                 value=literal(text)
                 if not metadata and value and value not in path:path.append(value)
-            result[int(node.get(origin,str(physical)))]={'version':rule['version'],'account':name,'perimeter_title':' '.join(path)}
+            result[int(node.get(origin,str(physical)))]={'version':rule['version'],'account':name,'perimeter_title':' '.join(path),
+                'scope_claims':tuple(sorted({label for entry in active for label in VOCABULARY['reporting_scope_labels']['values'] if label in entry[1]}))}
         between=[]
     return result
