@@ -23,10 +23,10 @@ FORMAL_TOTAL_CITATIONS=_forms()
 FORMAL_TOTAL_ACCOUNTS=frozenset(canonical for _,canonical in FORMAL_TOTAL_CITATIONS)
 
 
-def incomplete_claim(owner,canonical,qualifier,context,declaration,dates,dt,unit,clause):
+def incomplete_claim(owner,canonical,qualifier,declaration,dates,unit,clause):
     """Possible counterevidence only; never a key, source value or approval."""
     annotations=re.findall(r'[（(]([^）)]*)[）)]',declaration)
-    evidence=compact(semantic_text(' '.join((qualifier,context,*annotations)),(owner,)))
+    evidence=compact(semantic_text(' '.join((qualifier,*annotations)),(owner,)))
     populations={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in evidence}
     populations.discard(None)
     measures={name for name,pattern,_,_ in MEASURES if re.search(pattern,evidence)}
@@ -53,3 +53,13 @@ def possible_claim(claim,key):
     if claim['any_period'] or key[10] in claim['ends']:return True
     if key[10][4:]!='-12-31':return False
     return any(min(first,last)<=int(key[10][:4])<=max(first,last) for first,last in claim['ranges'])
+
+
+def unquoted_predicate(clause,start,owner):
+    """Closed earlier quotes do not lend a deictic issuer to a quoted claim."""
+    prefix=semantic_text(clause[:start],(owner,))
+    for opening,closing in REVIEW_RULES['formal_total_citation']['quotation_pairs']:
+        if opening==closing:
+            if prefix.count(opening)%2:return False
+        elif prefix.count(opening)!=prefix.count(closing):return False
+    return True

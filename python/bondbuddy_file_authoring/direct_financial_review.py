@@ -15,7 +15,7 @@ from lxml import etree as E
 
 from .check import parse_xml, resolve_revisions
 from .word_patch import q, paragraph_text
-from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name
+from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name,literal_spans
 from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS,ROLE_EQUIVALENCE
 
 EQUATIONS=REVIEW_RULES['statement_equations']['equations']
@@ -267,9 +267,11 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             suffixes=[(a,a,False) for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
             suffixes.extend((literal,canonical,True) for literal,canonical in FORMAL_TOTAL_CITATIONS if raw_label.endswith(literal))
             label,nominal_label,nominal=(max(suffixes,key=lambda x:len(x[0])) if suffixes else (raw_label,raw_label,False))
+            nominal_candidate=nominal
             qualifier=raw_label[:-len(label)]
-            names_owner=isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
-            qualifier=qualifier[len(owner):] if names_owner else qualifier
+            owner_end=next((hi for lo,hi in literal_spans(qualifier,(owner,)) if lo==0),0) if nominal_candidate else 0
+            names_owner=bool(owner_end) if nominal_candidate else isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
+            qualifier=qualifier[owner_end if nominal_candidate else len(owner):] if names_owner else qualifier
             qualifier_residual=qualifier
             for _,pattern,_,_ in (*MEASURES,*LIMITS):qualifier_residual=re.sub(pattern,'',qualifier_residual)
             if qualifier_residual and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier_residual):label=raw_label;nominal=False
@@ -304,11 +306,18 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 semantic_qualifier=re.sub(REVIEW_RULES['reference_prefix']['pattern'],'',qualifier)
                 promotion_safe=True
                 if nominal:
-                    population_words=semantic_text(qualifier+' '+reference_context,(owner,))
+                    from .direct_financial_totals import unquoted_predicate
+                    rule=REVIEW_RULES['formal_total_citation']
+                    owner_stated=names_owner or any(qualifier.startswith(word) for word in rule['issuer_references'])
+                    # A neighboring predicate cannot lend either its owner or
+                    # population to this newly classified monetary total.
+                    population_words=semantic_text(qualifier,(owner,))
                     declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in population_words}
-                    promotion_safe=((is_series or len(local)==1) and len(declared)==1 and None not in declared and reference_scope in declared and
+                    negative_context=semantic_text(clause[:declaration.start()],(owner,))
+                    promotion_safe=(owner_stated and unquoted_predicate(clause,declaration.start(),owner) and
+                                    (is_series or len(local)==1) and len(declared)==1 and None not in declared and reference_scope in declared and
                                     match[2] in ('元','万元','亿元') and not re.search(r'[（(]',declaration[0]) and
-                                    VOCABULARY['subset_prefix']['value'] not in population_words and
+                                    not re.search(rule['subset_prefix_pattern'],negative_context) and
                                     (is_series or not re.search(REVIEW_RULES['point_year_series']['pattern'],semantic_text(clause[:match.start()],(owner,)))))
                 key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2],formal_total=nominal) if dt and not derived and promotion_safe else None
                 temporal={}
@@ -316,9 +325,16 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                     possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2],formal_total=nominal) if local and not derived and promotion_safe else None
                     temporal={'period_binding_claim':binding_claim(clause,local,(owner,)),
                               'uncertain_identity':uncertain_identity(possible,clause,local,(owner,))}
-                if nominal and key is None:
+                if nominal_candidate and key is None:
                     from .direct_financial_totals import incomplete_claim
-                    temporal['incomplete_nominal_claim']=incomplete_claim(owner,nominal_label,qualifier,reference_context,declaration[0],local,dt,match[2],clause)
+                    possible_own_name=names_owner or within_declared_name(clause,(declaration.start(),declaration.start()+1),(owner,))
+                    entity_prefix=qualifier_residual
+                    for word in VOCABULARY['reporting_scope_labels']['values']:entity_prefix=entity_prefix.replace(word,'')
+                    if possible_own_name or not _identifier(entity_prefix):
+                        # Unknown prefixes remain possible counterevidence;
+                        # a distinct literal legal entity cannot supply it.
+                        evidence_qualifier='' if possible_own_name and not names_owner else qualifier
+                        temporal['incomplete_nominal_claim']=incomplete_claim(owner,nominal_label,evidence_qualifier,declaration[0],local,match[2],clause)
                 parsed=decimal(match[1])
                 if parsed is None:continue
                 observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],**temporal,
