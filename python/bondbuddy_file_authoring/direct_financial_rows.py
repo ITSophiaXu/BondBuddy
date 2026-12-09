@@ -147,8 +147,9 @@ def prepare(before,candidate,reviewer,author):
         # A following partially pending history row cannot extend its header.
         table=spec['trial']['node'];table.insert(table.index(spec['target']['node'])+1,row)
         inserted.append((spec['trial']['block'],table,row,tuple(literals)))
-    return [{'block':bi,'row':table.findall(q('tr')).index(row),'cell':cell,'reason':'original_row_restored_pending_source'}
-            for bi,table,row,cells in inserted for cell in cells]
+    from .direct_financial_surviving import prepare as preserve_surviving
+    return ([{'block':bi,'row':table.findall(q('tr')).index(row),'cell':cell,'reason':'original_row_restored_pending_source'}
+             for bi,table,row,cells in inserted for cell in cells]+preserve_surviving(before,candidate,reviewer,author))
 
 
 def restored_record(record,before,after,reviewer,observations=None,views=None,context=None):
@@ -180,4 +181,6 @@ def restored_record(record,before,after,reviewer,observations=None,views=None,co
             expected=spec['old']['literal'] if ci==row['label'] else literals.get(ci,('待核',None))[0]
             if paragraph_text(node.find(q('p')))!=expected:return False
         return True
-    return False
+    from .direct_financial_surviving import restored_record as surviving_record
+    if len(context)<2:context.append([])
+    return surviving_record(record,before,after,reviewer,observations,views,context[1])
