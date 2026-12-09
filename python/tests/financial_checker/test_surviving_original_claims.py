@@ -155,3 +155,28 @@ class SurvivingOriginalClaimTests(unittest.TestCase):
                     if case=='update':
                         rows=matching_rows(x.original,label_col,name);self.assertEqual(len(rows),1);self.assertEqual(f.decimal(rows[0][old_col]['text']),amount);self.assertNotEqual(f.summary(report)['status'],'passed')
                     else:self.assertEqual(before,serialized(x.original._element))
+
+    def test_independent_review_rejects_tampered_pending_history(self):
+        from unittest.mock import patch
+        from bondbuddy_file_authoring import direct_financial_rows as rows
+        for role in ('whole','note'):
+            for mode in ('value','label','author','source','immutable_original'):
+                with self.subTest(role=role,mode=mode):
+                    x,plan,context,original,name,new,amount,label_col,old_col=fixture(role=role);before=serialized(x.original._element);prepare=rows.prepare
+                    def tamper(left,right,reviewer,author):
+                        result=prepare(left,right,reviewer,author);self.assertTrue(result)
+                        candidates=[row for table in right.find(f.q('body')).iter(f.q('tbl')) for row in table.findall(f.q('tr')) if row.find(f.q('trPr')+'/'+f.q('ins')) is not None and f.paragraph_text(row.findall(f.q('tc'))[label_col].find(f.q('p')))==name];self.assertEqual(len(candidates),1);row=candidates[0]
+                        if mode=='author':row.find(f.q('trPr')+'/'+f.q('ins')).set(f.q('author'),'Another synthetic author')
+                        elif mode=='source':
+                            end=x.data['target']['details']['target_reporting_periods'][0]['end'];old=next(r for r in reviewer.retention_records if entity_literal(r.get('label_claim',''))==entity_literal(name) and r.get('period_claim',(None,None))[1]==end)
+                            if old.get('key'):reviewer.index[old['key']].append({**old,'value':old['value']*7})
+                            else:reviewer.preservation_source_records.append({**old,'value':old['value']*7})
+                        elif mode=='immutable_original':
+                            raw=reviewer.retention_original.find(f.q('body')).find(f.q('tbl')).findall(f.q('tr'))[-1];next(raw.findall(f.q('tc'))[old_col].iter(f.q('t'))).text='合成篡改'
+                        else:
+                            cell=row.findall(f.q('tc'))[old_col if mode=='value' else label_col];nodes=list(cell.iter(f.q('t')));self.assertTrue(nodes)
+                            for node in nodes:node.text=''
+                            nodes[0].text=str(amount*7) if mode=='value' else '另一合成声明'
+                        return result
+                    with patch.object(rows,'prepare',tamper):f.repair_document(x.original._element,plan,AUTHOR,context)
+                    self.assertEqual(before,serialized(x.original._element))
