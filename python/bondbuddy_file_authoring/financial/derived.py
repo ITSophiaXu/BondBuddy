@@ -1,9 +1,9 @@
 """Explicit derived facts, with complete input identities and no source balancing."""
 import copy,re
 from decimal import Decimal
-from .primitives import PRIMARY_ACCOUNTS,ALIASES,account,periods,semantic_text,SCALES,prose_amounts,clause_span
+from .primitives import PRIMARY_ACCOUNTS,ALIASES,account,periods,semantic_text,SCALES,prose_amounts,clause_span,scope as reporting_scope
 from .fact_identity import complete,identity_key
-from .semantic_rules import DERIVED_RULES,LIMITS
+from .semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES
 
 
 def calculate(kind,values):
@@ -25,6 +25,15 @@ def literal_share_operands(position,issuer):
     a,b=list(labels.finditer(left)),list(labels.finditer(right))
     if not a or not b:return False
     rule=DERIVED_RULES['share_operand_grammar']
+    prefixes=(left[:a[-1].start()],right[:b[-1].start()])
+    claimed=reporting_scope(' '.join(prefixes))
+    if claimed and claimed!=position.get('scope'):return False
+    for context in prefixes:
+        context=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',context)
+        for date in reversed(periods(context)):
+            start,end=date['span'];context=context[:start]+context[end:]
+        context=re.sub(rule['prefix_words'],'',context)
+        if re.sub(rule['punctuation'],'',context):return False
     for tail in (left[a[-1].end():],right[b[-1].end():]):
         for amount in reversed(prose_amounts(tail)):
             start,end=amount['span'];tail=tail[:start]+tail[end:]

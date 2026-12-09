@@ -1,8 +1,8 @@
 """Independent arithmetic observations built only from accepted text and raw-source keys."""
 import calendar,re
 from decimal import Decimal
-from .financial.primitives import account,PRIMARY_ACCOUNTS,ALIASES,periods,decimal,SCALES,semantic_text,FLOW
-from .financial.semantic_rules import DERIVED_RULES,LIMITS
+from .financial.primitives import account,PRIMARY_ACCOUNTS,ALIASES,periods,decimal,SCALES,semantic_text,FLOW,scope as reporting_scope
+from .financial.semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES
 
 
 def observations(text,block,owner,scope,descriptor):
@@ -60,6 +60,15 @@ def observations(text,block,owner,scope,descriptor):
                 if not ns or not ds:continue
                 # Re-read literal words from this actual output, not the plan.
                 grammar=DERIVED_RULES['share_operand_grammar']
+                beginnings=(left[:ns[-1].start()],right[:ds[-1].start()])
+                claimed_scope=reporting_scope(' '.join(beginnings))
+                if claimed_scope and claimed_scope!=(scope or 'consolidated'):operand_unknown=True
+                for beginning in beginnings:
+                    remaining=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',beginning)
+                    for observed_date in reversed(periods(remaining)):
+                        begin,finish=observed_date['span'];remaining=remaining[:begin]+remaining[finish:]
+                    remaining=re.sub(grammar['prefix_words'],'',remaining)
+                    if re.sub(grammar['punctuation'],'',remaining):operand_unknown=True
                 for observed in (left[ns[-1].end():],right[ds[-1].end():]):
                     residual=amounts.sub('',observed)
                     residual=re.sub(grammar['tail_words'],'',residual)
