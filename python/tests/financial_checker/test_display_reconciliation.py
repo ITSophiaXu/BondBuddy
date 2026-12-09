@@ -153,3 +153,11 @@ class DisplayReconciliationTests(unittest.TestCase):
             for cell,text in zip(row.cells,values):cell.text=text
         blob=BytesIO();unknown.save(blob);context['materials'].append({'name':'incomplete-sibling.docx','content':blob.getvalue()});before=serialized(x.original._element)
         f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(before,serialized(x.original._element))
+
+    def test_a_model_invented_residual_cannot_override_the_original_point_presentation(self):
+        from bondbuddy_file_authoring.word_patch import Patcher
+        x,table,col,expected,context,plan,unit=prepared('correct');values=amounts(table,col);residual=values[NAMES[0]]-values[NAMES[1]]
+        row=next(row for row in table.rows[1:] if f.account(row.cells[1-col].text)==NAMES[-1]);paragraph=row.cells[col].paragraphs[0]._p;old=f.paragraph_text(paragraph);Patcher(x.original._element,True,AUTHOR).patch(paragraph,old,format(residual,'f'))
+        self.assertNotEqual(amounts(table,col)[NAMES[-1]],expected[-1]/SCALES[unit])
+        f.repair_document(x.original._element,plan,AUTHOR,context)
+        self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
