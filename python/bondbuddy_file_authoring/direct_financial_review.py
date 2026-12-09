@@ -132,7 +132,7 @@ def _qualified_statement_item(title,label,path=(),entities=(),owner=None,path_pl
     return families[0] if len(families)==1 else None
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None,note_context=None):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
     if header_nodes:
@@ -155,6 +155,12 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
         analysis=True
     supplement=bool(re.search(VOCABULARY['supplement_caption']['pattern'],title))
     role='supplement' if supplement else 'whole' if statement or analysis else 'note'
+    perimeter_title=title
+    if (base is None and role=='note' and note_context and
+        note_context.get('version')==STRUCTURE_RULES['note_account_ancestry']['version'] and note_context.get('account') in PRIMARY_ACCOUNTS):
+        declared={name for name in VOCABULARY['reporting_scope_labels']['values'] if name in title+header}
+        if len(declared)<=1:
+            base=note_context['account'];perimeter_title=note_context['perimeter_title']
     level=('subset' if label.startswith('其中') else 'subtotal' if '小计' in label else
            'table_total' if label in ('合计','总计') else 'account' if canonical==base else 'member')
     named_label=(_identifier(raw_label) or bool(re.search(VOCABULARY['named_entity']['pattern'],label))) and canonical not in PRIMARY_ACCOUNTS
@@ -221,10 +227,10 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
             not re.search(vocabulary['unconfirmed_label'],uncertain)):
             preservation['preservation_gap']={'version':REVIEW_RULES['original_retention']['pending_state_version'],
                 'owner':owner,'scope':sc,'account':base,'members':member,'role':role,
-                'perimeter':_perimeter(title,owner),'level':level,'limits':limits,
+                'perimeter':_perimeter(perimeter_title,owner),'level':level,'limits':limits,
                 'period':(dt.get('start'),dt['end']),'currency':'RMB'}
         return None
-    return (owner,sc,base,member,role,'whole_account' if role=='whole' else _perimeter(title,owner),
+    return (owner,sc,base,member,role,'whole_account' if role=='whole' else _perimeter(perimeter_title,owner),
             measure,level,limits,start,dt['end'],'ratio' if measure_unit in ('%','倍') else 'RMB')
 
 
@@ -401,6 +407,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
     semantic=lambda value:semantic_text(value,(owner,issuer))
     from .direct_financial_population import accepted_bindings
     population_contexts=accepted_bindings(root,issuer,origin+'block')
+    from .direct_financial_notes import source_note_contexts
+    note_contexts=source_note_contexts(root,issuer,origin+'block') if not target else {}
     report_period=_original_report_date(root,headers,owner) if not target else None
     source_period=report_period
     def source_coverage_metadata(value):
@@ -617,7 +625,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
                     semantic_headers=[point_relative(v) or flow_relative(v) or v for v in header_nodes.get(col,())]
                     preservation={}
-                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose,path_plain,preservation)
+                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose,path_plain,preservation,note_contexts.get(bi))
                     comparisons=[point_relative(v,False) or flow_relative(v) for v in header_nodes.get(col,())]
                     comparisons=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],v) for v in comparisons if v]
                     comparison_only=(comparisons and all(m['when'] in VOCABULARY['relative_scoped_point']['comparison_terms'] for m in comparisons) and

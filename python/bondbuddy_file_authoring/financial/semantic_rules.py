@@ -21,6 +21,11 @@ STATEMENT_ACCOUNTS={
         '期初现金及现金等价物余额','期末现金及现金等价物余额')),
 }
 STRUCTURE_RULES={
+    'note_account_ancestry': {'version':'source-note-account-ancestry-v1',
+        'heading_levels':((r'^第[一二三四五六七八九十]+[章节]',1),(r'^[一二三四五六七八九十]+[、.]',2),
+                          (r'^[（(][一二三四五六七八九十]+[）)]',3),(r'^[0-9]+[、.]',4)),
+        'basis':'A literal canonical account heading with explicit outline/style/numbering can identify only original note tables inside its bounded ancestry. All active canonical account ancestors must agree. Child caption and intervening heading qualifiers remain in the note perimeter. Source layout and raw XML readers prove this separately; requested dates, units, measurement and population are never supplied by this account context. Existing complete identities and target registry identities remain unchanged.',
+        'counterexample':'Nearby plain text, a qualified/unknown parent, a peer boundary, conflicting account ancestors, foreign or conflicting scope, absent period/unit/measurement and a different child qualifier cannot authenticate a note. An account ancestor never promotes a note total/member to a primary statement whole-account fact.'},
     'row_outline':{'levels':((r'^([0-9]+(?:\.[0-9]+)+)[、.\s]+',None),(r'^[一二三四五六七八九十百]+[、.]',1),
         (r'^[（(][一二三四五六七八九十百]+[）)]',2),(r'^[0-9]+[、.]',3),(r'^[（(][0-9]+[）)]',4)),
         'basis':'Distinct enumeration styles and dotted outline depth provide row hierarchy only beneath an observed numbered parent.',

@@ -115,6 +115,8 @@ def source_facts(layouts, data):
         default_period = next(iter(ends)) if len(ends) == 1 and not report_period_ambiguous else None
         default_start = next(iter(starts)) if len(starts)==1 and default_period else None
         semantic=lambda value:semantic_text(value,(issuer,report_owner))
+        from .note_context import source_note_contexts
+        note_contexts=source_note_contexts(layout,report_owner)
         front=[]
         for block in layout['blocks']:
             if block['kind']=='t':break
@@ -122,11 +124,12 @@ def source_facts(layouts, data):
         default_unit = unit(semantic(' '.join(front)+' '+layout.get('headers','')))
         ds = scope(semantic(heading)) or ("consolidated" if "合并财务报表范围" in semantic(joined[:20000]) else None)
         layout['source_value_states']=[]
-        for table in logical_tables(layout,numeric_columns,default_period,ds,default_unit):
+        for table in logical_tables(layout,numeric_columns,default_period,ds,default_unit,note_contexts=note_contexts):
             if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",semantic(table["title"])):continue
             if issuer and not literal_spans(table['title'],(issuer,)) and "发行人" not in semantic(table["title"]) and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
             leading=semantic(" ".join(c["text"] for row in table["rows"][:5] for c in row if not identifier(c['text'])))
             table=dict(table)
+            table['_source_note_account_context']=note_contexts.get(table['block'])
             local_owner,declared=declared_entity([table.get('context',''),
                 *(c['text'] for row in table['rows'][:5] for c in row)])
             table['_identity_issuer']=local_owner if declared else report_owner

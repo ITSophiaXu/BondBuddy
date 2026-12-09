@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from .primitives import compact, account, periods, PRIMARY_ACCOUNTS, FLOW, RATIOS,semantic_text,entity_literal
-from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, VERSION as RULE_VERSION
+from .semantic_rules import MEASURES, LIMITS, ROLE_EQUIVALENCE, VOCABULARY, STRUCTURE_RULES, VERSION as RULE_VERSION
 from .source_structure import identifier,outline
 
 UNKNOWN = 'unknown'
@@ -110,6 +110,12 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     evidence=compact(header+' '+semantic_label+' '+title)
     # More specific column/row evidence outranks table-level language.
     measure=UNKNOWN
+    note_context=table.get('_source_note_account_context') or {};perimeter_title=title
+    if (base==UNKNOWN and role=='note' and note_context.get('version')==STRUCTURE_RULES['note_account_ancestry']['version'] and
+        note_context.get('account') in PRIMARY_ACCOUNTS):
+        declared={label for label in VOCABULARY['reporting_scope_labels']['values'] if label in header+title+note_context.get('perimeter_title','')}
+        if len(declared)<=1:
+            base=note_context['account'];perimeter_title=note_context['perimeter_title']
     for text in (header,semantic_label,base if named_label else a,title):
         hits={name for name,pattern,_,_ in MEASURES if re.search(pattern,compact(semantic_text(text,(issuer,))))}
         if hits:
@@ -159,13 +165,13 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     if measure=='flow' and not start and field.get('period'):start=field['period'][:4]+'-01-01'
     perimeter='whole_account'
     if role in ('note','supplement'):
-        perimeter=note_perimeter(title,issuer)
+        perimeter=note_perimeter(perimeter_title,issuer)
     return {'version':RULE_VERSION,'entity':entity or UNKNOWN,'role':role,'scope':field.get('scope') or UNKNOWN,
             'subject_kind':'member' if field.get('row_entity_members') else 'issuer',
             'member_subject':field['row_entity_members'][-1] if field.get('row_entity_members') else named if named_label else None,
             'account':base,'members':members,'measure':measure,'level':level,'limits':limits,
             'perimeter':perimeter,
-            'perimeter_raw':title if role in ('note','supplement') else None,
+            'perimeter_raw':perimeter_title if role in ('note','supplement') else None,
             'start':start if measure=='flow' else None,'end':field.get('period') or UNKNOWN,
             'dimension':dimension,'unit':field.get('unit') or UNKNOWN,'precision':field.get('precision',UNKNOWN)}
 

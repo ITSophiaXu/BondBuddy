@@ -102,7 +102,7 @@ def statement_heading(rows,issuer=''):
     return None
 
 
-def logical_tables(layout,parse_columns,default_period=None,default_scope=None,default_unit=None):
+def logical_tables(layout,parse_columns,default_period=None,default_scope=None,default_unit=None,note_contexts=None):
     result=[];previous=None;gap=[];diagnostics=[];layout['structure_unresolved']=diagnostics
     for block in layout['blocks']:
         if block['kind']!='t':gap.append(block);continue
@@ -113,6 +113,10 @@ def logical_tables(layout,parse_columns,default_period=None,default_scope=None,d
         if reason:table['_structure_unresolved']=reason;diagnostics.append(reason)
         columns,head=parse_columns(table,default_period,default_scope,u)
         marker=bool(re.search(RULES['continuation']['pattern'],semantic_text(table.get('title',''),(table.get('_identity_issuer',''),))))
+        if (not marker and previous and note_contexts and note_contexts.get(table['block']) and
+            note_contexts.get(table['block'])==note_contexts.get(previous['block']) and
+            any(b['kind']=='p' and re.fullmatch(RULES['continuation']['pattern'],compact(b.get('text',''))) for b in gap)):
+            marker=True  # The same proved note ancestry bounds this explicit continuation.
         clean_title=re.sub(RULES['continuation']['pattern'],'',table.get('title','')).strip()
         no_new_content=all(not b.get('text','').strip() or b.get('page_break') or
             re.fullmatch(RULES['continuation']['pattern'],compact(b.get('text',''))) for b in gap)
