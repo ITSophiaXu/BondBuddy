@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdtemp,mkdir,readFile,writeFile,rm,readdir} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rm,readdir,chmod,symlink,link,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve,delimiter} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest} from '@bondbuddy/api/data';
 import {emptyUpdateDetails} from '@bondbuddy/contracts';
 import {fileAuthoringStage} from './file-authoring-stage.js';
+import {copyDirectAuthoringHelpers} from './direct-authoring-helpers.js';
 import {prepareDirectFinancialWorkspace} from './direct-financial-workspace.js';
 import {DIRECT_DOCX_RULE_LIST_VERSION} from './direct-docx-rules.js';
 import type {UnifiedInput} from './unified-input.js';
@@ -113,5 +114,66 @@ test('a valid explicitly empty nonfinancial inventory remains permitted',{skip:!
     await writeFile(join(root,'direct_batch.py'),`import json\nfrom pathlib import Path\nPath('scratch/.host-financial-occurrences.json').write_text(${JSON.stringify(JSON.stringify(plan))},encoding='utf-8')\n`);
     await prepareDirectFinancialWorkspace(root,python!);
     assert.deepEqual(JSON.parse(await readFile(join(root,'scratch/.host-financial-occurrences.json'),'utf8')),plan);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+test('new nested and sibling runtime modules and versioned data are discovered without a copy allowlist',{skip:!python},async()=>{
+  const root=await mkdtemp(join(tmpdir(),'bb-python-bundle-'));
+  try{
+    const source=join(root,'source'),cwd=join(root,'task');await mkdir(cwd);
+    const files:Record<string,string>={
+      'bondbuddy_file_authoring/__init__.py':'',
+      'bondbuddy_file_authoring/new_area/__init__.py':'',
+      'bondbuddy_file_authoring/new_area/future.py':'value="future-runtime"\n',
+      'bondbuddy_file_authoring/rules.json':'{"version":"synthetic-runtime"}',
+      'bondbuddy_file_authoring/direct_batch.py':'from .new_area.future import value\nfrom bondbuddy_runtime_dependency import suffix\nprint(value+suffix)\n',
+      'bondbuddy_runtime_dependency/__init__.py':'suffix="-dependency"\n',
+      'tests/never_copy.py':'raise AssertionError("tests must stay outside task runtime")\n',
+      'private.txt':'not executable runtime data'};
+    for(const [name,value] of Object.entries(files)){await mkdir(resolve(source,name,'..'),{recursive:true});await writeFile(join(source,name),value);}
+    const originals=new Map<string,string>();await copyDirectAuthoringHelpers(source,cwd,originals);
+    const result=await execute(python!,[join(cwd,'direct_batch.py')],{cwd,env:{...process.env,PYTHONPATH:''}});
+    assert.equal(result.stdout.trim(),'future-runtime-dependency');
+    for(const [name,value] of Object.entries(files).filter(([name])=>name.startsWith('bondbuddy_'))){
+      assert.equal(await readFile(join(cwd,name),'utf8'),value);assert.equal(originals.get(name),digest(value));
+      if(process.platform!=='win32')assert.equal((await stat(join(cwd,name))).mode&0o222,0);
+    }
+    await assert.rejects(readFile(join(cwd,'tests/never_copy.py')),{code:'ENOENT'});
+    await assert.rejects(readFile(join(cwd,'private.txt')),{code:'ENOENT'});
+    assert.equal(originals.get('direct_batch.py'),digest(await readFile(join(cwd,'direct_batch.py'))));
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('linked runtime sources or preexisting task package paths cannot be copied or overwritten',async()=>{
+  for(const kind of ['package-link','module-link','hard-link','destination-link']){
+    const root=await mkdtemp(join(tmpdir(),'bb-python-unsafe-'));
+    try{
+      const source=join(root,'source'),cwd=join(root,'task'),outside=join(root,'outside');
+      await mkdir(source);await mkdir(cwd);await mkdir(outside);await writeFile(join(outside,'original.py'),'synthetic outside bytes');
+      const pkg=join(source,'bondbuddy_file_authoring');
+      if(kind==='package-link')await symlink(outside,pkg,'junction');
+      else{
+        await mkdir(pkg);await writeFile(join(pkg,'__init__.py'),'');
+        if(kind==='module-link')await symlink(join(outside,'original.py'),join(pkg,'module.py'));
+        if(kind==='hard-link')await link(join(outside,'original.py'),join(pkg,'module.py'));
+        if(kind==='destination-link')await symlink(outside,join(cwd,'bondbuddy_file_authoring'),'junction');
+      }
+      await assert.rejects(copyDirectAuthoringHelpers(source,cwd,new Map()));
+      assert.equal(await readFile(join(outside,'original.py'),'utf8'),'synthetic outside bytes');
+    }finally{await rm(root,{recursive:true,force:true});}
+  }
+});
+
+test('trusted helper changes are caught at actual collection before model artifacts are retained',{skip:!python},async()=>{
+  const root=await mkdtemp(join(tmpdir(),'bb-python-protected-'));
+  try{
+    const {input,ctx}=await fixture(root,'identity','correct',8117),cwd=join(root,'task');await mkdir(cwd);
+    const stage=fileAuthoringStage({load:async()=>input,model:options=>({name:'model_generation',run:async()=>{
+      await options.fileWorkspace!.prepare(cwd);
+      const helper=join(cwd,'bondbuddy_file_authoring/financial/note_context.py');
+      await chmod(helper,0o600);await writeFile(helper,'# synthetic unauthorized helper change\n');
+      await assert.rejects(options.fileWorkspace!.collect(cwd,{call_id:'synthetic-call'} as Parameters<NonNullable<typeof options.fileWorkspace>['collect']>[1]),/INPUT_REVISION_CONFLICT/);
+      return {kind:'done',value:{synthetic:true}};
+    }})});
+    assert.equal((await stage.run(ctx)).kind,'done');
   }finally{await rm(root,{recursive:true,force:true});}
 });
