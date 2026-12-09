@@ -1,7 +1,7 @@
 """Explicit derived facts, with complete input identities and no source balancing."""
 import copy,re
 from decimal import Decimal
-from .primitives import PRIMARY_ACCOUNTS,ALIASES,account,periods,semantic_text,SCALES
+from .primitives import PRIMARY_ACCOUNTS,ALIASES,account,periods,semantic_text,SCALES,prose_amounts,clause_span
 from .fact_identity import complete,identity_key
 from .semantic_rules import DERIVED_RULES,LIMITS
 
@@ -13,6 +13,24 @@ def calculate(kind,values):
     if kind=='share' and len(values)==2:return values[0]/values[1]*100 if values[1]>0 else None
     if kind=='sum' and values:return sum(values,Decimal(0))
     return None
+
+
+def literal_share_operands(position,issuer):
+    """Primary-only lexical proof; never erase an unmodeled operand suffix."""
+    text=position.get('text','');at=position.get('span',(len(text),))[0]
+    lo,_=clause_span(text,at);prefix=semantic_text(text[lo:at],(issuer,))
+    if '占' not in prefix:return False
+    left,right=prefix.rsplit('占',1)
+    labels=re.compile('|'.join(re.escape(n) for n in sorted(PRIMARY_ACCOUNTS|set(ALIASES),key=len,reverse=True)))
+    a,b=list(labels.finditer(left)),list(labels.finditer(right))
+    if not a or not b:return False
+    rule=DERIVED_RULES['share_operand_grammar']
+    for tail in (left[a[-1].end():],right[b[-1].end():]):
+        for amount in reversed(prose_amounts(tail)):
+            start,end=amount['span'];tail=tail[:start]+tail[end:]
+        tail=re.sub(rule['tail_words'],'',tail)
+        if re.sub(rule['punctuation'],'',tail):return False
+    return True
 
 
 def input_fact(plan,p,name,end,start,limits):
@@ -65,6 +83,14 @@ def apply(plan):
     prior={}
     for p in plan['positions']:
         if p['kind']!='prose':continue
+        if p.get('value_type')=='share' and not literal_share_operands(p,plan.get('reporting_entity_literal') or plan.get('issuer_name')):
+            reason='derived_share_operand_unconfirmed'
+            p.update(expected=None,action='unresolved',source=None,reason=reason,
+                calculation_status='unresolved',dependency_status='unresolved',dependency_reasons=[reason],
+                derivation={'version':DERIVED_RULES['version'],'kind':'share','formula':DERIVED_RULES['formulas']['share'],
+                    'inputs':[],'signed_value':None,'limits':tuple(p.get('identity',{}).get('limits',()))})
+            prior[p.get('block')]=p
+            continue
         if p.get('formula_inputs_verified') and not re.search(DERIVED_RULES['sum']['pattern'],p.get('text','')):
             p.update(calculation_status='calculated',dependency_status='resolvable',dependency_reasons=[])
             prior[p.get('block')]=p

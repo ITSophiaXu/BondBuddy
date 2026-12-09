@@ -79,6 +79,12 @@ DERIVED_RULES={
                     ('增幅','减幅','变动率'),('增长率','下降率','变动率'),('变动额','变动额','变动额'),('差额','差额','差额')),
         'basis':'A named direction and a nonnegative magnitude jointly express a signed change',
         'counterexample':'Do not infer a reason for a change or edit an unrelated predicate.'},
+    'share_operand_grammar': {
+        'version':'literal-share-operands-v1',
+        'tail_words':r'金额|数值|分别|的|比例|占比|比重|为|是|以及|和|及',
+        'punctuation':r'[\s，,、:：;；()（）]',
+        'basis':'An explicit share retains both literal operand claims. Only grammatical amount/copula/share words, punctuation and already printed amounts may follow the recognized whole-account names. A preceding numeric amount or ordered series can be anaphoric; its dependency and period checks still apply separately.',
+        'counterexample':'A member path, unknown category, measurement word, population restriction or legal name after either recognized account is semantic evidence. It cannot disappear when the nearest recognized ancestor is selected. Such a share stays pending until that complete operand identity is supported; equal values and primary formula inputs cannot approve it.'},
     'rate_link':{'pattern':r'^[\s，,]*(?:增幅|减幅|变动率|增长率|下降率)(?:为|是)?\s*$',
         'basis':'An immediately adjacent rate inherits the explicit preceding comparison',
         'counterexample':'An intervening account or comparison breaks anaphora.'},

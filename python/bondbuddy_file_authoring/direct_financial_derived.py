@@ -18,7 +18,7 @@ def observations(text,block,owner,scope,descriptor):
             prefix=view[:match.start()];local=re.split(r'[，,]',prefix)[-1]
             hits=list(labels.finditer(prefix))
             if not hits:continue
-            name=account(hits[-1][0]);kind=None;base=None;inputs=[]
+            name=account(hits[-1][0]);kind=None;base=None;inputs=[];operand_unknown=False
             if match[2]=='%' and re.search(r'占|比重|比例',local):kind='share'
             elif re.search(DERIVED_RULES['direction']['pattern'],local):kind='rate' if match[2]=='%' else 'delta'
             definition=re.search(DERIVED_RULES['sum']['pattern'],raw)
@@ -58,6 +58,12 @@ def observations(text,block,owner,scope,descriptor):
                 if '占' not in local:continue
                 left,right=prefix.rsplit('占',1);ns=list(labels.finditer(left));ds=list(labels.finditer(right))
                 if not ns or not ds:continue
+                # Re-read literal words from this actual output, not the plan.
+                grammar=DERIVED_RULES['share_operand_grammar']
+                for observed in (left[ns[-1].end():],right[ds[-1].end():]):
+                    residual=amounts.sub('',observed)
+                    residual=re.sub(grammar['tail_words'],'',residual)
+                    if re.sub(grammar['punctuation'],'',residual):operand_unknown=True
                 inputs=[(account(ns[-1][0]),{'end':end,'start':start}),(account(ds[-1][0]),{'end':end,'start':start})]
             else:
                 parts=[account(x) for x in re.split(r'[+＋]',definition[2])]
@@ -67,6 +73,7 @@ def observations(text,block,owner,scope,descriptor):
             for name,period in inputs:
                 key=descriptor(owner,'主要财务指标',name,'',scope or 'consolidated',period,'元')
                 keys.append(key)
+            if operand_unknown:keys=[None,None]
             # Qualifiers belong to identities; grammar and direction do not.
             limits=tuple(sorted(n for n,pattern,_,_ in LIMITS if re.search(pattern,prefix)))
             keys=[tuple((*k[:8],limits,*k[9:])) if k else None for k in keys]
