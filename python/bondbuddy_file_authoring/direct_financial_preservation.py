@@ -25,6 +25,38 @@ def _original_tables(root,reviewer):
     return {int(node.get(marker)):bi for bi,node in enumerate(rejected) if node.tag==q('tbl') and node.get(marker) is not None}
 
 def _views(root,reviewer,observations=None):
+    """Reuse only pure structural metadata for exactly the same raw inputs.
+
+    Original bytes, author, observed records and every scan context invalidate
+    the two-entry reviewer-local cache. XML nodes are never cached: returned
+    views attach live nodes from this call's root. Source verdicts and write
+    authority are always recomputed by the caller's independent proofs.
+    """
+    if observations is not None and not isinstance(observations,(list,tuple)):
+        return _read_views(root,reviewer,observations)
+    from collections import OrderedDict
+    from lxml import etree as E
+    original=getattr(reviewer,'retention_original',None)
+    key=(E.tostring(root),reviewer.issuer,repr(reviewer.baseline_periods),repr(reviewer.original_units),
+         getattr(reviewer,'retention_author',None),E.tostring(original) if original is not None else None,
+         repr(getattr(reviewer,'retention_records',())),repr(observations) if observations is not None else None)
+    cache=getattr(reviewer,'_preservation_view_cache',None)
+    if cache is None:cache=OrderedDict();reviewer._preservation_view_cache=cache
+    if key in cache:
+        cache.move_to_end(key)
+        result=copy.deepcopy(cache[key]);body=root.find(q('body'))
+        for group in result.values():
+            for view in group:view['node']=body[view['block']]
+        return result
+    result=_read_views(root,reviewer,observations)
+    metadata=defaultdict(list,{anchor:[{name:value for name,value in view.items() if name!='node'}
+                                      for view in group] for anchor,group in result.items()})
+    cache[key]=copy.deepcopy(metadata)
+    while len(cache)>2:cache.popitem(last=False)
+    return result
+
+
+def _read_views(root,reviewer,observations=None):
     from .direct_financial_review import scan,_cells,_owner,_perimeter
     from .direct_financial_population import original_bindings
     populations=original_bindings(root,reviewer.issuer)
