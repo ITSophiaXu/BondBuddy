@@ -24,7 +24,8 @@ import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE
 import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-docx-delivery.js';
 import {verifyDirectFinancial,loadOriginalFinancialSources} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
-import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
+import {copyDirectAuthoringHelpers} from './direct-authoring-helpers.js';
+import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery,validFrozenFinancialPlan} from './direct-financial-workspace.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -183,13 +184,9 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       originals.set('input.json',digest(await readFile(join(cwd,'input.json'))));
       await writeFile(join(cwd,'task.md'),taskInstructions,{mode:0o400});
       originals.set('task.md',digest(taskInstructions));
-      for(const name of ['read_material.py','word_patch.py','pdf_pages.py',...(direct?['direct_batch.py','financial_occurrences.py']:[])])
+      if(direct)await copyDirectAuthoringHelpers(join(repo,'python'),cwd,originals);
+      else for(const name of ['read_material.py','word_patch.py','pdf_pages.py'])
         await copyFile(join(helpers,name),join(cwd,name));
-      if(direct){
-        await mkdir(join(cwd,'financial'),{recursive:true});
-        for(const name of ['__init__.py','primitives.py','parsing.py','identity.py','plan.py','auditing.py','repair.py','semantic_rules.py','fact_identity.py','identity_plan.py','period_binding.py','narrative_types.py','source_structure.py','derived.py','prose_locator.py','disclosures.py'])
-          await copyFile(join(helpers,'financial',name),join(cwd,'financial',name));
-      }
       if(controlled){
         await writeFile(join(cwd,'fixed-edit.md'),fixedEditInstructions!,{mode:0o400});
         originals.set('fixed-edit.md',digest(await checkedFile(cwd,'fixed-edit.md')));
@@ -233,8 +230,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         try{
           const plan=await checkedFile(cwd,'scratch/.host-financial-occurrences.json',64*1024*1024);
           const parsed=JSON.parse(plan.toString('utf8'));
-          if(!['financial-occurrences-v1','financial-occurrences-v2'].includes(parsed.version)||parsed.input_hash!==ctx.run.input_hash.trim()
-              ||parsed.baseline_sha256!==source?.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
+          if(!validFrozenFinancialPlan(parsed,{input_hash:ctx.run.input_hash.trim(),baseline_sha256:source?.pin.sha256}))throw Error('INPUT_REVISION_CONFLICT');
           frozenFinancialPlan=plan;
         }catch(error){
           if(!savedRecovery||error instanceof Error&&error.message==='INPUT_REVISION_CONFLICT')throw error;
