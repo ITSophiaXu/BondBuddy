@@ -70,13 +70,31 @@ def statement_item_account(table,field,issuer=UNKNOWN):
     return None
 
 
+def qualified_statement_account(table,field,issuer=UNKNOWN):
+    """Primary-only classification; preserve every observed parent as membership."""
+    path=field.get('row_members') or ()
+    if len(path)<=1 or field.get('row_entity_members'):return None
+    literal=statement_item_account(table,{**field,'row_members':None},issuer)
+    if literal is None or account(path[-1])!=literal:return None
+    vocabulary=ROLE_EQUIVALENCE['statement_item_namespace']
+    for part in path:
+        if (part in vocabulary['non_items'] or identifier(part) or re.search(VOCABULARY['named_entity']['pattern'],part) or
+            re.search(vocabulary['metadata'],part) or re.search(vocabulary['unconfirmed_label'],part)):return None
+    title=semantic_text(table.get('title',''),(table.get('_identity_issuer',issuer),))
+    families=[name for name,pattern in ROLE_EQUIVALENCE['qualified_statement_path']['families'] if re.search(pattern,title)]
+    return literal if families==[table.get('family')] else None
+
+
 def make_identity(table, field, header='', issuer=UNKNOWN):
     issuer=entity_literal(table.get('_identity_issuer',issuer)) or UNKNOWN
     title=compact(semantic_text(table.get('title',''),(issuer,)));label=compact(field.get('label',''))
     a=field.get('account',UNKNOWN);parts=a.split('/')
     family=table.get('family','')
     base=next((x for x in parts if x in PRIMARY_ACCOUNTS),None)
+    qualified=False
     if base is None:base=statement_item_account(table,field,issuer)
+    if base is None:
+        base=qualified_statement_account(table,field,issuer);qualified=base is not None
     if base is None:
         names=[x for x in PRIMARY_ACCOUNTS if x in title and not any(x!=y and x in y and y in title for y in PRIMARY_ACCOUNTS)]
         base=names[0] if len(names)==1 else UNKNOWN
@@ -112,6 +130,7 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     elif base!=UNKNOWN and account(label)==base:level='account'
     else:level='member'
     if named_label and not re.match(r'^其中[:：]',label):level='member'
+    if qualified:level='member'
     if role=='statement' and level=='account':members=()
     elif level=='account':members=()
     elif base!=UNKNOWN:
@@ -123,10 +142,11 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     if level=='subset' and not members:members=(UNKNOWN,)
     if field.get('row_members') and level in ('member','subset','subtotal','table_total'):
         members=tuple(field['row_members'])
-        if members and members[0]==base:members=members[1:]
+        if members and members[0]==base and not qualified:members=members[1:]
         if field.get('row_entity_members'):
             entities=tuple(field['row_entity_members'])
             members=(*entities,*(x for x in members[len(entities):] if x!=base))
+    if qualified:members=(ROLE_EQUIVALENCE['qualified_statement_path']['namespace'],family,*members)
     if field.get('column_members') is not None:
         members=(*members,*(('column',*field['column_members']) if field['column_members'] else ()))
     elif unknown_column_member(header,field,issuer):members=(*members,UNKNOWN)
