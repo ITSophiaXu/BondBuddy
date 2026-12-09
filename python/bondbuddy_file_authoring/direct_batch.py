@@ -220,8 +220,8 @@ def _apply_operations(body, patcher, operations, plan_path, data=None, root=None
     scoped=data is not None and data.get('scope_version')=='direct-update-scope-v1'
     accepted=[]
     if scoped:
-        try:from .direct_scope import validate_operation, ScopeError, sections_for_body, financial_fact, node_text
-        except ImportError:from direct_scope import validate_operation, ScopeError, sections_for_body, financial_fact, node_text
+        try:from .direct_scope import validate_operation, ScopeError, sections_for_body, financial_fact, node_text, table_row_context
+        except ImportError:from direct_scope import validate_operation, ScopeError, sections_for_body, financial_fact, node_text, table_row_context
         sections=sections_for_body(body)
     for i, operation in enumerate(operations):
         location = operation.get('location') if isinstance(operation, dict) else None
@@ -240,7 +240,7 @@ def _apply_operations(body, patcher, operations, plan_path, data=None, root=None
                 context=node_text(body[block])
                 if location.startswith('docx/t/'):
                     row=int(location.split('/')[3]);rows=body[block].findall(q('tr'))
-                    context=node_text(rows[row])+' '+node_text(rows[0])
+                    context=table_row_context(body[block],rows[row])
                 validate_operation(data,operation,sections.get(block),context,root=root,financial_table=location.startswith('docx/t/') and financial_fact(node_text(body[block])))
             patcher.patch(target, old, new)
             accepted.append(operation)

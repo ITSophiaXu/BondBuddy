@@ -77,6 +77,24 @@ def node_text(node):
     except ImportError:from word_patch import q,paragraph_text
     return "\n".join(paragraph_text(p) for p in node.iter(q("p")))
 
+def table_row_context(table,row):
+    """Keep the leading header hierarchy, stopping before numeric data rows."""
+    try:from .word_patch import q
+    except ImportError:from word_patch import q
+    headers=[]
+    for i,candidate in enumerate(table.findall(q("tr"))[:4]):
+        cells=candidate.findall(q("tc"))
+        if i and any(re.fullmatch(r"[-+−－]?[0-9０-９,.，．%％]+",node_text(cell).strip()) for cell in cells[1:]):break
+        headers.append(node_text(candidate))
+    return node_text(row)+" "+" ".join(headers)
+
+def financial_period_label(text):
+    # A bare numeric cell is never a period heading. Quarter/half-year labels
+    # may change their spelling when a new interim period replaces the old one.
+    from unicodedata import normalize
+    text=re.sub(r"\s+","",normalize("NFKC",text))
+    return bool(re.search(r"20[0-9]{2}(?:年|[-/][0-9]{1,2})",text) and
+                re.fullmatch(r"[0-9０-９年月日季末度至—\-/、，及和一二三四上下半\s]+",text))
 def section_of(text):
     aliases=sorted([(a,c) for c,names in policy()["sections"].items() for a in names],key=lambda x:len(x[0]),reverse=True)
     return next((c for a,c in aliases if a in text),None)
@@ -268,14 +286,14 @@ def validate_operation(data,op,section,context,records=None,root=None,financial_
         for clause in re.split(r"[，,。；;]",old):
             if re.search(r"注册资本|担保方式|担保期限|保证期间|法定代表|成立日期|本期发行金额|票面利率",clause) and clause.strip() and clause.strip() not in new:
                 raise ScopeError("SCOPE_NONFINANCIAL_FACT","不能把合同、工商等非财务字段报成财务数据。")
-        period_only=bool(re.fullmatch(r"[0-9０-９年月日季末度至—\-/、，及和\s]+",old+new))
+        period_only=financial_period_label(old) and financial_period_label(new)
         if not (period_only and financial_table) and ((bool(old) and not financial_fact(old+" "+context)) or (not old and not financial_fact(new+" "+context))):
             raise ScopeError("SCOPE_FINANCIAL_FACT","财务修改须绑定实际财务事实。")
         retained_analysis(old,new,data,op.get("reason"),texts)
-        if topic=="financial_data":
+        if topic=="financial_data" and not (period_only and financial_table):
             mask=lambda t:re.sub(r"[0-9０-９.,，%％+\-—/年月日季末至万亿圆元人民币()\s]","",t)
             if mask(old)!=mask(new):raise ScopeError("SCOPE_FINANCIAL_TEXT","非数字改动须用必要联动/分析主题。")
-        if topic=="financial_link":
+        if topic=="financial_link" and not (period_only and financial_table):
             mask=lambda t:re.sub(r"增长|下降|增加|减少|上升|降低|持续|逐年|稳步|波动|保持|总体|呈|趋势|有所|回升|回落|稳定|扩大|收窄|亏损|盈利|转为|同比|较上年|[0-9０-９.,，%％+\-—/年月日季末至万亿圆元人民币()\s]", "", t)
             if mask(old)!=mask(new):raise ScopeError("SCOPE_LINKED_PROSE","联动主题只允许必要数字、期间、方向和趋势变化。")
         if topic=="financial_analysis" and old and old not in new:
@@ -336,8 +354,8 @@ def document_records(parts):
                 context=node_text(node)
                 cell=next((n for n in para.iterancestors() if n.tag==q("tc")),None)
                 if cell is not None:
-                    row=cell.getparent();table=row.getparent();header=table.find(q("tr"))
-                    context=node_text(row)+" "+(node_text(header) if header is not None else "")
+                    row=cell.getparent();table=row.getparent()
+                    context=table_row_context(table,row)
                 location=f"docx/p/{i}"
                 if cell is not None:
                     location=f"docx/t/{i}/{list(table.findall(q('tr'))).index(row)}/{list(row.findall(q('tc'))).index(cell)}"

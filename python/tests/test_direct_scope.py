@@ -47,6 +47,8 @@ class ScopeTests(unittest.TestCase):
         from bondbuddy_file_authoring.direct_scope import financial_fact
         self.assertTrue(financial_fact("报告期商誉余额"))
         self.assertTrue(financial_fact("货币资金余额"))
+        for label in ("结算备付金","代理买卖证券款","汇兑收益","收到的税费返还"):
+            with self.subTest(label=label):self.assertTrue(financial_fact(label))
     def test_statement_account_cells_are_updated_without_unlocking_other_numeric_cells(self):
         # Regression from the real UI run: both labels are standard statement
         # facts, but neither happened to contain a FIN_WORDS keyword.
@@ -71,6 +73,37 @@ class ScopeTests(unittest.TestCase):
         baseline=package(self.root/"materials/baseline.docx");tracked=package(self.root/"output/tracked.docx")
         self.assertEqual(stories(tracked,False,"BondBuddy-test"),stories(baseline,True))
         self.assertEqual(audit_document(self.data,baseline,tracked,ledger,records)["status"],"passed")
+    def test_multilevel_financial_headers_and_quarter_label_round_trip(self):
+        doc=Document();doc.add_heading("财务会计信息",1)
+        table=doc.add_table(rows=4,cols=3)
+        for row,values in enumerate((("项目","2025年3月末/2025年一季度","2024年末"),
+                                     ("业务板块","收入金额","占比"),("公路收费","10.25","25.00"),
+                                     ("其他服务","20.25","75.00"))):
+            for col,text in enumerate(values):table.cell(row,col).text=text
+        doc.save(self.root/"materials/baseline.docx")
+        quote="2025年1-6月公路收费收入20.50万元。"
+        doc=Document();doc.add_heading("公司甲审计报告",1);doc.add_paragraph(quote);doc.save(self.root/"materials/audit.docx")
+        records=[self.records[0],{**self.records[1],"text":quote}]
+        source=[{"kind":"material","material_id":"audit","location":"docx/p/1","quote":quote}]
+        ops=[self.op(location="docx/t/1/2/1",old="10.25",new="20.50",sources=source),
+             self.op(location="docx/t/1/0/1",old="2025年3月末/2025年一季度",new="2025年6月末/2025年1-6月",
+                     topic="financial_link",sources=source)]
+        (self.root/"input.json").write_text(json.dumps(self.data),encoding="utf-8")
+        (self.root/"scratch/edit-plan.json").write_text(json.dumps({"version":"direct-batch-v2","operations":ops}),encoding="utf-8")
+        with redirect_stdout(io.StringIO()):apply(self.root,"scratch/edit-plan.json")
+        ledger=json.loads((self.root/"output/scope-ledger.json").read_text("utf-8"))
+        self.assertEqual(len(ledger["operations"]),2);self.assertEqual(ledger["rejected"],[])
+        baseline=package(self.root/"materials/baseline.docx");tracked=package(self.root/"output/tracked.docx")
+        self.assertEqual(stories(tracked,False,"BondBuddy-test"),stories(baseline,True))
+        self.assertEqual(audit_document(self.data,baseline,tracked,ledger,records)["status"],"passed")
+    def test_plain_numeric_cell_is_not_a_period_heading(self):
+        from bondbuddy_file_authoring.direct_scope import financial_period_label
+        for text in ("10001","2025","10.25","登记于2025年6月"):
+            self.assertFalse(financial_period_label(text))
+        for text in ("2025年一季度","2025年3月末/2025年一季度","2025年1-6月","２０２５年６月末"):
+            self.assertTrue(financial_period_label(text))
+        with self.assertRaisesRegex(ScopeError,"实际财务事实"):
+            validate_operation(self.data,self.op(old="10001",new="10002"),"finance","工商登记编号 项目",records=self.records,financial_table=True)
     def test_financial_edit_preserves_registered_capital_in_same_paragraph(self):
         op=self.op(old="注册资本100万元，资产200万元",new="注册资本100万元，资产300万元")
         validate_operation(self.data,op,"issuer","公司基本情况",records=self.records)
