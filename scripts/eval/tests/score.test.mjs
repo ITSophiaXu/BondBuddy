@@ -80,7 +80,7 @@ test('new frozen rulers and published scorecards identify the executing scoring 
     assert.equal(artifact.git_commit, head);
     assert.equal(artifact.worktree_clean, clean);
   }
-  assert.equal(ruler.extractor_version, 'eval-expect-5');
+  assert.equal(ruler.extractor_version, 'eval-expect-6-dev');
   assert.equal(card.code_fingerprint, ruler.code_fingerprint);
   for (const [artifact, schemaName] of [[card, 'eval-scorecard-v1'], [ruler, 'expected-changes-v1']]) {
     const schema = loadSchema(schemaName);
