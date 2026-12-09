@@ -89,6 +89,17 @@ def fixture(case='update',transform='identity',name='投资收益',negative=None
     return x,expected
 
 
+
+def extra_observation(transform='identity',mode=None):
+    x,expected=fixture(transform=transform,name='其他应收款');end=x.data['target']['details']['target_reporting_periods'][0]['end'];table=x.source.tables[-1]
+    if mode!='missing_year':
+        declaration=x.source.add_paragraph('报告期间：'+end)._p;x.source.paragraphs[0]._p.addnext(declaration)
+    table.add_column(900000);table.rows[0].cells[-1].text='年初-合并';table.rows[1].cells[-1].text='未经解释计量' if mode=='unknown_measure' else '账面价值'
+    for row in table.rows[2:]:
+        raw=row.cells[1].text;value=f.decimal(raw);row.cells[-1].text=str(value*3) if value is not None else raw
+    if mode=='unknown_value':table.rows[2].cells[-1].text='未解释字符串'
+    return x,expected
+
 def assert_expected(test,table,expected):
     # Generator values are the independent answers. Never read plan.expected.
     actual=[]
@@ -158,3 +169,20 @@ class MergedNoteHeaderTests(unittest.TestCase):
         x,expected=fixture();plan=document_plan(x);self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe'])
         plan['disclosures'][0]['rows'][1][1]=str(Decimal(expected[0][1])*2);before=serialized(x.original._element)
         report=f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element));self.assertTrue(any(g['status']=='rolled_back' for g in report['groups']))
+
+
+    def test_known_other_observation_columns_are_structure_only(self):
+        for transform in ('identity','rename','unit','quarter','half','annual'):
+            with self.subTest(transform=transform):
+                x,expected=extra_observation(transform);plan=document_plan(x);states=[z for z in plan['source_value_states'] if z.get('identity',{}).get('role')=='note']
+                self.assertEqual(len(states),len(expected)*2);self.assertTrue(all(complete(z['identity']) for z in states));self.assertTrue(any(z['identity']['limits'] for z in states))
+                self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe']);self.assertEqual(len(plan['disclosures'][0]['rows'][0]),2)
+                before=copy.deepcopy(x.original._element);count=len(x.original.tables);report=f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(len(x.original.tables),count+1);assert_expected(self,x.original.tables[-1],expected)
+                self.assertFalse(any('年初' in c['text'] for c in f.table_layout(x.original.tables[-1]._tbl)[0]));self.assertTrue(all(not z.get('identity',{}).get('limits') for z in plan['positions'] if z.get('disclosure')))
+                self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before));first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(first,serialized(x.original._element))
+
+    def test_unknown_extra_observations_do_not_disappear_in_projection(self):
+        for mode in ('missing_year','unknown_measure','unknown_value'):
+            with self.subTest(mode=mode):
+                x,_=extra_observation(mode=mode);before=serialized(x.original._element);plan=document_plan(x)
+                self.assertFalse(any(z['safe'] for z in plan.get('disclosures',[])));f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(before,serialized(x.original._element))
