@@ -67,7 +67,10 @@ class QualifiedStatementTests(unittest.TestCase):
       self.assertTrue(positions);self.assertEqual(any(z.get('expected') is not None for z in positions),case in ('update','correct'))
       measure='亿元' if transform=='unit' else '万元';self.assertEqual(record['unit'],measure)
       reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);self.assertEqual(reader.verdict({**record,'value':amount*SCALES[measure]})=='independently_verified',case in ('update','correct'))
-      baseline=copy.deepcopy(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x))
+      baseline=copy.deepcopy(x.original._element);frozen=[z['id'] for z in plan['positions']]
+      report=f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x))
+      self.assertEqual([z['id'] for z in plan['positions']],frozen)
+      self.assertEqual({z['id'] for z in report['positions']},set(frozen));self.assertEqual(len(report['positions']),len(frozen))
       self.assertEqual(f.decimal(f.table_layout(x.original.tables[0]._tbl)[2][col]['text']),amount if case in ('update','correct') else before)
       self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(baseline))
       saved=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(saved,serialized(x.original._element))
