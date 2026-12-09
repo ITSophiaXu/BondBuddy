@@ -1,0 +1,111 @@
+"""Tests first: formal aggregate headings and literal total-noun citations.
+
+Origin: independent raw prose review rejected nominal aggregate references.
+These are accounting-language cases, not a list of private sample aliases.
+"""
+import copy,unittest
+from decimal import Decimal
+from io import BytesIO
+from docx.table import Table
+from .fixtures import TRANSFORMS
+from .test_period_binding import period_document,document_plan,point
+from .raw_sources import from_fixture
+from bondbuddy_file_authoring import financial_occurrences as f
+from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
+from bondbuddy_file_authoring.word_patch import serialized
+from bondbuddy_file_authoring.check import signature,resolve_revisions
+
+AUTHOR='Synthetic formal total citation'
+PAIRS=(('所有者权益合计','所有者权益总额'),('流动资产合计','流动资产总额'),
+       ('非流动资产合计','非流动资产总额'),('流动负债合计','流动负债总额'),('非流动负债合计','非流动负债总额'))
+
+
+def prepared(transform='identity',case='update',pair=PAIRS[0],mode='normal'):
+    x,_,a,_,end,old,unit=period_document('correct',transform);p=x.original.paragraphs[-1];canonical,nominal=pair;precision=4 if transform=='precision' else 2
+    for doc in (x.original,x.source):
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    if f.account(cell.text)=='资产总计':cell.text=canonical
+        table=doc.tables[0]
+        if transform=='rows':
+            target=table.rows[1]._tr;row=table.add_row();row.cells[0].text='货币资金';row.cells[1].text=str(a/7);target.addprevious(row._tr)
+        if transform=='members':
+            row=table.add_row();row.cells[0].text='虚构独立子公司有限公司'
+        if transform=='ordinal':
+            for row in table.rows[1:]:row.cells[0].text='（一）'+row.cells[0].text
+        if transform=='columns':
+            for row in table._tbl.findall(f.q('tr')):row.append(row.findall(f.q('tc'))[0])
+        if transform in ('continued','omitted_header'):
+            # The actual tested aggregate row is in the explicit continuation.
+            target=next(r for r in table.rows if any(f.account(c.text)==canonical for c in r.cells));clone=copy.deepcopy(table._tbl);continued=Table(clone,doc._body)
+            while len(continued.rows)>1:continued._tbl.remove(continued.rows[1]._tr)
+            continued._tbl.append(copy.deepcopy(target._tr));table._tbl.remove(target._tr)
+            # Keep an ordinary parsed row in the first physical table.
+            row=table.add_row();row.cells[0].text='货币资金';row.cells[1].text=str(a/7)
+            if transform=='omitted_header':continued._tbl.remove(continued.rows[0]._tr)
+            cap=doc.add_paragraph('发行人合并资产负债表（续）')._p;table._tbl.addnext(cap);cap.addnext(clone)
+        if transform in ('tables','sections'):
+            cap=doc.add_paragraph('第六节 独立合成说明' if transform=='sections' else '独立合成统计')._p
+            aux=doc.add_table(rows=2,cols=2);aux.cell(0,0).text='合成类别';aux.cell(0,1).text='合成状态';aux.cell(1,0).text='甲';aux.cell(1,1).text='有效'
+            doc.paragraphs[1]._p.addprevious(cap);cap.addnext(aux._tbl)
+    if case=='missing':
+        for table in x.source.tables:
+            for row in list(table.rows):
+                if any(f.account(c.text)==canonical for c in row.cells):table._tbl.remove(row._tr)
+    if case=='ambiguous':
+        x.source.add_paragraph('发行人合并资产负债表 单位：'+unit);t=x.source.add_table(rows=2,cols=2)
+        for cell,text in zip(t.rows[0].cells,('项目',point(end))):cell.text=text
+        for cell,text in zip(t.rows[1].cells,(canonical,str(a*3))):cell.text=text
+    value=a if case=='correct' else a/2
+    label=nominal
+    if mode=='unsupported':label='存货总额'
+    elif mode=='restricted':label='受限'+label
+    elif mode=='subset':label='其中：'+label
+    elif mode=='gross_annotation':label+='（账面余额）'
+    elif mode=='scope_annotation':label+='（母公司口径）'
+    elif mode=='unknown_annotation':label+='（合成未解释分类）'
+    elif mode=='incomplete_total':label=label+'的一部分'
+    owner='其他公司合并' if mode=='foreign' else '发行人母公司' if mode=='scope' else '发行人合并'
+    text=f'截至{point(end)}，{owner}{label}为{value:,.{precision}f}{unit}。公司于{point(old)}签署文件。'
+    body=x.original._element.body;body.remove(p._p);body.insert(len(body)-1,p._p);p.text=text
+    if transform=='width':
+        for doc in (x.original,x.source):
+            for node in doc._element.iter(f.q('t')):
+                if node.text:node.text=node.text.translate(str.maketrans('0123456789','０１２３４５６７８９'))
+    return x,a,canonical,p
+
+
+class FormalTotalCitationTests(unittest.TestCase):
+    def test_raw_formal_totals_four_outcomes_all_transformations(self):
+        for transform in TRANSFORMS:
+            for pair in PAIRS:
+                for case in ('update','correct','missing','ambiguous'):
+                    with self.subTest(transform=transform,pair=pair,case=case):
+                        x,amount,canonical,p=prepared(transform,case,pair);sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name']);before=serialized(x.original._element)
+                        rows=[r for r in reader.certify(x.original._element) if r['kind']=='prose'];self.assertEqual(len(rows),1)
+                        self.assertIsNotNone(rows[0]['key']);self.assertEqual(rows[0]['key'][2],canonical);self.assertEqual(rows[0]['key'][7],'account');self.assertEqual(rows[0]['key'][3],())
+                        if case=='correct':self.assertEqual(rows[0]['review'],'independently_verified')
+                        elif case=='update':self.assertEqual(rows[0]['review'],'independent_value_mismatch')
+                        else:self.assertNotEqual(rows[0]['review'],'independently_verified')
+                        self.assertEqual(before,serialized(x.original._element))
+
+    def test_existing_primary_equity_proposal_is_independently_reviewed_and_reversible(self):
+        for transform in TRANSFORMS:
+            for case in ('update','correct','missing','ambiguous'):
+                with self.subTest(transform=transform,case=case):
+                    x,amount,canonical,p=prepared(transform,case);plan=document_plan(x);original=copy.deepcopy(x.original._element);sources=from_fixture(x);stream=BytesIO();x.original.save(stream);sources['baseline']={'name':'original.docx','content':stream.getvalue()};ids=[z['id'] for z in plan['positions']]
+                    before=serialized(x.original._element);report=f.repair_document(x.original._element,plan,AUTHOR,sources)
+                    if case=='update':
+                        prose=[z for z in report['positions'] if z['kind']=='prose'];self.assertTrue(prose);self.assertTrue(all(z['verdict']=='correct' for z in prose),[(z['verdict'],z.get('reason')) for z in prose]);self.assertEqual([v['value'] for v in f.prose_amounts(f.paragraph_text(p._p))],[amount])
+                    else:self.assertEqual(before,serialized(x.original._element))
+                    self.assertEqual(ids,[z['id'] for z in report['positions']]);self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+                    saved=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(saved,serialized(x.original._element))
+
+    def test_nominal_suffix_cannot_erase_members_measures_scopes_or_foreign_owners(self):
+        for transform in ('identity','rename','unit','quarter','half'):
+            for mode in ('unsupported','restricted','subset','gross_annotation','scope_annotation','unknown_annotation','incomplete_total','foreign','scope'):
+                with self.subTest(transform=transform,mode=mode):
+                    x,_,_,_=prepared(transform,'correct',mode=mode);sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name']);before=serialized(x.original._element)
+                    rows=[r for r in reader.certify(x.original._element) if r['kind']=='prose'];self.assertTrue(rows);self.assertTrue(all(r['review']!='independently_verified' for r in rows))
+                    self.assertEqual(before,serialized(x.original._element))
