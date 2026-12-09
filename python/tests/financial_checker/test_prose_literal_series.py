@@ -34,7 +34,7 @@ def prepared(transform='identity',case='update',mode='normal'):
         if transform=='rows':
             row=table.add_row();row.cells[0].text='货币资金'
             for cell,v in zip(row.cells[1:],values):cell.text=str(v/5)
-            table._tbl.insert(1,row._tr)
+            table.rows[1]._tr.addprevious(row._tr)
         if transform=='members':
             row=table.add_row();row.cells[0].text='虚构独立子公司有限公司'
         if transform=='ordinal':table.rows[1].cells[0].text='（一）'+table.rows[1].cells[0].text
@@ -51,7 +51,7 @@ def prepared(transform='identity',case='update',mode='normal'):
     if case=='missing':
         for table in list(x.source.tables):table._tbl.getparent().remove(table._tbl)
     elif case=='ambiguous':
-        table=x.source.tables[0];clone=copy.deepcopy(table._tbl)
+        table=next(t for t in x.source.tables if any(f.account(c.text)==label for r in t.rows for c in r.cells));clone=copy.deepcopy(table._tbl)
         for node in clone.findall(f.q('tr'))[1].iter(f.q('t')):
             if f.decimal(node.text) is not None:node.text=str(f.decimal(node.text)*3)
         cap=x.source.add_paragraph('发行人合并资产负债表 单位：'+unit)._p;cap.addnext(clone)
