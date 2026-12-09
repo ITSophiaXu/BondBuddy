@@ -166,7 +166,7 @@ class DisplayReconciliationTests(unittest.TestCase):
     def test_repeated_original_identities_require_tracked_table_lineage(self):
         x,table,col,expected,context,_,unit=prepared();other=Table(copy.deepcopy(table._tbl),x.original._body)
         for row in other.rows[1:]:row.cells[col].text=format(Decimal(row.cells[col].text)*2,'f')
-        x.original.add_paragraph('发行人合并利润表 单位：'+unit)._p.addnext(other._tbl);baseline=copy.deepcopy(x.original._element);blob=BytesIO();x.original.save(blob);context['baseline']['content']=blob.getvalue()
+        x.original.add_paragraph('发行人合并利润表（简表） 单位：'+unit)._p.addnext(other._tbl);baseline=copy.deepcopy(x.original._element);blob=BytesIO();x.original.save(blob);context['baseline']['content']=blob.getvalue()
         plan=f.build_plan(x.data,[{'file':'original.docx','blocks':f.layout_document(x.original._element.body)},{'file':'source.docx','financial':True,'blocks':f.layout_document(x.source._element.body)}])
         self.assertTrue(any(z['kind']=='cell' and z.get('expected') is not None and z['account']==NAMES[-1] for z in plan['positions']))
         f.repair_document(x.original._element,plan,AUTHOR,context)
