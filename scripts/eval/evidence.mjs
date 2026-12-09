@@ -20,7 +20,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     case: { type: 'string' }, 'case-dir': { type: 'string' }, home: { type: 'string' },
     docx: { type: 'string' }, rows: { type: 'string' }, changes: { type: 'string' }, 'fixed-ledger': { type: 'string' },
-    destination: { type: 'string' },
+    destination: { type: 'string' }, 'previous-ledger': { type: 'string' },
   } });
   const id = safeId(values.case);
   if (Boolean(values.docx) !== Boolean(values.changes)) throw new Error('EVIDENCE_OUTPUT_AND_CHANGES_REQUIRED');
@@ -61,7 +61,7 @@ async function main() {
     input_path: values.rows ? resolve(values.rows) : null, changes_path: values.changes ? resolve(values.changes) : null,
     output_docx: values.docx ? resolve(values.docx) : null,
     decision_path: privatePath('ignore/' + id + '.jsonl'),
-    fixed_path: fixedPath,
+    fixed_path: fixedPath, previous_ledger: values['previous-ledger'] ? resolve(values['previous-ledger']) : null,
     directory: privatePath(values.destination ? 'evidence/' + safeId(values.destination) : 'evidence'),
   };
   await withCaseLock(registry, id, async () => {

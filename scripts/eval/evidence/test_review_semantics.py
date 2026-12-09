@@ -50,7 +50,7 @@ class ReviewSemanticsTests(unittest.TestCase):
         from test_number_support import document
         ctx = build_numeric_context([])
         loc = document(self.addCleanup,ctx,'output','货币资金','','合并','2024年12月31日')
-        old = {**loc, 'table':loc['table'] + 1}
+        old = document(self.addCleanup,ctx,'original','货币资金','2元','合并','2024年12月31日',shifted=True)
         detail = {'old':{'value':'2','unit':'CNY'},'new':{'blank':True}}
         retain = dict(id='retain',dimension='number',kind='table_cell',expect='retain',actual='changed',
                       raw_state='extra_change',state='retained',ignored=True,detail=detail,old_locator=old,locator=loc)

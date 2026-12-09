@@ -180,4 +180,6 @@ python scripts/eval/compare_scorecards.py BEFORE/scorecard.json AFTER/scorecard.
 
 对一份成稿使用 `--docx <output.docx> --changes <changes.jsonl>` 并用 `--destination <label>` 保存独立结果。程序按成稿位置和实际值写入 B 类依据。摘要、人工确认清单和 20 行分层抽检分别在 `summary.json`、`review.jsonl` 和 `spot-check.md` 中。抽检表供复核人签认。
 
+数字项的 `A5-身份` 记录缺失的身份字段，`A1-候选` 记录同行同值且科目部分匹配的材料位置。两类均建议 `unresolved`。修订台账时，使用 `--previous-ledger <原台账.jsonl> --destination <新标签>`。程序核对原台账、抽检表、封签与逐行分母，保留原抽检表，再从本版的 `A5-身份` 和 `A5` 中按类别与结论追加最多 20 个未抽过的行次。
+
 可选的 `source-evidence/<case_id>/evidence-formulas.json` 以 `case_id`、`expected_sha256` 绑定案例。每个 `rules` 条目指定科目、`op`（sum、difference、share 或 growth）、输入科目及公式定义的材料 SHA-256 和位置。成稿汇总分别标记是否评过、B1–B5 的实际计数以及证据不足仍待人工的数量。

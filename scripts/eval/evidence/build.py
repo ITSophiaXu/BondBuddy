@@ -5,12 +5,14 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .ledger import check_denominator, stratified_sample
+from .ledger import check_denominator
+from .review_sampling import spot_check
 from .publish import encoded, jsonlines, publish, sha
 
-VERSION = 'eval-evidence-1'
+VERSION = 'eval-evidence-2'
 RECOMMENDATION = {'A1': 'no_entry', 'A2': 'no_entry', 'A3': 'missing',
-                  'A4': 'erratum_candidate', 'A5': 'unresolved', 'candidate_support': 'unresolved'}
+                  'A4': 'erratum_candidate', 'A5': 'unresolved', 'A5-身份': 'unresolved',
+                  'A1-候选': 'unresolved', 'candidate_support': 'unresolved'}
 
 
 def read(path):
@@ -122,19 +124,62 @@ def read_output_changes(job, *, binding=None):
 
 def cleared_amount(request, old_value, ctx):
     """Distinguish a cleared required amount from a missing target or a displayed zero."""
-    from .number_support import _site
+    from decimal import Decimal
+    import re
+    from .number_support import _convert, _physical_amount, _site
     original = request['old_locator']
     current = request['output_locator']
-    site = _site(current)
-    node = ctx['output_doc'].get(site)
-    cells = node[1].get('cells', []) if node and 'table' in current else []
-    cell = next((c for c in cells if _site(c.get('locator')) == site), None)
     proof = {'old_locator':original, 'new_locator':current, 'old_amount':old_value,
              'deletion_observation':request['observation']}
-    if _site(original) and cell is not None and not cell['text'].strip():
-        return {'class':'B4', 'evidence':dict(proof,reason='required_financial_amount_cleared')}
-    return {'class':'unassessed', 'needs_review':True,
-            'evidence':dict(proof,reason='cleared_amount_not_physically_confirmed')}
+
+    def unclear(reason):
+        return {'class':'unassessed', 'needs_review':True, 'evidence':dict(proof, reason=reason)}
+
+    def find_cell(index, locator):
+        site = _site(locator)
+        if not site or 'table' not in locator or site not in index:
+            return None, None
+        row = index[site][1]
+        return row, next((c for c in row['cells'] if _site(c['locator']) == site), None)
+
+    old_row, old_cell = find_cell(ctx.get('original_doc', {}), original)
+    new_row, new_cell = find_cell(ctx['output_doc'], current)
+    if new_cell is None or new_cell['text'].strip():
+        return unclear('cleared_amount_not_physically_confirmed')
+    if old_cell is None or not any(c.isdigit() for c in old_cell['text']):
+        return unclear('original_financial_cell_has_no_literal_amount')
+    old = _physical_amount(original, ctx, 'original')
+    if not old or not old['unit'] or not old_value.get('unit') or _convert(old_value['value'],old_value['unit'],old['unit']) != Decimal(old['value']):
+        return unclear('original_financial_amount_or_unit_unconfirmed')
+    proof['old_physical'] = old
+    def identity_before_amount(row, locator):
+        descriptions = []
+        for cell in row['cells']:
+            if cell['locator']['cell'] >= locator['cell']:
+                break
+            value = ''.join(cell['text'].split())
+            if not any(ch.isalpha() for ch in value):
+                continue
+            if re.fullmatch(r'[+−(（-]?[\d,.]+[)）]?(?:万元|亿元|元|倍|年|月|日)', value):
+                continue
+            descriptions.append(value)
+        return descriptions
+
+    original_identity = identity_before_amount(old_row, original)
+    output_identity = identity_before_amount(new_row, current)
+    proof.update(original_row_identity=original_identity, output_row_identity=output_identity)
+    if not original_identity or original_identity != output_identity:
+        return unclear('financial_row_identity_changed')
+    for cell in new_row['cells']:
+        loc = cell['locator']
+        if _site(loc) == _site(current):
+            continue
+        alternate = _physical_amount(loc, ctx, 'output')
+        if alternate and alternate['unit'] and _convert(alternate['value'],alternate['unit'],old['unit']) == Decimal(old['value']):
+            proof['other_location'] = loc
+            return unclear('same_row_amount_at_another_location')
+    return {'class':'B4', 'evidence':dict(proof, reason='required_financial_amount_cleared')}
+
 
 
 def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
@@ -188,7 +233,7 @@ def assess_changes(records, evidence_rows, frozen_items, ctx, target_rows):
         mismatch_states = {'changed_wrong','extra_change','extra_addition','soft_value_mismatch'}
         eligible = (cleared or raw_state in mismatch_states or disposition in mismatch_states or
                     change.get('soft_value_mismatch') or
-                    (classes.get(iid) in {'A3','A4','A5'} and actual in {'changed','added','deleted','removed'}) or
+                    (classes.get(iid) in {'A3','A4','A5','A5-身份','A1-候选'} and actual in {'changed','added','deleted','removed'}) or
                     (deleted and required))
         if not eligible:
             continue
@@ -274,6 +319,8 @@ def build(job):
     changes = []
     output_binding = {}
     if job.get('changes_path'):
+        from .number_support import _doc_index
+        numeric_ctx['original_doc'] = _doc_index(numeric_ctx['alignment_input'][0])
         records = read_output_changes(job, binding=output_binding)
         changes = assess_changes(records, rows, frozen_items, numeric_ctx, {r['item_id']:r for r in inputs if r['evidence_kind']=='number'})
     base = job['case_id'] + '/'
@@ -288,20 +335,17 @@ def build(job):
     stats['v11_comparison'] = {k:dict((c,v) for (p,c),v in comparison.items() if p==k)
                                for k in ('both','v11_only','ledger_only','neither')}
     stats['output_evidence'] = output_summary(changes if job.get('changes_path') else None)
-    review = [r for r in rows if r['class'] in {'A4','A5','candidate_support'} or
+    review = [r for r in rows if r['class'] in {'A4','A5','A5-身份','A1-候选','candidate_support'} or
               (r['kind']=='text' and r['class']=='A3') or r['evidence'].get('needs_review')]
     review.extend(c for c in changes if c['class'] in {'B5','unassessed'})
-    selected = stratified_sample(rows, sha(ledger))
-    sample = ['# 分层抽检', '', '按行号打开同包 JSONL，对照目标定位、材料证据与建议。', '',
-              '| 行号 | item_id | 类别 | 结论 | 目标定位 | 核验依据 | 复核人 | 同意或不符 | 备注 |',
-              '|---:|---|---|---|---|---|---|---|---|']
-    for r in selected:
-        location = json.dumps(r['target_locator'], ensure_ascii=False, separators=(',',':')).replace('|','&#124;')
-        reason = r['evidence'].get('reason','human_reviewed_position').replace('|','&#124;')
-        sample.append(f"| {r['row_number']} | {r['item_id']} | {r['kind']} | {r['class']} | {location} | {reason} | | | |")
+    identity = {'case_id':job['case_id'], 'expected_sha256':job['expected_sha256'],
+                'historical_sha256':frozen['sources']['historical_sha256'], 'gold_sha256':frozen['sources']['gold_sha256'],
+                'materials':[{'role':m['role'],'sha256':m['sha256']} for m in job['materials']]}
+    sample, sample_count, prior = spot_check(rows, sha(ledger), identity, job.get('previous_ledger'))
+    inputs_hashes.update(prior)
     artifacts = {ledger_name:ledger,base+'summary.json':encoded(stats),
                  base+'review.jsonl':jsonlines(review),
-                 base+'spot-check.md':('\n'.join(sample)+'\n').encode()}
+                 base+'spot-check.md':sample}
     if job.get('changes_path'):
         artifacts[base+'output-evidence.jsonl'] = jsonlines(changes)
     if fixed_rows:
@@ -310,7 +354,7 @@ def build(job):
             'historical_sha256':frozen['sources']['historical_sha256'],'gold_sha256':frozen['sources']['gold_sha256'],
             'materials':[{'role':m['role'],'sha256':m['sha256']} for m in job['materials']],
             'inputs':inputs_hashes,'files':{name:sha(content) for name,content in artifacts.items()},
-            'fixed_positions':len(fixed_rows),'review_rows':len(review),'spot_check_rows':len(selected)}
+            'fixed_positions':len(fixed_rows),'review_rows':len(review),'spot_check_rows':sample_count}
     if output_binding:
         meta['output_ruler_binding'] = output_binding
     for field in ('core_path','fixed_path','changes_path','output_docx'):
@@ -322,7 +366,7 @@ def build(job):
     meta['tool_sha256'] = sha(encoded({p.name:sha(p.read_bytes().replace(b'\r\n', b'\n')) for p in tool_files}))
     artifacts[base+'manifest.json'] = encoded(meta)
     publish(job['directory'],ledger_name,artifacts)
-    return {'rows':len(rows),'ledger_sha256':sha(ledger),'review_rows':len(review),'spot_check_rows':len(selected)}
+    return {'rows':len(rows),'ledger_sha256':sha(ledger),'review_rows':len(review),'spot_check_rows':sample_count}
 
 
 if __name__ == '__main__':

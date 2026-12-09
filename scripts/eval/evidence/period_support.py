@@ -3,7 +3,7 @@ from collections import defaultdict
 import re
 
 from scripts.eval.scorers.update import align, disclosure
-from .number_support import _recover_target, _site
+from .number_support import _header_period, _recover_target, _site
 
 
 def _region(locator):
@@ -102,8 +102,8 @@ def _table_binding(node, loc, period, ctx, glossary):
             if not amount_node or amount_node[1].get("is_header") or other["row"] <= loc["row"]:
                 return False
             amount_column = amount_node[2]
-            declared = amount_column.get("periods") or ([amount_column["period"]] if amount_column.get("period") else [])
-            return first <= amount_column["index"] < last and declared == [period]
+            declared = _header_period(amount_column, glossary)
+            return first <= amount_column["index"] < last and declared == period
         return belongs
     # In a period-by-row table the date must explicitly identify the row's
     # reporting period. Maturity, birth and transaction-date columns are distinct.
@@ -143,7 +143,11 @@ def period_row(draft_row, frozen_item, numeric_ctx, amount_index):
     base = {"target":{"location":loc, "period":period}, "searched_materials":ctx.get("material_receipts", {})}
 
     def unresolved(reason, **detail):
-        return {"class":"A5", "evidence":dict(base, reason=reason, needs_review=True, **detail)}
+        fields = {"period_target_or_locator_unavailable":["period"], "period_physical_position_unavailable":["period"],
+                  "period_not_a_unique_financial_date_at_position":["period"], "no_amount_at_bound_period_position":["account"],
+                  "bound_amount_without_same_identity_and_period_source":["account","period"],
+                  "ambiguous_owners_of_bound_amounts":["subject","basis"]}
+        return {"class":"A5-身份", "evidence":dict(base, reason=reason, missing_identity=fields[reason], needs_review=True, **detail)}
 
     if not period or not region or not _site(loc):
         return unresolved("period_target_or_locator_unavailable")

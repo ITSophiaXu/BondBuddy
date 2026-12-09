@@ -56,16 +56,16 @@ class PeriodSupport(TestCase):
                     amount("X", amt, period={"start":"2025-01-01", **PERIOD}), amount("X", amt, tag="A5")]:
             with self.subTest(row=row):
                 r = period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([row]))
-                self.assertEqual(r["class"], "A5")
+                self.assertEqual(r["class"], "A5-身份")
                 self.assertTrue(r["evidence"]["reason"])
         ctx["material_receipts"] = {}
-        self.assertEqual(period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([amount("N",amt)]))["class"], "A5")
+        self.assertEqual(period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([amount("N",amt)]))["class"], "A5-身份")
 
     def test_repeated_same_period_in_two_sentences_and_subject_clause(self):
         loc, amt, ctx = self.example("截至2025年9月30日。2025年9月30日，公司合并资产总额37万元。")
-        self.assertEqual(period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([amount("N",amt)]))["class"], "A5")
+        self.assertEqual(period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([amount("N",amt)]))["class"], "A5-身份")
         loc, amt, ctx = self.example("主体乙截至2025年9月30日，主体甲的资产总额37万元。")
-        self.assertEqual(period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([amount("N",amt)]))["class"], "A5")
+        self.assertEqual(period_row({"gold_locator":loc}, frozen(), ctx, prepare_period_amounts([amount("N",amt)]))["class"], "A5-身份")
 
 
     def test_explicit_series_binds_the_corresponding_number_by_order(self):
@@ -78,7 +78,7 @@ class PeriodSupport(TestCase):
             amounts = prepare_period_amounts([amount("N",dict(PARA,start=start,end=start+4))])
             return period_row({"gold_locator":loc},frozen(),ctx,amounts)
         self.assertEqual(result(correct)["class"], "A1")
-        self.assertEqual(result(wrong)["class"], "A5")
+        self.assertEqual(result(wrong)["class"], "A5-身份")
 
     def test_header_date_binds_its_own_physical_column_only(self):
         def physical(row, col):
@@ -94,4 +94,4 @@ class PeriodSupport(TestCase):
                 (PART,3,2,3):(table,{"is_header":False},column_other,"")}
         ctx=context(node)
         self.assertEqual(period_row({"gold_locator":loc},frozen(),ctx,prepare_period_amounts([amount("N",physical(2,2))]))["class"],"A1")
-        self.assertEqual(period_row({"gold_locator":loc},frozen(),ctx,prepare_period_amounts([amount("N",physical(2,3))]))["class"],"A5")
+        self.assertEqual(period_row({"gold_locator":loc},frozen(),ctx,prepare_period_amounts([amount("N",physical(2,3))]))["class"],"A5-身份")

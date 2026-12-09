@@ -117,8 +117,8 @@ class NumberSupportTests(unittest.TestCase):
 
     def test_unidentified_target_requires_review(self):
         demand = fact("非固定科目", "5", "target/r2", subject="", period="")
-        self.assertEqual("A5",numeric_row(demand,{},build_numeric_context([]))["class"])
-        self.assertEqual("A5",numeric_row({**demand,"value":None},{},build_numeric_context([]))["class"])
+        self.assertEqual("A5-身份",numeric_row(demand,{},build_numeric_context([]))["class"])
+        self.assertEqual("A5-身份",numeric_row({**demand,"value":None},{},build_numeric_context([]))["class"])
 
     def test_stale_output_observation_is_flagged(self):
         ctx = build_numeric_context([])
@@ -156,7 +156,7 @@ class NumberSupportTests(unittest.TestCase):
         ctx = build_numeric_context([])
         ctx["unscoped_rows"] = [ambiguous]
         got = numeric_row(demand,{},ctx)
-        self.assertEqual("A5",got["class"])
+        self.assertEqual("A1-候选",got["class"])
         self.assertIn("input/sheet!A8",str(got["evidence"]))
         different = numeric_row(dict(demand,value="2.20"),{},ctx)
         self.assertEqual("A3",different["class"])

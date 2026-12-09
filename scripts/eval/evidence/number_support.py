@@ -12,8 +12,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.eval.core import sources, draft_core
 from scripts.eval.scorers.update.docx_model import read_docx
-from scripts.eval.scorers.update import numbers
+from scripts.eval.scorers.update import numbers, periods
 from scripts.eval.evidence.numeric_notes import supplement_notes
+from scripts.eval.evidence import numeric_table
 
 
 def _period(value):
@@ -58,12 +59,22 @@ def _display_equal(value, target):
 
 
 def _ref(record):
-    keys = ("material_sha256", "location", "label", "value", "unit", "subject", "basis", "period", "statement", "note_account")
+    keys = ("material_sha256", "location", "label", "value", "unit", "subject", "basis", "period", "statement", "note_account",
+            "qualifier", "identity_evidence")
     return {k: record[k] for k in keys if k in record}
 
 
 def _canon_label(raw):
-    return sources.account(re.sub(r"^\*+(?=[\u3400-\u9fffA-Za-z])", "", sources.compact(raw)))
+    text = sources.compact(raw)
+    text = re.sub(r"\((?:单位[:：]?)?(?:人民币)?(?:亿元|万元|元|%|倍)\)$", "", text)
+    text = re.sub(r"^\*+(?=[\u3400-\u9fffA-Za-z])", "", text)
+    # Editorial particles in cash-flow statement names leave direction, activity and restrictions intact.
+    if "现金" in text or "税费返还" in text:
+        text = text.replace("以及", "及")
+        text = re.sub(r"(收到|支付)的(?=现金|税费返还|(?:其他)?与(?:经营|投资|筹资)活动有关的现金)", r"\1", text)
+        text = re.sub(r"(借款|贷款|投资|债券|股利|利息|商品|劳务|收益|资产|债务)所(?=收到|收回|支付)", r"\1", text)
+        text = re.sub(r"((?:经营|筹资|投资)活动)产生的(?=现金流[入出](?:小计|合计)$)", r"\1", text)
+    return sources.account(text)
 
 
 def build_numeric_context(facts, *, formulas=(), aliases=None):
@@ -121,10 +132,15 @@ def _doc_index(doc):
     for table in doc["tables"]:
         origin = table["locator"]
         physical_title = titles.get((origin["part"], origin["table"]), {}).get("text", "")
+        columns = numeric_table.columns(table, doc.get("glossary_terms", {}))
+        measure_group = ""
         for row in table["rows"]:
+            if re.match(r"^\s*[一二三四五六七八九十]+[、.．]",row.get("label","")):
+                measure_group = row["label"]
+            row = dict(row, measure_group=measure_group)
             for cell in row["cells"]:
                 loc = cell["locator"]
-                col = next((c for c in table["columns"] if c["index"] == cell["col_start"]), {})
+                col = columns.get(cell["col_start"], {})
                 by_location[(loc["part"], loc["table"], loc["row"], loc["cell"])] = (table, row, col, physical_title)
     for p in doc["paragraphs"]:
         loc = p["locator"]
@@ -154,6 +170,47 @@ def _scope(texts):
     return None
 
 
+def _declared_financial_basis(document):
+    """Only a document-wide, explicitly qualified financial reporting policy is inheritable."""
+    found = []
+    for para in document.get("paragraphs", []):
+        for sentence in re.split("[。；;！？!?]", para["text"]):
+            if not (re.search(r"本(?:募集说明书|报告|文件|说明书|招股说明书)", sentence)
+                    and re.search(r"除.{0,15}(?:另有|另行|特别|特殊)|(?:如|若|在)?(?:无|未作|没有)(?:另行|特别|特殊)(?:说明|注明|指明)", sentence)):
+                continue
+            match = re.search(r"(?:财务(?:数据|指标|信息|报表)(?:[、和及与](?:财务)?(?:数据|指标|信息|报表))*)"
+                              r"(?:均|皆|统一|一律|均以)?(?:采用|按照|按|为|以)(?:发行人)?(合并|母公司)(?:财务报表|报表)?口径", sentence)
+            if match:
+                found.append({"basis":sources.scope_of(match[1]), "location":para["locator"], "statement":sentence.strip()})
+    return found[0] if found and len({d["basis"] for d in found}) == 1 else None
+
+
+def _apply_financial_basis(target, context, side, headings):
+    declaration = context.get(side + "_basis_declaration")
+    if target.get("basis") or not declaration or not target.get("subject") or target.get("qualifier"):
+        return
+    label = _labelled(context, target.get("label"))
+    text = " ".join(headings)
+    if (not label or label not in context["buckets"] and label not in context["aliases"].values()
+            or not re.search(r"财务(?:会计|信息|数据|指标|分析|报表)|资产负债表|现金流量表|利润表", text)
+            or re.search(r"备考|预测|模拟|同行|担保人|增信机构|子公司|合营|联营|母公司|本部|合并", text)):
+        return
+    target["basis"] = declaration["basis"]
+    target.setdefault("identity_evidence", {})["basis_declaration"] = declaration
+
+
+def _header_period(column, glossary):
+    text = column.get("header", "")
+    tokens = periods.scan_periods(text, glossary_terms=glossary)
+    if tokens:
+        distinct = {_period(t.get("period")) for t in tokens}
+        if len(distinct) == 1 and () not in distinct:
+            return tokens[0]["period"]
+        return None
+    options = column.get("periods") or ([column["period"]] if column.get("period") else [])
+    return options[0] if len(options) == 1 else None
+
+
 def _native_context(row, frozen, context, side):
     anchor = row.get("source_anchor") or frozen.get("anchor") or {}
     loc = row.get("output_locator") if side == "output" else row.get("gold_locator")
@@ -176,11 +233,7 @@ def _native_context(row, frozen, context, side):
         label = doc_row["label"]
         header = col.get("header", "")
         statement = sources.statement_kind(title or table.get("title") or table.get("caption", ""))
-        options = col.get("periods") or ([col["period"]] if col.get("period") else [])
-        if len(options) == 1:
-            period = options[0]
-        elif options and _period(period) not in [_period(p) for p in options]:
-            period = None
+        period = _header_period(col, context.get(side + "_glossary", {}))
         section = table.get("section", [])
         basis = _scope([header, title, table.get("title"), table.get("caption"), *reversed(section)])
         position = dict(kind="table_cell", anchor=dict(section=section, table_caption=table.get("caption", ""),
@@ -191,54 +244,74 @@ def _native_context(row, frozen, context, side):
         # the financial identity even if the primary row label is a statement account.
         headers = [header, *col.get("header_parts", [])]
         qualified = re.search("坏账|账龄|净额|原值|跌价|减值|计提|准备金|占比|比例|占.*比重", " ".join(headers))
-        if qualified and qualified[0] not in str(label):
-            result["qualifier"] = qualified[0]
+        table_scope = " ".join(x for x in [title, table.get("title"), table.get("caption"), *section] if x)
+        subset = re.search(r"有息(?:债务|负债)|(?:使用权)?受限资产|(?:质押|抵押)资产", table_scope)
+        for restriction in (qualified, subset):
+            if restriction and restriction[0] not in str(label):
+                result["qualifier"] = restriction[0]
+                break
         if entities.get("issuer") and draft_core.issuer_disclosure(position, entities, basis):
             result["subject"] = entities["issuer"]
-    else:
-        text = node["text"]
-        prefix = text[:loc["start"]]
-        sentence = re.split("[。；;！？!?]", prefix)[-1]
-        if not label:
-            # Bind a single account immediately before the amount in the same clause.
-            names = [name for names in sources.LABELS.values() for name in names]
-            matches = re.findall("("+"|".join(re.escape(n) for n in sorted(names,key=len,reverse=True))+
-                                 r")(?:期末余额|金额|余额|数额|总额)?(?:分别)?(?:约)?(?:为|达|达到|是)?[：:，,\s]*$", sentence)
-            if len(matches) == 1:
-                result["label"] = matches[0]
-        basis = _scope([sentence, *reversed(node.get("section", []))])
-        result["basis"] = basis
-        position = dict(kind="narrative_number", anchor=dict(section=node.get("section", []),
-                        metric_label=result.get("label") or "", quote_hint=text),
-                        locator=loc, number={"start":loc["start"], "end":loc["end"]})
-        owner = draft_core.disclosure_owner.attribute(prefix, result.get("label") or "", entities,
-                    draft_core.FINANCIAL_SUBJECTS, None, loc)
-        if owner and owner["status"] == "issuer" and not draft_core.pro_forma_context(sentence):
-            result["subject"] = entities.get("issuer")
+        if side == "target":
+            physical = _physical_amount(loc, context, side)
+            if physical:
+                result.update(physical)
+                if re.fullmatch(r"(?:邮政编码|邮编)[：:]?", str(label).strip()):
+                    result.update(value=None, unit=None, read_reason="printed_postal_identifier")
+                elif not physical.get("unit"):
+                    result["read_reason"] = "printed_table_measure_or_unit_undetermined"
+            else:
+                cell = next((c for c in doc_row["cells"] if _site(c.get("locator")) == site), {})
+                printed = cell.get("text", "").strip()
+                result["value"] = None
+                result["read_reason"] = ("blank_target_cell" if not printed else "nonmonetary_dash"
+                                         if printed in numbers.CELL_ZERO_SYMBOLS else "no_numeric_amount_at_target_cell")
+            _apply_financial_basis(result, context, side, [title, table.get("caption", ""), *section])
+    elif side == "target":
+        physical = _physical_amount(loc, context, side)
+        if physical:
+            result.update(physical)
+            if not physical.get("unit"):
+                result["read_reason"] = "narrative_value_without_a_bound_display_unit"
+        else:
+            result.update(value=None, read_reason="no_numeric_token_at_target_span")
+        result.update(label=None, period=None, basis=None, subject=None)
+        _read_narrative_identity(result, node, context, side, anchor_label=label)
+        _apply_financial_basis(result, context, side, node.get("section", []))
     return result
 
 
 def _spreadsheet_candidates(data, sha):
     for sheet, rows, percentages in sources._workbook(data):
         meta = sources._table_meta(sheet, rows)
+        index_columns = {c for _,cells in rows[:12] for c,v in cells.items()
+                         if sources.compact(v) in {"行次", "行号", "序号", "项目编号", "代码", "编号"}}
         for rownum, cells in rows:
-            text_cells = {c:v for c,v in cells.items() if re.search(r"[\u3400-\u9fff]",v) and len(v)<=120 and not sources.number(v)}
-            amounts = {}
-            for col, raw in cells.items():
-                unit = "PERCENT" if (rownum,col) in percentages else meta.get("unit")
-                amount, unit = sources._cell_amount(raw,unit)
-                if amount is not None:
-                    amounts[col] = (amount,unit)
-            for label_col, label in text_cells.items():
+            # Financial statements can print two independent sets of accounts side by side.
+            # A label owns its following amount columns only up to the next printed label.
+            labels = []
+            for col in sorted(cells, key=lambda c: (len(c), c)):
+                value = cells[col]
+                if (col not in index_columns and re.search(r"[\u3400-\u9fff]", value) and len(value)<=120
+                        and sources._cell_amount(value,meta.get("unit"))[0] is None):
+                    labels.append((col,value))
+            for i,(label_col,label) in enumerate(labels):
                 label_at = f"{sheet}!{label_col}{rownum}"
                 shared = {"material_sha256":sha, "label":sources.account(label),"label_location":label_at,
                           "subject":meta.get("entity"),"basis":meta.get("scope")}
-                if not amounts:
-                    yield {**shared, "value":None, "location":label_at}
-                for col,(amount,unit) in amounts.items():
-                    if col != label_col:
-                        yield {**shared, "value":amount,"unit":unit,"location":f"{sheet}!{col}{rownum}",
-                               "period":meta["columns"].get(col)}
+                next_col = labels[i+1][0] if i+1<len(labels) else None
+                amounts = []
+                for col, raw in cells.items():
+                    key = (len(col),col)
+                    if (key <= (len(label_col),label_col) or next_col and key >= (len(next_col),next_col)
+                            or col in index_columns or meta["columns"] and col not in meta["columns"]):
+                        continue
+                    unit = "PERCENT" if (rownum,col) in percentages else meta.get("unit")
+                    amount, unit = sources._cell_amount(raw,unit)
+                    if amount is not None:
+                        amounts.append({**shared,"value":amount,"unit":unit,"location":f"{sheet}!{col}{rownum}",
+                                        "period":meta["columns"].get(col)})
+                yield from amounts or [{**shared,"value":None,"location":label_at}]
 
 
 def _word_candidates(doc, sha):
@@ -247,13 +320,25 @@ def _word_candidates(doc, sha):
         for row in table["rows"]:
             if not row.get("label") or not row["cells"]:
                 continue
-            first = row["cells"][0]
-            for cell in row["cells"][1:]:
-                col = columns.get(cell["col_start"],{})
-                amount,unit = sources._cell_amount(cell["text"],col.get("unit") or cell.get("unit") or table.get("unit"))
+            label = _canon_label(row["label"])
+            label_cell = None
+            for cell in sorted(row["cells"], key=lambda c: c["col_start"]):
+                text = cell["text"].strip()
+                if label and _canon_label(text) == label:
+                    label_cell = cell
+                    continue
+                if label_cell is None or not text:
+                    continue
+                col = columns.get(cell["col_start"], {})
+                if re.fullmatch(r"行次|行号|序号|编号|代码", sources.compact(col.get("header", ""))):
+                    continue
+                unit = numeric_table.unit(table,row,col,cell,table.get("title",""))
+                amount,unit = sources._cell_amount(text,unit)
                 if amount is not None:
-                    yield {"material_sha256":sha,"label":sources.account(row["label"]), "value":amount,"unit":unit,
-                           "label_location":first["locator"],"location":cell["locator"],"period":col.get("period")}
+                    yield {"material_sha256":sha,"label":sources.account(label_cell["text"]),"value":amount,"unit":unit,
+                           "label_location":label_cell["locator"],"location":cell["locator"],"period":col.get("period")}
+                elif re.search(r"[\u3400-\u9fff]", text):
+                    label_cell = None
 
 
 def _partial_row_evidence(target, context):
@@ -265,17 +350,19 @@ def _partial_row_evidence(target, context):
     for source in context.get("unscoped_rows", ()):
         if term not in source["label"]:
             continue
-        compatible = (not source.get("period") or _period(source["period"]) == _period(target.get("period")))
+        compatible = (not source.get("period") or not target.get("period")
+                      or _period(source["period"]) == _period(target["period"]))
         compatible &= not (source.get("basis") and target.get("basis") and source["basis"]!=target["basis"])
         compatible &= not (source.get("subject") and target.get("subject")
                             and sources.compact(source["subject"])!=sources.compact(target["subject"]))
-        # An undeclared scale is a hypothesis and can only place the item in review.
-        units = [source["unit"]] if source.get("unit") else list(sources.MONEY) if target_unit in sources.MONEY else []
+        # An unknown source unit cannot establish the same displayed value.
+        units = [source["unit"]] if source.get("unit") else []
         possible_units = [u for u in units if _display_equal(_convert(source["value"],u,target_unit),target)]
         candidate = {**_ref(source), "label_location":source["label_location"], "same_row_display_units":possible_units,
                      "known_identity_compatible":compatible}
         raw_hits.append(candidate)
-        if compatible and possible_units and (Decimal(sources.number(target["value"])) or term == source["label"]):
+        if (compatible and possible_units and term != _canon_label(source["label"])
+                and Decimal(sources.number(target["value"])) != 0):
             qualified_hits.append(candidate)
     return raw_hits, qualified_hits
 
@@ -318,6 +405,8 @@ def build_material_context(materials, target_cutoff, target_docx, historical_doc
     context["entities"] = draft_core.infer_entities(old, target, core.get("entities"))
     context["alignment_input"] = (old, target, target_cutoff)
     context["target_doc"] = _doc_index(target)
+    context["target_glossary"] = target.get("glossary_terms", {})
+    context["target_basis_declaration"] = _declared_financial_basis(target)
     output_model = read_docx(output_docx) if output_docx else {}
     context["output_doc"] = _doc_index(output_model) if output_model else {}
     context["output_glossary"] = output_model.get("glossary_terms", {})
@@ -349,6 +438,10 @@ def _compute_rule(rule, target, context):
     operands, records = [], []
     op = rule["op"]
     for operand in rule.get("inputs", []):
+        if any(operand.get(k) and operand[k] != target.get(k) for k in ("subject", "basis")):
+            return None
+        if operand.get("period") and _period(operand["period"]) != _period(target.get("period")) and op not in {"difference", "growth"}:
+            return None
         identity = dict(target, **operand)
         candidates = [s for s in context["buckets"].get(_labelled(context,identity["label"]), ())
                       if _identical(identity, s)]
@@ -402,12 +495,30 @@ def _core_value(position, metric, checked, target):
                         "result":str(raw), "unit":unit}
 
 
+def _shown(value, target):
+    places = target.get("decimal_places")
+    if places is None:
+        places = max(0, -Decimal(sources.number(target["value"])).as_tuple().exponent)
+    if type(places) is not int or not 0 <= places <= 100:
+        return None
+    with localcontext() as calc:
+        calc.prec = 650
+        return value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
 def _assess(target, context, core_records=()):
     base = {"target":_ref(target), "searched_materials":context["material_receipts"]}
     def result(tag, reason, **detail):
         return {"class":tag, "evidence":dict(base, reason=reason, **detail)}
-    if target.get("value") is None or not target.get("unit"):
-        return result("A5","target_amount_or_unit_unavailable")
+    fields = {"amount":sources.number(target.get("value")) is not None, "unit":target.get("unit"),
+              "account":_labelled(context,target.get("label")), "period":_period(target.get("period")),
+              "subject":sources.compact(target.get("subject")), "basis":target.get("basis")}
+    missing = [field for field, known in fields.items() if not known]
+    if target.get("qualifier"):
+        missing.append("qualifier")
+    if "amount" in missing or "unit" in missing:
+        return result("A5-身份", "target_amount_or_unit_unavailable", missing_identity=missing,
+                      read_reason=target.get("read_reason", "no_located_target_amount_or_unit"))
     label = _labelled(context, target.get("label"))
     for position, metric, checked in core_records:
         checks = position["anchor"]
@@ -415,20 +526,49 @@ def _assess(target, context, core_records=()):
         if not label or label != _labelled(context,oldlabel):
             continue
         anchored = (checks.get("column") or {}).get("period") or checks.get("period")
-        if not _period(anchored) or _period(anchored) != _period(target.get("period")):
+        if (not _period(anchored) or target.get("period") and _period(anchored) != _period(target["period"])
+                or len(core_records) != 1 or target.get("qualifier") or not checked):
             continue
-        if len(core_records)!=1 or target.get("qualifier"):
+        owners = {(c.get("subject"),c.get("basis")) for c in checked.values()}
+        if len(owners) != 1:
+            continue
+        owner, basis = next(iter(owners))
+        if (not owner or not basis or position.get("metric_scope", basis) != basis
+                or target.get("basis") and target["basis"] != basis
+                or target.get("subject") and sources.compact(target["subject"]) != sources.compact(owner)):
+            continue
+        # A registered frozen position fixes missing identity components only at its exact slot.
+        if not all(dict(_period(c.get("period"))).get("end") == dict(_period(anchored)).get("end") for c in checked.values()):
             continue
         quantity = _core_value(position, metric, checked, target)
         if quantity and quantity[0] is not None:
             value, tag, details = quantity
+            identity = dict(target, subject=owner, basis=basis, period=anchored)
             return result(tag if _display_equal(value,target) else "A4","verified_metric_position",
-                          metric_key=metric["key"], pos_id=position["pos_id"], **details)
+                          target=_ref(identity), metric_key=metric["key"], pos_id=position["pos_id"], **details)
     candidates = context["buckets"].get(label, ())
     rules = context["formulas"].get(label, ())
-    if target.get("qualifier") or not (label and target.get("subject") and target.get("basis") and target.get("period")):
-        return result("A5", "unresolved_disclosure_identity", qualifier=target.get("qualifier"),
-                      candidate_count=len(candidates), candidate_locations=[_ref(c) for c in candidates])
+    if missing == ["basis"]:
+        by_basis = defaultdict(list)
+        for record in candidates:
+            basis = record.get("basis")
+            if basis and _identical(dict(target, basis=basis), record):
+                value = _convert(record["value"],record.get("unit"),target["unit"])
+                if value is not None:
+                    by_basis[basis].append((record, value))
+        supported = [(record,v) for entries in by_basis.values() for record,v in entries]
+        if len(by_basis) > 1 and len({_shown(v, target) for _,v in supported}) > 1:
+            return result("A5", "multiple_materially_supported_bases",
+                          candidates=[_ref(c) for c,_ in supported])
+    if missing:
+        if not target.get("qualifier"):
+            _, equivalent = _partial_row_evidence(target, context)
+            if equivalent:
+                return result("A1-候选", "partial_account_same_row_value_identity_unresolved",
+                              missing_identity=missing, candidates=equivalent)
+        return result("A5-身份", "unresolved_disclosure_identity", missing_identity=missing,
+                      qualifier=target.get("qualifier"), candidate_count=len(candidates),
+                      candidate_locations=[_ref(c) for c in candidates])
 
     same = [c for c in candidates if _identical(target,c)]
     comparable = [(c,_convert(c["value"],c["unit"],target["unit"])) for c in same]
@@ -444,7 +584,10 @@ def _assess(target, context, core_records=()):
                 return result("A3", "display_precision_unavailable")
             values = {v.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP) for c,v in comparable}
         tag = "A5" if len(values)>1 else "A1" if all(hits) else "A4"
-        return result(tag, "dated_scoped_material", sources=[_ref(c) for c,v in comparable])
+        refs = [_ref(c) for c,v in comparable]
+        if tag == "A5":
+            return result(tag, "dated_scoped_material", candidates=refs)
+        return result(tag, "dated_scoped_material", sources=refs)
     for rule in rules:
         calc = _compute_rule(rule,target,context)
         if calc:
@@ -452,7 +595,7 @@ def _assess(target, context, core_records=()):
             return result("A2" if _display_equal(value,target) else "A4","identity_bound_formula", **detail)
     lexical, equivalent = _partial_row_evidence(target,context)
     if equivalent:
-        return result("A5","partial_account_same_row_value_identity_unresolved", candidates=equivalent,
+        return result("A1-候选","partial_account_same_row_value_identity_unresolved", candidates=equivalent,
                       lexical_candidate_count=len(lexical))
     return result("A3", "no_comparable_dated_source_or_formula" if candidates or rules else "no_located_account_or_explicit_formula",
                   other_identity_count=len(candidates), lexical_candidate_count=len(lexical), lexical_candidates=lexical)
@@ -498,6 +641,14 @@ def numeric_row(draft_row, frozen_item, context):
     else:
         target = _native_context(draft_row, frozen_item, context, "target")
     records = context["positions"].get(_site(draft_row.get("gold_locator")), ())
+    if len(records) == 1 and not target.get("unit") and target.get("value") is not None:
+        pos, _, _ = records[0]
+        frozen_number = pos.get("gold_number") or {}
+        unit = frozen_number.get("unit")
+        if (unit and _display_equal(_convert(frozen_number.get("value"),unit,unit),target)
+                and frozen_number.get("decimal_places") == target.get("decimal_places")):
+            target["unit"] = unit
+            target.setdefault("identity_evidence", {})["unit_from_verified_position"] = pos["pos_id"]
     result = _assess(target, context, records)
     if draft_row.get("arithmetic_join"):
         result["evidence"]["unbound_arithmetic_candidates"] = draft_row["arithmetic_join"].get("total",0)
@@ -507,7 +658,9 @@ def numeric_row(draft_row, frozen_item, context):
 def _output_vocabulary(context):
     if "output_vocabulary" not in context:
         labels = set(context["aliases"])
-        labels.update(_canon_label(s["label"]) for rows in context["buckets"].values() for s in rows)
+        for records in context["buckets"].values():
+            for record in records:
+                labels.update((_canon_label(record["label"]), sources.account(record["label"])))
         labels.update(rule["label"] for rules in context["formulas"].values() for rule in rules)
         for positions in context["positions"].values():
             for pos, _, _ in positions:
@@ -517,7 +670,7 @@ def _output_vocabulary(context):
     return context["output_vocabulary"]
 
 
-def _read_narrative_identity(target, block, context):
+def _read_narrative_identity(target, block, context, side="output", anchor_label=None):
     from scripts.eval.scorers.update import align, disclosure, periods
     loc = target["location"]
     text = block["text"]
@@ -526,27 +679,15 @@ def _read_narrative_identity(target, block, context):
         return
     offset, sentence = sentence_at
     start, end = loc["start"]-offset, loc["end"]-offset
-    glossary = context.get("output_glossary", {})
+    glossary = context.get(side + "_glossary", {})
     compact = sources.compact(sentence)
     names = {name:{} for name in _output_vocabulary(context) if name in compact}
+    if anchor_label and len(anchor_label)>1 and anchor_label in compact:
+        names[anchor_label] = {}
     bound = next((t for t in align._narrative_tokens(sentence,glossary,names,core_accounts=True)
                   if (t["start"],t["end"])==(start,end)),None)
-    if not bound or not bound["label"]:
-        return
     mentions = align._narrative_mentions(sentence,names,core_accounts=True)
-    mention = next((m for m in mentions if m[0]==bound["mention_start"]),None)
-    if not mention:
-        return
-    # A shorter dictionary name inside a qualified account cannot establish that account.
-    if re.search(r"(?:其他|受限|非流动|其中的|境外|少数股东)[的\s]*$",sentence[:mention[0]]):
-        return
-    if re.match(r"\s*(?:的)?(?:账面净额|账面余额|账面价值|减值准备|坏账准备|公允价值)",sentence[mention[1]:start]):
-        return
-    label = bound["label"]
-    target["label"] = label
-    actual_scope = align._narrative_scope(sentence,mention,start)
-    if actual_scope != "ambiguous":
-        target["basis"] = actual_scope or _scope(reversed(block.get("section",[])))
+    mention = next((m for m in mentions if bound and m[0]==bound.get("mention_start")),None)
     dates = periods.scan_periods(sentence,glossary_terms=glossary)
     tenure = disclosure.tenure_date_spans(sentence) if dates else set()
     dates = [d for d in dates if (d["start"],d["end"]) not in tenure]
@@ -564,7 +705,7 @@ def _read_narrative_identity(target, block, context):
         when = None
         if len(dates)==1 and (dates[0]["end"]<=start or local_dates):
             when = dates[0].get("period")
-        elif len(local_dates)==1 and left<=mention[0]:
+        elif len(local_dates)==1 and mention and left<=mention[0]:
             date = local_dates[0]
             is_list_member = any(
                 (first is date or second is date)
@@ -573,6 +714,37 @@ def _read_narrative_identity(target, block, context):
             if not is_list_member:
                 when = date.get("period")
     target["period"] = when
+    label = bound["label"] if bound and bound.get("label") and mention else ""
+    if label:
+        target["label"] = label
+        prefix_qualifier = re.search(r"(?:其他|受限|非流动|其中的|境外|少数股东)[的\s]*$",sentence[:mention[0]])
+        bridge = sentence[mention[1]:start]
+        suffix_qualifier = re.match(r"\s*(?:的)?(?:账面净额|账面余额|账面价值|减值准备|坏账准备|公允价值|"
+                                    r"融资租赁|租赁|抵押|质押|受限|不含|剔除)",bridge)
+        delta = re.search(r"(?:较|比|环比|同比)[^，,；;。]{0,20}?"
+                          r"(?:增加|增多|增长|上升|减少|下降|降低)(?!至|到|为)", bridge)
+        for restriction in (prefix_qualifier, suffix_qualifier, delta):
+            if restriction:
+                target["qualifier"] = restriction[0].strip()
+                break
+        # A value after an explicit deduction belongs to the resulting amount.
+        # The nearest recognized account may be the last subtracted operand.
+        left = max((i+1 for i,c in enumerate(sentence[:start]) if c in "，,；;"), default=0)
+        deduction = re.search(r"(?:扣除|剔除|扣减)([^，,；;。]+?)[以之]?后(?:的)?"
+                              r"([^，,；;。]+?)(?:合计为|合计|为|是|达|约为)$", sentence[left:start])
+        if deduction:
+            label = deduction[2].strip()
+            target.update(label=label, qualifier=deduction[0].strip())
+        actual_scope = align._narrative_scope(sentence,mention,start)
+        if deduction and not actual_scope:
+            prefix = sentence[:start]
+            declared = re.search(r"(?:^|[，,；;])\s*(?:公司|发行人|本公司)(合并|母公司|公司本部)"
+                                 r"(?:财务)?(?:报表)?口径(?:下|内)", prefix)
+            if (declared and len(set(re.findall(r"合并|母公司|公司本部|单体|个别", prefix))) == 1
+                    and not re.search(r"子公司|担保人|标的公司|交易对手", prefix[declared.end():])):
+                actual_scope = sources.scope_of(declared[1])
+        if actual_scope != "ambiguous":
+            target["basis"] = actual_scope or _scope(reversed(block.get("section",[])))
     entities = context["entities"]
     prefix = sentence[:start]
     owner = draft_core.disclosure_owner.attribute(prefix,label,entities,draft_core.FINANCIAL_SUBJECTS,None,loc)
@@ -610,13 +782,16 @@ def _physical_amount(locator, context, side="output"):
         node = context[side + "_doc"].get(site)
         if not node:
             return None
-        table, row, column, _ = node
+        table, row, column, title = node
         cell = next((c for c in row["cells"] if _site(c.get("locator")) == site), None)
         if not cell:
             return None
-        row_unit = numbers.unit_from_text(row["label"]) if re.search(r"[（(%％]", row["label"]) else None
-        unit = row_unit or column.get("unit") or cell.get("unit") or table.get("unit")
+        unit = numeric_table.unit(table,row,column,cell,title)
+        if cell["text"].strip() in numbers.CELL_ZERO_SYMBOLS and _unit(unit) not in sources.MONEY:
+            return None
         parsed = numbers.parse_number(cell["text"],context="cell",unit=unit)
+        if parsed.get("status") == "value" and not parsed.get("unit") and unit in numeric_table.OTHER_UNITS:
+            parsed = dict(parsed, unit=unit)
     else:
         paragraph = context[side + "_doc"].get(site[:2])
         if not paragraph:
