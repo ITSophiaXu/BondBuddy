@@ -222,7 +222,21 @@ def score_document(job, *, metrics, issuer_disclosure):
         output = None
     empty = {"paragraphs": [], "tables": [], "headings": [], "toc": [], "sections": [], "formula_notes": []}
     actual = output if output is not None else empty
-    glossary = (table or {}).get("periods", {}).get("glossary_terms", {})
+    gold_hash = expected["sources"].get("gold_sha256")
+    output_hash = file_hash(output_path)
+    reference = None
+    if gold_hash:
+        path = job.get("gold_path")
+        if not path or not Path(path).is_file() or file_hash(path) != gold_hash:
+            raise ValueError("SCORE_TEXT_REFERENCE_TAMPERED")
+        reference = output if output is not None and output_hash == gold_hash else docx_model.read_docx(path)
+
+    if "glossary_terms" in expected:
+        glossary, glossary_source = expected["glossary_terms"], "expected"
+    elif reference is not None:
+        glossary, glossary_source = reference["glossary_terms"], "gold"
+    else:
+        glossary, glossary_source = {}, "none"
     comparison = align.compare_documents(base, actual, target=expected["target"], glossary_terms=glossary, metrics=metrics)
     reference_changes = expected.get("text_changes", [])
     reference_tenure = set()
@@ -236,19 +250,13 @@ def score_document(job, *, metrics, issuer_disclosure):
         legacy_decisions = [{k: d[k] for k in ("item_id", "line", "decision", "output_form_sha256")}
                             for d in changes.active_decisions(decisions, case["case_id"]).values()
                             if d.get("item_id") in prior_sentences]
-    gold_hash = expected["sources"].get("gold_sha256")
-    output_hash = file_hash(output_path)
     prior = None
-    if gold_hash:
-        path = job.get("gold_path")
-        if not path or not Path(path).is_file() or file_hash(path) != gold_hash:
-            raise ValueError("SCORE_TEXT_REFERENCE_TAMPERED")
-        reference = output if output is not None and output_hash == gold_hash else docx_model.read_docx(path)
-        if reference is output and glossary == reference["glossary_terms"]:
+    if reference is not None:
+        if reference is output:
             prior = comparison
         else:
             prior = align.compare_documents(base, reference, target=expected["target"],
-                                            glossary_terms=reference["glossary_terms"], metrics=metrics)
+                                            glossary_terms=glossary, metrics=metrics)
     if prior is not None and (no_raw_text or expected.get("period_alignment") != "separate_tenure"):
         if expected.get("period_alignment") != "separate_tenure":
             prepared, period_replay = text_review.replay_legacy_periods(expected, prior, decisions)
@@ -342,10 +350,15 @@ def score_document(job, *, metrics, issuer_disclosure):
                 stream.write(_encoded(record) + b"\n")
     version = _digest(_encoded([file_hash(stage / f) for f in ("changes.jsonl", "core.jsonl", "evidence.json", "text-audit.jsonl")]))
     ref = job["scores_ref"] + "/" + version + "/"
+    core_glossary = (table or {}).get("periods", {}).get("glossary_terms", {})
+    glossary_mismatch = sum(glossary.get(key) != core_glossary.get(key)
+                            for key in glossary.keys() | core_glossary.keys()) if table else 0
     card = {"version": "eval-scorecard-v1", "run_id": run["run_id"] if run else job["debug_id"],
             "case_id": case["case_id"], "arm": run["arm"] if run else "debug",
             "purpose": run["purpose"] if run else "debug", **identity,
             "expected_sha256": effective_hash,
+            "glossary_source": glossary_source, "glossary_sha256": _digest(_encoded(glossary)),
+            "glossary_mismatch": glossary_mismatch,
             "core_metrics_sha256": job["core"]["sha256"] if table else None,
             "ignore_list_sha256": job["ignore_sha256"], "hard_gates": status, "states": states, "core": summary,
             "scores": stats, "flags": flags, "alignment": comparison["alignment"], "verdict": verdict,

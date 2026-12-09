@@ -18,7 +18,7 @@ ROOT = EVAL_DIR.parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-EXTRACTOR_VERSION = "eval-expect-5"
+EXTRACTOR_VERSION = "eval-expect-6-dev"
 DIMENSIONS = {"number": "N", "text": "T", "structure": "S", "format": "F"}
 NUMERIC = {"table_cell", "narrative_number"}
 PRESERVE_STRUCTURE = {"heading", "toc_entry", "table_shape", "formula_note"}
@@ -177,7 +177,7 @@ def validate_override(accept_low, reason):
 
 
 def make_expected(case_id, sources, target, comparison, *, source_index, format_equal,
-                  freeze=False, accept_low=False, reason=None, extractor_version=EXTRACTOR_VERSION):
+                  freeze=False, accept_low=False, reason=None, extractor_version=EXTRACTOR_VERSION, glossary_terms=None):
     validate_override(accept_low, reason)
     raw = comparison["alignment"]
     total, aligned = raw["historical_paragraphs"], raw["aligned"]
@@ -202,10 +202,16 @@ def make_expected(case_id, sources, target, comparison, *, source_index, format_
     for item in items:
         counts[item["expect"]] += 1
         counts[item["strength"]] += 1
-    if "text_blocks" not in comparison and extractor_version == EXTRACTOR_VERSION:
-        extractor_version = "eval-expect-4"
+    if extractor_version == EXTRACTOR_VERSION:
+        # Saved comparisons without raw text or the original glossary retain their earlier format.
+        if "text_blocks" not in comparison:
+            extractor_version = "eval-expect-4"
+        elif glossary_terms is None:
+            extractor_version = "eval-expect-5"
     expected = dict(version="expected-changes-v1", case_id=case_id, extractor_version=extractor_version,
                     sources=sources, target=target, alignment=alignment, counts=counts, items=items)
+    if extractor_version == EXTRACTOR_VERSION:
+        expected["glossary_terms"] = glossary_terms
     if "text_blocks" in comparison:
         expected["text_changes"] = text_review.freeze_text_changes(comparison["text_blocks"])
         expected["text_locations"] = text_review.reference_locations(comparison["text_blocks"])
@@ -263,7 +269,7 @@ def build_case(case_id, *, case_directory=None, home=None, freeze=False, accept_
     source_index = build_source_index(financial, cutoff) if gold_path else None
     expected, deviations = make_expected(case_id, sources, target, comparison, source_index=source_index,
                                          format_equal=docx_format.equivalent, freeze=freeze,
-                                         accept_low=accept_low, reason=reason)
+                                         accept_low=accept_low, reason=reason, glossary_terms=glossary)
     expected.update(identity)
     receipt = call_store("freeze" if freeze else "draft", case_id, case_directory=case_directory, home=home,
                          payload={"expected": expected, "deviations": deviations})
