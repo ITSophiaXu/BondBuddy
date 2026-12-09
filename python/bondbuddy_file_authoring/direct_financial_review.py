@@ -15,7 +15,7 @@ from lxml import etree as E
 
 from .check import parse_xml, resolve_revisions
 from .word_patch import q, paragraph_text
-from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name
+from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name,literal_spans
 from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS,ROLE_EQUIVALENCE
 
 EQUATIONS=REVIEW_RULES['statement_equations']['equations']
@@ -132,7 +132,7 @@ def _qualified_statement_item(title,label,path=(),entities=(),owner=None,path_pl
     return families[0] if len(families)==1 else None
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None,note_context=None):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None,note_context=None,formal_total=False):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
     if header_nodes:
@@ -140,6 +140,9 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     title=compact(semantic_text(title,(owner,)));label=compact(label);header=compact(semantic_text(header,(owner,)))
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
+    if base is None and formal_total:
+        from .direct_financial_totals import FORMAL_TOTAL_ACCOUNTS
+        if canonical in FORMAL_TOTAL_ACCOUNTS:base=canonical
     stated_flow=bool(re.search(r'利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
     literal_statement_item=base is None and _literal_statement_item(title,raw_label,member_path,member_entities,owner)
     if literal_statement_item:base=canonical
@@ -251,6 +254,7 @@ def _cells(table):
 def _prose_observations(text,bi,owner,current_scope,baseline_periods):
     observations=[]
     paragraph_scope=current_scope
+    from .direct_financial_totals import FORMAL_TOTAL_CITATIONS
     amounts=re.compile(r'([-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)\s*(亿元|万元|元|%|倍)')
     for clause_match in re.finditer(r'[^。；;]+',text):
         clause=clause_match[0];dates=[d for d in periods(clause) if not within_declared_name(clause,d['span'],(owner,))]
@@ -260,14 +264,18 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             overlap=[d for d in dates if declaration.start(1)<d['span'][1]<=declaration.end(1)]
             if overlap:raw_label=raw_label[max(d['span'][1] for d in overlap)-declaration.start(1):]
             raw_label=re.sub(REVIEW_RULES['reference_amount_suffix']['pattern'],'',raw_label)
-            suffixes=[a for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
-            label=max(suffixes,key=len) if suffixes else raw_label
+            suffixes=[(a,a,False) for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
+            suffixes.extend((literal,canonical,True) for literal,canonical in FORMAL_TOTAL_CITATIONS if raw_label.endswith(literal))
+            label,nominal_label,nominal=(max(suffixes,key=lambda x:len(x[0])) if suffixes else (raw_label,raw_label,False))
+            nominal_candidate=nominal
             qualifier=raw_label[:-len(label)]
-            names_owner=isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
-            qualifier=qualifier[len(owner):] if names_owner else qualifier
+            owner_end=next((hi for lo,hi in literal_spans(qualifier,(owner,)) if lo==0),0) if nominal_candidate else 0
+            names_owner=bool(owner_end) if nominal_candidate else isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
+            qualifier=qualifier[owner_end if nominal_candidate else len(owner):] if names_owner else qualifier
             qualifier_residual=qualifier
             for _,pattern,_,_ in (*MEASURES,*LIMITS):qualifier_residual=re.sub(pattern,'',qualifier_residual)
-            if qualifier_residual and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier_residual):label=raw_label
+            if qualifier_residual and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier_residual):label=raw_label;nominal=False
+            elif nominal:label=nominal_label
             stop=declarations[index+1].start() if index+1<len(declarations) else len(clause)
             matches=list(amounts.finditer(clause,declaration.end(),stop))
             local=[d for d in dates if d['span'][1]<=declaration.end() and not _event_date(clause,d,owner)]
@@ -296,12 +304,37 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 # literal-reference review cannot certify them as balances.
                 derived=bool(re.search(REVIEW_RULES['derived_clause']['pattern'],tail))
                 semantic_qualifier=re.sub(REVIEW_RULES['reference_prefix']['pattern'],'',qualifier)
-                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2]) if dt and not derived else None
+                promotion_safe=True
+                if nominal:
+                    from .direct_financial_totals import unquoted_predicate
+                    rule=REVIEW_RULES['formal_total_citation']
+                    owner_stated=names_owner or any(qualifier.startswith(word) for word in rule['issuer_references'])
+                    # A neighboring predicate cannot lend either its owner or
+                    # population to this newly classified monetary total.
+                    population_words=semantic_text(qualifier,(owner,))
+                    declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in population_words}
+                    negative_context=semantic_text(clause[:declaration.start()],(owner,))
+                    promotion_safe=(owner_stated and unquoted_predicate(clause,declaration.start(),owner) and
+                                    (is_series or len(local)==1) and len(declared)==1 and None not in declared and reference_scope in declared and
+                                    match[2] in ('元','万元','亿元') and not re.search(r'[（(]',declaration[0]) and
+                                    not re.search(rule['subset_prefix_pattern'],negative_context) and
+                                    (is_series or not re.search(REVIEW_RULES['point_year_series']['pattern'],semantic_text(clause[:match.start()],(owner,)))))
+                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2],formal_total=nominal) if dt and not derived and promotion_safe else None
                 temporal={}
                 if ambiguous_series:
-                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2]) if local and not derived else None
+                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2],formal_total=nominal) if local and not derived and promotion_safe else None
                     temporal={'period_binding_claim':binding_claim(clause,local,(owner,)),
                               'uncertain_identity':uncertain_identity(possible,clause,local,(owner,))}
+                if nominal_candidate and key is None:
+                    from .direct_financial_totals import incomplete_claim
+                    possible_own_name=names_owner or within_declared_name(clause,(declaration.start(),declaration.start()+1),(owner,))
+                    entity_prefix=qualifier_residual
+                    for word in VOCABULARY['reporting_scope_labels']['values']:entity_prefix=entity_prefix.replace(word,'')
+                    if possible_own_name or not _identifier(entity_prefix):
+                        # Unknown prefixes remain possible counterevidence;
+                        # a distinct literal legal entity cannot supply it.
+                        evidence_qualifier='' if possible_own_name and not names_owner else qualifier
+                        temporal['incomplete_nominal_claim']=incomplete_claim(owner,nominal_label,evidence_qualifier,declaration[0],local,match[2],clause)
                 parsed=decimal(match[1])
                 if parsed is None:continue
                 observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],**temporal,
@@ -746,7 +779,7 @@ def contradictions(records):
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
         started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set);self.unknown_account_claims=defaultdict(set)
-        self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[]
+        self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[];self.incomplete_nominal_claims=[]
         self.preservation_source_records=[]
         populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
@@ -755,6 +788,7 @@ class OriginalReviewer:
                 for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
                     from .direct_financial_income import expand_source_evidence
                     raw_records=scan(root,self.issuer,headers,include_empty=True)
+                    self.incomplete_nominal_claims.extend(r['incomplete_nominal_claim'] for r in raw_records if r.get('incomplete_nominal_claim'))
                     self.preservation_source_records.extend(r for r in raw_records if r['kind']=='cell')
                     records=expand_source_evidence(raw_records)
                     for record in records:
@@ -810,6 +844,8 @@ class OriginalReviewer:
         # An unknown scope may still be this fact; an explicitly different
         # scope cannot shadow it. This never approves an incomplete fact.
         if not key:return False
+        from .direct_financial_totals import possible_claim as nominal_possible_claim
+        if any(nominal_possible_claim(claim,key) for claim in self.incomplete_nominal_claims):return True
         claims=self.unknown_account_claims.get(key[2])
         if claims is None:claims={(s,None) for s in self.unknown_account_scopes.get(key[2],())}
         if any(s in (None,key[1]) and (excluded is None or excluded!=key[10]) for s,excluded in claims):return True
