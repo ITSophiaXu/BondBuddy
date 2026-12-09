@@ -34,22 +34,24 @@ def paragraphs(node):
 def leaves(p):
     """Visible text only: field instructions, drawings and other stories are opaque."""
     result, pos = [], 0
-    for leaf in p.iter():
-        if leaf.tag not in {q('t'), q('tab'), q('br'), q('cr'), q('noBreakHyphen')} or leaf.getparent().tag != q('r'):
+    text_tag, tab_tag, break_tag, return_tag, hyphen_tag = (q(name) for name in ('t','tab','br','cr','noBreakHyphen'))
+    run_tag, paragraph_tag, deletion_tag, moved_tag, type_tag = (q(name) for name in ('r','p','del','moveFrom','type'))
+    for leaf in p.iter(text_tag,tab_tag,break_tag,return_tag,hyphen_tag):
+        if leaf.getparent().tag != run_tag:
             continue
         ancestors = list(leaf.iterancestors())
-        if next((a for a in ancestors if a.tag == q('p')), None) is not p:
+        if next((a for a in ancestors if a.tag == paragraph_tag), None) is not p:
             continue
-        if any(a.tag in {q('del'), q('moveFrom')} for a in ancestors):
+        if any(a.tag in (deletion_tag,moved_tag) for a in ancestors):
             continue
-        if leaf.tag == q('t'):
+        if leaf.tag == text_tag:
             text = leaf.text or ''
-        elif leaf.tag == q('tab'):
+        elif leaf.tag == tab_tag:
             text = '\t'
-        elif leaf.tag == q('noBreakHyphen'):
+        elif leaf.tag == hyphen_tag:
             text = '\u2011'
         else:
-            text = '\n' if leaf.get(q('type'), 'textWrapping') == 'textWrapping' else ''
+            text = '\n' if leaf.get(type_tag, 'textWrapping') == 'textWrapping' else ''
         if text:
             result.append((leaf, text, pos, pos + len(text)))
             pos += len(text)
