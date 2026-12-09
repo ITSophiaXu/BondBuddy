@@ -271,7 +271,7 @@ class FormalTotalCitationTests(unittest.TestCase):
                     self.assertEqual(len(actual.tables),0);self.assertEqual(len(actual.paragraphs),1);self.assertEqual(actual.paragraphs[0].text,extra.paragraphs[0].text)
                     sources=from_fixture(x);sources['materials'].append({'name':'unattributed-notes.docx','content':content})
                     reader=OriginalReviewer(sources['materials'],sources['issuer_name']);rows=[r for r in reader.certify(x.original._element) if r['kind']=='prose']
-                    self.assertEqual(len(rows),1);self.assertEqual(len(reader.incomplete_nominal_claims),1)
+                    self.assertEqual(len(rows),1)
                     if owner=='unknown':
-                        self.assertIsNone(reader.incomplete_nominal_claims[0]['owner']);self.assertNotEqual(rows[0]['review'],'independently_verified')
+                        self.assertEqual(len(reader.incomplete_nominal_claims),1);self.assertIsNone(reader.incomplete_nominal_claims[0]['owner']);self.assertNotEqual(rows[0]['review'],'independently_verified')
                     else:self.assertEqual(rows[0]['review'],'independently_verified')
