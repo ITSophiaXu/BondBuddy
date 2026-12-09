@@ -17,6 +17,7 @@ from .raw_sources import originals
 from bondbuddy_file_authoring import financial_occurrences as f,direct_batch
 from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
 from bondbuddy_file_authoring.word_patch import Patcher,serialized
+from bondbuddy_file_authoring.financial.primitives import entity_literal
 from bondbuddy_file_authoring.check import signature,resolve_revisions
 
 AUTHOR='Synthetic surviving original claim'
@@ -72,18 +73,13 @@ def fixture(transform='identity',role='whole',case='update',source_format='docx'
     for t in tables:
         for row in t.rows:
             if row.cells[label_col].text!='项目':continue
-            for col,text in ((first_col,width(new_end)),(last_col,width(end))):
+            for col,text in ((first_col,width(new_end)),(last_col,width(new_end if case=='ambiguous' else end))):
                 p=row.cells[col].paragraphs[0]._p;patcher.patch(p,f.paragraph_text(p),text)
     target=next(row for row in table.rows if row.cells[label_col].text==name)
     for col,text in ((first_col,literal(amount*2)),(last_col,literal(amount if negative!='changed_shared_value' else amount*3))):
         p=target.cells[col].paragraphs[0]._p;patcher.patch(p,f.paragraph_text(p),text)
     if case!='correct':
         p=target.cells[label_col].paragraphs[0]._p;patcher.patch(p,f.paragraph_text(p),renamed)
-    if case=='ambiguous':
-        for t in tables:
-            for row in t.rows:
-                if row.cells[label_col].text=='项目':
-                    p=row.cells[last_col].paragraphs[0]._p;patcher.patch(p,f.paragraph_text(p),width(new_end))
     if negative=='other_author':
         for n in target.cells[label_col]._tc.iter():
             if n.tag in (f.q('ins'),f.q('del')):n.set(f.q('author'),'Other synthetic author')
@@ -93,7 +89,7 @@ def fixture(transform='identity',role='whole',case='update',source_format='docx'
         if negative=='source_refuted':ws.append([name,float(amount*7),float(old_prior)])
         documents=[book]
     if transform=='members':
-        child=Document();child.add_paragraph(issuer+'合成子公司');child.add_paragraph(caption);ct=child.add_table(rows=2,cols=2)
+        child=Document();child.add_paragraph('编制单位：'+issuer.removesuffix('有限公司')+'合成子公司有限公司');child.add_paragraph(caption);ct=child.add_table(rows=2,cols=2)
         for row,values in zip(ct.rows,[['项目',end],[name,literal(amount*9)]]):
             for cell,text in zip(row.cells,values):cell.text=text
         documents.append(child)
@@ -113,6 +109,15 @@ def matching_rows(doc,label_col,name):
 
 
 class SurvivingOriginalClaimTests(unittest.TestCase):
+    def test_synthetic_inputs_contain_a_surviving_claim_without_a_verified_replacement(self):
+        for transform in TRANSFORMS:
+            for role in ('whole','note'):
+                with self.subTest(transform=transform,role=role):
+                    x,_,context,original,name,new,_,_,_=fixture(transform,role);reader=OriginalReviewer(context['materials'],context['issuer_name'],context['baseline_periods']);reader.bind_original(original)
+                    old=[r for r in reader.retention_records if entity_literal(r.get('label_claim',''))==entity_literal(name)];current=[r for r in reader.observations(x.original._element,baseline_periods=context['baseline_periods'],include_empty=True) if entity_literal(r.get('label_claim',''))==entity_literal(new)]
+                    self.assertTrue(old);self.assertTrue(current);self.assertTrue(any(a.get('period_claim')==b.get('period_claim') and a.get('unit')==b.get('unit') and a.get('value')==b.get('value') for a in old for b in current));self.assertFalse(any(reader.verdict(r)=='independently_verified' for r in current))
+                    self.assertEqual(all(r.get('key') is not None for r in old),role=='whole')
+
     def test_existing_original_claim_can_survive_an_unproved_new_row_without_certifying_it(self):
         for role in ('whole','note'):
             x,plan,context,original,name,new,amount,label_col,old_col=fixture(role=role);before=serialized(x.original._element)
