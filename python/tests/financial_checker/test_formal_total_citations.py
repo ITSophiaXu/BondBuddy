@@ -80,6 +80,7 @@ def prepared(transform='identity',case='update',pair=PAIRS[0],mode='normal'):
     elif mode=='incomplete_total':label=label+'的一部分'
     elif mode=='attribution':label='归属于母公司所有者权益总额'
     owner='其他公司合并' if mode=='foreign' else '发行人母公司' if mode=='scope' else '发行人合并'
+    if mode=='no_population':owner='发行人'
     if transform=='alias':owner='本公司合并'
     if mode=='opaque_owner':owner=x.data['target']['issuer_name']+'合并'
     text=f'截至{point(end)}，{owner}{label}为{value:,.{precision}f}{unit}。公司于{point(old)}签署文件。'
@@ -119,7 +120,7 @@ class FormalTotalCitationTests(unittest.TestCase):
 
     def test_nominal_suffix_cannot_erase_members_measures_scopes_or_foreign_owners(self):
         for transform in ('identity','rename','unit','quarter','half'):
-            for mode in ('unsupported','restricted','subset','gross_annotation','scope_annotation','unknown_annotation','incomplete_total','foreign','scope','attribution'):
+            for mode in ('unsupported','restricted','subset','gross_annotation','scope_annotation','unknown_annotation','incomplete_total','foreign','scope','attribution','no_population'):
                 with self.subTest(transform=transform,mode=mode):
                     x,_,_,_=prepared(transform,'correct',mode=mode);sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name']);before=serialized(x.original._element)
                     rows=[r for r in reader.certify(x.original._element) if r['kind']=='prose'];self.assertTrue(rows);self.assertTrue(all(r['review']!='independently_verified' for r in rows))
