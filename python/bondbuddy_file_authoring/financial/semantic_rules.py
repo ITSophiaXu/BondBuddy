@@ -302,6 +302,11 @@ ROLE_EQUIVALENCE = {
         'basis':'A directly labelled item in an explicit primary statement is identified by its canonical row literal and report role. An internal role/name lookup namespace is representation, not a financial concept or a child member. Measurement follows the statement role and explicit column terms, never an account allowlist.',
         'counterexample':'A namespace from another role, an unproven parent path, a note/member/whereof row, an entity identifier or form metadata cannot become a whole statement account. An explicit measurement/meaning disclaimer remains pending; an accounting recognition term alone is not such a disclaimer.'},
 
+    'qualified_statement_path': {
+        'version':'qualified-statement-path-v2','namespace':'statement_row_path',
+        'families':(('balance',r'资产负债表'),('income',r'利润表'),('cash',r'现金流量表')),
+        'basis':'A literal leaf in an explicit primary statement may retain its complete observed non-entity parent path as membership. Both readers must independently observe that every ancestor is ordinary rather than whereof; canonical names and primary metadata alone cannot prove that role. The statement family is part of that membership. The leaf, every ancestor, scope, measurement and period remain required; no parent is removed and the row remains a member, never a whole-account equivalent.',
+        'counterexample':'A flat citation, another parent path or statement family, a whereof leaf or ancestor (including across a continuation), an entity/member axis, metadata, an explicit identity disclaimer or a note cannot use this qualified identity. Unsupported subset ancestry stays pending. Equal values do not prove a path or a role.'},
     'analysis_named_account': {
         'blocked_caption':r'账龄|受限|受到限制|前[零一二三四五六七八九十百\d]+大|按.*(?:性质|对象)|账面余额|账面原值|账面净值|原价|减值|折旧|有息|期限',
         'basis':'A row explicitly naming an unqualified standard account in the target financial-analysis chapter cites the whole statement account; member rows and qualified note captions retain their identities.',
