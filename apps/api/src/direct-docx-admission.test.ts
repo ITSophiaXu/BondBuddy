@@ -36,7 +36,7 @@ test('eligible input creates a new immutable policy value',()=>{
   const input=authoring();input.knowledge=[{path:'knowledge/exchange-bonds/drafts/sse-private/README.md',markdown:'合成私募知识',sha256:sha}];
   enableDirectDocx(input);
   assert.equal(input.format_policy?.version,'direct-docx-v1');
-  assert.equal(input.direct_rule_list_version,'direct-docx-rules-v2');
+  assert.equal(input.direct_rule_list_version,'direct-docx-rules-v3');
   assert.equal(input.knowledge.length,1);
   assert.equal(directDocxEligible(candidate(input)),false);
 });

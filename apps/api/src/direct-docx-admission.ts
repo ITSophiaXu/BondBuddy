@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { isMarketOffering, sameFormatTemplate, type Market, type Offering, type SourceMaterialPin, type UnifiedAuthoringInput } from '@bondbuddy/contracts';
 
 const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const RULE_LIST_VERSION='direct-docx-rules-v2' as const;
+const RULE_LIST_VERSION='direct-docx-rules-v3' as const;
 const groupPattern=/^[a-z][a-z0-9-]{0,31}$/;
 
 export async function directDocxWorkerAvailable(db:PoolClient,env:NodeJS.ProcessEnv):Promise<boolean> {

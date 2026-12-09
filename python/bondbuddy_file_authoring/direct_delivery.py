@@ -31,16 +31,28 @@ def render_pages(source: Path, area: Path, executable: str) -> int:
     return count
 
 
-def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None):
+def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None, scope_input=None, scope_records=None, scope_ledger=None, scope_audit=None):
     tracked, baseline = package(tracked_path), package(baseline_path)
     revisions = [node for name, raw in tracked.items() if STORY.fullmatch(name)
                  for node in parse_xml(raw).iter() if node.tag in REV and node.get(Q('author')) == author]
-    if not revisions:
+    if not revisions and scope_input is None:
         raise ValueError('WORD_NO_REVISIONS')
+    scope_data=None;scope_report=None
+    if scope_input is not None:
+        from .direct_scope import audit_document,read_records,POLICY_PATH
+        scope_data=json.loads(Path(scope_input).read_text('utf-8'))
+        if scope_data.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest() or scope_data.get('scope_policy_sha256')!=hashlib.sha256(POLICY_PATH.read_bytes()).hexdigest():
+            raise ValueError('INPUT_REVISION_CONFLICT')
+        ledger=json.loads(Path(scope_ledger).read_text('utf-8')) if scope_ledger else {}
+        scope_evidence=read_records(scope_records) if scope_records else []
+        scope_report=audit_document(scope_data,baseline,tracked,ledger,scope_evidence)
+        if scope_audit:Path(scope_audit).write_text(json.dumps(scope_report,ensure_ascii=False),encoding='utf-8')
+        if scope_report['status']!='passed':
+            raise ValueError('WORD_SCOPE_REJECTED:'+json.dumps(scope_report,ensure_ascii=False))
     finance=None
     rejection_checked=False
     if financial_plan is not None:
-        from .financial_occurrences import repair_document,summary,VERSION
+        from .financial_occurrences import repair_document,audit,layout_document,summary,VERSION
         from .word_patch import serialized
         plan=json.loads(Path(financial_plan).read_text(encoding='utf-8'))
         if plan.get('version')!=VERSION or plan.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest():
@@ -61,6 +73,26 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
                     "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
                     "unresolved_sources":["financial_repair_rolled_back"]}
             candidate=tracked;revised=tracked['word/document.xml']
+        if scope_data is not None and candidate != tracked:
+            # Host repair is a transaction. Validate the candidate before writing
+            # it; a rejected host delta must never invalidate a verified model
+            # draft or leak into the delivered bytes.
+            host_report=audit_document(scope_data,tracked,candidate,
+                {"version":"direct-batch-v2","operations":[]},scope_evidence,plan)
+            if host_report['status']!='passed':
+                rejected={"status":"rolled_back","scope_check":host_report,
+                          "attempted_corrected":report.get("corrected",[])}
+                report=audit(plan,layout_document(parse_xml(tracked['word/document.xml']).find(Q('body'))))
+                report['corrected']=[]
+                report['repair_rollback']=rejected
+                report['unresolved_sources']=[*report.get('unresolved_sources',[]),'financial_repair_scope_rolled_back']
+                candidate=tracked;revised=tracked['word/document.xml']
+                rejection_checked=False
+                scope_report={**scope_report,"host_repair":rejected,"pending":[*scope_report["pending"],"宿主财务自动补改未通过来源或格式检查，已全部撤回；交付保留原模型稿，财务漏改及待核项按固定清单重新计算，需人工复核。"]}
+            else:
+                scope_report={**scope_report,"changed":scope_report['changed']+host_report['changed'],
+                              "host_changes":host_report['changed']}
+            if scope_audit:Path(scope_audit).write_text(json.dumps(scope_report,ensure_ascii=False),encoding='utf-8')
         if financial_audit is not None:
             Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
         finance=summary(report)
@@ -80,7 +112,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
         accepted = package(clean_path)
         if stories(tracked, True) != stories(accepted):
             raise ValueError('WORD_ACCEPT_MISMATCH')
-    if stories(tracked, True) == stories(baseline, True):
+    if scope_input is None and stories(tracked, True) == stories(baseline, True):
         raise ValueError('WORD_ACCEPT_MISMATCH')
     executable = shutil.which('libreoffice') or shutil.which('soffice')
     if not executable:
@@ -100,7 +132,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
     ratio = after / before
     return {'version': 'direct-docx-page-v1', 'status': 'passed' if ratio >= minimum else 'mismatch',
             'baseline_pages': before, 'result_pages': after, 'ratio': round(ratio, 6),
-            'minimum_ratio': minimum, 'libreoffice_version': version, **({'financial_check':finance} if finance else {})}
+            'minimum_ratio': minimum, 'libreoffice_version': version, **({'financial_check':finance} if finance else {}), **({'scope_check':scope_report} if scope_report else {})}
 
 
 def main():
@@ -112,12 +144,16 @@ def main():
     parser.add_argument('--minimum-ratio', type=float, required=True)
     parser.add_argument('--financial-plan')
     parser.add_argument('--financial-audit')
+    parser.add_argument('--scope-input')
+    parser.add_argument('--scope-records')
+    parser.add_argument('--scope-ledger')
+    parser.add_argument('--scope-audit')
     args = parser.parse_args()
     if not 0 < args.minimum_ratio <= 1:
         raise ValueError('WORD_PAGE_THRESHOLD_INVALID')
     if args.revision_only == bool(args.clean):
         raise ValueError('WORD_DELIVERY_POLICY_INVALID')
-    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit)
+    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit,args.scope_input,args.scope_records,args.scope_ledger,args.scope_audit)
     print(json.dumps(report, ensure_ascii=False))
 
 

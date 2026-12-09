@@ -69,6 +69,12 @@ PRIMARY_ACCOUNTS = CORE | {
     "短期借款", "应付票据", "应付账款", "预收款项", "合同负债", "应付职工薪酬",
     "应交税费", "其他应付款", "一年内到期的非流动负债", "其他流动负债",
     "长期借款", "长期应付款", "租赁负债", "预计负债", "其他非流动负债",
+    "保险合同准备金", "支付的各项税费", "结算备付金", "拆出资金", "买入返售金融资产",
+    "债权投资", "其他债权投资", "代理买卖证券款", "代理承销证券款", "吸收存款及同业存放",
+    "拆入资金", "卖出回购金融资产款", "保户储金及投资款", "应收保费", "应收分保账款",
+    "应收分保合同准备金", "发放贷款及垫款", "汇兑收益", "收到的税费返还",
+    "客户存款和同业存放款项净增加额", "向中央银行借款净增加额", "向其他金融机构拆入资金净增加额",
+    "拆入资金净增加额", "回购业务资金净增加额", "存放中央银行和同业款项净增加额", "客户贷款及垫款净增加额",
     "实收资本", "资本公积", "其他综合收益", "专项储备", "盈余公积", "未分配利润",
     "营业利润", "利润总额", "税金及附加", "营业成本", "其他收益", "信用减值损失",
     "资产减值损失", "公允价值变动收益", "营业外收入", "所得税费用", "少数股东损益",
@@ -80,7 +86,9 @@ FLOW = {"净利润", "营业收入", "营业总收入", "营业总成本", "营�
         "经营活动产生的现金流量净额", "营业外支出", "销售费用", "管理费用", "财务费用",
         "投资收益", "归属于母公司所有者的净利润", "其他综合收益的税后净额", "综合收益总额",
         "折旧", "无形资产摊销", "长期待摊费用摊销", "利息支出", "EBITDA", "营业毛利率",
-        "EBITDA利息保障倍数", "研发费用", "营业毛利润", "期间费用"}
+        "EBITDA利息保障倍数", "研发费用", "营业毛利润", "期间费用", "支付的各项税费", "汇兑收益", "收到的税费返还",
+        "客户存款和同业存放款项净增加额", "向中央银行借款净增加额", "向其他金融机构拆入资金净增加额",
+        "拆入资金净增加额", "回购业务资金净增加额", "存放中央银行和同业款项净增加额", "客户贷款及垫款净增加额"}
 RATIOS = {"资产负债率", "流动比率", "速动比率", "营业毛利率", "债务资本比率",
           "EBITDA利息保障倍数", "应付债券占非流动负债比例"}
 
@@ -270,6 +278,13 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                            "scope_evidence":"explicit" if scope(title) else "section" if section_scope else "issuer_caption" if "发行人" in title else "context"})
             preceding=[]  # A preceding table caption must not identify a later table.
     return blocks
+
+def historical_adjustment(table):
+    """An accounting-transition bridge is not a rolling reporting-period table."""
+    header=" ".join(c["text"] for row in table.get("rows",[])[:12] for c in row)
+    return bool(re.search(r"累计影响金额|累积影响金额",header) or
+                re.search(r"调整前|原列报",header) and re.search(r"调整后|重述后",header))
+
 
 def numeric_columns(table, default_period=None, default_scope=None, default_unit=None):
     cols = {}; header_rows = 0; started = False
@@ -750,7 +765,7 @@ def build_plan(data, layouts):
         wanted = sorted({cutoff, *[p for p in all_source if cutoff and p[:4] < cutoff[:4]]}, reverse=True) if cutoff else all_source
     default_unit = None; positions=[]; table_specs=[]; known_accounts=set(CORE)|PRIMARY_ACCOUNTS|{a for (sc,pe,a),rs in facts.items() if any(x["priority"]==100 for x in rs) and not re.search(r"有限公司|有限责任公司|股份公司",a)}
     for t in (b for b in baseline["blocks"] if b["kind"]=="t"):
-        if t["external"] or t["family"] == "proforma":
+        if t["external"] or t["family"] == "proforma" or historical_adjustment(t):
             continue
         own=("发行人" in t["title"] or data.get("target",{}).get("issuer_name","__none__") in t["title"]
              or ("财务" in t.get("section","") and not re.search(r"子公司|担保人|参股",t["title"])))
@@ -1031,6 +1046,9 @@ def select_tables(plan, blocks):
             if identifier:
                 anchored=[(t,fs) for t,fs in chosen if (candidate_id:=re.search(r"表\s*\d+(?:\s*[-—]\s*\d+)+",t["title"])) and compact(identifier[0])==compact(candidate_id[0])]
                 if len(anchored)==1:chosen=anchored
+        # Old frozen plans may already contain an adjustment bridge. Keep
+        # those positions uncovered; never roll its dates or insert new facts.
+        if len(chosen)==1 and historical_adjustment(chosen[0][0]):chosen=[]
         matched[spec["id"]]=chosen[0][0] if len(chosen)==1 else None
         if len(chosen)==1:cache[spec["id"]]=chosen[0][1]
     assigned=defaultdict(list)

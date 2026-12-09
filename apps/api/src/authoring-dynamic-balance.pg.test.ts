@@ -6,6 +6,7 @@ import {Pool} from 'pg';
 import {INITIAL_FIXED_PRICES,emptyUpdateDetails} from '@bondbuddy/contracts';
 import {createServer} from './server.js';
 import {isolatedTestDatabase} from './test-database.js';
+import {debitAuthoringCredits} from './authoring-credit-debit.js';
 import {creditBalance,grantCredits,publishPrices} from './billing.js';
 import {auditCredits,correctSettlement} from './billing-ops.js';
 import {claim,renew,resumePausedRun,checkpointStage,pauseAtCheckpoint,recordAuthoringActivity,finish,promoteWordArtifact} from './queue.js';
@@ -33,7 +34,7 @@ test('dynamic billing: one point starts, exhaustion pauses, topup resumes same c
  const send=(method:string,url:string,payload?:any,headers:Record<string,string>={})=>app.inject({method:method as any,url,payload,headers:{origin:'http://bondbuddy.test',...headers}});
  const ok=(r:any)=>{assert.ok(r.statusCode>=200&&r.statusCode<300,r.body);return r.json();};
  const create=async()=>{
-   const p=ok(await send('POST','/api/v1/projects',{kind:'update',name:'Synthetic progress',issuer_name:'Synthetic issuer',market:'sse',offering:'private',update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1',reporting_cutoff:'2026-09-30'}}));
+   const p=ok(await send('POST','/api/v1/projects',{kind:'generation',name:'Synthetic progress',issuer_name:'Synthetic issuer',market:'sse',offering:'private',update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1',reporting_cutoff:'2026-09-30'}}));
    const b=Buffer.from('Synthetic issuer information'),d={byte_size:b.length,sha256:digest(b)};
    const u=ok(await send('POST','/api/v1/projects/'+p.project_id+'/materials/uploads',{...d,filename:'synthetic.txt',media_type:'text/plain',role:'audit'}));
    assert.equal((await send('PUT',u.upload_url,b,{'content-type':'application/octet-stream'})).statusCode,204);
@@ -41,7 +42,7 @@ test('dynamic billing: one point starts, exhaustion pauses, topup resumes same c
    const reference=await uploadSyntheticReference(app,p.project_id);
    const i=ok(await send('POST','/api/v1/projects/'+p.project_id+'/input-revisions',{...reference,material_versions:[...reference.material_versions,{material_id:m.material_id,material_version:1}]}));
    const q=ok(await send('POST','/api/v1/projects/'+p.project_id+'/credit-quote',{input_revision:i.input_revision,input_hash:i.input_hash}));
-   return await send('POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:p.project_id,input_revision:i.input_revision,input_hash:i.input_hash,task_kind:'update',input_manifest_ref:i.input_hash,storage_origin:'cloud',workspace_id:p.project_id,quote_id:q.quote.quote_id});
+   return await send('POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:p.project_id,input_revision:i.input_revision,input_hash:i.input_hash,task_kind:'generation',input_manifest_ref:i.input_hash,storage_origin:'cloud',workspace_id:p.project_id,quote_id:q.quote.quote_id});
  };
  const charge=async(id:string)=>ok(await send('GET','/api/v1/runs/'+id+'/credit-charge'));
  const act=async(id:string,kind:string)=>send('POST','/api/v1/runs/'+id+'/'+kind,{reason:'synthetic-test'});
@@ -92,7 +93,7 @@ test('dynamic billing: one point starts, exhaustion pauses, topup resumes same c
    ok(await act(r.run_id,'resume'));const saving=await claim(pool);assert.ok(saving);
    const revision=await promoteWordArtifact(pool,saving,makeSyntheticDocxFixture({text:'Synthetic revised'}),blobs,'generated_pair_v1');
    const incompleteBalance=await creditBalance(pool,owner);
-   await assert.rejects(finish(pool,saving,'succeeded',{artifactId:revision.artifactId,artifactVersion:1,blobs}),/Both generated Word/);
+   await assert.rejects(finish(pool,saving,'succeeded',{artifactId:revision.artifactId,artifactVersion:1,blobs}),{code:'DELIVERY_FAILED'});
    assert.deepEqual(await creditBalance(pool,owner),incompleteBalance,'incomplete delivery cannot collect the remaining price');
    const clean=await promoteWordArtifact(pool,saving,makeSyntheticDocxFixture({text:'Synthetic clean'}),blobs,'generated_pair_v1');
    await checkpointStage(pool,saving,'word_delivery_pair',{revision_artifact_id:revision.artifactId,clean_artifact_id:clean.artifactId});
@@ -115,9 +116,39 @@ test('dynamic billing: one point starts, exhaustion pauses, topup resumes same c
    const beforeFailure=(await creditBalance(pool,owner)).available;
    await age(failure.run_id);await renew(pool,failureLease);
    assert.ok((await creditBalance(pool,owner)).available<beforeFailure);
-   await finish(pool,failureLease,'failed',{errorCode:'DATA_UNAVAILABLE'});
+   await finish(pool,failureLease,'failed',{errorCode:'WORD_QUALITY_REJECTED'});
    assert.equal((await creditBalance(pool,owner)).available,beforeFailure);
    assert.equal((await charge(failure.run_id)).progress.charged_points,'0');
    assert.equal((await auditCredits(pool)).consistent,true);
+   // Synthetic protected operator receipt; provider reuse authorization itself
+   // is exercised by file-authoring.pg.test. A checkpoint flag alone is denied.
+   const failed=(await pool.query('SELECT * FROM bb_runs WHERE id=$1',[failure.run_id])).rows[0];
+   const receipt={actor:'synthetic-delivery-repair',attempt_id:'synthetic-completed-attempt',
+     policy:'generated_pair_v1',failure_event_seq:String(failed.event_cursor)};
+   await pool.query("UPDATE bb_jobs SET checkpoint=jsonb_set(checkpoint,'{word_pair_delivery_recovery}',$2::jsonb,true) WHERE run_id=$1",[failure.run_id,JSON.stringify(receipt)]);
+   const debit=()=>transaction(pool,async c=>debitAuthoringCredits(c,(await c.query('SELECT * FROM bb_runs WHERE id=$1',[failure.run_id])).rows[0],Number.MAX_SAFE_INTEGER));
+   assert.notEqual(await debit(),null,'a flag without the protected authorization cannot bypass settlement');
+   const seq=BigInt(failed.event_cursor)+1n;
+   await pool.query(`INSERT INTO bb_run_events(id,owner_user_id,run_id,seq,trace_id,type,state,stage,payload)
+     VALUES($1,$2,$3,$4,$3,'run.state_changed','queued','queued',$5)`,[randomUUID(),owner,failure.run_id,seq.toString(),{reason:'word_pair_delivery_requeued',...receipt}]);
+   await pool.query("UPDATE bb_runs SET state='queued',stage='queued',event_cursor=$2 WHERE id=$1",[failure.run_id,seq.toString()]);
+   await pool.query("UPDATE bb_jobs SET state='queued',stage='queued',error_code=NULL WHERE run_id=$1",[failure.run_id]);
+   const moneyBefore=await creditBalance(pool,owner);
+   const eventsBefore=(await pool.query('SELECT count(*)::int n FROM bb_credit_events WHERE run_id=$1',[failure.run_id])).rows[0].n;
+   assert.equal(await debit(),null);
+   await pool.query("UPDATE bb_jobs SET checkpoint=jsonb_set(checkpoint,'{word_pair_delivery_recovery,actor}','\"wrong-actor\"'::jsonb) WHERE run_id=$1",[failure.run_id]);
+   assert.notEqual(await debit(),null,'authorization must bind the same actor');
+   await pool.query("UPDATE bb_jobs SET checkpoint=jsonb_set(checkpoint,'{word_pair_delivery_recovery}',$2::jsonb) WHERE run_id=$1",[failure.run_id,JSON.stringify(receipt)]);
+   const recovered=await claim(pool);assert.ok(recovered);assert.equal(recovered.runId,failure.run_id);
+   const recoveredRevision=await promoteWordArtifact(pool,recovered,makeSyntheticDocxFixture({text:'Synthetic recovered revision'}),blobs,'generated_pair_v1');
+   const recoveredClean=await promoteWordArtifact(pool,recovered,makeSyntheticDocxFixture({text:'Synthetic recovered clean'}),blobs,'generated_pair_v1');
+   await checkpointStage(pool,recovered,'word_delivery_pair',{revision_artifact_id:recoveredRevision.artifactId,clean_artifact_id:recoveredClean.artifactId});
+   assert.equal((await finish(pool,recovered,'succeeded',{artifactId:recoveredRevision.artifactId,artifactVersion:1,blobs})).state,'succeeded');
+   assert.deepEqual(await creditBalance(pool,owner),moneyBefore,'delivery recovery preserves the full prior refund');
+   assert.equal((await pool.query('SELECT count(*)::int n FROM bb_credit_events WHERE run_id=$1',[failure.run_id])).rows[0].n,eventsBefore);
+   assert.equal((await charge(failure.run_id)).progress.charged_points,'0');
+   assert.equal((await auditCredits(pool)).consistent,true);
+   await assert.rejects(finish(pool,recovered,'succeeded',{artifactId:recoveredRevision.artifactId,artifactVersion:1,blobs}),{code:'ALREADY_TERMINAL'});
+
  }finally{await app.close();await pool.end();}
 });
