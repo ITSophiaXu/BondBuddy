@@ -65,6 +65,10 @@ def note_fixture(transform='identity',case='update',mode=None):
     if transform=='alias':caption='（一）发行人合并性质构成明细 单位：'+u
     if transform=='ordinal':heading.text='17、其他应收款';caption='29、发行人合并按性质分类明细 单位：'+u
     if mode=='parent_scope_ancestor':caption=caption.replace('合并','')
+    if mode in ('population_missing','population_header','population_ancestor'):caption=caption.replace('合并','')
+    if mode=='population_ancestor':
+        for paragraph in x.source.paragraphs:
+            if paragraph.text=='第二节 财务信息':paragraph.text='第二节 合并财务信息'
     if mode=='qualifier':caption=caption.replace('按性质','按账龄')
     if mode=='foreign':caption=caption.replace('发行人','虚构独立所有者有限公司')
     if mode=='scope':caption=caption.replace('合并','母公司')
@@ -81,6 +85,11 @@ def note_fixture(transform='identity',case='update',mode=None):
             for p in x.source.paragraphs:p.text=p.text.replace('单位：'+u,'')
         if transform in ('continued','omitted_header'):
             x.source.add_paragraph('续表');table(x.source,labels[:1],amount*(ordinal+1),transform!='omitted_header')
+    if mode=='population_header':
+        for part in x.source.tables:
+            for row in part.rows:
+                for cell in row.cells:
+                    if cell.text==period:cell.text=period+' 合并'
     return x,target,amount,old
 
 
@@ -137,6 +146,18 @@ class NoteAccountAncestryTests(unittest.TestCase):
                     self.assertNotEqual(reader.verdict({**record,'value':amount*SCALES['亿元' if transform=='unit' else '万元']}),'independently_verified')
                     pos=next(p for p in locked(x)['positions'] if p['kind']=='cell' and (p.get('old') or {}).get('row')==2)
                     self.assertIsNone(pos.get('expected'))
+
+    def test_new_account_proof_needs_explicit_population_in_header_or_bounded_ancestry(self):
+        for transform in TRANSFORMS:
+            for case in ('update','correct','missing','ambiguous'):
+                for form in ('population_missing','population_header','population_ancestor'):
+                    with self.subTest(transform=transform,case=case,form=form):
+                        x,target,amount,old=note_fixture(transform=transform,case=case,mode=form);record=original_record(x,target)
+                        reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name'])
+                        expected=form!='population_missing' and case in ('update','correct')
+                        self.assertEqual(reader.verdict({**record,'value':amount*SCALES['亿元' if transform=='unit' else '万元']})=='independently_verified',expected)
+                        pos=next(p for p in locked(x)['positions'] if p['kind']=='cell' and (p.get('old') or {}).get('row')==2)
+                        self.assertEqual(pos.get('expected') is not None,expected)
 
     def test_requested_period_and_poisoned_plan_cannot_supply_missing_source_proof(self):
         for mode in ('no_ancestor','period','measurement'):
