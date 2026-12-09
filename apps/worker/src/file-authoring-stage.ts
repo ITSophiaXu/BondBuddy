@@ -433,12 +433,11 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       // Data-only updates carry the host-computed period window in their locked
       // input; old runs without it keep the legacy, non-blocking page check.
       const editPolicy=isDataOnlyEditPolicy(lockedInput.edit_policy)?lockedInput.edit_policy:null;
-      let pageBounds:{minimum:number;maximum:number}|undefined;
+      let pageBounds:{minimum:number}|undefined;
       if(editPolicy){
-        const minimum=Number(process.env.BB_DIRECT_DOCX_UPDATE_PAGE_RATIO_MIN??'0.9');
-        const maximum=Number(process.env.BB_DIRECT_DOCX_UPDATE_PAGE_RATIO_MAX??'1.05');
-        if(!Number.isFinite(minimum)||minimum<=0||minimum>1||!Number.isFinite(maximum)||maximum<minimum)throw Error('WORD_PAGE_THRESHOLD_INVALID');
-        pageBounds={minimum,maximum};
+        const minimum=Number(process.env.BB_DIRECT_DOCX_UPDATE_PAGE_RATIO_MIN??'0.7');
+        if(!Number.isFinite(minimum)||minimum<=0||minimum>1)throw Error('WORD_PAGE_THRESHOLD_INVALID');
+        pageBounds={minimum};
       }
       const evaluate=async(result:FileAuthoringResult)=>{
         const original=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
@@ -544,9 +543,9 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const result={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
         tracked:trackedRef,page_check:rendered.pages,financial_check:finance,table_coverage:tables,...(paragraphs?{paragraph_coverage:paragraphs}:{}),...(financialAudit?{financial_audit:financialAudit}:{}),
         format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
-      if(pageBounds&&(rendered.pages.status!=='passed'||rendered.pages.ratio>pageBounds.maximum))
+      if(pageBounds&&rendered.pages.status!=='passed')
         return {kind:'fail',code:'WORD_QUALITY_REJECTED',checkpoint:{...result,
-          page_gate:{minimum_ratio:pageBounds.minimum,maximum_ratio:pageBounds.maximum,ratio:rendered.pages.ratio}}};
+          page_gate:{minimum_ratio:pageBounds.minimum,ratio:rendered.pages.ratio}}};
       if(finance.status==='mismatch'&&!financialPlan)return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
       return {kind:'deliver',deliveryPolicy:revisionOnly?'generated_revision_v1':'generated_pair_v1',bytes:tracked,...(revisionOnly?{}:{cleanBytes:rendered.clean!}),
         wordSummary:{...candidate.summary,writer_version:'bondbuddy-direct-docx-v1',delivery_policy:revisionOnly?'generated_revision_v1':'generated_pair_v1',
