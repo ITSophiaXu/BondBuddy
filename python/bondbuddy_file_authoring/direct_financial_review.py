@@ -399,6 +399,8 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
     owner=issuer if target else _owner([p for p in [headers,*paragraphs] if p],issuer,True)
     if not target and owner and owner!=issuer:return []
     semantic=lambda value:semantic_text(value,(owner,issuer))
+    from .direct_financial_population import accepted_bindings
+    population_contexts=accepted_bindings(root,issuer,origin+'block')
     report_period=_original_report_date(root,headers,owner) if not target else None
     source_period=report_period
     def source_coverage_metadata(value):
@@ -411,7 +413,7 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
         # observed purpose so this unbound source can veto a possible peer.
         for date in reversed(dates):text=text[:date['span'][0]]+text[date['span'][1]:]
         return bool(re.fullmatch(PERIOD_RULES['source_report_context']['label'],compact(text)))
-    result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False
+    result=[];prior=[];current_unit=None;current_scope=None;previous=None;gap_page=False;financial_purpose=False;scope_cache={}
     for logical_bi,node in enumerate(body):
         bi=int(node.get(origin+'block',str(logical_bi)))
         if node.tag==q('p'):
@@ -626,10 +628,25 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     scale=SCALES.get(mu,Decimal(1))
                     # A pre-existing key cannot hide contradictory raw scope
                     # declarations when deciding whether it may veto retention.
-                    declared={scope(label) for raw in (title,*header_nodes.get(col,()))
-                              if not _identifier(semantic(raw)) and not re.match(r'^(?:编制单位|单位名称)[:：]',compact(raw))
-                              for label in VOCABULARY['reporting_scope_labels']['values'] if label in semantic(raw)}
+                    scope_context=(title,tuple(header_nodes.get(col,())))
+                    declared=scope_cache.get(scope_context)
+                    if declared is None:
+                        declared=frozenset(scope(label) for raw in (title,*header_nodes.get(col,()))
+                                  if not _identifier(semantic(raw)) and not re.match(r'^(?:编制单位|单位名称)[:：]',compact(raw))
+                                  for label in VOCABULARY['reporting_scope_labels']['values'] if label in semantic(raw))
+                        scope_cache[scope_context]=declared
                     if len(declared)>1:preservation['preservation_scope_conflict']=True
+                    context=population_contexts.get(bi) or {}
+                    if (target and not declared and key is None and preservation.get('preservation_gap') and
+                        context.get('status')=='proven'):
+                        # Only the pending preservation claim may replace the
+                        # legacy implicit scope. No financial key is supplied.
+                        preservation['preservation_gap']['scope']=context['scope']
+                    if not target:
+                        context=({'version':REVIEW_RULES['original_population_context']['version'],'status':'proven','scope':next(iter(declared))}
+                                 if len(declared)==1 else {'version':REVIEW_RULES['original_population_context']['version'],'status':'ambiguous','scope':None}
+                                 if declared else population_contexts.get(bi))
+                        if context:preservation['preservation_population_context']=context
                     result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,**preservation,
                                    'unit':mu,'scope_claim':sc,'excluded_current_end':excluded_end,
                                    'logical_table':logical_block,

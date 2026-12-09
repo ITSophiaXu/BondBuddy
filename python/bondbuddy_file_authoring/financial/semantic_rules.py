@@ -186,6 +186,15 @@ REVIEW_RULES = {
         'source_file_failure':r'^financial_source_unindexed:|:(?:financial_facts_unavailable|issuer_unconfirmed)$',
         'basis':'Only numeric cells actually inserted or numerically changed by the model author before any checker proposal may be additional repairs; an untouched original cell cannot borrow a request elsewhere. Every additional model citation of an already frozen update/insert whole-account level request needs its own complete identity and unanimous original source representation. Prose requests must explicitly be level facts; the existing scalar monetary-cell schema carries its complete account-level measurement identity. Explicit column/table or established financial-section population evidence is required, and existing primary population vetoes remain authoritative. Primary fields and immutable source facts make proposals; separate raw-source review and dependency transactions approve writes. The frozen denominator and IDs remain unchanged, while these extra observations have their own ledger.',
         'counterexample':'An untouched original number, a caption-only or formatting-only model edit, no frozen update/insert demand, an explicitly retained or derived request, weak/inherited population, a primary population veto, an unknown/foreign entity, conflicting population, a note/member/subtotal, a parent path, missing period or measurement, an unindexed source file, incomplete possibly matching source state, source conflict, an ambiguous layout or another revision author never authorizes a write. An explicitly different population does not shadow a complete fact. Checker expected is not an oracle.'},
+    'original_population_context': {
+        'version':'original-population-context-v1',
+        'document':r'本(?:募集说明书|说明书|报告)',
+        'condition':r'(?:(?:如|若)?无(?:特别|特殊|另有)说明|除(?:特别|特殊|另有)说明外)',
+        'subject':r'财务(?:数据|信息)(?:及(?:财务)?指标)?',
+        'copula':r'均(?:为|指|系|采用)',
+        'population':r'(合并|母公司)(?:财务报表)?口径',
+        'basis':'A literal default with an explicit exception condition, universally quantified financial data and a single population may supply original preservation evidence only within its stated document/current-section/uniquely referenced literal-section domain. Local column/caption populations remain authoritative. Both immutable and accepted current/trial views must retain the proof. Only a missing-measure note preservation claim may use this evidence in place of a legacy implicit population; explicit local populations remain authoritative, and no financial key or source value is created.',
+        'counterexample':'A weak, partial, unresolved or contradictory declaration cannot approve preservation; a missing/duplicate literal heading, another section, a later declaration, or a model-changed domain/population cannot supply original proof. Inconsistent source scope projections remain possible-source vetoes, never approved matches.'},
     'original_retention': {
         'state_version':'original-literal-states-v1','restorable_states':('blank','dash'),
         'pending_state_version':'original-measure-gap-v1',
