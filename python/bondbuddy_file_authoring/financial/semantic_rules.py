@@ -70,6 +70,10 @@ DISCLOSURE_RULES={
                       'allowance':'减值准备','depreciation':'累计折旧','amortization':'累计摊销','depreciated':'账面净值'},
 }
 LOCATOR_RULES={
+    'literal_series': {'predicate':r'[（(）)]*(?:金额|数值)?分别为',
+        'joiners':r'[、，,及和与\s]*',
+        'basis':'A literal respectively predicate and a contiguous same-subject, same-unit monetary point series bind in printed order to an equally sized unique list of literal data dates. Only verified original paragraph ancestry can use frozen ordinals, and every frozen member of the series must agree with the entire printed date assignment. Location evidence does not establish financial identity, source truth or write authority; independent raw XML review is unchanged.',
+        'counterexample':'Missing or repeated dates, compressed ranges, event/comparison dates, unknown member or measurement suffixes, changed scope or owner, conflicting frozen ordinals, weak neighbouring paragraphs and absent immutable originals cannot authorize a series. Never sort literal dates or assign all amounts the final date.'},
     'version':'financial-prose-locator-v1','minimum_similarity':.18,'tie_margin':.08,'relative_window':.6,
     'purposes':(('risk',r'风险'),('summary',r'重大事项|摘要|概览'),('financial',r'财务|偿债|资产负债|经营成果|现金流')),
     'foreign':r'担保人|担保方|子公司|参股公司|全国|全省|全市|全行业',

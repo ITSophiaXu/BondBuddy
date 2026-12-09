@@ -78,7 +78,8 @@ def _references(text,current_scope,names,issuer):
         result.append({**m,'account':name,'value_type':kind,'qualifiers':_qualifiers(text[lo:hi],issuer),
             'scope':scope(prefix) or current_scope or 'consolidated','period':dates[-1]['end'] if dates else None,
             'paragraph':text,'foreign':foreign})
-    return tuple(result)
+    from .prose_series import annotate as literal_series
+    return tuple(literal_series(result,text,names,issuer))
 
 
 def references(block,names,issuer):
@@ -113,6 +114,21 @@ def original_paragraphs(root, original, author):
     return {old:raw for old,raw in ancestry.items() if raw in surviving}
 
 
+def _series_agrees(position,references,peers):
+    count=position['period_count']
+    if len(peers)!=count or {p.get('period_index') for p in peers}!=set(range(count)):return False
+    for p in peers:
+        name=p['account'].split('/')[-1]
+        expected_kind=p.get('value_type','level')
+        qualifiers=_qualifiers(p['text'][slice(*p['clause_span'])],p.get('reporting_entity_literal'))
+        choices=[r for r in references if r.get('_literal_series',())[:2]==(p['period_index'],count)
+                 and r['account']==name and r['unit']==p['unit'] and r['scope']==p['scope'] and not r['foreign']
+                 and r['qualifiers']==qualifiers and
+                 (r['value_type']==expected_kind or expected_kind=='historical' and r['value_type']=='level')]
+        if len(choices)!=1 or choices[0]['period'] not in {p.get('old_period'),p.get('period')}:return False
+    return True
+
+
 def locate(plan,blocks,provenance=None):
     issuer=plan.get('reporting_entity_literal') or plan.get('issuer_name');paths,groups=contexts(blocks)
     captions={blocks[i-1]['block'] for i,b in enumerate(blocks) if i and b['kind']=='t' and blocks[i-1]['kind']=='p'}
@@ -121,7 +137,10 @@ def locate(plan,blocks,provenance=None):
     refs={bi:references(b,names,issuer) for bi,b in paragraphs.items()}
     for bi,items in refs.items():
         for ref in items:index[(paths[bi],ref['account'])].append(ref)
-    result={}
+    result={};series_groups=defaultdict(list)
+    for row in plan['positions']:
+        if row.get('kind')=='prose' and row.get('period_count'):
+            series_groups[(row['block'],repr(row.get('group')))].append(row)
     for p in plan['positions']:
         if p['kind']!='prose' or not p.get('locator'):continue
         raw_path=p['locator']['path'];path=tuple(tuple(x) for x in raw_path)
@@ -131,17 +150,22 @@ def locate(plan,blocks,provenance=None):
         # map. Model attributes and layout/plan JSON never supply ancestry.
         original_block=(provenance or {}).get(p['block']);parent=paragraphs.get(original_block)
         if (parent and not parent.get('external') and p.get('source') and p.get('expected') is not None
-                and not p.get('period_count') and not p.get('other_entity') and kind!='constraint'):
+                and not p.get('other_entity') and kind!='constraint'):
             own=[]
             for ref in refs.get(original_block,()):
+                series=ref.get('_literal_series')
+                if p.get('period_count') and (not series or series[:2]!=(p.get('period_index'),p['period_count'])):continue
                 actual_kind='historical' if kind=='historical' and ref['value_type']=='level' else ref['value_type']
                 if (ref['account']==name and not ref['foreign'] and ref['scope']==p['scope']
                     and actual_kind==kind and ref['unit']==p['unit'] and ref['qualifiers']==wanted_qualifiers
                     and ref['period'] in {p.get('old_period'),p.get('period')}):own.append(ref)
-            if len(own)==1:
+            if len(own)==1 and (not p.get('period_count') or
+                    _series_agrees(p,refs.get(original_block,()),series_groups[(p['block'],repr(p.get('group')))])):
                 result[p['id']]={'status':'located','reference':own[0]};continue
             if len(own)>1:
                 result[p['id']]={'status':'ambiguous','reason':'prose_multiple_original_references'};continue
+        if p.get('period_count'):
+            result[p['id']]={'status':'ambiguous','reason':'prose_series_literal_binding_unconfirmed'};continue
         if path not in groups:
             result[p['id']]={'status':'ambiguous','reason':'prose_section_unconfirmed'};continue
         candidates=[];same_identity=[]
@@ -192,7 +216,8 @@ def audit_positions(plan,blocks,items,provenance=None):
     for p in items:
         entry=located.get(p['id'])
         if not entry:continue
-        if p.get('period_count') or p.get('other_entity') or p.get('value_type')=='constraint':
+        if (p.get('period_count') and not (entry.get('reference') or {}).get('_literal_series') or
+                p.get('other_entity') or p.get('value_type')=='constraint'):
             p['location_status']='located' if p.get('target') and p['target'].get('span') else 'ambiguous'
             continue
         p['location_status']=entry['status']
