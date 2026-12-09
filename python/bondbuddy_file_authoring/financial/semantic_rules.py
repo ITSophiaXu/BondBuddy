@@ -51,6 +51,10 @@ STRUCTURE_RULES={
 }
 DISCLOSURE_RULES={
     'version':'financial-disclosure-rules-v1',
+    'source_header_normalization': {'version':'financial-disclosure-source-header-v1',
+        'basis':'Merged source header cells do not change a fully proved member-period-measure grid. Complete immutable source records must cover every rectangular unmerged body cell except one consistent literal label axis, using original source file, logical-table context and physical cell provenance. Every existing applicability, population consensus, date, scope, unit, independent review, blueprint roundtrip and local simple-template gate remains required.',
+        'counterexample':'A body merge, an unexplained column, incomplete identity, missing period or measure, unmatched source provenance, conflicting population, unrelated caption or complex local template never authorizes a disclosure. Raw physical header width alone is not financial evidence.'},
+
     'income':{'accounts':('投资收益','其他收益','营业外收入','营业外支出','销售费用','管理费用','财务费用','研发费用'),
         'chapter_purpose':'financial','note_types':('composition',),
         'requires_discussion_detail':False,

@@ -7,6 +7,7 @@ from .parsing import fields,table_layout,numeric_columns
 from .fact_identity import complete,identity_key,compatible,with_entity,note_perimeter
 from .semantic_rules import DISCLOSURE_RULES as RULES
 from .prose_locator import contexts
+from .source_structure import source_location,width as table_width
 
 
 def _token(identity):return hashlib.sha256(identity_key(identity).encode()).hexdigest()[:16]
@@ -16,6 +17,34 @@ def _simple(table):
     rows=table['rows'];width=sum(c['span'] for c in rows[0]) if rows else 0
     return bool(width>1 and all(len(row)==width and all(c['span']==1 and not c.get('vmerge') for c in row) for row in rows))
 
+
+
+def _source_shape(layout,table,rows):
+    """Merged headers cannot add, hide or guess a source body column.
+
+    Complete immutable parser records must cover every body cell except one
+    stable label axis in each physical part. Continuation membership comes
+    from the existing parser's table_context and original source locations.
+    Local target templates keep the original strict simple-table gate.
+    """
+    if _simple(table):return True
+    own=[r for r in rows if r['source']==layout['file'] and
+         r.get('table_context')==layout.get('sheet',str(table['block']))]
+    locations={r['location'] for r in own}
+    parts=[b for b in layout['blocks'] if b['kind']=='t' and
+           any(source_location(layout,b,c) in locations for row in b['rows'] for c in row)]
+    if not any(b is table for b in parts):return False
+    for part in parts:
+        _,head=numeric_columns(part,default_scope=part.get('scope'),default_unit=part.get('unit'))
+        body={**part,'rows':part['rows'][head:]}
+        if not _simple(body) or table_width(part)!=table_width(table):return False
+        labels=set()
+        for row in body['rows']:
+            uncovered=[c['col'] for c in row if source_location(layout,part,c) not in locations]
+            if len(uncovered)!=1:return False
+            labels.update(uncovered)
+        if len(labels)!=1:return False
+    return True
 
 def _rule(name):return next((r for r in (RULES['income'],RULES['balance']) if name in r['accounts']),None)
 
@@ -120,7 +149,9 @@ def prepare(plan,baseline,layouts,data):
             unique.append(r)
         # A note's exact perimeter supplies its own caption, never a whole-account total alias.
         captions=[b for l in layouts if l.get('financial') for b in l['blocks'] if b['kind']=='t' and
-                  note_perimeter(b['title'],issuer)==perimeter and scope(semantic_text(b['title'],(issuer,))) in (None,sc) and _simple(b)]
+                  note_perimeter(b['title'],issuer)==perimeter and scope(semantic_text(b['title'],(issuer,))) in (None,sc) and
+                  any(r['source']==l['file'] and r.get('table_context')==l.get('sheet',str(b['block'])) for r in rows) and
+                  _source_shape(l,b,rows)]
         if not captions:
             _pending(plan,name,sc,perimeter,'disclosure_source_table_structure_requires_review')
             _pending_candidates(plan,rows,'disclosure_source_table_structure_requires_review');continue
@@ -129,7 +160,7 @@ def prepare(plan,baseline,layouts,data):
         if note_type not in _rule(name)['note_types']:safe=False;reason='disclosure_note_type_rule_uncovered'
         if any(r['identity']['unit']!=source_unit for r in unique):safe=False;reason='disclosure_source_unit_conflict'
         columns=sorted({(r['identity']['end'],r['identity'].get('start'),r['identity']['measure']) for r in unique},key=lambda x:(x[0],x[1] or '',x[2]),reverse=True)
-        if len(captions[0]['rows'][0])!=len(columns)+1:safe=False;reason='disclosure_source_columns_require_review'
+        if table_width(captions[0])!=len(columns)+1:safe=False;reason='disclosure_source_columns_require_review'
         members=[]
         for r in sorted(unique,key=lambda r:(r['identity']['level']=='table_total',r['location'])):
             member=tuple(r['identity']['members'])
@@ -173,6 +204,7 @@ def prepare(plan,baseline,layouts,data):
                 'labels':sorted({f['account'] for f in parsed}),'new_disclosure':True,'perimeter':perimeter})
         spec={'id':f'disclosure:{tid}:{_token(unique[0]["identity"])}','table':tid,'account':name,'scope':sc,
             'perimeter':perimeter,
+            **({'source_header_rule_version':RULES['source_header_normalization']['version']} if not _simple(captions[0]) else {}),
             'caption':caption if unit(caption) else caption+' 单位：'+source_unit,'anchor':anchor['block'],
                 'template':template['block'] if template else None,'rows':raw_rows,'safe':safe,'reason':reason,'new_table':not existing}
         specs.append(spec)
