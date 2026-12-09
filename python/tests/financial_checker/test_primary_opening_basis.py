@@ -186,3 +186,19 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
                     for cell in doc.tables[0].rows[1].cells[1:]:cell.text='本期发生额'
                 plan=fresh(x,[doc]);before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],doc));self.assertEqual(before,serialized(x.original._element))
                 if mode=='flow':self.assertFalse(any(complete(r['identity']) for r in plan['source_value_states']))
+
+    def test_unbound_opening_source_cells_stay_in_the_raw_ledger(self):
+        for form,mode in [('年初余额','missing'),('期初余额','period'),('年初余额','conflict'),('年初余额','event'),('年初余额','noncalendar')]:
+            with self.subTest(form=form,mode=mode):
+                x,col,amount,before,_=prepared(form=form,mode=mode);plan=fresh(x,[x.source]);states=plan['source_value_states']
+                self.assertEqual(len(states),1)
+                self.assertFalse(complete(states[0]['identity']));self.assertEqual(states[0]['identity']['end'],'unknown')
+                self.assertIn(BASIS,states[0]['identity']['limits']);self.assertEqual(states[0]['observation_status'],'source_opening_period_unconfirmed')
+                self.assertFalse(any(p.get('expected') is not None for p in plan['positions'] if p['kind']=='cell'))
+
+    def test_unbound_continuation_does_not_consume_or_drop_observation_cells(self):
+        x,docs,_=mixed_notes();doc=docs[0];table=doc.tables[0];extra=Table(copy.deepcopy(table._tbl),doc._body);extra.cell(0,1).text='期初'
+        cap=doc.add_paragraph(doc.paragraphs[-1].text+'（续）');cap._p.addnext(extra._tbl)
+        plan=fresh(x,[doc]);self.assertEqual(len(plan['source_value_states']),18)
+        unknown=[r for r in plan['source_value_states'] if r['identity']['end']=='unknown'];self.assertEqual(len(unknown),9)
+        self.assertTrue(all(BASIS in r['identity']['limits'] for r in unknown));self.assertTrue(all(r['observation_status']=='source_opening_period_unconfirmed' for r in unknown))
