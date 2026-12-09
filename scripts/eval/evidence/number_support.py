@@ -259,7 +259,7 @@ def _native_context(row, frozen, context, side):
                 if re.fullmatch(r"(?:邮政编码|邮编)[：:]?", str(label).strip()):
                     result.update(value=None, unit=None, read_reason="printed_postal_identifier")
                 elif not physical.get("unit"):
-                    result["read_reason"] = "printed_table_measure_or_unit_undetermined"
+                    result.setdefault("read_reason","printed_table_measure_or_unit_undetermined")
             else:
                 cell = next((c for c in doc_row["cells"] if _site(c.get("locator")) == site), {})
                 printed = cell.get("text", "").strip()
@@ -332,7 +332,10 @@ def _word_candidates(doc, sha):
                 col = columns.get(cell["col_start"], {})
                 if re.fullmatch(r"行次|行号|序号|编号|代码", sources.compact(col.get("header", ""))):
                     continue
-                unit = numeric_table.unit(table,row,col,cell,table.get("title",""))
+                printed = numeric_table.printed_units(row,col)
+                if len(printed) > 1:
+                    continue
+                unit = numeric_table.unit(table,row,col,cell,table.get("title",""),printed=printed)
                 amount,unit = sources._cell_amount(text,unit)
                 if amount is not None:
                     yield {"material_sha256":sha,"label":sources.account(label_cell["text"]),"value":amount,"unit":unit,
@@ -411,9 +414,12 @@ def build_material_context(materials, target_cutoff, target_docx, historical_doc
     context["output_doc"] = _doc_index(output_model) if output_model else {}
     context["output_glossary"] = output_model.get("glossary_terms", {})
     material_locations = {(r["material_sha256"],r["location"]):r for r in source_rows}
+    registered_metrics = json.loads((ROOT/"scripts/eval/core/metric-set-core-27-v1.json").read_bytes())["metrics"] if core else []
+    period_kinds = {m["key"]:m["period_kind"] for m in registered_metrics}
     for metric in core.get("metrics", []):
         if metric.get("verification_status") != "verified":
             continue
+        metric = dict(metric, period_kind=period_kinds.get(metric["key"],metric.get("period_kind")))
         components = metric.get("components") or {}
         registered = {"source":metric["source"]} if metric.get("source") else components
         checked = {}
@@ -506,6 +512,21 @@ def _shown(value, target):
         return value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
 
 
+def _core_period_matches(anchored, metric, inputs):
+    period = dict(_period(anchored))
+    if not period.get("end") or period.get("start", period["end"]) > period["end"]:
+        return False
+    kind = metric.get("period_kind") or ("flow" if "start" in period else "stock")
+    if kind not in {"flow","stock"} or (kind == "flow" and "start" not in period):
+        return False
+    # A registered stock metric uses the closing balance even under a reporting-period heading.
+    required = period if kind == "flow" else {"end":period["end"]}
+    statements = {"balance_sheet":"stock", "income_statement":"flow", "cash_flow":"flow"}
+    return all(dict(_period(s.get("period"))) == required
+               and statements.get(s.get("for_statement") or s.get("statement"),kind) == kind
+               for s in inputs.values())
+
+
 def _assess(target, context, core_records=()):
     base = {"target":_ref(target), "searched_materials":context["material_receipts"]}
     def result(tag, reason, **detail):
@@ -538,7 +559,7 @@ def _assess(target, context, core_records=()):
                 or target.get("subject") and sources.compact(target["subject"]) != sources.compact(owner)):
             continue
         # A registered frozen position fixes missing identity components only at its exact slot.
-        if not all(dict(_period(c.get("period"))).get("end") == dict(_period(anchored)).get("end") for c in checked.values()):
+        if not _core_period_matches(anchored,metric,checked):
             continue
         quantity = _core_value(position, metric, checked, target)
         if quantity and quantity[0] is not None:
@@ -641,7 +662,8 @@ def numeric_row(draft_row, frozen_item, context):
     else:
         target = _native_context(draft_row, frozen_item, context, "target")
     records = context["positions"].get(_site(draft_row.get("gold_locator")), ())
-    if len(records) == 1 and not target.get("unit") and target.get("value") is not None:
+    if (len(records) == 1 and not target.get("unit") and target.get("value") is not None
+            and target.get("read_reason") != "conflicting_printed_table_units"):
         pos, _, _ = records[0]
         frozen_number = pos.get("gold_number") or {}
         unit = frozen_number.get("unit")
@@ -786,7 +808,14 @@ def _physical_amount(locator, context, side="output"):
         cell = next((c for c in row["cells"] if _site(c.get("locator")) == site), None)
         if not cell:
             return None
-        unit = numeric_table.unit(table,row,column,cell,title)
+        printed = numeric_table.printed_units(row,column)
+        unit = numeric_table.unit(table,row,column,cell,title,printed=printed)
+        if len(printed) > 1:
+            parsed = numbers.parse_number(cell["text"],context="cell")
+            value = str(parsed["value"]) if parsed["status"] == "value" else None
+            return {"value":value, "unit":None, "decimal_places":parsed.get("decimal_places"),
+                    "read_reason":"conflicting_printed_table_units",
+                    "identity_evidence":{"conflicting_printed_units":sorted(printed)}}
         if cell["text"].strip() in numbers.CELL_ZERO_SYMBOLS and _unit(unit) not in sources.MONEY:
             return None
         parsed = numbers.parse_number(cell["text"],context="cell",unit=unit)
@@ -865,14 +894,13 @@ def _frozen_output_records(before, after, records):
     if not basis or basis != before.get("basis"):
         return ()
     compatible = []
-    end = dict(_period(after["period"])).get("end")
     for pos, metric, inputs in records:
         if not metric.get("formula") or pos.get("metric_scope") != basis:
             continue
         checked = all(s.get("material_sha256") and s.get("location") and s.get("basis")==basis
                       and sources.compact(s.get("subject"))==sources.compact(after["subject"])
-                      and dict(_period(s.get("period"))).get("end")==end for s in inputs.values())
-        if inputs and checked:
+                      for s in inputs.values())
+        if inputs and checked and _core_period_matches(after["period"],metric,inputs):
             compatible.append((pos,metric,inputs))
     return compatible
 

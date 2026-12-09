@@ -76,19 +76,40 @@ def columns(table, glossary):
     return base
 
 
-def unit(table, row, column, cell, title):
+def printed_units(row, column):
+    row_label = str(row.get("label") or "")
+    header = str(column.get("header") or "")
+    labels = [*re.findall(r"[（(]([^()（）]+)[）)]", row_label),
+              *re.findall(r"[（(]([^()（）]+)[）)]", header)]
+    if "%" in row_label or "％" in row_label:
+        labels.append("%")
+    # Financial units can also stand alone in a column heading.
+    labels.extend(re.findall(r"亿元|万元|元|[%％]|倍", header))
+    if header in numbers.UNIT_LABELS.values():
+        labels.append(header)
+    found = set()
+    for label in labels:
+        if label in numbers.UNIT_LABELS.values():
+            found.add(label)
+            continue
+        found.update(numbers.UNIT_LABELS[token.replace("％","%")]
+                     for token in re.findall(r"亿元|万元|元|[%％]|倍", label))
+        # Nonfinancial measure names may appear in prose; require an actual unit annotation.
+        dimension = re.fullmatch(r"\s*(?:单位\s*[:：]\s*)?(" + "|".join(OTHER_UNITS) + r")\s*", label)
+        if dimension:
+            token = dimension[1]
+            found.add({"平方米":"㎡", "千米":"公里"}.get(token,token))
+    return found
+
+
+def unit(table, row, column, cell, title, *, printed=None):
+    printed = printed_units(row,column) if printed is None else printed
+    if printed:
+        return next(iter(printed)) if len(printed) == 1 else None
     raw = row.get("label", "")
-    explicit_row = numbers.unit_from_text(raw) if re.search(r"[（(%％]", raw) else None
-    explicit_column = numbers.unit_from_text(column.get("header", ""))
-    if explicit_row or explicit_column:
-        return explicit_row or explicit_column
     caption = table.get("caption", "")
     unit_text = " ".join(v for v in (title, caption, table.get("title","")) if re.search(r"单位\s*[:：]", v or ""))
     declared = {numbers.unit_from_text(v) or v for v in UNIT_TOKEN.findall(unit_text)}
-    for label in (raw, column.get("header","")):
-        direct = re.search(r"[（(]\s*("+"|".join(OTHER_UNITS)+r")\s*[）)]", label)
-        if direct:
-            return direct[1]
     if len(declared) > 1:
         labels = [*reversed(column.get("header_parts", [])), raw, row.get("measure_group","")]
         kind = next((measure(t) for t in labels if measure(t)), None)

@@ -266,3 +266,83 @@ class NumericReviewTests(unittest.TestCase):
         values=columns(table,{})
         self.assertEqual("2026-12-31",_header_period(values[1],{})["end"])
         self.assertEqual("2027-12-31",_header_period(values[2],{})["end"])
+
+    def test_registered_source_and_formula_require_the_entire_material_period(self):
+        from number_support import _assess
+        anchor={"start":"2024-01-01","end":"2024-09-30"}
+        quarter=dict(anchor,start="2024-07-01")
+        point={"end":anchor["end"]}
+        ctx=build_numeric_context([])
+        def assess(want,period,label,metric,records,unit="CNY"):
+            target=fact(label,want,"target",period=period,unit=unit)
+            pos={"anchor":{"row_label":label,"period":period},"metric_scope":"consolidated","pos_id":"P1"}
+            return _assess(target,ctx,[(pos,metric,records)])["class"]
+        value=fact("营业收入","7","source/c1",unit="CNY",period=anchor,statement="income_statement")
+        metric={"key":"consolidated.operating_revenue","period_kind":"flow"}
+        self.assertEqual("A1",assess("7",anchor,"营业收入",metric,{"source":value}))
+        for invalid in (quarter,point):
+            self.assertNotEqual("A1",assess("7",anchor,"营业收入",metric,{"source":dict(value,period=invalid)}))
+        stock=fact("资产总计","7","source/c1",period=point,statement="balance_sheet")
+        self.assertEqual("A1",assess("7",point,"资产总计",{"key":"consolidated.total_assets","period_kind":"stock"},{"source":stock}))
+        self.assertEqual("A1",assess("7",anchor,"资产总计",{"key":"consolidated.total_assets","period_kind":"stock"},{"source":stock}))
+        self.assertNotEqual("A1",assess("7",point,"营业收入",metric,{"source":dict(value,period=point)}))
+        ratio={"key":"consolidated.gross_margin","period_kind":"flow","expected":{"unit":"PERCENT"},
+               "formula":{"source_expression":"(营业收入-营业成本)/营业收入","expr":"gross margin"}}
+        parts={"consolidated.operating_revenue":dict(value,value="10"),
+               "consolidated.operating_cost":dict(value,label="营业成本",value="7")}
+        self.assertEqual("A2",assess("30",anchor,"毛利率",ratio,parts,"PERCENT"))
+        for invalid in (quarter,point):
+            wrong={**parts,"consolidated.operating_cost":dict(parts["consolidated.operating_cost"],period=invalid)}
+            self.assertNotEqual("A2",assess("30",anchor,"毛利率",ratio,wrong,"PERCENT"))
+
+    def test_output_registered_formula_rejects_same_end_shorter_material_flow(self):
+        from number_support import numeric_output,_site
+        from test_number_support import document
+        ctx=build_numeric_context([])
+        label="毛利率"
+        a=document(self.addCleanup,ctx,"target",label,"30.00%","合并","2024年1-9月")
+        b=document(self.addCleanup,ctx,"output",label,"30.00%","合并","2024年1-9月",shifted=True)
+        span={"start":"2024-01-01","end":"2024-09-30"}
+        p={"pos_id":"P","anchor":{"row_label":label,"column":{"period":span}},"metric_scope":"consolidated"}
+        m={"key":"consolidated.gross_margin","period_kind":"flow","expected":{"unit":"PERCENT"},
+           "formula":{"source_expression":"(营业收入-营业成本)/营业收入","expr":"gross margin"}}
+        def component(label,val,loc):
+            return fact(label,val,loc,period=span,unit="CNY",material_sha256="b"*64,statement="income_statement")
+        parts={"consolidated.operating_revenue":component("营业收入","10","S!A1"),
+               "consolidated.operating_cost":component("营业成本","7","S!A2")}
+        ctx["positions"]={_site(a):[(p,m,parts)]}
+        req={"target_row":{"gold_locator":a},"output_locator":b,"unit":"PERCENT","value":"30","decimal_places":2}
+        self.assertEqual("B1",numeric_output(req,{},ctx)["class"])
+        parts["consolidated.operating_cost"]=dict(parts["consolidated.operating_cost"],period=dict(span,start="2024-07-01"))
+        self.assertNotEqual("B1",numeric_output(req,{},ctx)["class"])
+
+    def test_printed_row_column_unit_conflict_survives_table_default_and_frozen_slot(self):
+        from number_support import numeric_output,_site
+        from scripts.eval.evidence.numeric_table import unit
+        loc={"part":"main","table":0,"row":1,"cell":1}
+        cell={"text":"2.00","locator":loc,"col_start":1}
+        table={"caption":"单位：万元","section":["发行人合并财务报表"],"unit":"CNY_10K"}
+        row={"label":"货币资金（万元）","cells":[cell]}
+        col={"header":"2024年12月31日 / 金额（亿元）","unit":"CNY_10K","period":{"end":"2024-12-31"}}
+        self.assertIsNone(unit(table,row,col,cell,table["caption"]))
+        for header in ("金额（人民币万元）","金额(万元)"):
+            self.assertEqual("CNY_10K",unit(table,row,dict(col,header=header),cell,""))
+        self.assertEqual("PERCENT",unit(table,{"label":"份额（％）"},{"header":"比例 (%)"},cell,""))
+        self.assertEqual("㎡",unit(table,{"label":"面积（平方米）"},{"header":"面积（㎡）"},cell,""))
+        self.assertIsNone(unit(table,{"label":"面积（万平方米）"},{"header":"面积（㎡）"},cell,""))
+        source=fact("货币资金","20000","S!D4",period=col["period"],material_sha256="c"*64)
+        ctx=build_numeric_context([source])
+        ctx["entities"]={"issuer":"entity A"}
+        view={_site(loc):(table,row,col,table["caption"])}
+        ctx["target_doc"]=ctx["output_doc"]=view
+        ctx["positions"]={_site(loc):[({"pos_id":"P","metric_scope":"consolidated",
+                                        "anchor":{"row_label":row["label"],"column":{"period":col["period"]}},
+                                        "gold_number":{"value":"2","decimal_places":2,"unit":"CNY_10K"}},
+                                       {"key":"consolidated.cash"},{"source":source})]}
+        for printed in ("2.00","2.00万元"):
+            cell["text"]=printed
+            got=numeric_row({"gold_locator":loc,"unit":"CNY_10K"}, {},ctx)
+            self.assertEqual("A5-身份",got["class"])
+            self.assertIn("unit",got["evidence"]["missing_identity"])
+            self.assertEqual("conflicting_printed_table_units",got["evidence"]["read_reason"])
+            self.assertEqual("unassessed",numeric_output({"output_locator":loc,"unit":"CNY_10K","value":"2","decimal_places":2},{},ctx)["class"])
