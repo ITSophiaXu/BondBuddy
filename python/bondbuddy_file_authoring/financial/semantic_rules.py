@@ -188,6 +188,7 @@ REVIEW_RULES = {
         'counterexample':'An untouched original number, a caption-only or formatting-only model edit, no frozen update/insert demand, an explicitly retained or derived request, weak/inherited population, a primary population veto, an unknown/foreign entity, conflicting population, a note/member/subtotal, a parent path, missing period or measurement, an unindexed source file, incomplete possibly matching source state, source conflict, an ambiguous layout or another revision author never authorizes a write. An explicitly different population does not shadow a complete fact. Checker expected is not an oracle.'},
     'original_population_context': {
         'version':'original-population-context-v1',
+        'relative_section_reference':r'^(?:其他|其它|其余|相关|有关)$',
         'document':r'本(?:募集说明书|说明书|报告)',
         'condition':r'(?:(?:如|若)?无(?:特别|特殊|另有)说明|除(?:特别|特殊|另有)说明外)',
         'subject':r'财务(?:数据|信息)(?:及(?:财务)?指标)?',

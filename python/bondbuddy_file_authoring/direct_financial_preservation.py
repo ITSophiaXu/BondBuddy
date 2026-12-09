@@ -298,6 +298,12 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
     """Re-read raw before/after/original anchors; no proposal grants approval."""
     if not hasattr(reviewer,'retention_views'):return False
     originals=reviewer.retention_views
+    # Restoration must ultimately find this exact original claim and literal
+    # state/value. Reject an absent necessary witness before constructing
+    # document-wide views. This filter never grants restoration authority.
+    claim=_claim(record)
+    if not any(_same_value_and_state(record,raw) and claim==_claim(raw)
+               for group in originals.values() for view in group for raw in view['records'].values()):return False
     if views is None:views=[]
     if not views:
         old_records,new_records=observations or (None,None)

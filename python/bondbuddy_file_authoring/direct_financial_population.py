@@ -39,7 +39,9 @@ def _domain(prefix,rule):
     if named:
         raw=named[1];values=(raw[:-1],raw) if raw.endswith('中') else (raw,);refs=[]
         for value in values:
-            value=re.sub(r'(?:章节|部分|章|节)$','',value).strip('“”"《》「」')
+            value=re.sub(r'(?:章节|部分|章|节)$','',value)
+            if re.fullmatch(rule['relative_section_reference'],value):return ('unknown',None)
+            value=value.strip('“”"《》「」')
             if value and value not in refs:refs.append(value)
         return ('named',tuple(refs))
     return ('unknown',None)
