@@ -159,4 +159,19 @@ class ExplicitOriginalPopulationTests(unittest.TestCase):
       self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
 
 
+
+ def test_relative_other_sections_never_borrow_a_same_named_heading(self):
+  for transform in TRANSFORMS:
+   for reference in ('其他','其它','其余','相关','有关','“其他”'):
+    with self.subTest(transform=transform,reference=reference):
+     x,reader,original,decls,_=fixture('named',transform);name=reference.strip('“”')
+     for root,decl in zip((original,x.original._element),decls):
+      text_node(decl,f'本报告{reference}章节中若无特殊说明，则财务数据及财务指标均为合并口径。');body=root.find(q('body'));table=body.find(q('tbl'));heading=paragraph(name);properties=E.Element(q('pPr'));E.SubElement(properties,q('outlineLvl'),{q('val'):'2'});heading.insert(0,properties);table.getprevious().addprevious(heading)
+     reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);changes=p.prepare(before,trial,reader,AUTHOR)
+     if reference.startswith('“'):
+      self.assertTrue(changes);self.assertEqual(reader.check(before,trial,{r['block'] for r in changes})[:2],(True,'independent_original_restored_pending'))
+     else:self.assertFalse(changes);self.assertEqual(serialized(before),serialized(trial))
+     self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
+
+
 if __name__=='__main__':unittest.main()
