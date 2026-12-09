@@ -43,7 +43,7 @@ def prepared(transform='identity',case='update',side=None,qualifier='中合成�
  if transform=='rows':
   for doc in (x.original,x.source):
    for table in doc.tables:
-    for row in list(table.rows)[1:]:table._tbl.insert(1,row._tr)
+    for row in reversed(list(table.rows)[1:]):table._tbl.append(row._tr)
  if transform=='columns':
   for doc in (x.original,x.source):
    for table in doc.tables:
@@ -63,15 +63,16 @@ def prepared(transform='identity',case='update',side=None,qualifier='中合成�
  if transform in ('tables','sections'):
   for doc in (x.original,x.source):
    t=doc.add_table(rows=2,cols=2);t.cell(0,0).text='合成类别';t.cell(0,1).text='合成状态';t.cell(1,0).text='合成甲';t.cell(1,1).text='状态甲'
-   if transform=='tables':doc.tables[0]._tbl.addprevious(t._tbl)
+   if transform=='tables':
+    cap=doc.add_paragraph('独立合成统计')._p;doc.paragraphs[1]._p.addprevious(cap);cap.addnext(t._tbl)
    else:
     heading=doc.add_paragraph('第六节 独立合成说明')._p;doc.paragraphs[1]._p.addprevious(heading);heading.addnext(t._tbl)
  if transform=='width':
   for doc in (x.original,x.source):
    for table in doc.tables:
     for row in table.rows:
-     for cell in row.cells:cell.text=cell.text.translate(str.maketrans('0123456789.%','０１２３４５６７８９．％'))
-  x.original.paragraphs[-1].text=x.original.paragraphs[-1].text.translate(str.maketrans('0123456789.%','０１２３４５６７８９．％'))
+     for cell in row.cells:cell.text=cell.text.translate(str.maketrans('，（）',',()'))
+  x.original.paragraphs[-1].text=x.original.paragraphs[-1].text.translate(str.maketrans('，（）',',()'))
  return x,Decimal(25)
 
 
