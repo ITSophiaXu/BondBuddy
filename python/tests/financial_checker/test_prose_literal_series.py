@@ -81,6 +81,16 @@ def prepared(transform='identity',case='update',mode='normal'):
     if mode=='short':rewritten=rewritten.replace(point(dates[0])+'、','',1)
     if mode=='duplicate_date':rewritten=rewritten.replace(point(dates[0]),point(dates[1]))
     if mode=='duplicate_claim':rewritten=rewritten+rewritten
+    if mode in ('range','event','comparison','extra_date','implicit','double_scope'):
+        prefix='截至'+'、'.join(point(d) for d in dates)+'，'
+        replacement={
+            'range':f'截至{dates[0][:4]}—{dates[1][:4]}年末、{point(dates[2])}，',
+            'event':f'公司于{point(dates[0])}签署文件，截至{point(dates[1])}、{point(dates[2])}，',
+            'comparison':f'截至{point(dates[0])}、{point(dates[1])}，较{point(dates[2])}，',
+            'extra_date':'截至'+point(str(int(dates[0][:4])-1)+'-12-31')+'、'+'、'.join(point(d) for d in dates)+'，',
+            'implicit':'报告期内，','double_scope':prefix}[mode]
+        rewritten=rewritten.replace(prefix,replacement)
+        if mode=='double_scope':rewritten=rewritten.replace('发行人合并','发行人合并及母公司')
     Patcher(x.original._element,True,AUTHOR).patch(p._p,raw,rewritten)
     if mode=='no_baseline':sources.pop('baseline')
     if mode=='broken_rejection':x.original.paragraphs[0].text='虚构未经修订的不同原稿'
@@ -131,14 +141,5 @@ class ProseLiteralSeriesTests(unittest.TestCase):
     def test_nonliteral_or_nondata_series_never_borrow_frozen_requested_dates(self):
         for mode in ('range','event','comparison','extra_date','implicit','double_scope'):
             with self.subTest(mode=mode):
-                x,plan,sources,_,dates,_,p=prepared();raw=f.paragraph_text(p._p);prefix='截至'+'、'.join(point(d) for d in dates)+'，'
-                replacement={
-                    'range':f'截至{dates[0][:4]}—{dates[1][:4]}年末、{point(dates[2])}，',
-                    'event':f'公司于{point(dates[0])}签署文件，截至{point(dates[1])}、{point(dates[2])}，',
-                    'comparison':f'截至{point(dates[0])}、{point(dates[1])}，较{point(dates[2])}，',
-                    'extra_date':'截至'+point(str(int(dates[0][:4])-1)+'-12-31')+'、'+'、'.join(point(d) for d in dates)+'，',
-                    'implicit':'报告期内，','double_scope':prefix}[mode]
-                changed=raw.replace(prefix,replacement)
-                if mode=='double_scope':changed=changed.replace('发行人合并','发行人合并及母公司')
-                Patcher(x.original._element,True,AUTHOR).patch(p._p,raw,changed)
+                x,plan,sources,_,_,_,_=prepared(mode=mode)
                 before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,sources);self.assertEqual(before,serialized(x.original._element))
