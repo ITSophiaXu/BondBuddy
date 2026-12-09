@@ -114,7 +114,7 @@ def make_identity(table, field, header='', issuer=UNKNOWN):
     if (base==UNKNOWN and role=='note' and note_context.get('version')==STRUCTURE_RULES['note_account_ancestry']['version'] and
         note_context.get('account') in PRIMARY_ACCOUNTS):
         declared={label for label in VOCABULARY['reporting_scope_labels']['values'] if label in header+title+note_context.get('perimeter_title','')+' '.join(note_context.get('scope_claims',()))}
-        if len(declared)<=1 and (not declared or field.get('scope')==('parent' if '母公司' in declared else 'consolidated')):
+        if len(declared)==1 and field.get('scope')==('parent' if '母公司' in declared else 'consolidated'):
             base=note_context['account'];perimeter_title=note_context['perimeter_title']
     for text in (header,semantic_label,base if named_label else a,title):
         hits={name for name,pattern,_,_ in MEASURES if re.search(pattern,compact(semantic_text(text,(issuer,))))}
