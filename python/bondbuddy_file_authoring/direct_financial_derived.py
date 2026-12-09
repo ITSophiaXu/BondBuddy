@@ -5,6 +5,14 @@ from .financial.primitives import account,PRIMARY_ACCOUNTS,ALIASES,periods,decim
 from .financial.semantic_rules import DERIVED_RULES,LIMITS,REVIEW_RULES
 
 
+def _literal_operand_context(value,grammar):
+    remaining=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',value)
+    for observed_date in reversed(periods(remaining)):
+        begin,finish=observed_date['span'];remaining=remaining[:begin]+remaining[finish:]
+    remaining=re.sub(grammar['prefix_words'],'',remaining)
+    return not re.sub(grammar['punctuation'],'',remaining)
+
+
 def observations(text,block,owner,scope,descriptor):
     result=[]
     amounts=re.compile(r'([-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)\s*(亿元|万元|元|%)')
@@ -65,15 +73,16 @@ def observations(text,block,owner,scope,descriptor):
                 if claimed_scope and claimed_scope!=(scope or 'consolidated'):operand_unknown=True
                 opening=beginnings[0];separator=max(opening.rfind(','),opening.rfind('，'))
                 if separator>=0:
-                    preceding=opening[:separator].rstrip();stated=list(amounts.finditer(preceding))
-                    if stated and stated[-1].end()==len(preceding):
-                        beginnings=(opening[separator+1:],beginnings[1])
-                for beginning in beginnings:
-                    remaining=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',beginning)
-                    for observed_date in reversed(periods(remaining)):
-                        begin,finish=observed_date['span'];remaining=remaining[:begin]+remaining[finish:]
-                    remaining=re.sub(grammar['prefix_words'],'',remaining)
-                    if re.sub(grammar['punctuation'],'',remaining):operand_unknown=True
+                    preceding=opening[:separator].rstrip();subjects=list(labels.finditer(preceding))
+                    if subjects and _literal_operand_context(preceding[:subjects[-1].start()],grammar):
+                        predicate=preceding[subjects[-1].end():];stated=list(amounts.finditer(predicate))
+                        if (stated and stated[-1].end()==len(predicate) and
+                            all(v[2] in ('元','万元','亿元') for v in stated) and
+                            re.fullmatch(grammar['complete_amount_prefix'],predicate[:stated[0].start()].strip())):
+                            connectors=amounts.sub('',predicate[stated[0].start():])
+                            if re.fullmatch(grammar['complete_amount_joiners'],connectors):
+                                beginnings=(opening[separator+1:],beginnings[1])
+                if not all(_literal_operand_context(value,grammar) for value in beginnings):operand_unknown=True
                 for observed in (left[ns[-1].end():],right[ds[-1].end():]):
                     residual=amounts.sub('',observed)
                     residual=re.sub(grammar['tail_words'],'',residual)

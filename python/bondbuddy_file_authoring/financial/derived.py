@@ -15,6 +15,14 @@ def calculate(kind,values):
     return None
 
 
+def _share_context(value,rule):
+    value=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',value)
+    for date in reversed(periods(value)):
+        start,end=date['span'];value=value[:start]+value[end:]
+    value=re.sub(rule['prefix_words'],'',value)
+    return not re.sub(rule['punctuation'],'',value)
+
+
 def literal_share_operands(position,issuer):
     """Primary-only lexical proof; never erase an unmodeled operand suffix."""
     text=position.get('text','');at=position.get('span',(len(text),))[0]
@@ -30,15 +38,18 @@ def literal_share_operands(position,issuer):
     if claimed and claimed!=position.get('scope'):return False
     leading=prefixes[0];boundary=max(leading.rfind(','),leading.rfind('，'))
     if boundary>=0:
-        previous=leading[:boundary].rstrip();observed=prose_amounts(previous)
-        if observed and observed[-1]['span'][1]==len(previous):
-            prefixes=(leading[boundary+1:],prefixes[1])
-    for context in prefixes:
-        context=re.sub(REVIEW_RULES['point_year_series']['pattern'],'',context)
-        for date in reversed(periods(context)):
-            start,end=date['span'];context=context[:start]+context[end:]
-        context=re.sub(rule['prefix_words'],'',context)
-        if re.sub(rule['punctuation'],'',context):return False
+        previous=leading[:boundary].rstrip();subjects=list(labels.finditer(previous))
+        if subjects and _share_context(previous[:subjects[-1].start()],rule):
+            predicate=previous[subjects[-1].end():];observed=prose_amounts(predicate)
+            if (observed and observed[-1]['span'][1]==len(predicate) and
+                all(v['unit'] in ('元','万元','亿元') for v in observed) and
+                re.fullmatch(rule['complete_amount_prefix'],predicate[:observed[0]['span'][0]].strip())):
+                joins=predicate[observed[0]['span'][0]:]
+                for amount in reversed(prose_amounts(joins)):
+                    start,end=amount['span'];joins=joins[:start]+joins[end:]
+                if re.fullmatch(rule['complete_amount_joiners'],joins):
+                    prefixes=(leading[boundary+1:],prefixes[1])
+    if not all(_share_context(context,rule) for context in prefixes):return False
     for tail in (left[a[-1].end():],right[b[-1].end():]):
         for amount in reversed(prose_amounts(tail)):
             start,end=amount['span'];tail=tail[:start]+tail[end:]
