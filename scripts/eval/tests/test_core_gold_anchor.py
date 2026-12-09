@@ -19,11 +19,13 @@ OLD_DATE = "2025-12-31"
 NOTE = "单位：万元"
 
 
-def separate_title(path, title, *, section=SECTION, date=TARGET, value=VALUE):
+def separate_title(path, title, *, section=SECTION, date=TARGET, value=VALUE, introduction=None, caption=NOTE):
     doc, body = document()
     fixture.paragraph(body, section, "Heading1")
+    if introduction:
+        fixture.paragraph(body, introduction)
     fixture.paragraph(body, title)
-    fixture.paragraph(body, NOTE)
+    fixture.paragraph(body, caption)
     fixture.table(body, [("项目", date), (LABEL, value)], [2400, 2400])
     return write_document(path, doc)
 
@@ -109,6 +111,38 @@ class CoreGoldAnchorTest(unittest.TestCase):
                 candidate = self.assert_candidate(row, "table_not_found")
                 self.assertEqual(candidate["relaxed"], ["table_caption"])
                 self.assert_completed(row)
+
+    def test_common_explanation_above_the_physical_title_cannot_bind_substituted_titles(self):
+        intro = "本期财务数据说明"
+        self.base = separate_title(self.base, HISTORICAL_TITLE, introduction=intro, date=OLD_DATE, value="50.00")
+        self.gold = separate_title(self.gold, GOLD_TITLE, introduction=intro)
+        self.position = self.freeze_position(self.gold)
+        self.assertEqual(self.position["anchor"]["table_caption"], NOTE)
+        self.assertEqual(docx_model.read_docx(self.gold)["tables"][0]["title"], GOLD_TITLE)
+        for title in (GOLD_TITLE, OTHER_TITLE, HISTORICAL_TITLE):
+            with self.subTest(title=title):
+                output = self.gold if title == GOLD_TITLE else separate_title(self.output, title, introduction=intro)
+                row = self.score_row(output)
+                if title == GOLD_TITLE:
+                    self.assertEqual((row["verdict"], row["correct"]), ("CORE_CORRECT", True))
+                    self.assertEqual(row["locator"], self.position["locator"])
+                else:
+                    candidate = self.assert_candidate(row, "table_not_found")
+                    self.assertEqual(candidate["relaxed"], ["table_caption"])
+                self.assert_completed(row)
+
+    def test_punctuation_alone_cannot_trigger_reference_title_completion(self):
+        for source in ("manuscript", "frozen_anchor"):
+            with self.subTest(source=source):
+                if source == "manuscript":
+                    self.gold = separate_title(self.gold, "合并资产负债表", caption="，")
+                    self.position = self.freeze_position(self.gold)
+                    self.assertEqual(self.position["anchor"]["table_caption"], "，")
+                else:
+                    self.gold = separate_title(self.gold, GOLD_TITLE)
+                    self.position = self.freeze_position(self.gold)
+                    self.position["anchor"]["table_caption"] = "，"
+                self.assert_no_completion(self.score_row(self.gold))
 
     def test_gold_title_in_another_section_only_gives_a_candidate(self):
         row = self.score_row(separate_title(self.output, GOLD_TITLE, section="第二章 其他资料"))

@@ -71,7 +71,8 @@ def _caption(position):
 
 def _unit_only_anchor(position):
     caption = position["anchor"].get("table_caption", "")
-    return bool(align._norm(caption) and not _caption(position))
+    note = numbers._unit_note(align._norm(caption).rstrip(".,。"), allow_bare=True)
+    return bool(note and not note[0] and None not in note[1] and not _caption(position))
 
 
 def _damaged_unit_note(title, caption):
@@ -99,15 +100,17 @@ def _cell_anchor_matches(actual, wanted):
     return align.cell_anchor_matches(equivalent(actual), equivalent(wanted))
 
 
-def _relaxed(position, hit):
+def _relaxed(position, hit, document):
     """Only these three structural differences can be relaxed for a candidate."""
     wanted, actual = position["anchor"], hit["anchor"]
     differences = []
     if "table_ordinal" in wanted or "table_caption" in wanted:
         title = _caption(position)
-        if position.get("_unbound_gold_title") or (title and title != _caption(hit)):
+        observed = (numbers.caption_key(document.printed_title(hit["locator"]))
+                    if "_gold_title_sha256_8" in position else _caption(hit))
+        if position.get("_unbound_gold_title") or (title and title != observed):
             differences.append("table_caption")
-        elif wanted.get("table_caption") and not title and _caption(hit):
+        elif wanted.get("table_caption") and not title and observed:
             differences.append("table_caption")
         if "table_occurrences" in wanted:
             occurrence_changed = any(wanted[k] != actual.get(k) for k in ("table_occurrence", "table_occurrences"))
@@ -154,6 +157,7 @@ class _DocumentIndex:
 
     def __init__(self, doc):
         self.titles = disclosure_table_titles(doc)
+        self.printed_titles = {}
         self.paragraphs = [(p, align._norm(p["text"])) for p in doc["paragraphs"]
                            if p.get("role") not in ("toc", "heading", "formula_note")]
         self.cells = [(p, align._norm(p["text"])) for p in align.cell_narratives(doc)]
@@ -164,8 +168,15 @@ class _DocumentIndex:
             self.tables.append((table, group, labels))
             loc = table.get("locator", {})
             printed = table.get("title")
+            if "table" in loc:
+                key = (loc.get("part"), loc["table"])
+                self.printed_titles[key] = "" if key in self.printed_titles else printed or table["caption"]
             if "table" in loc and numbers.caption_key(printed) and not numbers.caption_key(table["caption"]):
                 self.titles.setdefault((loc.get("part"), loc["table"]), {"text": printed, "locator": loc})
+
+    def printed_title(self, locator):
+        """Return the reader's title for one physical table, independently of issuer context."""
+        return self.printed_titles.get((locator.get("part"), locator.get("table")), "")
 
     def legacy_title(self, position):
         anchor = position["anchor"]
@@ -241,8 +252,7 @@ class _MetricLookup:
                        and align._account_label(hit["anchor"].get("row_label", ""))
                        == align._account_label(anchor.get("row_label", ""))]
             if len(matches) == 1:
-                hit = matches[0]
-                title = (hit.get("disclosure_title") or {}).get("text") or hit["anchor"].get("table_caption", "")
+                title = self.document.printed_title(locator)
                 if numbers.caption_key(title):
                     return dict(position, disclosure_title={"text": title},
                                 _gold_title_sha256_8=sha256(title.encode("utf-8")).hexdigest()[:8])
@@ -254,7 +264,7 @@ class _MetricLookup:
         anchor = position["anchor"]
         rows = self.all(period)
         exact = [h for h in rows if position["kind"] == h["kind"] == "table_cell"
-                 and h["anchor"] == anchor and not _relaxed(position, h)]
+                 and h["anchor"] == anchor and not _relaxed(position, h, self.document)]
         if exact:
             return exact
         doc = self.doc
@@ -268,7 +278,7 @@ class _MetricLookup:
         if position["kind"] == "table_cell" and (anchor.get("table_caption") or position.get("disclosure_title")):
             hint["_core_title"] = _caption(position)
         return [h for h in self._find(doc, period, hint)
-                if h["kind"] == position["kind"] and not _relaxed(position, h)]
+                if h["kind"] == position["kind"] and not _relaxed(position, h, self.document)]
 
     def scan(self, period):
         """Include self-contained prose inside table cells and unresolved target-period mentions."""
@@ -341,7 +351,7 @@ class _MetricLookup:
         anchor = position["anchor"]
         if "cell_paragraph" in anchor:
             hits = [h for h in possible if "cell_paragraph" in h["anchor"]
-                    and _cell_anchor_matches(h["anchor"], anchor) and not _relaxed(position, h)]
+                    and _cell_anchor_matches(h["anchor"], anchor) and not _relaxed(position, h, self.document)]
         else:
             hits = [h for h in possible if "cell_paragraph" not in h["anchor"]
                     and h["anchor"].get("story", "body") == anchor.get("story", "body")
@@ -372,7 +382,7 @@ class _MetricLookup:
                     numbers.without_currency_note(frozen["cell_row_key"]) != numbers.without_currency_note(actual["cell_row_key"])
                     or frozen.get("ordinal") != actual.get("ordinal")):
                 continue
-            relaxed = _relaxed(position, hit)
+            relaxed = _relaxed(position, hit, self.document)
             if not relaxed:
                 continue
             stage = 3 if "section" in relaxed else 2 if "table_occurrence" in relaxed else 1
@@ -412,6 +422,8 @@ class _MetricLookup:
         def same_title(table):
             if not title and not anchor.get("table_caption"):
                 return table["ordinal"] == anchor.get("table_ordinal", table["ordinal"])
+            if "_gold_title_sha256_8" in position:
+                return title == numbers.caption_key(self.document.printed_title(table["locator"]))
             raw = table["caption"]
             recovered = self.document.titles.get((table["locator"].get("part"), table["locator"].get("table")), {})
             name = numbers.caption_key(raw)
@@ -623,15 +635,15 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
         observations, unsupported = output.scan(target)
         gold_lookup = None
         for position in positions:
-            if reference_doc is None:
-                position = base_index.legacy_title(position)
-            elif _unit_only_anchor(position):
+            if reference_doc is not None and _unit_only_anchor(position):
                 if gold_index is None:
                     gold_index = out_index if reference_doc is output_doc else _DocumentIndex(reference_doc)
                 if gold_lookup is None:
                     gold_lookup = _MetricLookup(gold_index, *args, reference_doc.get("glossary_terms", {}),
                                                 issuer_disclosure, entities)
                 position = gold_lookup.complete_title(position, target)
+            else:
+                position = base_index.legacy_title(position)
             pos_id = position["pos_id"]
             if pos_id in options:
                 raise ValueError("CORE_DUPLICATE_POS_ID")
