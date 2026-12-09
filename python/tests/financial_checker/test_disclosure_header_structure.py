@@ -13,6 +13,7 @@ from .test_period_binding import document_plan
 from .raw_sources import from_fixture
 from bondbuddy_file_authoring import financial_occurrences as f
 from bondbuddy_file_authoring.word_patch import serialized
+from bondbuddy_file_authoring.financial.fact_identity import complete
 from bondbuddy_file_authoring.check import signature,resolve_revisions
 
 AUTHOR='Synthetic merged note headers'
@@ -40,12 +41,16 @@ def fixture(case='update',transform='identity',name='投资收益',negative=None
             for row in reversed(rows):t._tbl.insert(t._tbl.index(t._tbl.findall(f.q('tr'))[-1]),row)
         if transform=='ordinal':
             for i,row in enumerate(t.rows[2:-1],1):row.cells[0].text=f'{i}. '+row.cells[0].text
-        if transform=='columns':
+        if transform=='columns' and doc is x.original:
             for row in t._tbl.findall(f.q('tr')):row.append(row.findall(f.q('tc'))[0])
         if transform=='precision':
             for row in t.rows[2:]:
                 for c in row.cells:
                     if f.decimal(c.text) is not None:c.text=f'{Decimal(c.text):.4f}'
+    if transform=='columns':
+        # Reorder the local simple template. Merged-source column movement
+        # has incomplete legacy identities and remains a separate veto case.
+        for row in x.original.tables[0]._tbl.findall(f.q('tr')):row.append(row.findall(f.q('tc'))[0])
     if transform=='tables' and x.source.tables[1:]:
         t=x.source.tables[-1]._tbl;cap=t.getprevious();body=x.source._element.body;body.remove(cap);body.remove(t);body.insert(2,cap);body.insert(3,t)
     if transform=='sections':
@@ -69,7 +74,9 @@ def fixture(case='update',transform='identity',name='投资收益',negative=None
                 if node.text:node.text=node.text.translate(str.maketrans('0123456789','０１２３４５６７８９'))
     if negative and len(x.source.tables)>1:
         t=x.source.tables[-1]
-        if negative=='body_merge':t.cell(2,0).merge(t.cell(2,1))
+        if negative=='source_columns':
+            for row in t._tbl.findall(f.q('tr')):row.append(row.findall(f.q('tc'))[0])
+        elif negative=='body_merge':t.cell(2,0).merge(t.cell(2,1))
         elif negative=='unknown_column':
             t.add_column(900000)
             for i,row in enumerate(t.rows):row.cells[-1].text='未解释分类' if i<2 else '独立合成文字'
@@ -101,6 +108,8 @@ class MergedNoteHeaderTests(unittest.TestCase):
                     with self.subTest(transform=transform,name=name,case=case):
                         x,expected=fixture(case,transform,name);before=copy.deepcopy(x.original._element);plan=document_plan(x);ids=[z['id'] for z in plan['positions']];count=len(x.original.tables)
                         if case=='update':
+                            source=[z for z in plan.get('source_value_states',[]) if z.get('identity',{}).get('role')=='note' and z['identity'].get('account')==name]
+                            self.assertEqual(len(source),len(expected));self.assertTrue(all(complete(z['identity']) for z in source))
                             self.assertEqual(len(plan.get('disclosures',[])),1);self.assertTrue(plan['disclosures'][0]['safe'])
                         report=f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x))
                         if case=='update':
@@ -111,7 +120,7 @@ class MergedNoteHeaderTests(unittest.TestCase):
                         first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,from_fixture(x));self.assertEqual(first,serialized(x.original._element))
 
     def test_merged_headers_do_not_authorize_unproved_body_or_metadata(self):
-        for mode in ('body_merge','unknown_column','missing_period','scope'):
+        for mode in ('body_merge','unknown_column','missing_period','scope','source_columns'):
             with self.subTest(mode=mode):
                 x,_=fixture(negative=mode);before=serialized(x.original._element);plan=document_plan(x)
                 self.assertFalse(any(z['safe'] for z in plan.get('disclosures',[])))
