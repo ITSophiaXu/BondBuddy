@@ -174,3 +174,66 @@ class FormalTotalCitationTests(unittest.TestCase):
                 x.source.add_paragraph(f'截至{point(earlier)}及{point(end)}，发行人合并所有者权益总额为{amount:,.2f}{unit}。')
                 sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
                 self.assertEqual(len(rows),1);self.assertNotEqual(rows[0]['review'],'independently_verified')
+    def test_new_total_cannot_borrow_neighbor_owner_or_population(self):
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for side in ('target','source'):
+                for mode in ('bare','borrowed_scope','borrowed_owner'):
+                    with self.subTest(transform=transform,side=side,mode=mode):
+                        x,amount,canonical,p=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];unit='亿元' if transform=='unit' else '万元'
+                        prefix={'bare':'','borrowed_scope':'发行人','borrowed_owner':'合并'}[mode]
+                        text=f'截至{point(end)}，虚构外部公司有限公司合并辅助项目为{amount*3:,.2f}{unit}，{prefix}所有者权益总额为{amount:,.2f}{unit}。'
+                        if side=='target':p.text=text
+                        else:
+                            for table in x.source.tables:
+                                for row in list(table.rows):
+                                    if any(f.account(cell.text)==canonical for cell in row.cells):table._tbl.remove(row._tr)
+                            x.source.add_paragraph(text)
+                        sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                        self.assertEqual(len(rows),2 if side=='target' else 1);self.assertNotEqual(rows[-1]['review'],'independently_verified')
+
+    def test_explicit_total_issuer_and_population_are_local_to_each_predicate(self):
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for side in ('target','source'):
+                with self.subTest(transform=transform,side=side):
+                    x,amount,canonical,p=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];unit='亿元' if transform=='unit' else '万元'
+                    text=f'截至{point(end)}，虚构外部公司有限公司母公司辅助项目为{amount*3:,.2f}{unit}，发行人合并所有者权益总额为{amount:,.2f}{unit}。'
+                    if side=='target':p.text=text
+                    else:
+                        for table in x.source.tables:
+                            for row in list(table.rows):
+                                if any(f.account(cell.text)==canonical for cell in row.cells):table._tbl.remove(row._tr)
+                        x.source.add_paragraph(text)
+                    sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                    self.assertEqual(len(rows),2 if side=='target' else 1);self.assertEqual(rows[-1]['review'],'independently_verified')
+
+    def test_quoted_or_generic_company_total_has_no_new_issuer_authority(self):
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for side in ('target','source'):
+                for mode in ('generic_company','foreign_quote'):
+                    with self.subTest(transform=transform,side=side,mode=mode):
+                        x,amount,canonical,p=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];unit='亿元' if transform=='unit' else '万元'
+                        text=(f'截至{point(end)}，虚构外部公司有限公司合并辅助项目为{amount*3:,.2f}{unit}，公司合并所有者权益总额为{amount:,.2f}{unit}。' if mode=='generic_company' else
+                              f'虚构外部公司有限公司的资料载明：“截至{point(end)}，本公司合并所有者权益总额为{amount:,.2f}{unit}。”')
+                        if side=='target':p.text=text
+                        else:
+                            for table in x.source.tables:
+                                for row in list(table.rows):
+                                    if any(f.account(cell.text)==canonical for cell in row.cells):table._tbl.remove(row._tr)
+                            x.source.add_paragraph(text)
+                        sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                        self.assertTrue(rows);self.assertNotEqual(rows[-1]['review'],'independently_verified')
+
+    def test_subset_prefix_remains_a_veto_to_new_typed_totals(self):
+        for transform in ('identity','rename','unit','annual','quarter','half'):
+            for side in ('target','source'):
+                with self.subTest(transform=transform,side=side):
+                    x,amount,canonical,p=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];unit='亿元' if transform=='unit' else '万元'
+                    text=f'其中：截至{point(end)}，发行人合并所有者权益总额为{amount:,.2f}{unit}。'
+                    if side=='target':p.text=text
+                    else:
+                        for table in x.source.tables:
+                            for row in list(table.rows):
+                                if any(f.account(cell.text)==canonical for cell in row.cells):table._tbl.remove(row._tr)
+                        x.source.add_paragraph(text)
+                    sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                    self.assertEqual(len(rows),1);self.assertNotEqual(rows[0]['review'],'independently_verified')
