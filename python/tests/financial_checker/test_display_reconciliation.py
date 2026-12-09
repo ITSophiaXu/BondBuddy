@@ -161,3 +161,12 @@ class DisplayReconciliationTests(unittest.TestCase):
         self.assertNotEqual(amounts(table,col)[NAMES[-1]],expected[-1]/SCALES[unit])
         f.repair_document(x.original._element,plan,AUTHOR,context)
         self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+
+    def test_repeated_original_identities_require_tracked_table_lineage(self):
+        x,table,col,expected,context,_,unit=prepared();other=Table(copy.deepcopy(table._tbl),x.original._body)
+        for row in other.rows[1:]:row.cells[col].text=format(Decimal(row.cells[col].text)*2,'f')
+        x.original.add_paragraph('发行人合并利润表 单位：'+unit)._p.addnext(other._tbl);baseline=copy.deepcopy(x.original._element);blob=BytesIO();x.original.save(blob);context['baseline']['content']=blob.getvalue()
+        plan=f.build_plan(x.data,[{'file':'original.docx','blocks':f.layout_document(x.original._element.body)},{'file':'source.docx','financial':True,'blocks':f.layout_document(x.source._element.body)}])
+        f.repair_document(x.original._element,plan,AUTHOR,context)
+        self.assertEqual(amounts(table,col),{name:value/SCALES[unit] for name,value in zip(NAMES,expected)})
+        self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(baseline))
