@@ -134,7 +134,28 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                     c = re.sub(r"[-—](?:母公司|合并)$","",compact(evidence))
                     relative=re.fullmatch(PERIOD_RULES['source_report_context']['relative'],c)
                     if relative and relative['when'] in ('年初','期初'):
-                        dest["period"] = f"{int(base_period[:4])-1}-12-31";dest['start']=None
+                        # The raw observation label also participates in continuation
+                        # signatures before a complete source identity is available.
+                        dest['opening_label']=relative['when']
+                        if source_period is None:
+                            # Preserve legacy target identities and location IDs.
+                            dest["period"] = f"{int(base_period[:4])-1}-12-31";dest['start']=None
+                        else:
+                            from datetime import date,timedelta
+                            rule=PERIOD_RULES['calendar_opening_point']
+                            try:
+                                cutoff=date.fromisoformat(source_period.get('end') or '')
+                                calendar_start=cutoff.replace(month=1,day=1)
+                                if relative['when'] in rule['terms']:
+                                    if source_period.get('start') and source_period['start']!=calendar_start.isoformat():raise ValueError('Noncalendar opening')
+                                    opening=calendar_start
+                                else:
+                                    opening=date.fromisoformat(source_period.get('start') or '')
+                                    if opening>cutoff:raise ValueError('Invalid source interval')
+                                boundary=(opening-timedelta(days=1)).isoformat()
+                                if dest.get('period') and dest['period'] not in (cutoff.isoformat(),boundary):raise ValueError('Conflicting column date')
+                                dest.update(period=boundary,start=None,observation_basis=rule['observation_basis'])
+                            except (ValueError,TypeError,OverflowError):dest['_opening_unbound']=True
                     elif relative and relative['when'] in ('上期','上年'):
                         dest["period"] = str(int(base_period[:4])-1) + base_period[4:]
                         if dest.get('start'):dest['start']=str(int(dest['start'][:4])-1)+dest['start'][4:]
@@ -143,6 +164,10 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                 concept=re.search(r"(?:本期|本年|上期|上年|期末|期初).*?[:：/](收入|成本)$",compact(evidence))
                 if concept:dest["concept"]="营业"+concept[1]
                 elif col>0 and compact(evidence) in {"收入","成本","营业收入","营业成本"}:dest["concept"]="营业"+compact(evidence).removeprefix("营业")
+                relative_label=re.fullmatch(PERIOD_RULES['source_report_context']['relative'],re.sub(r"[-—](?:母公司|合并)$","",compact(evidence)))
+                if relative_label and relative_label['when'] in PERIOD_RULES['calendar_opening_point']['observation_terms']:
+                    dest['opening_label']=relative_label['when']
+                    if source_period is not None and not dest.get('observation_basis'):dest['_opening_unbound']=True
                 s = scope(evidence)
                 if compact(cell["text"])=="公司" and any(compact(c["text"])=="合并" for r in table["rows"][:3] for c in r):
                     s="parent"
@@ -155,7 +180,11 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
         header_rows += 1
     result={}
     for col,v in cols.items():
-        if not v.get('period') or v.get('_prior_closing_unbound'):continue
+        if v.get('_opening_unbound'):
+            # Keep each physical source cell as explicit pending evidence;
+            # no guessed effective date may enter the numeric source index.
+            v.update(period=None,start=None,observation_basis=PERIOD_RULES['calendar_opening_point']['observation_basis'])
+        elif not v.get('period') or v.get('_prior_closing_unbound'):continue
         path=[{'text':h['text'],'row':ri,'col':h['col'],'span':h['span'],'vmerge':h.get('vmerge')}
               for ri,row in enumerate(table['rows'][:header_rows]) for h in row if h['col']<=col<h['col']+h['span']]
         if not consistent_header_periods(path,table.get('_identity_issuer','')):
@@ -207,10 +236,10 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
         label = label_cell["text"]; a = account(label)
         if a in PRIMARY_ACCOUNTS and not compact(label).startswith("其中"):parent_account=a
         if source:
-            if a in {"项目","科目","类别"} and any(periods(c["text"]) or re.search(r"本期|上期|期末|期初",c["text"]) for c in row[1:]):
+            if a in {"项目","科目","类别"} and any(periods(c["text"]) or re.search(r"本期|上期|期末|期初",c["text"]) or any(term in c["text"] for term in PERIOD_RULES['calendar_opening_point']['observation_terms']) for c in row[1:]):
                 current,used=numeric_columns({**table,"rows":table["rows"][table["rows"].index(row):]},
                                             default_period,default_scope,default_unit)
-                signature=lambda columns:{c:tuple(v.get(k) for k in ('period','start','scope','unit','concept','column_members','measurement_path')) for c,v in columns.items()}
+                signature=lambda columns:{c:tuple(v.get(k) for k in ('period','start','scope','unit','concept','column_members','measurement_path','opening_label','observation_basis')) for c,v in columns.items()}
                 if signature(current)!=signature(cols):
                     table["_unresolved_sections"]=True;break
                 continue

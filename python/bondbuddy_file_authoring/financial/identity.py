@@ -201,13 +201,21 @@ def source_facts(layouts, data):
                     'table_context':layout.get('sheet',str(table['block'])),
                     'identity':f.get('identity'),'source':layout['file'],
                     'location':source_location(layout,table,f)})
-                if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
+                if f.get('observation_basis'):
+                    layout['source_value_states'][-1]['observation_status']='source_opening_period_unconfirmed' if f.get('_opening_unbound') else 'distinct_opening_observation'
+                if f.get('_opening_unbound'):
+                    # A strictly scoped comparison may exclude the proved
+                    # current point without binding any earlier opening date.
+                    headers=[h['text'] for h in f.get('header_path',())]
+                    excluded_end=_comparison_excludes_current(headers,table,table_period,issuer)
+                    incomplete_source_accounts.add((f.get('identity',{}).get('account'),f.get('scope'),excluded_end))
+                if f["value"] is None or f["unit"] == "%" or not f.get("scope") or not f.get('period'):
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
                 key = (f["scope"], f["period"], f["account"])
                 location=source_location(layout,table,f)
                 is_flow=f['account'] in FLOW or table['family'] in {'income','cash'} or f.get('identity',{}).get('measure')=='flow'
-                source_start=None if f.get('source_flow_start_unconfirmed') else (f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
+                source_start=None if f.get('source_flow_start_unconfirmed') or f.get('observation_basis') else (f.get('start') or (f['period'][:4]+table_start[4:] if table_start and table_period and
                     f['period'][4:]==table_period[4:] else f['period'][:4]+'-01-01')) if is_flow else None
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
@@ -287,7 +295,10 @@ def source_facts(layouts, data):
 
 
 def unique_fact(facts, key):
-    records = facts.get(tuple(key[:3]), [])
+    # This legacy tuple names an unqualified closing/flow, never an opening.
+    # Typed identity lookup below handles explicitly qualified observations.
+    opening=PERIOD_RULES['calendar_opening_point']['observation_basis']
+    records = [r for r in facts.get(tuple(key[:3]), []) if opening not in r.get('identity',{}).get('limits',())]
     expected_start=key[3] if len(key)>3 else key[1][:4]+"-01-01" if key[2] in FLOW and key[1] else None
     if expected_start:
         records=[r for r in records if r.get("start") in {None,expected_start}]
