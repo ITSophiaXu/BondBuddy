@@ -204,7 +204,11 @@ def source_facts(layouts, data):
                 if f.get('observation_basis'):
                     layout['source_value_states'][-1]['observation_status']='source_opening_period_unconfirmed' if f.get('_opening_unbound') else 'distinct_opening_observation'
                 if f.get('_opening_unbound'):
-                    incomplete_source_accounts.add((f.get('identity',{}).get('account'),f.get('scope'),None))
+                    # A strictly scoped comparison may exclude the proved
+                    # current point without binding any earlier opening date.
+                    headers=[h['text'] for h in f.get('header_path',())]
+                    excluded_end=_comparison_excludes_current(headers,table,table_period,issuer)
+                    incomplete_source_accounts.add((f.get('identity',{}).get('account'),f.get('scope'),excluded_end))
                 if f["value"] is None or f["unit"] == "%" or not f.get("scope") or not f.get('period'):
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
