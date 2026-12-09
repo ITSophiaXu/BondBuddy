@@ -132,7 +132,7 @@ def _qualified_statement_item(title,label,path=(),entities=(),owner=None,path_pl
     return families[0] if len(families)==1 else None
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None,note_context=None):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None,note_context=None,formal_total=False):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
     if header_nodes:
@@ -140,6 +140,9 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     title=compact(semantic_text(title,(owner,)));label=compact(label);header=compact(semantic_text(header,(owner,)))
     canonical=account(label)
     base=canonical if canonical in PRIMARY_ACCOUNTS else None
+    if base is None and formal_total:
+        from .direct_financial_totals import FORMAL_TOTAL_ACCOUNTS
+        if canonical in FORMAL_TOTAL_ACCOUNTS:base=canonical
     stated_flow=bool(re.search(r'利润表|现金流量表',title)) and not re.search(r'补充|调节',title)
     literal_statement_item=base is None and _literal_statement_item(title,raw_label,member_path,member_entities,owner)
     if literal_statement_item:base=canonical
@@ -304,13 +307,18 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                     population_words=semantic_text(qualifier+' '+reference_context,(owner,))
                     declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in population_words}
                     promotion_safe=(len(declared)==1 and None not in declared and reference_scope in declared and
-                                    not re.search(r'[（(]',declaration[0]))
-                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2]) if dt and not derived and promotion_safe else None
+                                    match[2] in ('元','万元','亿元') and not re.search(r'[（(]',declaration[0]) and
+                                    VOCABULARY['subset_prefix']['value'] not in population_words and
+                                    (is_series or not re.search(REVIEW_RULES['point_year_series']['pattern'],semantic_text(clause[:match.start()],(owner,)))))
+                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2],formal_total=nominal) if dt and not derived and promotion_safe else None
                 temporal={}
                 if ambiguous_series:
-                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2]) if local and not derived and promotion_safe else None
+                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2],formal_total=nominal) if local and not derived and promotion_safe else None
                     temporal={'period_binding_claim':binding_claim(clause,local,(owner,)),
                               'uncertain_identity':uncertain_identity(possible,clause,local,(owner,))}
+                if nominal and key is None:
+                    from .direct_financial_totals import incomplete_claim
+                    temporal['incomplete_nominal_claim']=incomplete_claim(owner,nominal_label,qualifier,reference_context,declaration[0],local,dt,match[2],clause)
                 parsed=decimal(match[1])
                 if parsed is None:continue
                 observations.append({'block':bi,'key':key,'value':parsed*SCALES[match[2]],**temporal,
@@ -755,7 +763,7 @@ def contradictions(records):
 class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
         started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set);self.unknown_account_claims=defaultdict(set)
-        self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[]
+        self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[];self.incomplete_nominal_claims=[]
         self.preservation_source_records=[]
         populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
@@ -764,6 +772,7 @@ class OriginalReviewer:
                 for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
                     from .direct_financial_income import expand_source_evidence
                     raw_records=scan(root,self.issuer,headers,include_empty=True)
+                    self.incomplete_nominal_claims.extend(r['incomplete_nominal_claim'] for r in raw_records if r.get('incomplete_nominal_claim'))
                     self.preservation_source_records.extend(r for r in raw_records if r['kind']=='cell')
                     records=expand_source_evidence(raw_records)
                     for record in records:
@@ -819,6 +828,8 @@ class OriginalReviewer:
         # An unknown scope may still be this fact; an explicitly different
         # scope cannot shadow it. This never approves an incomplete fact.
         if not key:return False
+        from .direct_financial_totals import possible_claim as nominal_possible_claim
+        if any(nominal_possible_claim(claim,key) for claim in self.incomplete_nominal_claims):return True
         claims=self.unknown_account_claims.get(key[2])
         if claims is None:claims={(s,None) for s in self.unknown_account_scopes.get(key[2],())}
         if any(s in (None,key[1]) and (excluded is None or excluded!=key[10]) for s,excluded in claims):return True
