@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import datetime
+from difflib import SequenceMatcher
 from fractions import Fraction
 import hashlib
 import json
@@ -312,39 +313,282 @@ def _section_slots(base, output, outline_status, *, exclude_witness=None):
     return slots
 
 
+def _signature_fields(texts):
+    fields = set()
+    for text in texts:
+        # Field captions in a signature grid need not be marked as Word headers.
+        if len(text) > 32:
+            continue
+        for key, pattern in (("signature", r"签字|签名|签章|签署"), ("seal", r"盖章|公章|用印"),
+                             ("date", r"日期|年月日"), ("role", r"职务|法定代表人|授权代表"),
+                             ("name", r"姓名")):
+            if re.search(pattern, text):
+                fields.add(key)
+    return fields
+
+
+class _StructureTable:
+    """Visible table evidence, computed once for alignment and classification."""
+
+    def __init__(self, table, scope):
+        self.table, self.scope = table, scope
+        title = _compact(table.get("title") or table["caption"])
+        # The reader offers the preceding paragraph even when it is ordinary prose.
+        self.title = ("" if title in map(_compact, table["section"]) or len(title) > 120
+                      or re.search(r"[。！？；]$", title)
+                      or re.fullmatch(r"(?:附?表格?|续表|附件)[第:：、.()（）_\-一二三四五六七八九十百〇零0-9]*", title)
+                      else title)
+        self.rows = tuple(tuple((c["col_start"], c["col_span"], _compact(c["text"]))
+                                for c in r["cells"]) for r in table["rows"])
+        self.shape = tuple(tuple((col, span) for col, span, _ in row) for row in self.rows)
+        self.headers, self.labels, self.values = set(), set(), set()
+        for row, cells in zip(table["rows"], self.rows):
+            for col, _, text in cells:
+                if text:
+                    group = self.headers if row["is_header"] else self.labels if col == 0 else self.values
+                    group.add(text)
+        self.texts = self.headers | self.labels | self.values
+        self.signature_fields = _signature_fields(self.texts)
+        fields = " ".join((self.title, *self.headers, *self.labels))
+        if (self.signature_fields & {"signature", "seal"}
+                or "role" in self.signature_fields and self.signature_fields & {"name", "date"}
+                or re.search(r"签字|签名|签章|盖章|签署|法定代表人|授权代表", self.title)):
+            self.kind = "signature"
+        elif (re.search(r"财务|资产负债|现金流|利润表|营业收入|净利润|总资产|货币资金|金额", fields)
+              or any(c.get("period") or c.get("unit") for c in table.get("columns", ()))
+              and any(re.search(r"\d", v) for v in self.values)):
+            self.kind = "financial"
+        else:
+            self.kind = "other"
+
+
+def _table_affinity(a, b, *, local):
+    if a.rows == b.rows and a.texts:
+        return 3 + (0.25 if a.title and a.title == b.title else 0)
+    if not b.texts:
+        return 0.6 if local and (a.shape == b.shape or a.title and a.title == b.title) else 0
+    if local and a.shape == b.shape and b.texts <= a.texts:
+        # A partial clearance retains the surviving cells at their coordinates.
+        if all(not new[2] or old[2] == new[2] for old_row, new_row in zip(a.rows, b.rows)
+               for old, new in zip(old_row, new_row)):
+            return 1.8
+
+    def overlap(left, right):
+        return 2 * len(left & right) / (len(left) + len(right)) if left and right else 0
+
+    labels = overlap(a.labels, b.labels)
+    headers = overlap(a.headers, b.headers)
+    values = overlap(a.values, b.values)
+    caption = SequenceMatcher(None, a.title, b.title, autojunk=False).ratio() if a.title and b.title else 0
+    # Common headers or coincident amounts cannot by themselves identify a replacement.
+    if labels >= 0.5 or (caption >= config.TABLE_THRESHOLD and (labels or headers or values)):
+        return 0.65 + 0.6 * labels + 0.45 * caption + 0.2 * headers + 0.25 * values
+    if headers == 1 and not (a.labels and b.labels) and (values >= 0.5 or not b.values and local):
+        return 0.65 + 0.25 * values
+    return 0
+
+
+def _ordered_tables(left, right, strongest):
+    """Maximum-weight monotone alignment with a stable tie break for duplicates."""
+    if len(left) == len(right) and all(a.rows == b.rows for a, b in zip(left, right)):
+        return list(zip(left, right))
+    n, m = len(left), len(right)
+    steps = [bytearray(m) for _ in left]
+    below = [0.0] * (m + 1)
+    for i in reversed(range(n)):
+        scores = [0.0] * (m + 1)
+        for j in reversed(range(m)):
+            a, b = left[i], right[j]
+            weight = _table_affinity(a, b, local=True)
+            # Leave a target free when independent evidence points more
+            # strongly to a source elsewhere (including a moved, edited table).
+            if weight + 0.2 < strongest[b]:
+                weight = 0
+            take = weight + below[j + 1] if weight else -1
+            if take >= max(below[j], scores[j + 1]):
+                scores[j], steps[i][j] = take, 1
+            elif scores[j + 1] >= below[j]:
+                scores[j], steps[i][j] = scores[j + 1], 2
+            else:
+                scores[j] = below[j]
+        below = scores
+    matches = []
+    i = j = 0
+    while i < n and j < m:
+        if steps[i][j] == 1:
+            matches.append((left[i], right[j]))
+            i += 1
+            j += 1
+        elif steps[i][j] == 2:
+            j += 1
+        else:
+            i += 1
+    return matches
+
+
+def _structure_table_pairs(base, output, slots):
+    def group(layout):
+        return {scope: [_StructureTable(t, scope) for t in tables] for scope, tables in layout["tables"].items()}
+
+    originals, targets = group(base), group(output)
+    old = sorted((t for group in originals.values() for t in group if t.texts), key=lambda t: t.table["order"])
+    # Restrict the search for competing identities to plausible sources.
+    # An unmodified grid is the strongest witness and needs no fuzzy search.
+    grids, titles, labels = defaultdict(list), defaultdict(list), defaultdict(list)
+    for t in old:
+        story = t.scope[0]
+        grids[story, t.rows].append(t)
+        if t.title:
+            titles[story, t.title].append(t)
+        if t.labels:
+            labels[story, frozenset(t.labels)].append(t)
+    strongest = {}
+    for scope, group in targets.items():
+        story = scope[0]
+        for b in group:
+            identical = grids.get((story, b.rows))
+            if identical:
+                strongest[b] = 3
+                continue
+            candidates = set(titles.get((story, b.title), ()))
+            candidates.update(labels.get((story, frozenset(b.labels)), ()))
+            strongest[b] = max((_table_affinity(a, b, local=False) for a in candidates), default=0)
+    pairs = {}
+    for (story, slot), group in originals.items():
+        local = targets.get((story, slots.get(slot)), ())
+        pairs.update(_ordered_tables([t for t in group if t.texts], local, strongest))
+    used = set(pairs.values())
+    free = [t for group in targets.values() for t in group if t not in used]
+    candidates = []
+    for a in old:
+        if a in pairs:
+            continue
+        story, slot = a.scope
+        for b in free:
+            if b.scope[0] != story:
+                continue
+            local = slots.get(slot) == b.scope[1]
+            weight = _table_affinity(a, b, local=local)
+            if weight:
+                distance = abs(a.table["order"] - b.table["order"])
+                candidates.append((-weight, not local, distance, a.table["order"], b.table["order"], a, b))
+    for *_, a, b in sorted(candidates, key=lambda match: match[:5]):
+        if a not in pairs and b not in used:
+            pairs[a] = b
+            used.add(b)
+    return old, pairs
+
+
+def _table_row_loss(before, after):
+    """Match surviving rows irrespective of order, consuming duplicates once."""
+    matches, used = {}, set()
+
+    def consume(row_key):
+        available = defaultdict(list)
+        for j in reversed(range(len(after.rows))):
+            if j not in used:
+                key = row_key(after, j)
+                if key:
+                    available[key].append(j)
+        for i in range(len(before.rows)):
+            if i not in matches:
+                choices = available.get(row_key(before, i))
+                if choices:
+                    matches[i] = j = choices.pop()
+                    used.add(j)
+
+    # Keep identical rows first so a removed duplicate is reported at its own
+    # position. A renamed row can still be identified by its other cells.
+    consume(lambda t, i: t.rows[i])
+    consume(lambda t, i: _compact(t.table["rows"][i]["label"]))
+    consume(lambda t, i: tuple(c for c in t.rows[i] if c[0] > 0 and c[2]))
+    unmatched = [r["label"] for i, r in enumerate(before.table["rows"]) if i not in matches]
+    # If some output rows have lost all identifying evidence, the net row
+    # loss is known, but their missing source labels are only candidates.
+    unresolved = len(used) < len(after.rows)
+    removed, candidates = ([], unmatched) if unresolved else (unmatched, [])
+    retained_text = (any(text for i in matches for _, _, text in before.rows[i])
+                     or not after.texts and (unresolved or not after.rows))
+    retained_data = any(text for i in matches if not before.table["rows"][i]["is_header"]
+                        for col, _, text in before.rows[i] if col > 0)
+    retained_signing = set()
+    if before.kind == "signature":
+        retained_signing = _signature_fields({text for i in matches for _, _, text in before.rows[i] if text})
+    return removed, candidates, retained_text, retained_data, retained_signing
+
+
+def _chapter_vacated_by_tables(base, chapter, originals, pairs, slots):
+    # A moved table can have provided all the content under a retained heading.
+    end = next((s for s in base["chapters"] if s > chapter), len(base["headings"]) + 1)
+    members = [t for t in originals if chapter <= t.scope[1] < end]
+    if not members or not all(t in pairs and pairs[t].scope != (t.scope[0], slots.get(t.scope[1]))
+                              and pairs[t].texts for t in members):
+        return False
+    captions = {t.title for t in members if t.title and pairs[t].title
+                and SequenceMatcher(None, t.title, pairs[t].title, autojunk=False).ratio() >= config.TABLE_THRESHOLD}
+    prose = {_compact(p["text"]) for slot in range(chapter, end) for p in base["paragraphs_by_section"][slot]
+             if p.get("role") != "heading"}
+    return not (prose - captions - {""})
+
+
 def _structure(base, output, slots, outline, details):
     changed = outline["status"] != "unchanged"
     details["outline_changes"] = {k: len(outline[k]["changes"]) for k in ("headings", "toc")}
-    chapters = [slot for slot in base["chapters"] if not output["chapters"].get(slots.get(slot))]
-    empty_tables = []
-    for (story, slot), old in base["tables"].items():
-        new = output["tables"].get((story, slots.get(slot)), [])
-        pairs = align._pairs([align._norm(t["caption"]) for t in old], [align._norm(t["caption"]) for t in new],
-                             config.TABLE_THRESHOLD)
-        # A rewritten caption can still identify a table by its body-row labels.
-        # Equal table counts alone do not prove that a deleted table survived.
-        def row_labels(table):
-            return tuple(align._norm(r["label"]) for r in table["rows"] if not r["is_header"] and r["label"].strip())
-        remaining = defaultdict(list)
-        used = set(pairs.values())
-        for j, table in enumerate(new):
-            if j not in used:
-                remaining[row_labels(table)].append(j)
-        for i, table in enumerate(old):
-            if i not in pairs:
-                signature = row_labels(table)
-                if signature and len(remaining[signature]) == 1:
-                    pairs[i] = remaining.pop(signature)[0]
-        for i, table in enumerate(old):
-            extent = _table_extent(table)
-            if extent and (i not in pairs or _table_extent(new[pairs[i]]) < extent):
-                empty_tables.append(table["locator"])
-    details["empty_chapter_slots"] = chapters
-    details["empty_tables"] = empty_tables
+    originals, pairs = _structure_table_pairs(base, output, slots)
+    chapters = [slot for slot in base["chapters"] if not output["chapters"].get(slots.get(slot))
+                and not (slots.get(slot) in output["chapters"]
+                         and _chapter_vacated_by_tables(base, slot, originals, pairs, slots))]
+    tables, empty = [], []
+    counts = dict.fromkeys(("unchanged", "changed", "moved", "rows_removed", "emptied", "deleted"), 0)
+    for before in originals:
+        after = pairs.get(before)
+        entry = {"type": before.kind, "source": before.table["locator"],
+                 "target": after.table["locator"] if after else None}
+        moved = after is not None and after.scope != (before.scope[0], slots.get(before.scope[1]))
+        reduced = after is not None and len(after.rows) < len(before.rows)
+        retained_text, retained_data, retained_signing = True, True, before.signature_fields
+        if reduced:
+            removed, candidates, retained_text, retained_data, retained_signing = _table_row_loss(before, after)
+            entry["removed_rows"] = removed
+            entry["net_row_loss"] = len(before.rows) - len(after.rows)
+            if candidates:
+                entry["removed_row_candidates"] = candidates
+        lost_fields = before.signature_fields - after.signature_fields if after and before.kind == "signature" else set()
+        signing = before.signature_fields & {"signature", "seal", "date"}
+        signature_cleared = bool(signing & retained_signing and signing <= lost_fields)
+        if lost_fields:
+            entry["missing_signature_fields"] = sorted(lost_fields)
+        if not after:
+            status = "deleted"
+        elif (not after.texts and retained_text or signature_cleared
+              or before.kind != "signature" and before.values and not after.values and retained_data):
+            status = "emptied"
+        elif moved:
+            status = "moved"
+        elif reduced:
+            status = "rows_removed"
+        elif before.rows == after.rows and before.title == after.title:
+            status = "unchanged"
+        else:
+            status = "changed"
+        entry["status"] = status
+        if moved:
+            entry["moved"] = True
+        if status in {"emptied", "deleted"}:
+            empty.append(before.table["locator"])
+        counts[status] += 1
+        # A table has one primary status; its move and row loss can coincide
+        # with clearance and must still contribute to those separate counts.
+        if moved and status != "moved":
+            counts["moved"] += 1
+        if reduced and status != "rows_removed":
+            counts["rows_removed"] += 1
+        tables.append(entry)
+    details.update(tables=tables, table_counts=counts, empty_chapter_slots=chapters, empty_tables=empty)
     codes = []
     if changed:
         codes.append("GATE_OUTLINE_CHANGED")
-    if chapters or empty_tables:
+    if chapters or empty:
         codes.append("GATE_SECTION_EMPTIED")
     return ("fail", codes) if codes else PASS
 
