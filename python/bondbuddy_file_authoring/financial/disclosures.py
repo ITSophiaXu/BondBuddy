@@ -5,8 +5,9 @@ from decimal import Decimal
 from .primitives import account,compact,period_text,display,semantic_text,unit,family,q,paragraph_text,scope,PRIMARY_ACCOUNTS,decimal
 from .parsing import fields,table_layout,numeric_columns
 from .fact_identity import complete,identity_key,compatible,with_entity,note_perimeter
-from .semantic_rules import DISCLOSURE_RULES as RULES
+from .semantic_rules import DISCLOSURE_RULES as RULES,PERIOD_RULES
 from .prose_locator import contexts
+from .source_structure import source_location,width as table_width
 
 
 def _token(identity):return hashlib.sha256(identity_key(identity).encode()).hexdigest()[:16]
@@ -15,6 +16,51 @@ def _token(identity):return hashlib.sha256(identity_key(identity).encode()).hexd
 def _simple(table):
     rows=table['rows'];width=sum(c['span'] for c in rows[0]) if rows else 0
     return bool(width>1 and all(len(row)==width and all(c['span']==1 and not c.get('vmerge') for c in row) for row in rows))
+
+
+
+def _source_shape(layout,table,rows,ledger):
+    """Prove all original body axes before projecting requested note columns.
+
+    Other complete periods/bases are structural evidence only. They never
+    supply a selected value. Every body cell except a stable label axis must
+    have complete source provenance and one consistent physical column type.
+    Local target templates keep the original strict simple-table gate.
+    """
+    if _simple(table):return True
+    own=lambda r:r['source']==layout['file'] and r.get('table_context')==layout.get('sheet',str(table['block']))
+    evidence=[r for r in ledger if own(r) and r['state'] in ('known','zero','blank','dash')]
+    locations=defaultdict(list)
+    for r in evidence:locations[r['location']].append(r)
+    parts=[b for b in layout['blocks'] if b['kind']=='t' and
+           any(source_location(layout,b,c) in locations for row in b['rows'] for c in row)]
+    if not any(b is table for b in parts):return False
+    def axis(record):
+        ident=record['identity']
+        return (*(ident[k] for k in ('entity','scope','account','perimeter','measure','start','end','dimension','unit')),tuple(ident['limits']))
+    columns=defaultdict(set);labels=set()
+    for part in parts:
+        _,head=numeric_columns(part,default_scope=part.get('scope'),default_unit=part.get('unit'))
+        body={**part,'rows':part['rows'][head:]}
+        if not _simple(body) or table_width(part)!=table_width(table):return False
+        for row in body['rows']:
+            uncovered=[]
+            for cell in row:
+                records=locations.get(source_location(layout,part,cell),())
+                if not records:uncovered.append(cell['col'])
+                else:
+                    opening=PERIOD_RULES['calendar_opening_point']
+                    for header in (h for row in part['rows'][:head] for h in row if h['col']<=cell['col']<h['col']+h['span']):
+                        text=semantic_text(header['text'],(table.get('_identity_issuer'),))
+                        if re.fullmatch(PERIOD_RULES['explicit_prior_closing']['pattern'],compact(text)):continue
+                        if any(term in text for term in opening['observation_terms']) and any(opening['observation_basis'] not in r['identity']['limits'] for r in records):return False
+                    columns[cell['col']].update(axis(r) for r in records)
+            if len(uncovered)!=1:return False
+            labels.update(uncovered)
+    if len(labels)!=1 or any(len(values)!=1 for values in columns.values()):return False
+    physical={next(iter(values)) for values in columns.values()}
+    if len(physical)!=len(columns):return False
+    return all(axis(r) in physical for r in rows if own(r))
 
 
 def _rule(name):return next((r for r in (RULES['income'],RULES['balance']) if name in r['accounts']),None)
@@ -79,14 +125,16 @@ def prepare(plan,baseline,layouts,data):
         plan['positions'].append({'id':'disclosure-policy-pending:'+hashlib.sha256(repr(key).encode()).hexdigest()[:16],
             'kind':'unlocated','account':p['account'],'scope':p['scope'],'period':p.get('period'),'expected':None,
             'action':'unresolved','reason':'disclosure_applicability_rule_uncovered'})
-    records=defaultdict(list)
+    records=defaultdict(list);header_records=defaultdict(list)
     numeric=defaultdict(list)
     for r in plan.get('source_facts',[]):numeric[(r['source'],r['location'])].append(r)
     for state in plan.get('source_value_states',[]):
         ident=state.get('identity',{})
-        if not complete(ident) or ident['role']!='note' or ident['dimension']!='RMB' or ident['limits']:continue
+        if not complete(ident) or ident['role']!='note' or ident['dimension']!='RMB':continue
         key=(ident['account'],ident['scope'],ident['perimeter'])
         if (key[0],key[1]) not in discussions:continue
+        header_records[key].append(state)
+        if ident['limits']:continue
         matches=numeric.get((state['source'],state['location']),[])
         row={**state,'value':matches[0]['value'] if matches else None,'numeric':copy.deepcopy(matches)}
         records[key].append(row)
@@ -120,7 +168,9 @@ def prepare(plan,baseline,layouts,data):
             unique.append(r)
         # A note's exact perimeter supplies its own caption, never a whole-account total alias.
         captions=[b for l in layouts if l.get('financial') for b in l['blocks'] if b['kind']=='t' and
-                  note_perimeter(b['title'],issuer)==perimeter and scope(semantic_text(b['title'],(issuer,))) in (None,sc) and _simple(b)]
+                  note_perimeter(b['title'],issuer)==perimeter and scope(semantic_text(b['title'],(issuer,))) in (None,sc) and
+                  any(r['source']==l['file'] and r.get('table_context')==l.get('sheet',str(b['block'])) for r in rows) and
+                  _source_shape(l,b,rows,header_records[(name,sc,perimeter)])]
         if not captions:
             _pending(plan,name,sc,perimeter,'disclosure_source_table_structure_requires_review')
             _pending_candidates(plan,rows,'disclosure_source_table_structure_requires_review');continue
@@ -129,7 +179,7 @@ def prepare(plan,baseline,layouts,data):
         if note_type not in _rule(name)['note_types']:safe=False;reason='disclosure_note_type_rule_uncovered'
         if any(r['identity']['unit']!=source_unit for r in unique):safe=False;reason='disclosure_source_unit_conflict'
         columns=sorted({(r['identity']['end'],r['identity'].get('start'),r['identity']['measure']) for r in unique},key=lambda x:(x[0],x[1] or '',x[2]),reverse=True)
-        if len(captions[0]['rows'][0])!=len(columns)+1:safe=False;reason='disclosure_source_columns_require_review'
+        if _simple(captions[0]) and table_width(captions[0])!=len(columns)+1:safe=False;reason='disclosure_source_columns_require_review'
         members=[]
         for r in sorted(unique,key=lambda r:(r['identity']['level']=='table_total',r['location'])):
             member=tuple(r['identity']['members'])
@@ -173,6 +223,7 @@ def prepare(plan,baseline,layouts,data):
                 'labels':sorted({f['account'] for f in parsed}),'new_disclosure':True,'perimeter':perimeter})
         spec={'id':f'disclosure:{tid}:{_token(unique[0]["identity"])}','table':tid,'account':name,'scope':sc,
             'perimeter':perimeter,
+            **({'source_header_rule_version':RULES['source_header_normalization']['version']} if not _simple(captions[0]) else {}),
             'caption':caption if unit(caption) else caption+' 单位：'+source_unit,'anchor':anchor['block'],
                 'template':template['block'] if template else None,'rows':raw_rows,'safe':safe,'reason':reason,'new_table':not existing}
         specs.append(spec)
