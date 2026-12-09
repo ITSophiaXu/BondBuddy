@@ -221,3 +221,111 @@ def restored_record(record,before,after,reviewer,observations=None,views=None,co
                 return False
         return True
     return False
+
+
+def _insertion_only(before,candidate,blocks,rows,author):
+    """The pending producer cannot modify or remove any existing XML row.
+
+    Node identity is a delta restriction on a private clone, not financial
+    evidence. The independent reviewer must still prove each added claim.
+    """
+    left=list(before.find(q('body')));right=list(candidate.find(q('body')))
+    if len(left)!=len(right) or len(right)!=len(blocks):
+        return False
+    for bi,(old,new,expected) in enumerate(zip(left,right,blocks)):
+        if new is not expected or old.tag!=new.tag:
+            return False
+        if old.tag!=q('tbl'):
+            if E.tostring(old)!=E.tostring(new):return False
+            continue
+        original_rows=rows[bi];actual=new.findall(q('tr'));known=set(original_rows)
+        if [row for row in actual if row in known]!=original_rows:
+            return False
+        added=[i for i,row in enumerate(actual) if row not in known]
+        for i in added:
+            marker=actual[i].find(q('trPr')+'/'+q('ins'))
+            if marker is None or marker.get(q('author'))!=author:
+                return False
+        stripped=copy.deepcopy(new);stripped_rows=stripped.findall(q('tr'))
+        for i in reversed(added):stripped.remove(stripped_rows[i])
+        if signature(stripped)!=signature(copy.deepcopy(old)):
+            return False
+    return True
+
+
+
+def _registered(candidate,rows,pending,reviewer):
+    """The report must describe every actual inserted numeric cell exactly.
+
+    This is an additional rejection gate, never financial authority. Values
+    and original/source provenance are still checked by commit_groups.
+    """
+    inserted={(bi,ri) for bi,node in enumerate(candidate.find(q('body'))) if bi in rows
+              for ri,row in enumerate(node.findall(q('tr'))) if row not in set(rows[bi])}
+    reported=[]
+    for item in pending:
+        if any(type(item.get(name)) is not int for name in ('block','row','cell')):
+            return False
+        if item.get('reason')!='original_surviving_row_restored_pending_source':
+            return False
+        reported.append((item['block'],item['row'],item['cell']))
+    if len(reported)!=len(set(reported)):
+        return False
+    observed={(r['block'],r['row'],r['cell']) for r in reviewer.observations(candidate,
+              baseline_periods=reviewer.baseline_periods,include_empty=True,original_units=reviewer.original_units)
+              if r.get('kind')=='cell' and r.get('value') is not None and (r['block'],r['row']) in inserted}
+    return bool(inserted) and {pair[:2] for pair in observed}==inserted and set(reported)==observed
+
+
+def settle(root,reviewer,author,retained,outcomes):
+    """Commit pending history after primary transactions have settled.
+
+    A failed primary proposal stays failed in the audit. It cannot suppress
+    a separately proved preservation, and cannot acquire a committed status
+    from the later whole-table insertion. Existing retained cells and row
+    outcomes are relocated by clone-node identity after inserted rows shift.
+    """
+    kept=[dict(r) for r in retained if outcomes.get((r['block'],'block',0),
+          outcomes.get((r['block'],'row',r['row'])))=='committed']
+    if getattr(reviewer,'retention_original',None) is None:
+        return kept,[],outcomes
+    candidate=copy.deepcopy(root);body=candidate.find(q('body'));blocks=list(body)
+    rows={bi:node.findall(q('tr')) for bi,node in enumerate(blocks) if node.tag==q('tbl')}
+    row_units={unit:rows[unit[0]][unit[2]] for unit in outcomes
+               if unit[1]=='row' and unit[0] in rows and 0<=unit[2]<len(rows[unit[0]])}
+    cells=[]
+    for item in kept:
+        if item['block'] not in rows or not 0<=item['row']<len(rows[item['block']]):
+            continue
+        row=rows[item['block']][item['row']];columns=row.findall(q('tc'))
+        if 0<=item['cell']<len(columns):cells.append((item,row,columns[item['cell']]))
+    # The producer sees private before/after clones. Only commit_groups can
+    # mutate the accepted root, after its independent original-source proof.
+    pending=prepare(copy.deepcopy(root),candidate,reviewer,author)
+    if E.tostring(root)==E.tostring(candidate):
+        return kept,[],outcomes
+    structure_ok=_insertion_only(root,candidate,blocks,rows,author)
+    registered=structure_ok and _registered(candidate,rows,pending,reviewer)
+    if not structure_ok or not registered:
+        changed=[bi for bi,(a,b) in enumerate(zip(root.find(q('body')),candidate.find(q('body'))))
+                 if E.tostring(a)!=E.tostring(b)]
+        return kept,[{'blocks':changed,'status':'rolled_back',
+                      'reason':'independent_pending_structure_unconfirmed' if not structure_ok else 'independent_pending_registration_unconfirmed','independently_compared':0,
+                      'phase':'pending_original_preservation'}],outcomes
+    from .direct_financial_transactions import commit_groups
+    transactions,post=commit_groups(root,candidate,reviewer,author)
+    for group in transactions:group['phase']='pending_original_preservation'
+    mapped={}
+    for unit,status in outcomes.items():
+        bi,kind,index=unit;row=row_units.get(unit)
+        if row is not None and post.get((bi,'block',0))=='committed':
+            index=body[bi].findall(q('tr')).index(row)
+        mapped[(bi,kind,index)]=status
+    relocated=[]
+    for item,row,cell in cells:
+        if post.get((item['block'],'block',0))=='committed':
+            item['row']=body[item['block']].findall(q('tr')).index(row)
+            item['cell']=row.findall(q('tc')).index(cell)
+        relocated.append(item)
+    accepted=[r for r in pending if post.get((r['block'],'block',0))=='committed']
+    return relocated+accepted,transactions,mapped
