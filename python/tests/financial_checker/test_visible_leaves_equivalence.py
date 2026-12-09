@@ -32,7 +32,7 @@ class VisibleLeafGoldenTests(unittest.TestCase):
         self.assertEqual(paragraph_text(p),'甲\t乙😀\n\n\u2011丙丁');self.assertEqual(E.tostring(p),before)
 
     def test_nearest_paragraph_and_run_parent_boundaries_survive_namespaces(self):
-        p,n=sample();self.assertEqual(leaves(n['inner']),[(n['story'],'另一个故事',0,6)])
+        p,n=sample();self.assertEqual(leaves(n['inner']),[(n['story'],'另一个故事',0,5)])
         n['inner'].getparent().append(E.fromstring(('<w:t xmlns:w="'+W+'">outside run</w:t>').encode()))
         self.assertEqual(paragraph_text(n['inner']),'另一个故事')
         self.assertNotIn(n['story'],[r[0] for r in leaves(p)])
