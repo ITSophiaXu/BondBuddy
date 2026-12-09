@@ -379,3 +379,12 @@ class TableStructureTests(unittest.TestCase):
         gold = [(None, [second])]
         self.check(base, [(None, [])], ["deleted_expected", "deleted"], ["other", "other"],
                    cleared=1, reference=gold)
+
+    def test_without_reference_moving_only_table_out_of_contents_preserves_previous_gate_result(self):
+        table = (None, OTHER)
+        base = [("目录", [table], ()), ("第二章 附录", [])]
+        output = [("目录", [], ()), ("第二章 附录", [table])]
+        status, codes, details = self.score(base, output)
+        self.assertEqual([row["status"] for row in details["tables"]], ["moved"])
+        self.assertEqual(details["empty_tables"], [])
+        self.assertEqual((status, codes, details["empty_chapter_slots"]), ("pass", [], []))

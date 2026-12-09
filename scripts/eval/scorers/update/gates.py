@@ -571,11 +571,19 @@ def _structure(base, output, slots, outline, details, *, base_doc, reference_doc
     if reference_doc is not None and len(pairs) < len(originals):
         absent, reference_vacant = _reference_absences(base, base_doc, reference_doc)
         expected_deleted = {table for table in originals if table not in pairs and table.locator_key in absent}
-    chapters = [slot for slot in base["chapters"] if not output["chapters"].get(slots.get(slot))
-                and not (slots.get(slot) in output["chapters"]
-                         and _compact(output["headings"][slots[slot] - 1][0]["text"]) != "目录"
-                         and _chapter_vacated_by_tables(base, slot, originals, pairs, slots,
-                                                        expected_deleted if slot in reference_vacant else ()))]
+    chapters = []
+    for slot in base["chapters"]:
+        target = slots.get(slot)
+        if target in output["chapters"]:
+            if output["chapters"][target]:
+                continue
+            heading = output["headings"][target - 1][0]["text"]
+            # Only ordinary chapters can be vacated by a reference-authorized deletion.
+            allow_deletions = slot in reference_vacant and _compact(heading) != "目录"
+            if _chapter_vacated_by_tables(base, slot, originals, pairs, slots,
+                                          expected_deleted if allow_deletions else ()):
+                continue
+        chapters.append(slot)
     tables, empty = [], []
     counts = dict.fromkeys(("unchanged", "changed", "moved", "rows_removed", "emptied", "deleted"), 0)
     if reference_doc is not None:
