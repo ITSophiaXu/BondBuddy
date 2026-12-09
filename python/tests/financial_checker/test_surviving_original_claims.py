@@ -26,7 +26,7 @@ AUTHOR='Synthetic surviving original claim'
 def fixture(transform='identity',role='whole',case='update',source_format='docx',negative=None):
     x=generate(transform=transform,case='correct');issuer=x.data['target']['issuer_name'];end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4]);prior=str(year-1)+end[4:];new_end=str(year+1)+end[4:]
     unit='亿元' if transform=='unit' else '万元';precision=4 if transform=='precision' else 2;quantum=Decimal(1).scaleb(-precision)
-    amount=(Decimal(str(x.workbook.active.cell(4,3).value))/SCALES[unit]).quantize(quantum);old_prior=(amount/3).quantize(quantum)
+    amount=next(Decimal(str(row[2].value)) for row in x.workbook.active.iter_rows(min_row=4) if row[0].value in ('资产总计','总资产')).quantize(quantum);old_prior=(amount/3).quantize(quantum)
     width=lambda text:str(text).translate(str.maketrans('0123456789','０１２３４５６７８９')) if transform=='width' else str(text)
     literal=lambda value:width(format(value,f'.{precision}f'))
     name=('总资产' if transform=='alias' else '资产总计') if role=='whole' else ('合成生产机器' if transform=='alias' else '合成生产设备')+issuer[2:6]
@@ -113,10 +113,12 @@ class SurvivingOriginalClaimTests(unittest.TestCase):
         for transform in TRANSFORMS:
             for role in ('whole','note'):
                 with self.subTest(transform=transform,role=role):
-                    x,_,context,original,name,new,_,_,_=fixture(transform,role);reader=OriginalReviewer(context['materials'],context['issuer_name'],context['baseline_periods']);reader.bind_original(original)
+                    x,_,context,original,name,new,value,_,_=fixture(transform,role);reader=OriginalReviewer(context['materials'],context['issuer_name'],context['baseline_periods']);reader.bind_original(original)
                     old=[r for r in reader.retention_records if entity_literal(r.get('label_claim',''))==entity_literal(name)];current=[r for r in reader.observations(x.original._element,baseline_periods=context['baseline_periods'],include_empty=True) if entity_literal(r.get('label_claim',''))==entity_literal(new)]
                     self.assertTrue(old);self.assertTrue(current);self.assertTrue(any(a.get('period_claim')==b.get('period_claim') and a.get('unit')==b.get('unit') and a.get('value')==b.get('value') for a in old for b in current));self.assertFalse(any(reader.verdict(r)=='independently_verified' for r in current))
                     self.assertEqual(all(r.get('key') is not None for r in old),role=='whole')
+                    if transform=='unit':self.assertLessEqual(abs(value*SCALES['亿元']-fixture('identity',role)[6]*SCALES['万元']),Decimal('.005')*SCALES['亿元'])
+                    if transform=='rows':self.assertEqual(value,fixture('identity',role)[6])
 
     def test_existing_original_claim_can_survive_an_unproved_new_row_without_certifying_it(self):
         for role in ('whole','note'):
