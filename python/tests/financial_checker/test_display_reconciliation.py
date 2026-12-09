@@ -129,3 +129,17 @@ class DisplayReconciliationTests(unittest.TestCase):
                         if case!='update':self.assertEqual(serialized(before),serialized(x.original._element))
                         self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(before))
                         first=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(first,serialized(x.original._element))
+
+    def test_income_statement_default_measure_is_an_interval_with_explicit_overrides(self):
+        from bondbuddy_file_authoring.direct_financial_review import scan
+        for mode in ('default','explicit_balance','missing_start'):
+            with self.subTest(mode=mode):
+                x,_,_,_,_,_,_=make()
+                if mode=='explicit_balance':x.source.tables[0].cell(0,1).text+=' 账面余额'
+                elif mode=='missing_start':
+                    end=x.data['target']['details']['target_reporting_periods'][0]['end'];x.source.paragraphs[2].text='报告期间：'+end;x.source.tables[0].cell(0,1).text='本期金额'
+                rows=[r for r in scan(x.source._element,x.data['target']['issuer_name']) if r['kind']=='cell' and r.get('account') in NAMES]
+                self.assertEqual(len(rows),3)
+                if mode=='missing_start':self.assertTrue(all(r['key'] is None for r in rows))
+                else:
+                    self.assertTrue(all(r['key'] for r in rows));self.assertEqual({r['key'][6] for r in rows},{'gross' if mode=='explicit_balance' else 'flow'})
