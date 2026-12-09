@@ -285,6 +285,7 @@ def score_document(job, *, metrics, issuer_disclosure):
         reference_changes=reference_changes, reference_observations=prior["observations"] if prior else ())
     material_score["review_sha256"] = job.get("material_review_sha256")
     core_result = (core.evaluate_core(case, table, base, actual, metrics=metrics, decisions=decisions,
+                                       reference_doc=reference if gold_hash else None,
                                        issuer_disclosure=issuer_disclosure) if table else
                    {"verdicts": [], "unresolved_metrics": [], "unparsed_stale": [], "stale_hits": []})
     stage = Path(job["stage"])

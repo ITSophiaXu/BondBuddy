@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from functools import lru_cache
+from hashlib import sha256
 import json
 import re
 
@@ -68,6 +69,23 @@ def _caption(position):
     return physical or numbers.caption_key((position.get("disclosure_title") or {}).get("text", ""))
 
 
+def _unit_only_anchor(position):
+    caption = position["anchor"].get("table_caption", "")
+    return bool(align._norm(caption) and not _caption(position))
+
+
+def _damaged_unit_note(title, caption):
+    """Recognize a broken scale declaration after an otherwise intact business title."""
+    raw = align._norm(caption)
+    if not title or not raw.startswith(title):
+        return False
+    suffix = raw[len(title):]
+    if not any(mark in suffix for mark in ("(", ")", ":", "单位")):
+        return False
+    note = re.fullmatch(r"\(?(?:金额|货币)?[单位]{0,2}:?(?:人民币)?([^():，,。]+)\)?[.,。]?", suffix)
+    return bool(note and note[1] in numbers.UNIT_LABELS)
+
+
 def _cell_anchor_matches(actual, wanted):
     if "cell_paragraph" not in wanted:
         return align.cell_anchor_matches(actual, wanted)
@@ -87,7 +105,7 @@ def _relaxed(position, hit):
     differences = []
     if "table_ordinal" in wanted or "table_caption" in wanted:
         title = _caption(position)
-        if title and title != _caption(hit):
+        if position.get("_unbound_gold_title") or (title and title != _caption(hit)):
             differences.append("table_caption")
         elif wanted.get("table_caption") and not title and _caption(hit):
             differences.append("table_caption")
@@ -207,6 +225,28 @@ class _MetricLookup:
         if key not in self.cache:
             self.cache[key] = self._find(self.doc, period)
         return self.cache[key]
+
+    def complete_title(self, position, period):
+        """Read a missing printed table title only at its sealed target occurrence."""
+        anchor = position["anchor"]
+        locator = position.get("locator") or {}
+        frozen_period = anchor.get("period") or anchor.get("column", {}).get("period")
+        coordinates = ("part", "table", "row", "cell")
+        if (not position.get("target_projected_from_history") and frozen_period == period
+                and all(locator.get(field) is not None for field in coordinates)):
+            matches = [hit for hit in self.all(period)
+                       if hit["kind"] == position["kind"] and hit["locator"] == locator
+                       and hit["anchor"].get("story", "body") == anchor.get("story", "body")
+                       and _section_key(hit["anchor"]) == _section_key(anchor)
+                       and align._account_label(hit["anchor"].get("row_label", ""))
+                       == align._account_label(anchor.get("row_label", ""))]
+            if len(matches) == 1:
+                hit = matches[0]
+                title = (hit.get("disclosure_title") or {}).get("text") or hit["anchor"].get("table_caption", "")
+                if numbers.caption_key(title):
+                    return dict(position, disclosure_title={"text": title},
+                                _gold_title_sha256_8=sha256(title.encode("utf-8")).hexdigest()[:8])
+        return dict(position, _unbound_gold_title=True)
 
     def at(self, position, period):
         if not period:
@@ -361,6 +401,9 @@ class _MetricLookup:
                 return "date_unparsed"
             return "narrative_position_not_found" if any(p["period"] == period for p in found) else "period_column_not_found"
 
+        if (position.get("_unbound_gold_title") and candidates
+                and all(c["relaxed"] == ["table_caption"] for c in candidates)):
+            return "table_not_found"
         if candidates and all(c["relaxed"] == ["table_occurrence"] for c in candidates):
             return "table_occurrence_changed"
         tables = [t for t, _, _ in self.document.tables if t["story"] == anchor.get("story", "body")]
@@ -377,6 +420,9 @@ class _MetricLookup:
             return not name
         matching = [t for t in section if same_title(t)]
         if not matching:
+            if any(_damaged_unit_note(title, c["anchor"].get("table_caption", ""))
+                   for c in candidates if c["relaxed"] == ["table_caption"]):
+                return "unit_unparsed"
             if title and any(numbers.unparsed_caption_title(t["caption"], self.options["unit"]) == title for t in section):
                 return "unit_unparsed"
             if any(same_title(t) for t in tables):
@@ -529,7 +575,8 @@ def _basis(row):
     return basis
 
 
-def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisions=(), issuer_disclosure=None):
+def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisions=(), issuer_disclosure=None,
+                  reference_doc=None):
     """Apply §9.4 per frozen position; return separate §9.5 whole-document observations."""
     from .changes import active_decisions, output_form_sha256
 
@@ -544,6 +591,7 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
         metrics = metrics["metrics"]
     catalog = {m["key"]: m for m in metrics}
     base_index, out_index = _DocumentIndex(base_doc), _DocumentIndex(output_doc)
+    gold_index = None
     entries, options = [], {}
     unresolved_metrics, stale_hits, unparsed_stale, unexpected_target_values = [], [], [], []
     for row in core_table["metrics"]:
@@ -573,8 +621,17 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
         original_by_locator = defaultdict(list)
         old_output = None
         observations, unsupported = output.scan(target)
+        gold_lookup = None
         for position in positions:
-            position = base_index.legacy_title(position)
+            if reference_doc is None:
+                position = base_index.legacy_title(position)
+            elif _unit_only_anchor(position):
+                if gold_index is None:
+                    gold_index = out_index if reference_doc is output_doc else _DocumentIndex(reference_doc)
+                if gold_lookup is None:
+                    gold_lookup = _MetricLookup(gold_index, *args, reference_doc.get("glossary_terms", {}),
+                                                issuer_disclosure, entities)
+                position = gold_lookup.complete_title(position, target)
             pos_id = position["pos_id"]
             if pos_id in options:
                 raise ValueError("CORE_DUPLICATE_POS_ID")
@@ -661,6 +718,15 @@ def evaluate_core(case, core_table, base_doc, output_doc, *, metrics=(), decisio
             failure = hit["locate_failure"]
         elif reason == "unknown_unit":
             failure = "unit_unparsed"
+        if "_gold_title_sha256_8" in position:
+            title = position["disclosure_title"]["text"]
+            record.update(anchor_completed_from="gold",
+                          anchor_completed_title_sha256_8=position["_gold_title_sha256_8"])
+            for candidate in candidates:
+                if title in (candidate.get("disclosure_title") or {}).get("text", ""):
+                    del candidate["disclosure_title"]
+                if title in candidate["anchor"].get("table_caption", ""):
+                    candidate["anchor"] = {k: v for k, v in candidate["anchor"].items() if k != "table_caption"}
         record.update(locate_failure=failure, candidates=candidates,
                       equivalent_forms=_equivalent_forms(position, hit) if hit else [])
         decision = active.get(("pos_id", pos_id, digest))
