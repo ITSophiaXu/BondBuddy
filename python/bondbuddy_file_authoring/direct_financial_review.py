@@ -132,7 +132,7 @@ def _qualified_statement_item(title,label,path=(),entities=(),owner=None,path_pl
     return families[0] if len(families)==1 else None
 
 
-def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False):
+def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=None,member_entities=(),header_nodes=(),target_analysis=False,path_plain=False,preservation=None):
     """Independent evidence decisions; never consume primary identity objects."""
     raw_label=entity_literal(label)
     if header_nodes:
@@ -201,7 +201,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     if not dt.get('end'):return None
     if measure=='flow' and dt.get('relative_original') and not dt.get('start'):return None
     start=(dt.get('start') or dt['end'][:4]+'-01-01') if measure=='flow' else None
-    if not all((owner,sc,base,measure,dt.get('end'),measure_unit)):return None
+    if not all((owner,sc,base,dt.get('end'),measure_unit)):return None
     # Unrecognized column members must not collapse into an account total.
     residual=header
     if dt.get('explicit_prior_closing'):
@@ -210,6 +210,20 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     for _,pattern,_,_ in (*MEASURES,*LIMITS):residual=re.sub(pattern,'',residual)
     for name in ('caption_owner','caption_unit','header_context'):residual=re.sub(VOCABULARY[name]['pattern'],'',residual)
     if column_members is None and re.sub(r'[^\w\u4e00-\u9fff]','',residual):return None
+    if measure is None:
+        # This is an opaque raw-document preservation claim, never a financial
+        # key. Every dimension except the absent measure must already be known.
+        vocabulary=ROLE_EQUIVALENCE['statement_item_namespace']
+        uncertain=' '.join((raw_label,title,header,*(str(v) for v in member)))
+        if (preservation is not None and role=='note' and level in ('member','subset') and member and
+            measure_unit in ('元','万元','亿元') and canonical not in vocabulary['non_items'] and
+            not re.fullmatch(vocabulary['metadata'],canonical) and
+            not re.search(vocabulary['unconfirmed_label'],uncertain)):
+            preservation['preservation_gap']={'version':REVIEW_RULES['original_retention']['pending_state_version'],
+                'owner':owner,'scope':sc,'account':base,'members':member,'role':role,
+                'perimeter':_perimeter(title,owner),'level':level,'limits':limits,
+                'period':(dt.get('start'),dt['end']),'currency':'RMB'}
+        return None
     return (owner,sc,base,member,role,'whole_account' if role=='whole' else _perimeter(title,owner),
             measure,level,limits,start,dt['end'],'ratio' if measure_unit in ('%','倍') else 'RMB')
 
@@ -600,16 +614,17 @@ def scan(root,issuer,headers='',target=False,baseline_periods=(),include_empty=F
                     sc=_header_reporting_scope(header_nodes.get(col,()),title_scope,composite_allowed,(table_owner,issuer))
                     dt=columns.get(col,{}) if col not in relative_conflicts else {}
                     semantic_headers=[point_relative(v) or flow_relative(v) or v for v in header_nodes.get(col,())]
-                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose,path_plain)
+                    preservation={}
+                    key=_descriptor(table_owner,title,label,h,sc,dt,mu,path,entities,semantic_headers,target and financial_purpose,path_plain,preservation)
                     comparisons=[point_relative(v,False) or flow_relative(v) for v in header_nodes.get(col,())]
                     comparisons=[re.fullmatch(PERIOD_RULES['source_report_context']['relative'],v) for v in comparisons if v]
                     comparison_only=(comparisons and all(m['when'] in VOCABULARY['relative_scoped_point']['comparison_terms'] for m in comparisons) and
                         not any(periods(semantic(v)) for v in header_nodes.get(col,())))
                     excluded_end=source_period['end'] if source_period and comparison_only else None
                     unresolved_account=key[2] if key else account(label)
-                    if section_unknown:key=None
+                    if section_unknown:key=None;preservation={}
                     scale=SCALES.get(mu,Decimal(1))
-                    result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,
+                    result.append({'block':bi,'key':key,'value':parsed*scale if parsed is not None else None,**preservation,
                                    'unit':mu,'scope_claim':sc,'excluded_current_end':excluded_end,
                                    'logical_table':logical_block,
                                    'period_claim':(dt.get('start'),dt.get('end')),
@@ -701,13 +716,16 @@ class OriginalReviewer:
     def __init__(self,sources,issuer,baseline_periods=()):
         started=time.perf_counter();self.issuer=entity_literal(issuer);self.index=defaultdict(list);self.errors=[];self.unknown_accounts=set();self.unknown_account_scopes=defaultdict(set);self.unknown_account_claims=defaultdict(set)
         self.reconciliation_conflicts=set();self.states=defaultdict(list);self.uncertain_literal_claims=[]
+        self.preservation_source_records=[]
         populations=defaultdict(lambda:defaultdict(set));population_keys=defaultdict(set)
         self.baseline_periods=tuple(baseline_periods)
         for source_ordinal,source in enumerate(sources or []):
             try:
                 for sheet_ordinal,(root,headers) in enumerate(read_original(source)):
                     from .direct_financial_income import expand_source_evidence
-                    records=expand_source_evidence(scan(root,self.issuer,headers,include_empty=True))
+                    raw_records=scan(root,self.issuer,headers,include_empty=True)
+                    self.preservation_source_records.extend(r for r in raw_records if r['kind']=='cell')
+                    records=expand_source_evidence(raw_records)
                     for record in records:
                         k=record['key']
                         if k and k[4]=='note':
@@ -874,14 +892,14 @@ class OriginalReviewer:
         structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
                     len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
         if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
-        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'))
+        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'),repr(r.get('preservation_gap')) if r['key'] is None else None)
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
         reviewed=0;retained=0;retention_views=[];row_retention_context=[]
         for r in new:
             if r['block'] not in blocks:continue
             token=signature(r)
             if unchanged[token]:unchanged[token]-=1;continue
-            if r.get('source_state')=='blank' and r['key'] is None:continue
+            if r.get('source_state')=='blank' and r['key'] is None and not r.get('preservation_gap'):continue
             if r.get('source_state')=='blank' and r['kind']=='cell':
                 cell=new_body[r['block']].findall(q('tr'))[r['row']].findall(q('tc'))[r['cell']]
                 if cell.find(q('tcPr')+'/'+q('cellIns')) is not None:continue

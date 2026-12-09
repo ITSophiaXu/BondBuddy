@@ -178,12 +178,47 @@ def _state_population_proven(view,record,reviewer):
                 if label in semantic_text(text,(reviewer.issuer,))}
     declared=claims(record.get('header_claim',()))
     if not declared:declared=claims((view.get('scope_title',''),))
-    return declared=={record['key'][1]}
+    expected=record['key'][1] if record.get('key') else (record.get('preservation_gap') or {}).get('scope')
+    return declared=={expected}
+
+
+def _pending_state_claim(record):
+    claim=record.get('preservation_gap')
+    rule=REVIEW_RULES['original_retention']
+    return claim if (record.get('key') is None and isinstance(claim,dict) and
+        claim.get('version')==rule['pending_state_version'] and claim.get('role')=='note' and
+        claim.get('level') in ('member','subset') and claim.get('members')) else None
+
+
+def _pending_state_refuted(record,reviewer):
+    """Unknown source dimensions can veto, never supply a financial match."""
+    claim=_pending_state_claim(record)
+    if not claim:return True
+    core=(claim['owner'],claim['scope'],claim['account'],tuple(claim['members']),claim['role'],
+          claim['perimeter'],claim['level'],tuple(claim['limits']),claim['period'][1],claim['currency'])
+    currencies=('元','万元','亿元')
+    for source in getattr(reviewer,'preservation_source_records',()):
+        key=source.get('key')
+        if key:
+            # A complete different identity cannot be this missing-measure
+            # claim. Agreement here can only veto preservation, never approve.
+            if (*key[:6],*key[7:9],key[10],key[11])!=core:continue
+        else:
+            old_path=tuple(record.get('row_member_path',()));path=tuple(source.get('row_member_path',()))
+            if not old_path or not path:continue
+            width=min(len(old_path),len(path))
+            if old_path[-width:]!=path[-width:]:continue
+            if source.get('scope_claim') not in (None,claim['scope']):continue
+            if (source.get('period_claim') or (None,None))[1] not in (None,claim['period'][1]):continue
+            if source.get('unit') not in (None,record.get('unit')) and not (source.get('unit') in currencies and record.get('unit') in currencies):continue
+        if source.get('value') is not None:return True
+        if source.get('source_state') and source['source_state']!=record['source_state']:return True
+    return False
 
 
 def _eligible(record):
     rule=REVIEW_RULES['original_retention']
-    return ((record.get('value') is not None or record.get('source_state') in rule['restorable_states'] and bool(record.get('key'))) and record.get('unit') in ('元','万元','亿元','%','倍') and
+    return ((record.get('value') is not None or record.get('source_state') in rule['restorable_states'] and bool(record.get('key') or _pending_state_claim(record))) and record.get('unit') in ('元','万元','亿元','%','倍') and
         (record.get('period_claim') or (None,None))[1] and
         bool(re.search(r'[A-Za-z\u4e00-\u9fff]',record.get('account',''))) and
         not re.fullmatch(rule['non_financial_row'],record.get('account','')))
@@ -194,7 +229,12 @@ def _proof(original,model,position,reviewer,author,model_position=None):
     old=original['records'].get(position);current=model['records'].get(model_position)
     if not old or not current or not _eligible(old) or _same_value_and_state(old,current):return False
     if _claim(old)!=_claim(current):return False
-    if old.get('source_state') and (not _state_population_proven(original,old,reviewer) or reviewer.source_identity_incomplete(old['key'])):return False
+    gap=_pending_state_claim(old)
+    if old.get('source_state'):
+        if not _state_population_proven(original,old,reviewer):return False
+        if gap:
+            if _pending_state_refuted(old,reviewer) or not _header_rotation(original,model,model_position,current,author):return False
+        elif reviewer.source_identity_incomplete(old['key']):return False
     if reviewer.verdict(current)=='independently_verified' or _original_refuted(old,reviewer):return False
     node=_paragraph(model,model_position);baseline=_paragraph(original,position)
     if baseline is None or not (_numeric_revision(node,author) or _header_rotation(original,model,model_position,current,author)):return False
