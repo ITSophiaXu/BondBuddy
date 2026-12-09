@@ -114,7 +114,16 @@ export class ProjectConversation {
   setEditingVisible(visible: boolean) { if (this.host) this.host.hidden = !visible; }
   setContext(value: ProjectCreate) {
     if (!this.host?.isConnected) return;
-    this.host.dataset.legacy = value.update_details!.supplementary_notes ?? '';
+    const note = value.update_details!.supplementary_notes ?? '';
+    const changed = note !== this.host.dataset.legacy;
+    this.host.dataset.legacy = note;
+    // Handoff adoption updates the same project field. Keep a clean editor on that value,
+    // while leaving in-flight saves and unsaved typing under the existing writer's control.
+    if (changed && this.editingInitial && !this.hasUnsent) {
+      this.composer = note; this.savedComposer = note.trim();
+      this.render(); this.onChange();
+      return;
+    }
     const legacy = this.host.querySelector('.cowork-initial');
     if (legacy) legacy.querySelector('p')!.textContent = this.host.dataset.legacy;
   }

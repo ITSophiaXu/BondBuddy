@@ -715,7 +715,23 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
     if (staleInputNoticeProjectId === project.project_id) staleInputNoticeProjectId = undefined;
     projectExecution.mount(document.querySelector<HTMLElement>('#execution-root')!, document.querySelector<HTMLElement>('#execution-actions')!);
   }
-  const handoffEpoch=epoch;void mountBusinessHandoff(api,document.querySelector<HTMLElement>('#business-handoff')!,handoffQuery,()=>handoffEpoch===epoch,async handoff=>{const targetDraft=draft;if(!targetDraft||!await targetDraft.save())throw new ApiError(409,'INPUT_REVISION_CONFLICT');const source=await copyHandoffSource(api,handoff,project.project_id,new AbortController().signal);if(handoffEpoch!==epoch||draft!==targetDraft)return;const previous=targetDraft.fields.update_details.supplementary_notes?.trim()??'';const details={...targetDraft.fields.update_details,supplementary_notes:previous.includes(handoff.intent)?previous:[previous,handoff.intent].filter(Boolean).join('\n')};targetDraft.edit({...(source?{has_historical_prospectus:true}:{}),update_details:details});retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!,details);if(!await targetDraft.save())throw new ApiError(409,'INPUT_REVISION_CONFLICT');await refreshProjectMaterials(project.project_id,handoffEpoch);});
+  const handoffEpoch=epoch;
+  void mountBusinessHandoff(api,document.querySelector<HTMLElement>('#business-handoff')!,handoffQuery,()=>handoffEpoch===epoch,async handoff=>{
+    const targetDraft=draft, notes=projectConversation;
+    // Flush notes last so typing during the project save is included before adoption.
+    if(!targetDraft||!notes||!await targetDraft.save()||!await notes.flush())throw new ApiError(409,'INPUT_REVISION_CONFLICT');
+    await copyHandoffSource(api,handoff,project.project_id,new AbortController().signal);
+    if(handoffEpoch!==epoch||draft!==targetDraft||projectConversation!==notes)return;
+    // Source adoption may wait on the network; save anything typed during that wait too.
+    if(!await targetDraft.save()||!await notes.flush())throw new ApiError(409,'INPUT_REVISION_CONFLICT');
+    if(handoffEpoch!==epoch||draft!==targetDraft||projectConversation!==notes)return;
+    const previous=targetDraft.fields.update_details.supplementary_notes?.trim()??'';
+    const details={...targetDraft.fields.update_details,supplementary_notes:previous.includes(handoff.intent)?previous:[previous,handoff.intent].filter(Boolean).join('\n')};
+    targetDraft.edit({update_details:details});
+    retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!,details);
+    if(!await targetDraft.save())throw new ApiError(409,'INPUT_REVISION_CONFLICT');
+    await refreshProjectMaterials(project.project_id,handoffEpoch);
+  });
   const form = document.querySelector<HTMLFormElement>('#draft-form')!;
   bindUpdateForm(form, value => { draft?.edit({ name: value.name, issuer_name: value.issuer_name ?? '', market: value.market, offering: value.offering, update_details: value.update_details! }); projectConversation?.setContext(value); updateMaterialWorkspace(project.project_id); }, value.update_details);
   form.addEventListener('submit', event => { event.preventDefault();const errors=revealUpdateFormErrors(form,readUpdateForm(form));if(errors.length){const error=document.querySelector<HTMLElement>('#page-error')!;error.hidden=false;error.textContent=errors.join(' ');return;} void draft?.save(); });

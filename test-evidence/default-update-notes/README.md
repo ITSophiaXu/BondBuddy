@@ -21,3 +21,17 @@
 - 补充说明完整回归第一轮 23 通过、1 失败。唯一失败项为既有 `no uploaded prospectus requires no source fields and can start authoring`，预期 execute 次数 1、实际 0；临时还原本 PR 涉及的两份运行时代码到基线后复跑，出现完全相同失败，随后恢复 PR 代码。该失败未计为通过，未修改该测试或无历史稿行为。
 
 无 API/schema、数据库迁移、worker 或依赖变更。代码完成，尚未部署，待统一发布。
+
+## 2026-12-10 助手需求覆盖修复（#1957）
+
+PR 首版 c762cd28b 的默认编辑器未随项目补充说明同步，采用助手需求后再次编辑会覆盖该需求。新增用例在修复前因输入框缺少已采用需求而失败，确认可捕获本次回归。
+
+修复：采用助手需求前保存项目和补充说明；等待来源绑定结束后再次保存，且将说明保存放在项目保存之后，以包含等待期间继续输入的文字。采用时同步没有未保存内容的初始说明编辑器，后续编辑从合并后的文本继续。带来源路径同时移除了现有契约不接受的旧字段 has_historical_prospectus，来源仍由既有材料绑定与复制流程处理。
+
+最终验证：
+- 新增 5 项真实浏览器 / synthetic API 回归通过：采用后编辑与刷新、采用前未保存文本、来源绑定期间输入、保存失败重试、保存其他原稿信息期间输入。来源绑定场景复用目标项目已经保存的同哈希材料，不宣称验证了新的真实文件传输。
+- 补充说明套件执行 30 项，30 通过；显式排除前文已经在原基线复现的 1 项旧失败，未将它计为通过。
+- 命令：BB_E2E_BASE_URL=http://127.0.0.1:5936 BB_E2E_BROWSER_CHANNEL=msedge playwright test project-conversation.spec.ts --grep-invert 'no uploaded prospectus requires no source fields and can start authoring'。
+- npm run build -w @bondbuddy/web 通过。
+
+原默认提示词、worker、接口/schema、数据库与依赖均无新增改动。本轮范围为需求覆盖回归；首版其他 review 建议未在本轮作为已解决事项。代码完成，尚未部署，待统一发布。
