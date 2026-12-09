@@ -138,4 +138,25 @@ class ExplicitOriginalPopulationTests(unittest.TestCase):
    body=root.find(q('body'));heading=next(n for n in body if n.tag==q('p') and re.match(r'第[一二三四五六七八九十]+[章节]',paragraph_text(n)) and '财务' in paragraph_text(n));heading.addprevious(paragraph(f'本报告下述“{other}”章节中如无特别说明，则财务数据及财务指标均为母公司口径。'));body.insert(len(body)-1,paragraph('第六节 '+other))
   reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);changes=p.prepare(before,trial,reader,AUTHOR);self.assertTrue(changes);self.assertEqual(reader.check(before,trial,{r['block'] for r in changes})[:2],(True,'independent_original_restored_pending'));self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
 
+
+ def test_direct_and_numbered_literal_section_references_are_exact_domains(self):
+  for transform in TRANSFORMS:
+   for mode in ('direct','numbered','wrong_number'):
+    for case in ('update','correct','missing','ambiguous'):
+     with self.subTest(transform=transform,mode=mode,case=case):
+      x,reader,original,decls,name=fixture('named',transform,case)
+      for root,decl in zip((original,x.original._element),decls):
+       heading=next(n for n in root.find(q('body')) if n.tag==q('p') and re.match(r'第[一二三四五六七八九十]+[章节]',paragraph_text(n)) and name in paragraph_text(n))
+       reference=name if mode=='direct' else paragraph_text(heading)
+       if mode=='wrong_number':reference=re.sub(r'^第[一二三四五六七八九十]+','第九十九',reference)
+       text_node(decl,f'本报告{reference}章节中若无特殊说明，则财务数据及财务指标均为合并口径。')
+      reader.bind_original(original)
+      if case=='missing':reader.retention_original=None
+      before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before);changes=p.prepare(before,trial,reader,AUTHOR)
+      if mode!='wrong_number' and case=='update':
+       self.assertTrue(changes);self.assertEqual(reader.check(before,trial,{r['block'] for r in changes})[:2],(True,'independent_original_restored_pending'))
+      else:self.assertFalse(changes);self.assertEqual(serialized(before),serialized(trial))
+      self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
+
+
 if __name__=='__main__':unittest.main()
