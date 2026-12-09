@@ -171,3 +171,18 @@ class PrimaryOpeningBasisTests(unittest.TestCase):
                     before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],*books))
                     if case in ('update','correct'):self.assertEqual([[f.decimal(c['text']) for c in row[1:]] for row in f.table_layout(x._opening_target._tbl)[2:]],[[Decimal(v) for v in row] for row in expected])
                     else:self.assertEqual(before,serialized(x.original._element))
+
+    def test_opening_point_cannot_invent_a_flow_interval_or_cross_scope(self):
+        for mode in ('flow','scope','adjusted'):
+            with self.subTest(mode=mode):
+                x,docs,_=mixed_notes();doc=docs[0]
+                if mode=='scope':
+                    for p in doc.paragraphs:p.text=p.text.replace('发行人合并','发行人母公司')
+                elif mode=='adjusted':doc.tables[0].cell(0,1).text='年初（调整后）'
+                else:
+                    end=x.data['target']['details']['target_reporting_periods'][0]['end'];year=int(end[:4])+1
+                    doc.paragraphs[0]._p.addnext(doc.add_paragraph('报告期间：'+str(year)+'年1—9月')._p)
+                    doc.paragraphs[-1].text='发行人合并营业收入按性质明细 单位：万元';doc.tables[0].cell(0,1).text='年初'
+                    for cell in doc.tables[0].rows[1].cells[1:]:cell.text='本期发生额'
+                plan=fresh(x,[doc]);before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,originals(x.data['target']['issuer_name'],doc));self.assertEqual(before,serialized(x.original._element))
+                if mode=='flow':self.assertFalse(any(complete(r['identity']) for r in plan['source_value_states']))
