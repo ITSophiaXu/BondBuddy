@@ -127,7 +127,7 @@ def logical_tables(layout,parse_columns,default_period=None,default_scope=None,d
         if candidates:
             prior_cols,prior_head=parse_columns(previous,default_period,default_scope,previous.get('unit'))
             signature=lambda items:{c:tuple(v.get(k) for k in ('period','start','scope','unit','concept','column_members','measurement_path','opening_label','observation_basis')) for c,v in items.items()}
-            same_columns=not columns or signature(columns)==signature(prior_cols)
+            same_columns=(not columns and head==0) or (bool(columns) and signature(columns)==signature(prior_cols))
             same_title=not clean_title or caption_key(clean_title,table.get('_identity_issuer',''))==caption_key(previous.get('title',''),previous.get('_identity_issuer',''))
             no_new_statement=not statement_heading(table['rows'],table.get('_identity_issuer',''))
             same_unit=not reason and (u is None or previous.get('unit') in (None,u))

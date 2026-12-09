@@ -201,7 +201,11 @@ def source_facts(layouts, data):
                     'table_context':layout.get('sheet',str(table['block'])),
                     'identity':f.get('identity'),'source':layout['file'],
                     'location':source_location(layout,table,f)})
-                if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
+                if f.get('observation_basis'):
+                    layout['source_value_states'][-1]['observation_status']='source_opening_period_unconfirmed' if f.get('_opening_unbound') else 'distinct_opening_observation'
+                if f.get('_opening_unbound'):
+                    incomplete_source_accounts.add((f.get('identity',{}).get('account'),f.get('scope'),None))
+                if f["value"] is None or f["unit"] == "%" or not f.get("scope") or not f.get('period'):
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
                 key = (f["scope"], f["period"], f["account"])

@@ -180,7 +180,11 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
         header_rows += 1
     result={}
     for col,v in cols.items():
-        if not v.get('period') or v.get('_prior_closing_unbound') or v.get('_opening_unbound'):continue
+        if v.get('_opening_unbound'):
+            # Keep each physical source cell as explicit pending evidence;
+            # no guessed effective date may enter the numeric source index.
+            v.update(period=None,start=None,observation_basis=PERIOD_RULES['calendar_opening_point']['observation_basis'])
+        elif not v.get('period') or v.get('_prior_closing_unbound'):continue
         path=[{'text':h['text'],'row':ri,'col':h['col'],'span':h['span'],'vmerge':h.get('vmerge')}
               for ri,row in enumerate(table['rows'][:header_rows]) for h in row if h['col']<=col<h['col']+h['span']]
         if not consistent_header_periods(path,table.get('_identity_issuer','')):
