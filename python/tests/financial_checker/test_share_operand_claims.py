@@ -129,6 +129,20 @@ class ShareOperandTests(unittest.TestCase):
      if case=='update':self.assertTrue(any(z['unit']=='%' and z['value']==answer for z in f.prose_amounts(text)))
      elif case=='correct':self.assertTrue(baseline==serialized(x.original._element))
 
+ def test_a_known_leaf_inside_a_member_path_is_still_not_a_whole_operand(self):
+  for transform in TRANSFORMS:
+   for side in ('numerator','denominator'):
+    with self.subTest(transform=transform,side=side):
+     x,_=prepared(transform,'correct');end=x.data['target']['details']['target_reporting_periods'][0]['end'];u='亿元' if transform=='unit' else '万元'
+     t=x.source.tables[0];label=next(i for i,c in enumerate(t.rows[0].cells) if f.account(c.text)=='项目');col=1-label
+     total=next(f.decimal(r.cells[col].text) for r in t.rows[1:] if f.account(r.cells[label].text)=='资产总计')
+     leaf='存货' if side=='numerator' else '无形资产';row=t.add_row();row.cells[label].text=leaf;row.cells[col].text=str(total/5 if side=='numerator' else total/2)
+     a='货币资金中存货' if side=='numerator' else '货币资金';b='资产总计中无形资产' if side=='denominator' else '资产总计';answer=Decimal(20 if side=='numerator' else 50)
+     x.original.paragraphs[-1].text=f'截至{point(end)}，发行人{a}占{b}的比例为{answer:.2f}%。'
+     plan=document_plan(x);ps=[z for z in plan['positions'] if z.get('value_type')=='share'];self.assertEqual(len(ps),1);self.assertIsNone(ps[0].get('expected'))
+     reader=OriginalReviewer(from_fixture(x)['materials'],x.data['target']['issuer_name']);rs=[z for z in scan(x.original._element,x.data['target']['issuer_name'],target=True) if z.get('derivation')]
+     self.assertTrue(rs);self.assertTrue(all(reader.verdict(z)!='independently_verified' for z in rs))
+
  def test_frozen_valid_primary_operands_cannot_authorize_changed_model_membership(self):
   for transform in TRANSFORMS:
    for side in ('numerator','denominator'):
