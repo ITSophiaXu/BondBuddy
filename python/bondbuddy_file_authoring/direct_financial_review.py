@@ -251,6 +251,7 @@ def _cells(table):
 def _prose_observations(text,bi,owner,current_scope,baseline_periods):
     observations=[]
     paragraph_scope=current_scope
+    from .direct_financial_totals import FORMAL_TOTAL_CITATIONS
     amounts=re.compile(r'([-−－]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?)\s*(亿元|万元|元|%|倍)')
     for clause_match in re.finditer(r'[^。；;]+',text):
         clause=clause_match[0];dates=[d for d in periods(clause) if not within_declared_name(clause,d['span'],(owner,))]
@@ -260,14 +261,16 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
             overlap=[d for d in dates if declaration.start(1)<d['span'][1]<=declaration.end(1)]
             if overlap:raw_label=raw_label[max(d['span'][1] for d in overlap)-declaration.start(1):]
             raw_label=re.sub(REVIEW_RULES['reference_amount_suffix']['pattern'],'',raw_label)
-            suffixes=[a for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
-            label=max(suffixes,key=len) if suffixes else raw_label
+            suffixes=[(a,a,False) for a in PRIMARY_ACCOUNTS|set(ALIASES) if raw_label.endswith(a)]
+            suffixes.extend((literal,canonical,True) for literal,canonical in FORMAL_TOTAL_CITATIONS if raw_label.endswith(literal))
+            label,nominal_label,nominal=(max(suffixes,key=lambda x:len(x[0])) if suffixes else (raw_label,raw_label,False))
             qualifier=raw_label[:-len(label)]
             names_owner=isinstance(owner,str) and bool(owner) and qualifier.startswith(owner)
             qualifier=qualifier[len(owner):] if names_owner else qualifier
             qualifier_residual=qualifier
             for _,pattern,_,_ in (*MEASURES,*LIMITS):qualifier_residual=re.sub(pattern,'',qualifier_residual)
-            if qualifier_residual and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier_residual):label=raw_label
+            if qualifier_residual and not re.fullmatch(REVIEW_RULES['reference_prefix']['pattern'],qualifier_residual):label=raw_label;nominal=False
+            elif nominal:label=nominal_label
             stop=declarations[index+1].start() if index+1<len(declarations) else len(clause)
             matches=list(amounts.finditer(clause,declaration.end(),stop))
             local=[d for d in dates if d['span'][1]<=declaration.end() and not _event_date(clause,d,owner)]
@@ -296,10 +299,16 @@ def _prose_observations(text,bi,owner,current_scope,baseline_periods):
                 # literal-reference review cannot certify them as balances.
                 derived=bool(re.search(REVIEW_RULES['derived_clause']['pattern'],tail))
                 semantic_qualifier=re.sub(REVIEW_RULES['reference_prefix']['pattern'],'',qualifier)
-                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2]) if dt and not derived else None
+                promotion_safe=True
+                if nominal:
+                    population_words=semantic_text(qualifier+' '+reference_context,(owner,))
+                    declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in population_words}
+                    promotion_safe=(len(declared)==1 and None not in declared and reference_scope in declared and
+                                    not re.search(r'[（(]',declaration[0]))
+                key=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,dt,match[2]) if dt and not derived and promotion_safe else None
                 temporal={}
                 if ambiguous_series:
-                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2]) if local and not derived else None
+                    possible=_descriptor(owner,'主要财务指标',label,semantic_qualifier,reference_scope,local[-1],match[2]) if local and not derived and promotion_safe else None
                     temporal={'period_binding_claim':binding_claim(clause,local,(owner,)),
                               'uncertain_identity':uncertain_identity(possible,clause,local,(owner,))}
                 parsed=decimal(match[1])

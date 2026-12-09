@@ -191,6 +191,10 @@ PERIOD_RULES = {
 }
 REVIEW_VERSION = 'financial-independent-review-v1'
 REVIEW_RULES = {
+    'formal_total_citation': {'version':'formal-balance-total-citation-v1','statement_family':'balance',
+        'heading_endings':('合计','总计'),'nominal_endings':('总额',),
+        'basis':'CAS 30 balance-sheet presentation distinguishes formal aggregate headings from ordinary items. A literal total noun may restate the complete stem of an already versioned formal balance-sheet aggregate heading. Forms are derived from that schema, never an added sample account list. This only classifies the literal account: owner, explicit unique local reporting population, period, unit, measurement, limits, source completeness and consensus remain independently required.',
+        'counterexample':'An ordinary item followed by a total noun is not thereby a formal whole-account aggregate. A shorter embedded stem cannot replace a longer classified aggregate; attribution, restricted subsets, unknown prefixes and every parenthetic measure/scope/unknown qualifier remain visible or pending. A legacy issuer-to-consolidated fallback is not population evidence for a newly classified citation.'},
     'additional_occurrences': {
         'version':'financial-repeated-whole-v2','roles':('statement','analysis'),'value_types':('level',),'scope_evidence':('explicit','section'),
         'source_file_failure':r'^financial_source_unindexed:|:(?:financial_facts_unavailable|issuer_unconfirmed)$',
