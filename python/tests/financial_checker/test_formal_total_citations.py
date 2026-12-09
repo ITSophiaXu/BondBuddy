@@ -17,16 +17,28 @@ from bondbuddy_file_authoring.check import signature,resolve_revisions
 
 AUTHOR='Synthetic formal total citation'
 PAIRS=(('所有者权益合计','所有者权益总额'),('流动资产合计','流动资产总额'),
-       ('非流动资产合计','非流动资产总额'),('流动负债合计','流动负债总额'),('非流动负债合计','非流动负债总额'))
+       ('非流动资产合计','非流动资产总额'),('流动负债合计','流动负债总额'),('非流动负债合计','非流动负债总额'),('归属于母公司所有者权益合计','归属于母公司所有者权益总额'))
 
 
 def prepared(transform='identity',case='update',pair=PAIRS[0],mode='normal'):
     x,_,a,_,end,old,unit=period_document('correct',transform);p=x.original.paragraphs[-1];canonical,nominal=pair;precision=4 if transform=='precision' else 2
+    if transform=='yuan':
+        a*=10000;unit='元'
+        for doc in (x.original,x.source):
+            for node in doc._element.iter(f.q('t')):
+                if node.text:
+                    value=f.decimal(node.text)
+                    node.text=str(value*10000) if value is not None else node.text.replace('万元','元')
+    if mode=='opaque_owner':
+        old_owner=x.data['target']['issuer_name'];new_owner='虚构合并2061年母公司资产总额有限公司';x.data['target']['issuer_name']=new_owner
+        for doc in (x.original,x.source):
+            for node in doc._element.iter(f.q('t')):
+                if node.text:node.text=node.text.replace(old_owner,new_owner)
     for doc in (x.original,x.source):
         for table in doc.tables:
             for row in table.rows:
                 for cell in row.cells:
-                    if f.account(cell.text)=='资产总计':cell.text=canonical
+                    if f.account(cell.text)=='资产总计':cell.text='净资产' if transform=='alias' and canonical=='所有者权益合计' else canonical
         table=doc.tables[0]
         if transform=='rows':
             target=table.rows[1]._tr;row=table.add_row();row.cells[0].text='货币资金';row.cells[1].text=str(a/7);target.addprevious(row._tr)
@@ -66,7 +78,10 @@ def prepared(transform='identity',case='update',pair=PAIRS[0],mode='normal'):
     elif mode=='scope_annotation':label+='（母公司口径）'
     elif mode=='unknown_annotation':label+='（合成未解释分类）'
     elif mode=='incomplete_total':label=label+'的一部分'
+    elif mode=='attribution':label='归属于母公司所有者权益总额'
     owner='其他公司合并' if mode=='foreign' else '发行人母公司' if mode=='scope' else '发行人合并'
+    if transform=='alias':owner='本公司合并'
+    if mode=='opaque_owner':owner=x.data['target']['issuer_name']+'合并'
     text=f'截至{point(end)}，{owner}{label}为{value:,.{precision}f}{unit}。公司于{point(old)}签署文件。'
     body=x.original._element.body;body.remove(p._p);body.insert(len(body)-1,p._p);p.text=text
     if transform=='width':
@@ -104,8 +119,14 @@ class FormalTotalCitationTests(unittest.TestCase):
 
     def test_nominal_suffix_cannot_erase_members_measures_scopes_or_foreign_owners(self):
         for transform in ('identity','rename','unit','quarter','half'):
-            for mode in ('unsupported','restricted','subset','gross_annotation','scope_annotation','unknown_annotation','incomplete_total','foreign','scope'):
+            for mode in ('unsupported','restricted','subset','gross_annotation','scope_annotation','unknown_annotation','incomplete_total','foreign','scope','attribution'):
                 with self.subTest(transform=transform,mode=mode):
                     x,_,_,_=prepared(transform,'correct',mode=mode);sources=from_fixture(x);reader=OriginalReviewer(sources['materials'],sources['issuer_name']);before=serialized(x.original._element)
                     rows=[r for r in reader.certify(x.original._element) if r['kind']=='prose'];self.assertTrue(rows);self.assertTrue(all(r['review']!='independently_verified' for r in rows))
                     self.assertEqual(before,serialized(x.original._element))
+
+    def test_all_rmb_units_and_opaque_legal_owner_keep_the_typed_total(self):
+        for transform,mode in (('identity','normal'),('unit','normal'),('yuan','normal'),('identity','opaque_owner')):
+            with self.subTest(transform=transform,mode=mode):
+                x,_,canonical,_=prepared(transform,'correct',mode=mode);sources=from_fixture(x);rows=[r for r in OriginalReviewer(sources['materials'],sources['issuer_name']).certify(x.original._element) if r['kind']=='prose']
+                self.assertEqual(len(rows),1);self.assertIsNotNone(rows[0]['key']);self.assertEqual(rows[0]['key'][2],canonical);self.assertEqual(rows[0]['review'],'independently_verified')
