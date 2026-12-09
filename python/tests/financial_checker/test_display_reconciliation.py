@@ -146,3 +146,10 @@ class DisplayReconciliationTests(unittest.TestCase):
                 if mode=='missing_start':self.assertTrue(all(r['key'] is None for r in rows))
                 else:
                     self.assertTrue(all(r['key'] for r in rows));self.assertEqual({r['key'][6] for r in rows},{'gross' if mode=='explicit_balance' else 'flow'})
+
+    def test_incomplete_sibling_evidence_is_counterevidence_not_write_authority(self):
+        x,table,col,expected,context,plan,unit=prepared();unknown=Document();unknown.add_paragraph(x.data['target']['issuer_name']);unknown.add_paragraph('发行人合并利润表 单位：元');extra=unknown.add_table(rows=2,cols=2)
+        for row,values in zip(extra.rows,[['项目','金额'],['净利润','1.00']]):
+            for cell,text in zip(row.cells,values):cell.text=text
+        blob=BytesIO();unknown.save(blob);context['materials'].append({'name':'incomplete-sibling.docx','content':blob.getvalue()});before=serialized(x.original._element)
+        f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(before,serialized(x.original._element))
