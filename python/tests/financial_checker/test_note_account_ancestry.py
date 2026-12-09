@@ -69,14 +69,14 @@ def note_fixture(transform='identity',case='update',mode=None):
     for ordinal in range(count):
         x.source.add_paragraph(caption,rank)
         labels=['合成不相关性质'] if case=='missing' else members
-        first=labels[:1] if transform in ('continued','omitted_header') else labels
+        first=labels[1:] if transform in ('continued','omitted_header') else labels
         t=table(x.source,first,amount*(ordinal+1));chosen=t
         if mode=='measurement':t.cell(1,0 if transform=='columns' else 1).text='待确认计量'
         if mode=='period':t.cell(0,0 if transform=='columns' else 1).text='待确认期间'
         if mode=='unit':
             for p in x.source.paragraphs:p.text=p.text.replace('单位：'+u,'')
         if transform in ('continued','omitted_header'):
-            x.source.add_paragraph('续表');table(x.source,labels[1:],amount,transform!='omitted_header')
+            x.source.add_paragraph('续表');table(x.source,labels[:1],amount*(ordinal+1),transform!='omitted_header')
     return x,target,amount,old
 
 
