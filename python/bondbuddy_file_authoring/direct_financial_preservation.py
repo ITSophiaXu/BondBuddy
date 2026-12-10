@@ -215,11 +215,14 @@ def _population_literals(view,record,reviewer):
     return declared
 
 
-def _state_population_proven(view,record,reviewer,expected_scope=None):
+def _state_population_proven(view,record,reviewer,expected_scope=None,expected_context=None):
     expected=expected_scope or (record['key'][1] if record.get('key') else (record.get('preservation_gap') or {}).get('scope'))
     declared=_population_literals(view,record,reviewer)
     if declared:return declared=={expected}
     context=view.get('population_context') or {}
+    if expected_context is not None:
+        original=expected_context.get('relative_witness');current=context.get('relative_witness')
+        if (original or current) and original!=current:return False
     return bool(_pending_state_claim(record) and context.get('version')==REVIEW_RULES['original_population_context']['version'] and
                 context.get('status')=='proven' and context.get('scope')==expected)
 
@@ -280,7 +283,7 @@ def _proof(original,model,position,reviewer,author,model_position=None):
     gap=_pending_state_claim(old)
     if old.get('source_state'):
         if not _state_population_proven(original,old,reviewer):return False
-        if not _population_literals(original,old,reviewer) and not _state_population_proven(model,current,reviewer,gap['scope']):return False
+        if not _population_literals(original,old,reviewer) and not _state_population_proven(model,current,reviewer,gap['scope'],original.get('population_context') or {}):return False
         if gap:
             if _pending_state_refuted(old,reviewer) or not _header_rotation(original,model,model_position,current,author):return False
         elif reviewer.source_identity_incomplete(old['key']):return False
@@ -312,7 +315,7 @@ def prepare(root,candidate,reviewer,author):
             record=trial['records'][trial_position];current=model['records'][model_position]
             if not _same_value_and_state(record,current):continue
             if not _proof(raw,model,position,reviewer,author,model_position):continue
-            if old.get('source_state') and not _population_literals(raw,old,reviewer) and not _state_population_proven(trial,record,reviewer,old['preservation_gap']['scope']):continue
+            if old.get('source_state') and not _population_literals(raw,old,reviewer) and not _state_population_proven(trial,record,reviewer,old['preservation_gap']['scope'],raw.get('population_context') or {}):continue
             node=_paragraph(trial,trial_position)
             if node is None:continue
             if any(n.tag in (q('ins'),q('del')) and n.get(q('author'))!=author for n in node.iter()):continue
@@ -351,7 +354,7 @@ def restored_record(record,before,after,reviewer,observations=None,views=None):
         raw=original['records'][origin_position]
         if not _same_value_and_state(record,raw):return False
         if not _proof(original,prior,origin_position,reviewer,reviewer.retention_author,prior_position):return False
-        if raw.get('source_state') and not _population_literals(original,raw,reviewer) and not _state_population_proven(views[0],record,reviewer,raw['preservation_gap']['scope']):return False
+        if raw.get('source_state') and not _population_literals(original,raw,reviewer) and not _state_population_proven(views[0],record,reviewer,raw['preservation_gap']['scope'],original.get('population_context') or {}):return False
         from .check import signature,resolve_revisions
         a=_paragraph(views[0],position);b=_paragraph(original,origin_position);previous=_paragraph(prior,prior_position)
         if a is None or b is None or previous is None:return False
