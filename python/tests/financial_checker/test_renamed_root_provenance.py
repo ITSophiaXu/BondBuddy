@@ -129,4 +129,14 @@ class RenamedRootProvenanceTests(unittest.TestCase):
        stream=BytesIO();baseline.save(stream);sources={**from_fixture(x),'baseline':{'name':'synthetic-original.docx','content':stream.getvalue()}};root=x.original._element;plan=locked(x);report=f.repair_document(root,plan,AUTHOR,sources);self.assertGreater(report.get('original_retention',{}).get('restored',0),0);self.assertNotEqual(f.summary(report)['status'],'passed');self.assertEqual(signature(resolve_revisions(copy.deepcopy(root),False,AUTHOR)),signature(original));raw=serialized(root);f.repair_document(root,plan,AUTHOR,sources);self.assertEqual(serialized(root),raw)
       else:self.assertFalse(changes);self.assertEqual(serialized(before),serialized(trial))
 
+
+ def test_bookmark_shaped_containers_or_body_text_are_not_transparent(self):
+  for mode in ('paragraph_child','direct_text','body_tail'):
+   x,reader,original,_,anchors,_=renamed();n=E.Element(q('bookmarkEnd'),{q('id'):'41'})
+   if mode=='paragraph_child':n.append(paragraph('合成未证明根标题'))
+   elif mode=='direct_text':n.text='合成未证明正文'
+   else:n.tail='合成未证明正文'
+   anchors[1].addprevious(n);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
+   with self.subTest(mode=mode):self.assertTrue(p._views(before,reader));self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
+
 if __name__=='__main__':unittest.main()
