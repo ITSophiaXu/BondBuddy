@@ -41,6 +41,25 @@ async function workspace(root: string) {
   return input;
 }
 
+test('table repair saves and restores a scoped workspace with its original deadline',async()=>{
+  const f=fixture(),root=await mkdtemp(join(tmpdir(),'bb-table-recovery-'));
+  const target=await mkdtemp(join(tmpdir(),'bb-table-restored-'));
+  const tableIntent={call_id:'table-attempt',logical_call_id:'file-authoring-direct-table-repair-v1'};
+  const deadlineAt=new Date(Date.now()+60_000).toISOString();
+  try{
+    await workspace(root);
+    await writeFile(join(root,'output/tracked.docx'),'synthetic table repair draft');
+    const saved=await saveFileAuthoringRecovery(f.ctx,root,tableIntent,{checkpoint:f.checkpoint,deadlineAt});
+    f.authorize(saved,'file_authoring_context_rotation');
+    assert.equal(saved.deadline_at,deadlineAt);
+    assert.equal(validFileAuthoringRecovery(saved,{owner:'owner',project:'project',run:'run',inputHash:f.ctx.run.input_hash,
+      attempt:tableIntent.call_id,logical:tableIntent.logical_call_id}),true);
+    assert.deepEqual(authorizedFileAuthoringRecovery(f.ctx,tableIntent.logical_call_id),saved);
+    await restoreFileAuthoringWork(f.ctx,target,saved);
+    assert.equal(await readFile(join(target,'output/tracked.docx'),'utf8'),await readFile(join(root,'output/tracked.docx'),'utf8'));
+  }finally{await rm(root,{recursive:true,force:true});await rm(target,{recursive:true,force:true});}
+});
+
 test('large recovery captures files concurrently and publishes only the complete ordered snapshot', async () => {
   const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-file-recovery-concurrent-'));
   try {

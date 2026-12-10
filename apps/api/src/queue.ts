@@ -1,4 +1,4 @@
-import { FILE_AUTHORING_RECOVERY_LIMITS, FILE_AUTHORING_CONTEXT_ROTATION_LIMIT, FILE_AUTHORING_CAPTURE_VERSION, FILE_AUTHORING_CAPTURE_FAILURES, isFileAuthoringDeadline,
+import { FILE_AUTHORING_RECOVERY_LIMITS, FILE_AUTHORING_CONTEXT_ROTATION_LIMIT, FILE_AUTHORING_CAPTURE_VERSION, FILE_AUTHORING_CAPTURE_FAILURES, isFileAuthoringDeadline, isFileAuthoringRecoveryCallId, FILE_AUTHORING_RECOVERY_CALL_PATTERN,
   type FileAuthoringCapture, type FileAuthoringCaptureOutcome } from '@bondbuddy/contracts';
 import { lockWalletSafetyForControl } from './billing-safety.js';
 import { nextProviderReconcileUnknown, PROVIDER_RECONCILE_UNKNOWN_GRACE_MS } from './provider-reconcile-unknown.js';
@@ -261,7 +261,7 @@ export async function checkpoint(pool:Pool, lease:Lease, stage:string, value:Rec
 export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:string, attemptNo:number, metadata:{callId?:string;modelId?:string;promptSnapshotId?:string;fileAuthoringRecoveryCapture?:boolean;fileAuthoringDeadlineAt?:string}={}) {
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(logicalCallId)||!Number.isSafeInteger(attemptNo)||attemptNo<1)throw new Problem(422,'VALIDATION_FAILED','Invalid provider call identity');
   const attemptId=metadata.callId??uid();
-  if(metadata.fileAuthoringRecoveryCapture===true&&!/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(logicalCallId))
+  if(metadata.fileAuthoringRecoveryCapture===true&&!isFileAuthoringRecoveryCallId(logicalCallId))
     throw new Problem(422,'VALIDATION_FAILED','Invalid file recovery capture identity');
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(attemptId))throw new Problem(422,'VALIDATION_FAILED','Invalid provider call identity');
   if(metadata.fileAuthoringDeadlineAt!==undefined&&(!metadata.fileAuthoringRecoveryCapture||!isFileAuthoringDeadline(metadata.fileAuthoringDeadlineAt)))
@@ -396,7 +396,7 @@ export async function action(pool:Pool,owner:string,runId:string,kind:'cancel'|'
           JOIN bb_jobs j ON j.id=a.job_id
           WHERE a.job_id=$1 AND a.owner_user_id=$2 AND a.status='pending_reconcile'
           AND t.error_code=ANY($3::text[])
-          AND a.logical_call_id ~ '^file-authoring-(v1|size-repair-[1-9][0-9]*)$' LIMIT 1`,[j.id,owner,fileAuthoringRecoveryErrors])).rowCount){
+          AND a.logical_call_id ~ $4 LIMIT 1`,[j.id,owner,fileAuthoringRecoveryErrors,FILE_AUTHORING_RECOVERY_CALL_PATTERN])).rowCount){
         await client.query('UPDATE bb_jobs SET user_pause_requested=true WHERE id=$1',[j.id]);
         await event(client,r,'paused','provider_reconcile','user_pause_requested');
         return runDto(r);
@@ -971,8 +971,8 @@ export async function fileAuthoringPayloadRecoveryCandidates(pool:Pool,limit=20,
     AND EXISTS(SELECT 1 FROM bb_model_call_attempts a JOIN bb_model_call_attempt_runtime t ON t.attempt_id=a.id
       WHERE a.job_id=j.id AND a.owner_user_id=j.owner_user_id AND a.status='pending_reconcile'
       AND t.error_code=ANY($4::text[])
-      AND a.logical_call_id ~ '^file-authoring-(v1|size-repair-[1-9][0-9]*)$')
-    ORDER BY j.id LIMIT $1`,[limit,runKinds?checkedRunKinds(runKinds):null,afterJobId??null,fileAuthoringRecoveryErrors]);
+      AND a.logical_call_id ~ $5)
+    ORDER BY j.id LIMIT $1`,[limit,runKinds?checkedRunKinds(runKinds):null,afterJobId??null,fileAuthoringRecoveryErrors,FILE_AUTHORING_RECOVERY_CALL_PATTERN]);
   return q.rows as {job_id:string;run_id:string;owner_user_id:string}[];
 }
 
@@ -1043,7 +1043,7 @@ export async function recordProviderReconcileUnknown(
         !['prepared','saved'].includes(j.checkpoint?.file_authoring_recovery_captures?.[a.id]?.state))));
     const [attempt]=attempts;
     const knownOutputLimit=!inactive&&r.task_kind==='update'&&attempts.length===1&&attempt.adapter==='codex_exec'&&attempt.adapter_version==='codex-file-authoring-2'&&
-      /^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(attempt.logical_call_id)&&isTerminatedProviderOutputLimit(attempt)&&
+      isFileAuthoringRecoveryCallId(attempt.logical_call_id)&&isTerminatedProviderOutputLimit(attempt)&&
       attempt.observed_failure&&!attempt.conflicting&&!attempt.has_result;
     const fail=inactive||unrecoverable||transition.exhausted;
     if(fail)transition.state.exhausted=true;
@@ -1215,7 +1215,7 @@ export async function recoverFileAuthoringPayload(pool:Pool,owner:string,runId:s
       WHERE a.job_id=$1 AND a.owner_user_id=$2 AND ${needsProviderReconciliation}`,[jobId,owner]);
     if(unresolved.rows.length!==1)return false;
     const a=unresolved.rows[0];
-    if(a.status!=='pending_reconcile' || !/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(a.logical_call_id) ||
+    if(a.status!=='pending_reconcile' || !isFileAuthoringRecoveryCallId(a.logical_call_id) ||
       a.adapter!=='codex_exec' || a.adapter_version!=='codex-file-authoring-2' ||
       a.observed_usage!=='unknown' || a.conflicting_measurements>0 ||
       !fileAuthoringRecoveryErrors.includes(a.error_code) ||

@@ -1,5 +1,9 @@
 import { inspectAndIsolateBillingScope } from '../../api/dist/billing-safety.js';
 import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import { test } from 'node:test';
 import { Pool } from 'pg';
 import { createServer } from '@bondbuddy/api';
@@ -7,13 +11,18 @@ import { digest,uid,transaction,type PrivateBlobs } from '@bondbuddy/api/data';
 import { grantCredits,publishPrices,creditBalanceExact } from '../../api/dist/billing.js';
 import { saveSnapshotRef } from '@bondbuddy/api/observability';
 import { uploadSyntheticAudit, uploadSyntheticReference } from '@bondbuddy/api/test-authoring-source';
-import { emptyUpdateDetails,INITIAL_FIXED_PRICES, FILE_AUTHORING_CONTEXT_ROTATION_LIMIT, type FileAuthoringCaptureFailure } from '@bondbuddy/contracts';
-import { action,claim,checkpointStage,recordPotentialCall,recordFileAuthoringCaptureOutcome,recoverFileAuthoringPayload,fileAuthoringPayloadRecoveryCandidates,resumePausedRun,pausedRuns,resolveOperatorReconciliation } from '@bondbuddy/api/queue';
+import { emptyUpdateDetails,reportingWindow,INITIAL_FIXED_PRICES, FILE_AUTHORING_CONTEXT_ROTATION_LIMIT, type FileAuthoringCaptureFailure } from '@bondbuddy/contracts';
+import { action,claim as claimRun,checkpointStage,recordPotentialCall,recordFileAuthoringCaptureOutcome,recoverFileAuthoringPayload,fileAuthoringPayloadRecoveryCandidates,resumePausedRun,pausedRuns,resolveOperatorReconciliation } from '@bondbuddy/api/queue';
+import {recordWorkerHeartbeat} from '@bondbuddy/api/trial-guard';
 import { recordModelAttemptRuntime,recordProviderCallObservation,latestProviderAttempt,providerResultObjectKey,type ProviderCallObservation } from '@bondbuddy/api/provider-results';
 import { WorkerRuntime } from './runtime.js';
 import { isolatedTestDatabase } from './test-database.js';
+import {codexModelStage,type StageContext} from './run-pipeline.js';
+import {loadCodexAdapterConfig} from './codex-adapter.js';
 
 const configured=!!process.env.BB_TEST_DATABASE_URL;
+const authoringKinds=['update','update_direct'] as const;
+const claim:typeof claimRun=(pool,seconds,options)=>claimRun(pool,seconds,{...options,runKinds:options?.runKinds??authoringKinds});
 const providerOutputLimit='MODEL_PROVIDER_OUTPUT_LIMIT';
 for(const [localFailure,localPrefix] of [[providerOutputLimit,'file_authoring_output_limit'],
   ['MODEL_OUTPUT_TOO_LARGE','file_authoring_output_limit'],['MODEL_TIMEOUT','file_authoring_timeout']] as const)
@@ -91,10 +100,19 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
     return {lease,project,inputHash,attempt,logical,recover:()=>recoverFileAuthoringPayload(pool,owner,lease.runId,lease.jobId)};
   }
   async function prepareFixture(options:Options={}){
+    process.env.BB_DIRECT_DOCX_WORKER_GROUP='synthetic-recovery';
+    process.env.BB_DIRECT_DOCX_HEARTBEAT_MAX_AGE_SECONDS='300';
+    await recordWorkerHeartbeat(pool,{workerId:'synthetic-recovery_worker',startedAt:new Date(),kinds:['run'],runKinds:authoringKinds,concurrency:1});
     const p=await send('POST','/api/v1/projects',{name:'Synthetic payload recovery',kind:'update',issuer_name:'合成企业',market:'sse',offering:'private',
-      update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1'}});assert.equal(p.statusCode,201,p.body);
+      update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1',target_reporting_periods:reportingWindow('sse','private','2025-12-31')}});assert.equal(p.statusCode,201,p.body);
     const project=p.json().project_id,audit=await uploadSyntheticAudit(app,project),materials=await uploadSyntheticReference(app,project);
-    const input=await send('POST',`/api/v1/projects/${project}/input-revisions`,{...materials,material_versions:[...materials.material_versions,audit]});assert.equal(input.statusCode,201,input.body);
+    // This suite tests recovery, so its synthetic source must satisfy current update admission.
+    const current=await send('GET',`/api/v1/projects/${project}`);assert.equal(current.statusCode,200,current.body);
+    const aligned=await app.inject({method:'PATCH',url:`/api/v1/projects/${project}`,headers:{origin:'http://bondbuddy.test','if-match':String(current.json().draft_revision)},
+      payload:{update_details:{...current.json().update_details,source_prospectuses:current.json().update_details.source_prospectuses.map((source:object)=>({...source,
+        issuer_name:'合成企业',relation:'same_issuer',update_confirmation:{same_offering:true,target_issuer_name:'合成企业',target_market:'sse',target_offering:'private'}}))}}});
+    assert.equal(aligned.statusCode,200,aligned.body);
+    const input=await send('POST',`/api/v1/projects/${project}/input-revisions`,{...materials,draft_revision:aligned.json().draft_revision,material_versions:[...materials.material_versions,audit]});assert.equal(input.statusCode,201,input.body);
     let quote:string|undefined;
     if(options.paid){const q=await paidApp.inject({method:'POST',url:`/api/v1/projects/${project}/credit-quote`,headers:{origin:'http://bondbuddy.test'},
       payload:{input_revision:1,input_hash:input.json().input_hash}});assert.equal(q.statusCode,200,q.body);quote=q.json().quote.quote_id;}
@@ -113,6 +131,7 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
   const end=async(run:string)=>{await pool.query("UPDATE bb_runs SET state='cancelled' WHERE id=$1",[run]);};
   try{
     await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'payload_'+uid().slice(0,8)]);
+    await transaction(pool,c=>grantCredits(c,{owner,source:'existing_grant',key:uid(),points:1000000,expiresAt:null,actor:'synthetic',reason:'Synthetic recovery credits'}));
     if(localFailure===providerOutputLimit){
       const deadline=new Date(Date.now()+3600_000).toISOString();
       const recoverable={error:providerOutputLimit,capture:'saved',deadline} satisfies Options;
@@ -126,10 +145,9 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
       const providerEvidence=async(attempt:string)=>(await pool.query('SELECT * FROM bb_provider_call_observations WHERE attempt_id=$1 ORDER BY id',[attempt])).rows;
       const usageEvidence=async(attempt:string)=>(await pool.query('SELECT * FROM bb_usage_observations WHERE attempt_id=$1 ORDER BY id',[attempt])).rows;
       const usage=async(attempt:string)=>(await pool.query('SELECT usage_status,input_tokens,output_tokens,cached_input_tokens,reasoning_tokens,conflicting_measurements FROM bb_call_usage WHERE attempt_id=$1',[attempt])).rows;
-      const sweep=()=>new WorkerRuntime({pool,blobs,runKinds:['update']}).sweep();
+      const sweep=()=>new WorkerRuntime({pool,blobs,runKinds:authoringKinds,directUpdateSlots:1}).sweep();
 
       await publishPrices(pool,{id:'synthetic-provider-output-limit-prices',prices:INITIAL_FIXED_PRICES,effectiveAt:'2026-01-01T00:00:00Z',actor:'synthetic',reason:'#1604 billing regression'});
-      await transaction(pool,c=>grantCredits(c,{owner,source:'existing_grant',key:uid(),points:1000000,expiresAt:null,actor:'synthetic',reason:'Synthetic recovery credits'}));
       const first=await fixture({...recoverable,paid:true}),{runId,jobId}=first.lease;
       const identity=await runIdentity(runId),held=await reservations(runId),before=await cp(jobId);
       const observed=await providerEvidence(first.attempt),usageObserved=await usageEvidence(first.attempt),usageBefore=await usage(first.attempt);
@@ -208,6 +226,61 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
       assert.equal((await cp(directRepair.lease.jobId)).stages.file_authoring_recovery.logical_call_id,directRepair.logical);
       await end(directRepair.lease.runId);
 
+      for(const error of [providerOutputLimit,'MODEL_PROVIDER_PAYLOAD_TOO_LARGE','MODEL_OUTPUT_TOO_LARGE','MODEL_TIMEOUT','MODEL_CONTEXT_ROTATION_REQUIRED']){
+        const tableRepair=await fixture({...recoverable,error,logical:'file-authoring-direct-table-repair-v1'});
+        const listed=await fileAuthoringPayloadRecoveryCandidates(pool,100);
+        assert.ok(listed.some(item=>item.job_id===tableRepair.lease.jobId),`${error}: SQL sweep must include table repair`);
+        const usageBefore=await usage(tableRepair.attempt);
+        if(error==='MODEL_CONTEXT_ROTATION_REQUIRED'){
+          await action(pool,owner,tableRepair.lease.runId,'pause');
+          assert.equal((await pool.query('SELECT user_pause_requested FROM bb_jobs WHERE id=$1',[tableRepair.lease.jobId])).rows[0].user_pause_requested,true);
+        }
+        assert.equal(await tableRepair.recover(),true,`${error}: table repair can resume its saved workspace`);
+        const saved=await cp(tableRepair.lease.jobId);
+        assert.equal(saved.stages.file_authoring_recovery.logical_call_id,tableRepair.logical);
+        assert.equal(saved.stages.file_authoring_recovery.deadline_at,deadline);
+        assert.deepEqual(await usage(tableRepair.attempt),usageBefore,'recovery does not fabricate measured usage');
+        if(error==='MODEL_CONTEXT_ROTATION_REQUIRED'){
+          assert.deepEqual(await row(tableRepair.lease.runId),{state:'paused',stage:'user_paused'});
+          await action(pool,owner,tableRepair.lease.runId,'resume');
+        }
+        const retryLease=await claim(pool,300);assert.ok(retryLease);assert.equal(retryLease.runId,tableRepair.lease.runId);
+        await assert.rejects(recordPotentialCall(pool,retryLease,tableRepair.logical,2,{fileAuthoringRecoveryCapture:true,
+          fileAuthoringDeadlineAt:new Date(Date.parse(deadline)+1000).toISOString()}),/deadline changed/);
+        const retried=await observe(retryLease,tableRepair.project,tableRepair.inputHash,2,{...recoverable,error,logical:tableRepair.logical});
+        assert.equal((await cp(retryLease.jobId)).file_authoring_recovery_captures[retried.attempt].deadline_at,deadline);
+        await end(retryLease.runId);
+      }
+
+      // Real PostgreSQL and journal; the fixture explicitly simulates the model and sandbox preflight.
+      await t.test('#1956 table repair passes the real durable model stage and replays its completed call',
+        {skip:process.platform!=='linux'},async()=>{
+        const prepared=await prepareFixture(),root=await mkdtemp(join(tmpdir(),'bb-table-call-'));
+        let preparations=0,deadlineAt:string|undefined;
+        try{
+          const run=(await pool.query('SELECT * FROM bb_runs WHERE id=$1',[prepared.lease.runId])).rows[0];
+          const ctx={pool,blobs,lease:prepared.lease,run,checkpoint:{},values:new Map(),signal:new AbortController().signal} as StageContext;
+          const config={...loadCodexAdapterConfig({BB_MODEL_GATEWAY_MODE:'off',BB_CODEX_PATH:process.env.BB_CODEX_PATH}),
+            command:[process.execPath,fileURLToPath(new URL('../test-fixtures/codex/fake-table-repair.mjs',import.meta.url))],
+            work_root:root,timeout_ms:5000,authoring_timeout_ms:5000};
+          const stage=codexModelStage({name:'synthetic_table_repair',logicalCallId:'file-authoring-direct-table-repair-v1',config,
+            buildPrompt:async()=> 'SCENARIO:file_done',schema:{},validate:value=>!!value&&typeof value==='object'&&'file' in value,
+            resultSchemaVersion:'synthetic-table-repair-v1',fileWorkspace:{
+              get deadlineAt(){return deadlineAt;},
+              prepare:async cwd=>{
+                preparations++;deadlineAt??=new Date(Date.now()+60_000).toISOString();
+                await mkdir(join(cwd,'scratch'));await mkdir(join(cwd,'output'));
+                await writeFile(join(cwd,'input.json'),JSON.stringify({input_hash:run.input_hash}));
+              },collect:async cwd=>({file:await readFile(join(cwd,'output/fixture.txt'),'utf8')}),onFailure:async()=>{},
+            }});
+          const first=await stage.run(ctx);assert.equal(first.kind,'done');assert.deepEqual((first as {value:unknown}).value,{file:'synthetic file'});
+          const captures=Object.values(prepared.lease.checkpoint.file_authoring_recovery_captures??{}) as {deadline_at:string}[];
+          assert.equal(captures.length,1);assert.equal(captures[0].deadline_at,deadlineAt);
+          assert.equal((await stage.run(ctx)).kind,'done');assert.equal(preparations,1,'durable replay must not execute a second CLI');
+          assert.equal((await attempts(prepared.lease.jobId)).length,1);
+        }finally{await end(prepared.lease.runId);await rm(root,{recursive:true,force:true});}
+      });
+
       const uncaptured=await fixture({...recoverable,capture:undefined,deadline:undefined,snapshot:'none'});
       await sweep();
       assert.equal((await latestEvent(uncaptured.lease.runId))?.error_code,providerOutputLimit,'no capture still preserves the known cause after the sweep');
@@ -254,7 +327,7 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
     assert.deepEqual(checkpoint.stages,before.stages);assert.equal(checkpoint.operator_reconciliations[f.attempt].decision,'retry_unknown_usage');
     assert.deepEqual((await pool.query('SELECT usage_status,input_tokens,output_tokens FROM bb_call_usage WHERE attempt_id=$1',[f.attempt])).rows[0],{usage_status:'unknown',input_tokens:null,output_tokens:null});
     let next=await claim(pool,30);assert.ok(next);assert.equal(next.runId,f.lease.runId);assert.equal((await latestProviderAttempt(pool,next,f.logical))?.operator_retry,true);
-    await observe(next,f.project,f.inputHash,2,{error:localFailure,capture:'saved'});await new WorkerRuntime({pool,blobs}).sweep();
+    await observe(next,f.project,f.inputHash,2,{error:localFailure,capture:'saved'});await new WorkerRuntime({pool,blobs,runKinds:authoringKinds,directUpdateSlots:1}).sweep();
     next=await claim(pool,30);assert.ok(next);assert.equal(next.runId,f.lease.runId);
     const third=await observe(next,f.project,f.inputHash,3,{capture:'saved'});assert.equal(await third.recover(),true);
     assert.equal((await row(f.lease.runId)).state,'failed');assert.equal(await third.recover(),false);
@@ -592,7 +665,7 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
     await new WorkerRuntime({pool,blobs,runKinds:['review']}).sweep();
     assert.deepEqual(await states(untouchedIds),untouchedBefore);
     assert.deepEqual(await states([eligible.run_id]),eligibleBefore,'worker task-kind isolation applies to the dedicated scan');
-    const rotating=new WorkerRuntime({pool,blobs,runKinds:['update']});
+    const rotating=new WorkerRuntime({pool,blobs,runKinds:authoringKinds,directUpdateSlots:1});
     await rotating.sweep();
     assert.deepEqual(await states([eligible.run_id]),eligibleBefore,'the first scan contains 20 still-running payload attempts');
     await rotating.sweep();
