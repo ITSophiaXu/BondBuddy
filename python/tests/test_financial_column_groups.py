@@ -261,11 +261,12 @@ class FinancialColumnGroupTests(unittest.TestCase):
         doc = document([["项目", "2026年6月末", "未知栏目", "2026年6月末"],
                         ["自定义资产", "11", "自定义负债甲", "0"],
                         ["自定义资产", "12", "自定义负债乙", "—"],
-                        ["自定义资产", "13", "自定义负债丙", ""]])
+                        ["自定义资产", "13", "自定义负债丙", ""],
+                        ["自定义资产", "14", "自定义负债丁", "1.68-"]])
         table = layout(doc)
         fs = f.fields(table, default_scope="consolidated", default_unit="元", source=True)
         gaps = list(f.unlocated_financial_cells(table, fs, "元"))
-        self.assertEqual(len(gaps), 3)
+        self.assertEqual(len(gaps), 4)
         self.assertTrue(all(x["reason"] == "financial_label_group_unresolved" for x in gaps))
         self.assertTrue(all(x["expected"] is None for x in gaps))
 

@@ -530,8 +530,8 @@ def unlocated_financial_cells(table, located, measure):
             if (c["row"],c["cell"]) in used:continue
             gap = next((g for g in table.get("_unresolved_label_groups", [])
                         if g["start_col"] <= c["col"] < g["end_col"]), None)
-            if decimal(c["text"]) is None and not (compact(c["text"]) in {"","-","—","–"} and (
-                gap and c["col"] in dated or table["family"] in {"balance","income","cash","metrics","solvency"}
+            if decimal(c["text"]) is None and not (gap and c["col"] in dated or (
+                compact(c["text"]) in {"","-","—","–"} and table["family"] in {"balance","income","cash","metrics","solvency"}
                 and a in PRIMARY_ACCOUNTS and not compact(row[0]["text"]).endswith((":", "：")))):continue
             heading=" ".join(h["text"] for r in table["rows"][:headers] for h in r
                              if h["col"]<=c["col"]<h["col"]+h["span"])
