@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { filePermissionArgs, verifyFilePermissions } from './codex-file-permissions.js';
 import { fileCompletionArgs } from './file-authoring-completion.js';
 import { FILE_AUTHORING_HOST_RENDER_HANDOFF } from './file-authoring-instructions.js';
+import { CODEX_TASK_PROFILES, codexTaskInstructions, type CodexTaskProfile } from './codex-task-profiles.js';
 import { MATERIAL_TOOLS, type MaterialToolData } from './authoring-material-tools.js';
 import { createMaterialToolTrace, isMaterialModelEnvelope, validateMaterialToolTrace, type MaterialToolTrace, type MaterialModelEnvelope } from './material-tool-trace.js';
 import { REVIEW_TOOLS, createReviewToolTrace, reviewModelEnvelopeAsync, validateReviewToolData, validateReviewToolTraceAsync, type ReviewToolData, type ReviewToolTrace, type ReviewModelEnvelope } from './review-tools.js';
@@ -331,7 +332,7 @@ export function fileAuthoringTimeoutMs(config: CodexAdapterConfig, direct: boole
 }
 
 // -c overrides, applied with --ignore-user-config so no host or user config can widen them.
-export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recovery = false, direct = false): string[] {
+export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recovery = false, direct = false, profile: CodexTaskProfile = files ? 'file' : 'text'): string[] {
   const q = (v: string) => JSON.stringify(v);
   const p = `model_providers.${c.model_provider}`;
   const kv: string[] = [
@@ -347,25 +348,30 @@ export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recov
     `approval_policy="never"`, ...(files ? [] : [`sandbox_mode="read-only"`]), `web_search=${q(!files && c.web_search === 'live' ? 'live' : 'disabled')}`,
     `shell_environment_policy.inherit="none"`, `project_doc_max_bytes=0`, `history.persistence="none"`, `mcp_servers={}`,
   ];
+  // Pinned CLI base-instructions override. Catalogs and calls use one business role
+  // for both providers, including compaction and resumed calls.
+  kv.push(`instructions=${q(codexTaskInstructions(profile, c.web_search === 'live'))}`);
   if (c.reasoning_effort) kv.push(`model_reasoning_effort=${q(c.reasoning_effort)}`);
   if (c.credential.kind === 'command') kv.push(
-    `model_catalog_json=${q('/opt/bondbuddy/codex-model-catalog.json')}`,
+    `model_catalog_json=${q('/opt/bondbuddy/' + CODEX_TASK_PROFILES[profile].copilot)}`,
     `${p}.auth.timeout_ms=10000`, `${p}.auth.refresh_interval_ms=300000`,
     `${p}.http_headers.Copilot-Integration-Id=${q('vscode-chat')}`, `${p}.http_headers.Editor-Version=${q('vscode/1.105.1')}`,
     `${p}.http_headers.Editor-Plugin-Version=${q('copilot-chat/0.32.3')}`, `${p}.http_headers.User-Agent=${q('GitHubCopilotChat/0.32.3')}`,
     `${p}.http_headers.OpenAI-Intent=${q('conversation-panel')}`, `${p}.http_headers.X-GitHub-Api-Version=${q('2025-04-01')}`);
   else if (c.model_provider === 'deepseek' && c.model_id === 'deepseek-flash')
-    kv.push(`model_catalog_json=${q('/opt/bondbuddy/codex-deepseek-model-catalog.json')}`);
+    kv.push(`model_catalog_json=${q('/opt/bondbuddy/' + CODEX_TASK_PROFILES[profile].deepseek)}`);
   return kv.flatMap(v => ['-c', v]);
 }
 
 export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; contextRotation?:boolean; imageFile?: string }): string[] {
   if(o.fileCompletion && !o.fileAuthoring)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+  if([o.fileAuthoring,!!o.materialDataFile,!!o.reviewDataFile,!!o.imageFile].filter(Boolean).length>1)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+  const profile: CodexTaskProfile = o.fileAuthoring ? 'file' : o.materialDataFile ? 'materials' : o.reviewDataFile ? 'review' : o.imageFile ? 'image' : 'text';
   if (o.materialDataFile && o.reviewDataFile || !!o.reviewDataFile !== !!o.reviewTraceFile) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (c.web_search==='live' && (o.materialDataFile || o.reviewDataFile)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (o.materialTraceFile && (!o.materialDataFile || resolve(o.materialTraceFile)!==resolve(o.cwd,'..','materials-trace.json') || c.web_search==='live')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const args = ['exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...(o.fileAuthoring||c.protected_runtime_files?[]:['--sandbox', 'read-only']), '--cd', o.cwd,
-    ...codexConfigOverrides(c,o.fileAuthoring,o.fileRecovery,o.directDocx), ...c.disabled_features.filter(f=>(!o.fileAuthoring || !['shell_tool','unified_exec'].includes(f)) && !(o.fileCompletion && f==='hooks')).flatMap(f => ['--disable', f])];
+    ...codexConfigOverrides(c,o.fileAuthoring,o.fileRecovery,o.directDocx,profile), ...c.disabled_features.filter(f=>(!o.fileAuthoring || !['shell_tool','unified_exec'].includes(f)) && !(o.fileCompletion && f==='hooks')).flatMap(f => ['--disable', f])];
   if(c.protected_runtime_files&&!o.fileAuthoring)args.push(...filePermissionArgs(o.cwd));
   if(o.fileAuthoring){
     if(o.schemaFile || o.materialDataFile || o.reviewDataFile || o.reviewTraceFile || !o.ephemeral)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
@@ -392,12 +398,10 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
       'mcp_servers.bb_continuation.required=true',
     ]) args.push('-c',setting);
     if(o.fileCompletion)args.push(...fileCompletionArgs(o.directDocx && c.direct_docx_fix_hooks));
-    if(c.credential.kind==='command')args.push('-c','model_catalog_json="/opt/bondbuddy/codex-copilot-file-authoring-model-catalog.json"');
   }
   if (o.imageFile) {
     if(resolve(o.imageFile)!==resolve(o.cwd,'..','input.png')||!o.ephemeral||o.fileAuthoring||o.materialDataFile||o.reviewDataFile||c.web_search==='live')throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
     args.push('--image',o.imageFile);
-    if(c.credential.kind==='command')args.push('-c','model_catalog_json="/opt/bondbuddy/codex-image-model-catalog.json"');
   }
   if (o.ephemeral) args.push('--ephemeral');
   if (o.materialDataFile) {
@@ -405,7 +409,6 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
     // Only these fixed read-only methods are exposed. Shell, arbitrary file access,
     // browser, external MCP servers and networking tools remain unavailable.
     for(const setting of [
-      ...(c.credential.kind==='command'?['model_catalog_json="/opt/bondbuddy/codex-authoring-model-catalog.json"']:[]),
       `mcp_servers.bb_materials.command=${JSON.stringify(process.execPath)}`,
       `mcp_servers.bb_materials.args=${JSON.stringify([fileURLToPath(new URL('./authoring-material-tools.js',import.meta.url)),o.materialDataFile,...(o.materialTraceFile?[o.materialTraceFile]:[])])}`,
       `mcp_servers.bb_materials.enabled_tools=${JSON.stringify(MATERIAL_TOOLS)}`,
@@ -418,7 +421,6 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
   if (o.reviewDataFile) {
     if (resolve(o.reviewDataFile)!==resolve(o.cwd,'review.json') || resolve(o.reviewTraceFile!)!==resolve(o.cwd,'..','review-trace.json')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
     for (const setting of [
-      ...(c.credential.kind==='command'?['model_catalog_json="/opt/bondbuddy/codex-authoring-model-catalog.json"']:[]),
       `mcp_servers.bb_review.command=${JSON.stringify(process.execPath)}`,
       `mcp_servers.bb_review.args=${JSON.stringify([fileURLToPath(new URL('./authoring-material-tools.js',import.meta.url)),o.reviewDataFile,o.reviewTraceFile])}`,
       `mcp_servers.bb_review.enabled_tools=${JSON.stringify(REVIEW_TOOLS)}`,

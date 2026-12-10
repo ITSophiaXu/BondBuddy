@@ -26,6 +26,7 @@ RUN mkdir -p node_modules/@bondbuddy /opt/bondbuddy \
     && for p in contracts domain rule-pack-registry rule-applicability-context; do ln -s /app/packages/$p node_modules/@bondbuddy/$p; done \
     && for p in api worker web; do ln -s /app/apps/$p node_modules/@bondbuddy/$p; done \
     && cp deploy/m1/codex*-catalog.json /opt/bondbuddy/ \
+    && node deploy/m1/scripts/build-task-model-catalogs.mjs /opt/bondbuddy /opt/bondbuddy /app/apps/worker/dist/codex-task-profiles.js \
     && cp scripts/local-integration/local-model-token.mjs /usr/local/bin/bb-copilot-token \
     && chmod 0755 /usr/local/bin/bb-copilot-token \
     && find /app /opt/venv /opt/codex -type d -exec chmod a+rx,go-w {} + \
