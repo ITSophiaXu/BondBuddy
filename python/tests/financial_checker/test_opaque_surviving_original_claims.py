@@ -5,7 +5,7 @@ this author, while old period/unit/header/value claims still survive. Neither
 an implicit population nor an unknown canonical account may become a financial
 key. Only original literals can reappear, pending independent source review.
 """
-import copy,hashlib,json,tempfile,unittest
+import copy,hashlib,json,re,tempfile,unittest
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -32,11 +32,15 @@ def packed(doc,root=None):
  return out.getvalue()
 
 
-def fixture(transform='identity',case='update',kind='mixed',population='unqualified',source_format='docx',negative=None):
+def fixture(transform='identity',case='update',kind='mixed',population='unqualified',source_format='docx',negative=None,caption_mode='qualified'):
  x,_,context,original,name,new,amount,label_col,old_col=previous_fixture(transform,'note',case,source_format,negative if negative in ('source_refuted','other_author','missing_unit','missing_period','changed_shared_value') else None)
  raw_caption='合成非规范资金分类';quantum=Decimal(1).scaleb(-4 if transform=='precision' else -2);ratio=(amount%Decimal(71)+Decimal(11)).quantize(quantum);wide=lambda text:str(text).translate(str.maketrans('0123456789','０１２３４５６７８９')) if transform=='width' else str(text)
  def title(text):
   text=text.replace('固定资产明细',raw_caption)
+  if caption_mode.endswith('_business'):text=text.replace('财务信息','合成业务信息')
+  if caption_mode!='qualified' and raw_caption in text:
+   metadata=re.search(r'(?:金额单位|单位)[:：]\s*(?:人民币)?(?:亿元|万元|元)',text)
+   if metadata:return metadata[0] if caption_mode.startswith('unit_only') else '发行人明细情况表 '+metadata[0]
   return text.replace('合并','母公司') if population=='parent' else text if population=='consolidated' else text.replace('合并','').replace('母公司','')
  def ratio_node(cell,root):
   for paragraph in cell.findall(f.q('p')):
@@ -51,6 +55,16 @@ def fixture(transform='identity',case='update',kind='mixed',population='unqualif
    E.SubElement(E.SubElement(paragraph,f.q('r')),f.q('t')).text=old_literal
    if old_literal!=new_literal:Patcher(root,True,AUTHOR).patch(paragraph,old_literal,new_literal)
  def transform_root(root):
+  if caption_mode.startswith('unit_only'):
+   # A preceding nonnumeric table ends the caption window, while the actual
+   # financial/business chapter purpose remains unchanged. Unit metadata alone
+   # cannot otherwise stop the chapter heading from becoming the table title.
+   first=next((p for p in root.iter(f.q('p')) if '固定资产明细' in f.paragraph_text(p)),None)
+   if first is not None:
+    spacer=Document().add_table(rows=2,cols=2)
+    for row,values in zip(spacer.rows,[['项目','说明'],['合成格式参照','无金额']]):
+     for cell,text in zip(row.cells,values):cell.text=text
+    first.addprevious(copy.deepcopy(spacer._tbl))
   for n in root.iter(f.q('t'),f.q('delText')):
    if n.text:n.text=title(n.text)
   for table in root.iter(f.q('tbl')):
@@ -235,5 +249,28 @@ class OpaqueSurvivingOriginalClaimTests(unittest.TestCase):
      history=matching_rows(x.original,col,name);self.assertEqual(len(history),1);self.assertEqual(f.decimal(history[0][oldcol]['text']),value)
     else:self.assertEqual(before,serialized(x.original._element))
     self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+
+ def test_unit_only_and_neutral_captions_have_known_empty_raw_perimeter_four_outcomes(self):
+  scenarios=[(transform,'mixed',caption) for transform in TRANSFORMS for caption in ('unit_only','neutral')]+[('identity',kind,caption) for kind in ('amount','ratio') for caption in ('unit_only','neutral')]
+  for transform,kind,caption in scenarios:
+   for case in ('update','correct','missing','ambiguous'):
+    with self.subTest(transform=transform,kind=kind,caption=caption,case=case):
+     x,plan,context,original,name,new,value,col,oldcol=fixture(transform,case,kind,caption_mode=caption);reader=OriginalReviewer(context['materials'],context['issuer_name'],context['baseline_periods']);reader.bind_original(original);records=[r for r in reader.retention_records if entity_literal(r.get('label_claim',''))==entity_literal(name)];self.assertTrue(records);self.assertTrue(all(r['key'] is None and isinstance((r.get('raw_original_row') or {}).get('perimeter'),str) and r['raw_original_row']['perimeter']=='' for r in records));before=serialized(x.original._element);report=f.repair_document(x.original._element,plan,AUTHOR,context)
+     if case=='update':
+      history=matching_rows(x.original,col,name);self.assertEqual(len(history),1);self.assertEqual(f.decimal(history[0][oldcol]['text']),value);self.assertEqual(len(matching_rows(x.original,col,new)),1);self.assertNotEqual(f.summary(report)['status'],'passed');parsed=reader.observations(x.original._element);restored=[r for r in parsed if entity_literal(r.get('label_claim',''))==entity_literal(name)];self.assertTrue(restored);self.assertTrue(all(r['key'] is None and reader.verdict(r)!='independently_verified' and r['raw_original_row']['scope_status']=='unconfirmed' and r['raw_original_row']['scope'] is None for r in restored))
+     else:self.assertEqual(before,serialized(x.original._element))
+     if case!='missing':self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+     saved=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(saved,serialized(x.original._element))
+
+ def test_empty_raw_perimeter_never_supplies_missing_financial_purpose_source_or_original_proof(self):
+  for kind in ('amount','ratio','mixed'):
+   for mode in ('source_refuted','untracked_label','other_author','missing_unit','missing_period','changed_shared_value','no_shared_period','missing_original','outside_financial'):
+    if kind=='ratio' and mode=='missing_unit':continue
+    with self.subTest(kind=kind,mode=mode):
+     x,plan,context,original,_,_,_,_,_=fixture(kind=kind,negative=mode if mode not in ('missing_original','outside_financial') else None,caption_mode='unit_only_business' if mode=='outside_financial' else 'unit_only')
+     if mode=='missing_original':context.pop('baseline')
+     before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(before,serialized(x.original._element))
+  for kind in ('amount','ratio','mixed'):
+   x,plan,context,_,_,_,_,_,_=fixture(kind=kind,source_format='xlsx',negative='source_refuted',caption_mode='unit_only');before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context);self.assertEqual(before,serialized(x.original._element))
 
 if __name__=='__main__':unittest.main()
