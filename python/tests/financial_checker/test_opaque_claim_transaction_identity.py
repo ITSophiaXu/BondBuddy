@@ -6,6 +6,7 @@ scalars for the same period/unit. Their equal values are never row identity.
 """
 import copy,hashlib,json,tempfile,unittest
 from pathlib import Path
+from decimal import Decimal
 from lxml import etree as E
 from financial_checker.fixtures import TRANSFORMS
 from financial_checker.test_opaque_surviving_original_claims import fixture as previous_fixture,packed,matching_rows,AUTHOR
@@ -13,7 +14,7 @@ from bondbuddy_file_authoring import financial_occurrences as f,direct_batch,dir
 from bondbuddy_file_authoring.direct_financial_review import OriginalReviewer
 from bondbuddy_file_authoring.financial.primitives import entity_literal
 from bondbuddy_file_authoring.check import signature,resolve_revisions
-from bondbuddy_file_authoring.word_patch import serialized
+from bondbuddy_file_authoring.word_patch import serialized,Patcher
 
 
 def fixture(transform='identity',case='update',kind='mixed',position='after',negative=None):
@@ -26,6 +27,22 @@ def fixture(transform='identity',case='update',kind='mixed',position='after',neg
         for child in list(paragraph):
             if child.tag!=f.q('pPr'):paragraph.remove(child)
         E.SubElement(E.SubElement(paragraph,f.q('r')),f.q('t')).text=peer
+        if root is x.original._element and negative=='changed_shared_value':
+            # The counterexample changes the target's shared claim only. The
+            # existing peer must remain correct; otherwise its own legitimate
+            # original-value restoration would invalidate the no-change oracle.
+            shared=[oldcol]+([3+[i for i in range(3) if i!=col].index(oldcol)] if kind=='mixed' else [])
+            patcher=Patcher(clone,True,AUTHOR)
+            for ci in shared:
+                paragraph=clone.findall(f.q('tc'))[ci].find(f.q('p'))
+                prior=f.paragraph_text(resolve_revisions(copy.deepcopy(paragraph),False,AUTHOR))
+                current=f.decimal(f.paragraph_text(resolve_revisions(copy.deepcopy(paragraph),True,AUTHOR)))
+                literal=format((current/3).quantize(Decimal(1).scaleb(current.as_tuple().exponent)),'f')
+                if transform=='width':literal=literal.translate(str.maketrans('0123456789','０１２３４５６７８９'))
+                for child in list(paragraph):
+                    if child.tag!=f.q('pPr'):paragraph.remove(child)
+                E.SubElement(E.SubElement(paragraph,f.q('r')),f.q('t')).text=prior
+                patcher.patch(paragraph,prior,literal)
         ids=[int(n.get(f.q('id'),'0')) for n in root.iter() if n.tag in (f.q('ins'),f.q('del'))]
         next_id=max(ids,default=0)+1
         for node in clone.iter():
