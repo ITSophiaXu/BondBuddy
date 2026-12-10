@@ -10,7 +10,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 // `succeeded` only via queue.finish after the Word artifact passed inspection and Blob readback.
 // A stage the pipeline needs but that is not implemented pauses the run (`capability_not_ready`).
 import type { Pool } from 'pg';
-import { isUnifiedInput,type M4AssistantReply } from '@bondbuddy/contracts';
+import { isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
 import { hasM4Manifest,m4InputGate } from './m4-input.js';
 import { isProjectQaInput,projectQaInputGate } from './project-qa-input.js';
 import { isIntegrityInput,integrityInputGate } from './integrity-input.js';
@@ -551,7 +551,7 @@ export function codexModelStage(options: {
         return !!envelope && options.validate(envelope.output);
       }
         : options.materialToolsTrace ? (value:unknown) => isMaterialModelEnvelope(value,options.materialTools!) && options.validate(value.model_output) : options.validate;
-      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:!!options.fileWorkspace?.onFailure&&/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(options.logicalCallId),fileAuthoringDeadlineAt:()=>options.fileWorkspace?.deadlineAt });
+      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId),fileAuthoringDeadlineAt:()=>options.fileWorkspace?.deadlineAt });
       const journal = options.wrapJournal ? options.wrapJournal(durable) : durable;
       const callGate = await ctx.validateBeforeModelCall?.();
       if (callGate) return callGate;

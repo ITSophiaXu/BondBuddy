@@ -378,3 +378,26 @@ ROLE_EQUIVALENCE = {
         'basis': 'RMB display units are exact powers of ten; preserve source quantum and target precision.',
         'counterexample': 'A percentage cannot be compared to an RMB amount.'},
 }
+
+
+COLUMN_GROUP_RULES = {
+    'version':'declared-column-label-regions-v3',
+    'label_pattern':r'^(?:项目|科目|名称|资产(?:项目|科目|名称)?|负债(?:项目|科目|名称)?|负债(?:和|及|与)?(?:所有者权益|股东权益)|所有者权益|股东权益)(?:项目|科目|名称)?$',
+    'auxiliary_pattern':r'^(?:附注(?:索引)?|注释|行次|序号|编号|备注|说明)$',
+    'unit_annotation':r'\((?:金额)?单位[:：]?(?:人民币)?(?:亿元|万元|元)\)',
+    'population_prefix':r'^(?:合并|母公司)',
+    'sequence_prefix':r'序号|编号|行次',
+    'basis':'Raw header roles delimit independent label regions before financial identity; physical amount coordinates and explicit local declarations remain attached. One declared label axis with fully observed legal identifiers on explicit prefix entity axes stays with the existing member-aware reader, without upgrading any account total. A sole explicit label axis with no other text/member axis can own recognised numeric columns on either side while retaining its physical label coordinates.',
+    'counterexample':'An unknown label/member/entity boundary cannot borrow an adjacent account; merged superheaders are not new label axes; original source review remains mandatory.'
+}
+
+
+RAW_OBSERVATION_RULES = {
+    'version':'raw-office-observations-v1',
+    'authority':'registration_only',
+    'semantic_status':'uninterpreted',
+    'scope':'provided_body_and_auxiliary_layouts',
+    'financial_input_roles':('audit','financial','interimFinancial','notes'),
+    'basis':'Capture provided original/source body cells, literal paragraphs and auxiliary parts before semantic column or active-period interpretation; preserve repeats, raw blanks, dashes and malformed literals. Registration cannot supply a financial key, answer, population or source approval.',
+    'counterexample':'Missing input is explicit missing, never zero; Excel preamble text without cell coordinates remains logical context. A forged raw entry cannot authorize a financial write; independent raw-byte review is still required.'
+}

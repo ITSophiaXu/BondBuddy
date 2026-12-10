@@ -1,6 +1,7 @@
 """Financial checker parsing; moved without behavior changes."""
 from __future__ import annotations
 from .primitives import *
+from .column_groups import label_header,label_regions,AUX_HEADER
 from .fact_identity import make_identity
 from .semantic_rules import PERIOD_RULES,MEASURES
 from .source_structure import header_members,row_structure,value_state,identifier,consistent_header_periods,header_evidence,point_header_evidence,point_header_axes
@@ -178,8 +179,10 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                 elif compact(cell["text"]) == "金额":
                     dest["unit"] = default_unit
         header_rows += 1
+    auxiliary={n for row in table["rows"][:header_rows] for c in row if AUX_HEADER.fullmatch(compact(c["text"])) for n in range(c["col"],c["col"]+c["span"])}
     result={}
     for col,v in cols.items():
+        if col in auxiliary:continue
         if v.get('_opening_unbound'):
             # Keep each physical source cell as explicit pending evidence;
             # no guessed effective date may enter the numeric source index.
@@ -221,6 +224,63 @@ def transposed_book_fields(table, default_period, default_scope, default_unit):
 
 
 def fields(table, default_period=None, default_scope=None, default_unit=None, source=False):
+    cols, count = numeric_columns(table, default_period, default_scope, default_unit)
+    regions = label_regions(table, cols, count)
+    if not regions:
+        return _region_fields(table, default_period, default_scope, default_unit, source)
+    table['_label_regions']=tuple((lo,hi) for lo,hi,_ in regions)
+    if len(regions)==1 and regions[0][2] is not False:
+        # Preserve established single-region ancestry for downstream format proof.
+        row_structure(table,cols,count)
+    result = []
+    for lo, hi, header in regions:
+        label_axis = header["col"] if header else lo
+        if header is False:
+            issue = {"start_col": lo, "end_col": hi, "reason": "financial_label_group_unresolved"}
+            if issue not in table.setdefault("_unresolved_label_groups", []):
+                table["_unresolved_label_groups"].append(issue)
+            continue
+        rows = []; label_origins = {}; merged_label = None
+        for row_index, row in enumerate(table["rows"]):
+            clipped = []
+            for c in row:
+                if c["col"] >= hi or c["col"] + c["span"] <= lo:
+                    continue
+                if row_index >= count and c["col"] < lo:
+                    # A data cell crossing a region boundary has no unique owner.
+                    continue
+                clipped.append({**c, "source_col": c["col"], "source_span": c["span"], "col": max(lo, c["col"]),
+                                "span": min(hi, c["col"] + c["span"]) - max(lo, c["col"])})
+            label = next((c for c in clipped if c["col"] == label_axis), None)
+            if row_index >= count and label:
+                if label.get("vmerge") == "continue" and merged_label:
+                    label["text"] = merged_label["text"]
+                    label_origins[label["row"]] = merged_label
+                else:
+                    label_origins[label["row"]] = label
+                    merged_label = label if label.get("vmerge") == "restart" else None
+            rows.append(clipped)
+        header_text = " ".join(c["text"] for r in rows[:count] for c in r)
+        local_scope = (scope(header["text"]) if header else None) or scope(header_text) or table.get("scope") or default_scope
+        local_unit = (unit(header["text"]) if header else None) or unit(header_text) or default_unit
+        view = {**table, "rows": rows, "scope": local_scope}
+        parsed = _region_fields(view, default_period, local_scope, local_unit, source)
+        if view.get("_unresolved_sections"):
+            table["_unresolved_sections"] = True
+        for value in parsed:
+            label = label_origins.get(value["row"])
+            if not label:
+                continue
+            value.update(label_row=label["row"], label_cell=label["cell"], label_col=label_axis,
+                         label_region={"start_col": lo, "end_col": hi},
+                         header_evidence=[{"row": c["row"], "cell": c["cell"], "col": c.get("source_col", c["col"]),
+                                           "span": c.get("source_span", c["span"]), "text": c["text"]}
+                                          for r in rows[:count] for c in r])
+            result.append(value)
+    return result
+
+
+def _region_fields(table, default_period=None, default_scope=None, default_unit=None, source=False):
     cols, count = numeric_columns(table, default_period, default_scope, default_unit)
     row_structure(table,cols,count)
     values = []
@@ -280,6 +340,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
             value_field={**cell, **col, "account": key, "label": label,
+                         "label_row":label_cell["row"],"label_cell":label_cell["cell"],"label_col":label_cell["col"],
                          "row_members":label_cell.get('_row_members'),"row_entity_members":label_cell.get('_row_entity_members'),"value_state":value_state(cell['text']),
                          "row_path_plain":label_cell.get('_row_path_plain',False),
                          "value": str(value * SCALES[col["unit"]]) if value is not None else None,
@@ -296,20 +357,22 @@ def unlocated_financial_cells(table, located, measure):
     """Keep candidate money/ratio cells in the denominator when their column
     period or basis could not be resolved. Sequence and area columns are not money."""
     used={(f["row"],f["cell"]) for f in located}
-    _,headers=numeric_columns(table,default_scope=table.get("scope"),default_unit=measure)
+    dated,headers=numeric_columns(table,default_scope=table.get("scope"),default_unit=measure)
     headers=max(headers,1)
     for row in table["rows"][headers:]:
         if not row:continue
         a=account(row[0]["text"])
         for c in row[1:]:
             if (c["row"],c["cell"]) in used:continue
-            if decimal(c["text"]) is None and not (table["family"] in {"balance","income","cash","metrics","solvency"}
-                and a in PRIMARY_ACCOUNTS and compact(c["text"]) in {"","-","—","–"}
-                and not compact(row[0]["text"]).endswith((":", "："))):continue
+            gap = next((g for g in table.get("_unresolved_label_groups", [])
+                        if g["start_col"] <= c["col"] < g["end_col"]), None)
+            if decimal(c["text"]) is None and not (gap and c["col"] in dated or (
+                compact(c["text"]) in {"","-","—","–"} and table["family"] in {"balance","income","cash","metrics","solvency"}
+                and a in PRIMARY_ACCOUNTS and not compact(row[0]["text"]).endswith((":", "：")))):continue
             heading=" ".join(h["text"] for r in table["rows"][:headers] for h in r
                              if h["col"]<=c["col"]<h["col"]+h["span"])
-            if re.search(r"附注|行次|序号|面积|平方米|㎡|数量",heading):continue
-            if not measure and not re.search(r"金额|余额|账面价值|占比|比例|利率|%",heading) and a not in PRIMARY_ACCOUNTS:continue
+            if re.search(r"附注|注释|行次|序号|编号|备注|说明|面积|平方米|㎡|数量",heading):continue
+            if not gap and not measure and not re.search(r"金额|余额|账面价值|占比|比例|利率|%",heading) and a not in PRIMARY_ACCOUNTS:continue
             yield {"id":f"unlocated:{table['block']}:{c['row']}:{c['cell']}","kind":"unlocated",
-                   "account":a if a and decimal(a) is None else table["title"],"scope":table.get("scope"),"period":None,"expected":None,
-                   "action":"uncovered","reason":"financial_column_period_or_basis_unresolved"}
+                   "account":(table.get("title") or "未识别科目") if gap else a if a and decimal(a) is None else table["title"],"scope":table.get("scope"),"period":None,"expected":None,
+                   "action":"uncovered","reason":"financial_label_group_unresolved" if gap else "financial_column_period_or_basis_unresolved"}

@@ -12,9 +12,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 try:
-    from .financial_occurrences import layout_document, write_plan, q as financial_q
+    from .financial_occurrences import layout_document, write_plan, label_header, q as financial_q
 except ImportError:
-    from financial_occurrences import layout_document, write_plan, q as financial_q
+    from financial_occurrences import layout_document, write_plan, label_header, q as financial_q
 
 try:  # workspace copy and package test both use this module
     from .word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
@@ -85,7 +85,7 @@ def _records(root: Path):
                     for row_no, row in enumerate(sheet, 1):
                         cells = [f'{cell.coordinate}={cell.value}' for cell in row if cell.value is not None]
                         if start is None:
-                            if any(re.sub(r'\s','',str(c.value or ''))=='项目' for c in row):start=row_no
+                            if any(label_header(str(c.value or '')) for c in row):start=row_no
                             else:
                                 # Office cell boundaries delimit independent publisher,
                                 # period and unit declarations; joining them invents names.

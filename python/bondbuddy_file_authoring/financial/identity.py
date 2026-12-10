@@ -1,6 +1,8 @@
 """Financial checker identity; moved without behavior changes."""
 from __future__ import annotations
 from .parsing import *
+from urllib.parse import quote
+from openpyxl.utils import get_column_letter
 from .fact_identity import with_entity, identity_key, declared_entity, UNKNOWN,statement_item_account
 from .semantic_rules import VOCABULARY,ROLE_EQUIVALENCE,STRUCTURE_RULES
 from .period_binding import date_roles,source_report_dates
@@ -20,6 +22,7 @@ def _ordinary_income_proposal(table,head):
     """Primary format proposal; raw-source certification remains independent."""
     rule=ROLE_EQUIVALENCE['ordinary_income_topline_total']
     owner=table.get('_identity_issuer','')
+    if len(table.get('_label_regions',()))>1:return False
     if table.get('family')!='income' or caption_key(table.get('title',''),owner)!=rule['caption']:return False
     labels=[]
     for row in table['rows'][head:]:
@@ -193,6 +196,8 @@ def source_facts(layouts, data):
             if table.get("_unresolved_sections"):
                 unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
                 incomplete_source_accounts.update((f.get('identity',{}).get('account'),f.get('scope'),None) for f in source_fields)
+            for gap in table.get("_unresolved_label_groups",[]):
+                unresolved.append(f"{layout['file']}:financial_label_group_unresolved:{table['block']}:{gap['start_col']}-{gap['end_col']}")
             names={f["account"] for f in source_fields}
             ordinary_income_proposal=_ordinary_income_proposal(table,header_count)
             is_main=(table["family"]=="balance" and bool(names & {"资产总计","负债合计"})) or (table["family"]=="income" and "净利润" in names and bool(names & {"营业收入","营业总收入"})) or (table["family"]=="cash" and "经营活动产生的现金流量净额" in names)
@@ -222,6 +227,9 @@ def source_facts(layouts, data):
                                    "family": table["family"], "value_state":f.get('value_state','known'),"identity":with_entity(f.get("identity",{}),table['_identity_issuer']),
                                    "reported_topline":ordinary_income_proposal and f["account"]==ROLE_EQUIVALENCE['ordinary_income_topline_total']['source'],
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
+                                   "label_location": f"docx/t/{table['block']}/{f.get('label_row', f['row'])}/{f.get('label_cell', 0)}" if not layout.get("sheet") else f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f.get('label_col',0)+1)}{f.get('label_row',f['row'])+1}",
+                                   "label_region": f.get("label_region"), "header_evidence": f.get("header_evidence", []),
+                                   "source_sha256": next((m.get("sha256") for m in data.get("materials", []) if m.get("path") == layout["file"]), None),
                                    "start":source_start,"order":f['row'],"table_context":layout.get('sheet',str(table['block'])),"location":location})
         unresolved.extend(layout['file']+':'+reason for reason in dict.fromkeys(layout.get('structure_unresolved',[])))
         if not extracted:unresolved.append(layout["file"]+":financial_facts_unavailable")

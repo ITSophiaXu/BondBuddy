@@ -28,6 +28,7 @@ import { ProjectBrowser, clearProjectBrowserCache } from './project-browser';
 import { ArtifactPage } from './artifact-page';
 import { ProjectExecution } from './project-execution';
 import { ProjectConversation } from './project-conversation';
+import { DEFAULT_UPDATE_SUPPLEMENTARY_NOTES } from './update-default-notes';
 import { ReviewWorkspace, renderNewReview, reviewProjectFields, bindReviewProjectFields } from './review-workspace';
 import { FileWorkspace } from './file-workspace';
 import { FileConsistency } from './file-consistency';
@@ -570,6 +571,7 @@ async function renderRoute() {
 
 function renderNew(handoffQuery=new URLSearchParams()) {
   const value = blankDraft();
+  value.update_details!.supplementary_notes = DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
   const creationRequestId=crypto.randomUUID();
   shell(`<div class="page-head"><div><div class="eyebrow">PROSPECTUS WORKSPACE</div><h1>更新募集说明书</h1><p>先保存项目，再上传历史／参考募集书并填写原稿信息。</p></div><a class="btn secondary" href="#tasks">查看任务进度与结果</a></div>${workspaceSteps(1)}<div id="business-handoff"></div>
     <form id="create-form" class="update-form"><div class="workspace-layout authoring-workspace"><section class="panel form-panel form-card">${updateFormFields(value, true)}
@@ -713,7 +715,23 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
     if (staleInputNoticeProjectId === project.project_id) staleInputNoticeProjectId = undefined;
     projectExecution.mount(document.querySelector<HTMLElement>('#execution-root')!, document.querySelector<HTMLElement>('#execution-actions')!);
   }
-  const handoffEpoch=epoch;void mountBusinessHandoff(api,document.querySelector<HTMLElement>('#business-handoff')!,handoffQuery,()=>handoffEpoch===epoch,async handoff=>{const targetDraft=draft;if(!targetDraft||!await targetDraft.save())throw new ApiError(409,'INPUT_REVISION_CONFLICT');const source=await copyHandoffSource(api,handoff,project.project_id,new AbortController().signal);if(handoffEpoch!==epoch||draft!==targetDraft)return;const previous=targetDraft.fields.update_details.supplementary_notes?.trim()??'';const details={...targetDraft.fields.update_details,supplementary_notes:previous.includes(handoff.intent)?previous:[previous,handoff.intent].filter(Boolean).join('\n')};targetDraft.edit({...(source?{has_historical_prospectus:true}:{}),update_details:details});retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!,details);if(!await targetDraft.save())throw new ApiError(409,'INPUT_REVISION_CONFLICT');await refreshProjectMaterials(project.project_id,handoffEpoch);});
+  const handoffEpoch=epoch;
+  void mountBusinessHandoff(api,document.querySelector<HTMLElement>('#business-handoff')!,handoffQuery,()=>handoffEpoch===epoch,async handoff=>{
+    const targetDraft=draft, notes=projectConversation;
+    // Flush notes last so typing during the project save is included before adoption.
+    if(!targetDraft||!notes||!await targetDraft.save()||!await notes.flush())throw new ApiError(409,'INPUT_REVISION_CONFLICT');
+    await copyHandoffSource(api,handoff,project.project_id,new AbortController().signal);
+    if(handoffEpoch!==epoch||draft!==targetDraft||projectConversation!==notes)return;
+    // Source adoption may wait on the network; save anything typed during that wait too.
+    if(!await targetDraft.save()||!await notes.flush())throw new ApiError(409,'INPUT_REVISION_CONFLICT');
+    if(handoffEpoch!==epoch||draft!==targetDraft||projectConversation!==notes)return;
+    const previous=targetDraft.fields.update_details.supplementary_notes?.trim()??'';
+    const details={...targetDraft.fields.update_details,supplementary_notes:previous.includes(handoff.intent)?previous:[previous,handoff.intent].filter(Boolean).join('\n')};
+    targetDraft.edit({update_details:details});
+    retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!,details);
+    if(!await targetDraft.save())throw new ApiError(409,'INPUT_REVISION_CONFLICT');
+    await refreshProjectMaterials(project.project_id,handoffEpoch);
+  });
   const form = document.querySelector<HTMLFormElement>('#draft-form')!;
   bindUpdateForm(form, value => { draft?.edit({ name: value.name, issuer_name: value.issuer_name ?? '', market: value.market, offering: value.offering, update_details: value.update_details! }); projectConversation?.setContext(value); updateMaterialWorkspace(project.project_id); }, value.update_details);
   form.addEventListener('submit', event => { event.preventDefault();const errors=revealUpdateFormErrors(form,readUpdateForm(form));if(errors.length){const error=document.querySelector<HTMLElement>('#page-error')!;error.hidden=false;error.textContent=errors.join(' ');return;} void draft?.save(); });

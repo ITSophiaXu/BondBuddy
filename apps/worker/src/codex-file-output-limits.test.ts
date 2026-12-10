@@ -241,7 +241,7 @@ test('confirmed provider output limit captures latest files only after child exi
 for (const failure of ['MODEL_OUTPUT_TOO_LARGE','MODEL_TIMEOUT','MODEL_PROVIDER_PAYLOAD_TOO_LARGE','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_PROVIDER_OUTPUT_LIMIT'] as const)
 test(`${failure} snapshots terminated work before observation and cleanup, then only audited retry restores it`, async t => {
   const outputLimit = failure === 'MODEL_PROVIDER_OUTPUT_LIMIT';
-  const deadlineAt = outputLimit ? new Date(Date.now()+30000).toISOString() : undefined;
+  const deadlineAt = outputLimit || failure==='MODEL_CONTEXT_ROTATION_REQUIRED' ? new Date(Date.now()+30000).toISOString() : undefined;
   const gateway = outputLimit ? {base_url:await outputLimitProvider(t), model_gateway:'enforce' as const, model_max_request_bytes:4096} : {};
   const s = await setup({ ...gateway, authoring_timeout_ms: failure==='MODEL_TIMEOUT'?3000:10000, file_output_limits: { event_bytes: 1024, final_message_bytes: 512 } });
   try {
@@ -256,6 +256,7 @@ test(`${failure} snapshots terminated work before observation and cleanup, then 
       : failure==='MODEL_PROVIDER_PAYLOAD_TOO_LARGE'?[{event:{type:'error',message:'HTTP 413 Payload Too Large'},hang:true}]
       : [{raw:failure==='MODEL_TIMEOUT'?'':'x'.repeat(2048),hang:true}];
     const input=s.input([{path:'output/partial.txt',text:'synthetic partial'},{path:'scratch/state.json',text:'{"done":1}'},...failureSteps]);
+    if(failure==='MODEL_CONTEXT_ROTATION_REQUIRED')input.logical_call_id='file-authoring-direct-table-repair-v1';
     input.fileWorkspace!.deadlineAt=deadlineAt;
     input.fileWorkspace!.onFailure = async (cwd, intent) => {
       snapshots++; cwdSeen = cwd; assert.equal(intent.attempt_no, 1); assert.equal(journal.observations.length, 0);
@@ -280,6 +281,7 @@ test(`${failure} snapshots terminated work before observation and cleanup, then 
     assert.equal(journal.intents.length, 1);
     journal.prior = { ...journal.prior, status: 'failed', operator_retry: true };
     const retry = s.input([{ event: message('done') }, { event: complete }]);
+    retry.logical_call_id=input.logical_call_id;
     retry.fileWorkspace!.deadlineAt=deadlineAt;
     const prepare = retry.fileWorkspace!.prepare;
     retry.fileWorkspace!.prepare = async cwd => { await prepare(cwd); await restoreFileAuthoringWork(recoveryCtx, cwd, snapshot!); };
