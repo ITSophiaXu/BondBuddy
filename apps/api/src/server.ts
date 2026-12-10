@@ -80,7 +80,7 @@ import { assertGenerationIssuerBinding, assertLockedInputIntegrity, assertTestCh
 import { isTestIssuerCandidate, loadTestIssuerCandidate, testIssuerCandidateMatches } from './test-issuer-candidate.js';
 import { classifyPreflightReadiness } from './preflight-readiness.js';
 import { assertAuditPdfQuality } from './audit-pdf-quality.js';
-import { isUnifiedInput, lockUnifiedAuthoring, assertAuthoringSourceInformation, assertAuthoringSourceRequired, assertOwnedFormatTemplate, inheritPreviousOutputFormat, lockProspectusEditBase } from './unified-authoring.js';
+import { isUnifiedInput, lockUnifiedAuthoring, assertAuthoringSourceInformation, assertAuthoringUpdateScope, assertAuthoringSourceRequired, assertUpdateFinancialMaterials, assertOwnedFormatTemplate, inheritPreviousOutputFormat, lockProspectusEditBase } from './unified-authoring.js';
 import {directDocxEligible,directDocxWorkerAvailable,enableDirectDocx} from './direct-docx-admission.js';
 import { lockTestRuleApplicabilityRef } from './test-rule-applicability-pin.js';
 import { installIssuerAnnualProfileReviewRoutes } from './issuer-annual-profile-reviews.js';
@@ -782,6 +782,7 @@ export function createServer(settings: Settings = {}) {
       if(currentProspectus?.material_id&&!refs.some(ref=>ref.material_id===currentProspectus.material_id&&ref.material_version===currentProspectus.material_version))throw conflict('INPUT_REVISION_CONFLICT','请包含当前募集书版本。');
       if (['update','generation'].includes(p.kind) && p.update_details?.authoring_mode === 'unified_v1')
         assertAuthoringSourceInformation(resolved, p.update_details.source_prospectuses);
+      if (p.kind === 'update') assertAuthoringUpdateScope(resolved, p.update_details?.source_prospectuses, p);
       if (p.kind === 'update') await assertAuditPdfQuality(client, user, id, resolved);
       let issuerIdentity: ReturnType<typeof pendingIssuerIdentityBinding> | ReturnType<typeof verifiedIssuerIdentityBinding> | undefined;
       let testIssuerCandidate: Awaited<ReturnType<typeof loadTestIssuerCandidate>> = null;
@@ -926,6 +927,7 @@ export function createServer(settings: Settings = {}) {
         }
         if(b.edit_base&&!authoring.previous_output)throw conflict('INPUT_REVISION_CONFLICT','所选版本的发行人或来源与当前材料不同，请核对后再修改。');
         if (['update','generation'].includes(p.kind)) assertAuthoringSourceRequired(resolved, authoring.previous_output);
+        if (p.kind === 'update') assertUpdateFinancialMaterials(resolved);
         inheritPreviousOutputFormat(authoring);
         if(p.kind==='update')authoring.word_delivery_policy='revision_only_v1';
         if(directDocxEligible({kind:p.kind,market:p.market,offering:p.offering,
@@ -943,6 +945,7 @@ export function createServer(settings: Settings = {}) {
         }
         Object.assign(manifest, { issuer_name: p.issuer_name, authoring });
       }
+      if (p.kind === 'update') assertUpdateFinancialMaterials(resolved);
       Object.assign(manifest,{prospectus_selection:{revision:prospectus.selection_revision,version_id:prospectus.current_version_id}});
       const hash=inputManifestHash(manifest);
       const q=await client.query('INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids,rule_pack_version,template_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',[id,revision,user,p.draft_revision,hash,manifest,JSON.stringify(refs),JSON.stringify(requirementMessageIds),ruleBinding.status==='selected'?ruleBinding.pin.version:null,ruleBinding.status==='selected'?ruleBinding.pin.templateVersion:null]);
@@ -1535,7 +1538,12 @@ export function createServer(settings: Settings = {}) {
         assertAuthoringSourceRequired(input.rows[0].manifest.materials, input.rows[0].manifest.authoring.previous_output);
         assertAuthoringSourceInformation(input.rows[0].manifest.materials, input.rows[0].manifest.authoring.source_prospectuses);
       }
-      if (lockedKind === 'update') await assertAuditPdfQuality(client, user, b.project_id, input.rows[0].manifest.materials);
+      if (lockedKind === 'update') assertAuthoringUpdateScope(input.rows[0].manifest.materials,
+        input.rows[0].manifest.authoring?.source_prospectuses ?? input.rows[0].manifest.update_details?.source_prospectuses, input.rows[0].manifest);
+      if (lockedKind === 'update') {
+        assertUpdateFinancialMaterials(input.rows[0].manifest.materials);
+        await assertAuditPdfQuality(client, user, b.project_id, input.rows[0].manifest.materials);
+      }
       if(b.test_grant_id)await assertTestGrant(client,{grantId:b.test_grant_id,userId:user,projectId:b.project_id,inputRevision:b.input_revision,inputHash:b.input_hash});
       const testGrantId=b.test_grant_id ?? await autoWorkingDraftGrant(client,
         {userId:user,projectId:b.project_id,inputRevision:b.input_revision,inputHash:b.input_hash},input.rows[0]);

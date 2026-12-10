@@ -2,13 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SourceProspectus, UpdateDetails, ProjectMessageSetPin, Market, Offering, FormatTemplatePin, SourceFormatPolicy, UnifiedAuthoringInput, ProspectusVersions } from '@bondbuddy/contracts';
-import { isMarketOffering, sourceProspectusInputGaps, recommendFormatTemplate, sameFormatTemplate, hasAuthoringSource, SOURCE_PROSPECTUS_REQUIRED_MESSAGE, type SourceMaterialPin } from '@bondbuddy/contracts';
+import { isMarketOffering, sourceProspectusInputGaps, sourceProspectusUpdateScopeIssues, recommendFormatTemplate, sameFormatTemplate, hasAuthoringSource, SOURCE_PROSPECTUS_REQUIRED_MESSAGE, type SourceMaterialPin, type SourceUpdateTarget } from '@bondbuddy/contracts';
 import type { PoolClient } from 'pg';
 import { nafmiiMtnDraftRulePack, nafmiiMtnChapterTemplate, nafmiiCpDraftRulePack, nafmiiCpChapterTemplate, nafmiiScpDraftRulePack, nafmiiScpChapterTemplate } from '@bondbuddy/domain';
 import { conflict, digest, missing, Problem } from './data.js';
+import {hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 
 const repo = resolve(fileURLToPath(import.meta.url), '../../../..');
 export { isUnifiedInput } from '@bondbuddy/contracts';
+export function assertUpdateFinancialMaterials(materials: readonly {role:string}[]) {
+  if (!hasUpdateFinancialMaterials(materials))
+    throw Object.assign(new Problem(422, 'INPUT_REQUIRED', UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE), {updateFinancialMaterialsRequired:true});
+}
 /** previousOutput must come from the owned, validated continuation or locked snapshot. */
 export function assertAuthoringSourceRequired(materials: readonly SourceMaterialPin[], previousOutput?: UnifiedAuthoringInput['previous_output']) {
   if (!hasAuthoringSource(materials, Boolean(previousOutput)))
@@ -17,6 +22,10 @@ export function assertAuthoringSourceRequired(materials: readonly SourceMaterial
 export function assertAuthoringSourceInformation(materials: readonly SourceMaterialPin[], sources: readonly SourceProspectus[] = []) {
   const gaps = sourceProspectusInputGaps(materials, sources);
   if (gaps.length) throw new Problem(422, 'INPUT_REQUIRED', `请在材料页补齐 ${gaps.length} 份历史／参考募集书的信息：${[...new Set(gaps.flatMap(g => g.missing))].join('、')}，保存后再继续。`);
+}
+export function assertAuthoringUpdateScope(materials: readonly SourceMaterialPin[], sources: readonly SourceProspectus[] = [], target: SourceUpdateTarget) {
+  const issue = sourceProspectusUpdateScopeIssues(materials, sources, target)[0];
+  if (issue) throw new Problem(422, 'INPUT_REQUIRED', issue.message);
 }
 type FormatMaterial = SourceMaterialPin & { media_type?: string };
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';

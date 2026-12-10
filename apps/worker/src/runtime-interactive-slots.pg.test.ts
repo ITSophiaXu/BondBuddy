@@ -25,8 +25,12 @@ test('long document work cannot monopolize QA, question recognition or consisten
   const send=(method:string,url:string,payload?:unknown)=>app.inject({method:method as any,url,headers:{origin},payload:payload as any});
   const submit=async(kind:string,subtype:string)=>{
     const p=await send('POST','/api/v1/projects',{name:'Synthetic queue isolation',kind:'update',issuer_name:null,market:null,offering:null});assert.equal(p.statusCode,201,p.body);
-    const id=p.json().project_id;
-    const input=await send('POST',`/api/v1/projects/${id}/input-revisions`,{draft_revision:1,material_versions:[],requirement_message_ids:[]});assert.equal(input.statusCode,201,input.body);
+    const id=p.json().project_id,upload=randomUUID(),report=randomUUID(),reportKey=`users/${owner}/projects/${id}/materials/${report}`;
+    await pool.query(`INSERT INTO bb_uploads(id,owner_user_id,project_id,filename,declared_media_type,byte_size,sha256,role,object_key,expires_at,state)
+      VALUES($1,$2,$3,'synthetic-audit.txt','text/plain',10,$4,'audit',$5,now()+interval '1 hour','completed')`,[upload,owner,id,'a'.repeat(64),reportKey]);
+    await pool.query(`INSERT INTO bb_material_versions(id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state)
+      VALUES($1,1,$2,$3,$4,'audit','synthetic-audit.txt','text/plain',10,$5,$6,'persisted')`,[report,owner,id,upload,'a'.repeat(64),reportKey]);
+    const input=await send('POST',`/api/v1/projects/${id}/input-revisions`,{draft_revision:1,material_versions:[{material_id:report,material_version:1}],requirement_message_ids:[]});assert.equal(input.statusCode,201,input.body);
     const response=await send('POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:id,input_revision:1,input_hash:input.json().input_hash,task_kind:'update',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'});assert.equal(response.statusCode,202,response.body);
     const run=response.json().run_id;await pool.query('UPDATE bb_runs SET task_kind=$2 WHERE id=$1',[run,kind]);await pool.query('UPDATE bb_jobs SET job_type=$2,subtype=$3 WHERE run_id=$1',[run,kind,subtype]);return run;
   };

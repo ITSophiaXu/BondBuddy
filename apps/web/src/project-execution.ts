@@ -1,14 +1,14 @@
 import {directFinancialStatusText} from '@bondbuddy/contracts';
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
-import {int64} from '@bondbuddy/contracts';
+import {int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 import {isAutomaticCharge} from './commerce';
 import {billingTaskRechargeHrefForRequest} from './billing-task-recovery';
 import {UserFacingError} from './user-facing-error.js';
 import { ArtifactPage } from './artifact-page';
 import { authoringTasks,taskHref,type ProjectTask } from './project-collection-model';
 import { prototypeIcon as icon } from './prototype-design';
-import { reportingWindow, sourceProspectusInputGaps, type RunState, type RUN_PAUSE_STAGES, type RUN_RUNTIME_REASONS, type ProjectMessageSetRef, type ProspectusVersion } from '@bondbuddy/contracts';
+import { reportingWindow, sourceProspectusInputGaps, sourceProspectusUpdateScopeIssues, type RunState, type RUN_PAUSE_STAGES, type RUN_RUNTIME_REASONS, type ProjectMessageSetRef, type ProspectusVersion } from '@bondbuddy/contracts';
 import { ApiClient, ApiError, errorReference, friendlyError, type Dto } from './api';
 import type { Draft } from './draft';
 import { executionRequest, executionTaskKind, type ExecutionTaskKind } from './execution-request';
@@ -338,11 +338,15 @@ export class ProjectExecution {
     if (this.draft.state === 'conflict' || this.draft.state === 'error' || !this.draft.valid) return { reason: '项目信息尚未保存，请返回上一步处理。' };
     if (!this.draft.fields.market || !this.draft.fields.offering) return { reason: '请在上一步选择发行市场和发行方式。' };
     if (this.run && !this.nextRequested) return { reason: '需要再次修改时，请点击上方“继续修改”。' };
+    const scopeIssue = sourceProspectusUpdateScopeIssues(this.eligibleMaterials(), this.draft.fields.update_details.source_prospectuses, this.draft.fields)[0];
+    if (scopeIssue?.message.startsWith('即将上线')) return { reason: scopeIssue.message, sourceGap: { material_id: scopeIssue.material_id, missing: ['更新范围确认'] } };
     const sourceGaps = sourceProspectusInputGaps(this.eligibleMaterials(), this.draft.fields.update_details.source_prospectuses);
     if (sourceGaps.length) {
       const first = sourceGaps[0], material = this.materials.find(m => m.material_id === first.material_id);
       return { reason: `请补齐“${material?.filename ?? '历史／参考募集书'}”的${first.missing.join('、')}后继续${sourceGaps.length > 1 ? `（共 ${sourceGaps.length} 份原稿待补充）` : ''}。`, sourceGap: first };
     }
+    if (scopeIssue) return { reason: scopeIssue.message, sourceGap: { material_id: scopeIssue.material_id, missing: ['更新范围确认'] } };
+    if (this.taskKind === 'update' && !hasUpdateFinancialMaterials(this.eligibleMaterials())) return {reason:UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE};
     if (this.conversation.blockReason) return { reason: this.conversation.blockReason };
     return { reason: '' };
   }
@@ -558,7 +562,7 @@ export class ProjectExecution {
       ${directQualityFailed?'<div class="execution-summary"><strong>本轮检查未通过，未作为正式成果交付，积分已退回。</strong><p>可查看具体检查项并下载标明问题的修订工作稿。</p><button class="button secondary" type="button" id="show-direct-work-draft">查看工作稿与检查结果</button><div id="direct-work-draft-detail" role="status"></div></div>':''}
       ${authoringCreditReceipt(run,this.charge?.progress,this.charge?.quote&&this.charge.state?{...this.charge.quote,state:this.charge.state}:undefined,this.chargeError)}
       <p class="muted">${activeRun ? '关闭页面不会取消任务。编制开始后材料已锁定，仅可查看。' : this.nextRequested ? '补充材料或修改要求将用于下一轮编制，旧成果仍会保留。' : '本次材料已锁定。点击“继续修改”后可为下一轮补充材料或修改要求，旧成果仍会保留。'}</p>
-      <div class="form-actions">${activeRun ? '<button class="button secondary" type="button" id="cancel-run">停止本次任务</button>' + (run.state === 'running' && this.charge?.progress?.pause_requested || run.stage === 'user_paused' || run.stage === 'credits_exhausted' ? '<button class="button secondary" type="button" id="resume-run">继续本次任务</button>' : ['queued','running'].includes(run.state) ? '<button class="button secondary" type="button" id="pause-run">暂停任务</button>' : '') : ''}${run.state === 'paused' && run.stage === 'capability_not_ready' && !repeatedPause
+      <div class="form-actions">${activeRun ? '<button class="button secondary" type="button" id="cancel-run">停止本次任务</button>' + (run.state === 'running' && this.charge?.progress?.pause_requested || run.stage === 'user_paused' || run.stage === 'credits_exhausted' ? '<button class="button secondary" type="button" id="resume-run">继续本次任务</button>' : '') : ''}${run.state === 'paused' && run.stage === 'capability_not_ready' && !repeatedPause
         ? this.resumeVerified ? '<button class="button secondary" type="button" id="resume-run">继续更新</button>'
           : '<button class="text-button" type="button" id="recheck-paused">重新检查处理条件</button>' : ''}${!activeRun && !this.nextRequested ? '<button class="button secondary" type="button" id="prepare-next-version">继续修改</button>' : ''}<button class="text-button" type="button" id="show-project-materials">查看材料</button></div></div>` : ''}
       ${this.latestArtifact && this.latestArtifact !== run?.artifact_id ? `<a class="text-button" href="#/artifacts/${encodeURIComponent(this.latestArtifact)}?${esc(withProjectContext(new URLSearchParams()).toString())}">查看此前成功成果</a>` : ''}`;

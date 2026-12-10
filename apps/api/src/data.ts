@@ -6,6 +6,7 @@ import { finished } from 'node:stream/promises';
 import { BLOB_RANGE_MIN_BYTES, BlobRangeReadError, readBlobRangesToFile } from './blob-range-reader.js';
 import { Pool, type PoolClient } from 'pg';
 import { BlobServiceClient, BlobSASPermissions, SASProtocol, type BlobItem } from '@azure/storage-blob';
+import { UPDATE_FINANCIAL_MATERIALS_REQUIRED_FIELD_ERROR } from '@bondbuddy/contracts';
 import { UPLOAD_BYTES_PENDING_FIELD_ERROR, PROSPECTUS_DOCX_ONLY_FIELD_ERROR, isMarketOffering, emptyUpdateDetails, isUploadInspectionPublicReason, TRIAL_LIMIT_KINDS, TRIAL_LIMIT_ERROR_FIELD, PROSPECTUS_SELECTION_REQUIRED_FIELD_ERROR, SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR, PROSPECTUS_SELECTION_REQUIRED_MESSAGE, type TrialLimitKind, type Market, type Offering, type M4InputIssue } from '@bondbuddy/contracts';
 import { inspectMaterialUpload, inspectMaterialUploadFile, inspectMaterialUploadFileDetailed } from './original-material-upload.js';
 import { UploadSafetyError, type UploadInspectionResult, type UploadRejectionReason, type UploadStructureDetail } from './upload-safety.js';
@@ -36,6 +37,7 @@ export const executionKeyFromStorage=(value:string):string=>{
     ? Buffer.from(hex,'hex').toString('utf16le') : value;
 };
 export class Problem extends Error {
+  updateFinancialMaterialsRequired?: boolean;
   inputIssues?: M4InputIssue[];
   trialLimit?: TrialLimitKind;
   prospectusSelectionRequired?: boolean;
@@ -62,7 +64,8 @@ export function publicProblem(error: Problem, correlationId: string) {
           ? [PROSPECTUS_SELECTION_REQUIRED_FIELD_ERROR]
           : error.code === 'MATERIAL_FORMAT_UNSUPPORTED' && error.prospectusDocxOnly
             ? [PROSPECTUS_DOCX_ONLY_FIELD_ERROR]
-            : error.code === 'INPUT_REQUIRED' ? error.sourceProspectusRequired ? [SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR] : error.inputIssues ?? [] : [],
+            : error.code === 'INPUT_REQUIRED' ? error.sourceProspectusRequired ? [SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR]
+              : error.updateFinancialMaterialsRequired ? [UPDATE_FINANCIAL_MATERIALS_REQUIRED_FIELD_ERROR] : error.inputIssues ?? [] : [],
     correlation_id: correlationId,
   };
 }
