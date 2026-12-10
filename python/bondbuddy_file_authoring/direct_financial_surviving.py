@@ -14,15 +14,30 @@ from .financial.semantic_rules import REVIEW_RULES
 from .word_patch import q,paragraph_text,Patcher
 
 
+def _raw_claim(record):
+    claim=record.get('raw_original_row');rule=REVIEW_RULES['surviving_original_rows']
+    if record.get('key') is not None or not isinstance(claim,dict) or claim.get('version')!=rule['raw_claim_version']:
+        return None
+    if not isinstance(claim.get('owner'),str) or not claim['owner'] or not claim.get('perimeter') or claim.get('role') not in rule['roles']:
+        return None
+    if (claim.get('scope_status'),claim.get('scope')) not in {('unconfirmed',None),('explicit','parent'),('explicit','consolidated')}:
+        return None
+    if not claim.get('members') or tuple(claim['members'])!=tuple(record.get('row_member_path',())):
+        return None
+    if tuple(claim.get('period',()))!=tuple(record.get('period_claim',())) or claim.get('unit')!=record.get('unit'):
+        return None
+    return claim
+
+
 def _eligible(record):
     if record.get('value') is None or not original._eligible(record):
         return False
     key=record.get('key')
     if key:
         return key[4] in REVIEW_RULES['surviving_original_rows']['roles']
-    # This descriptor proves every dimension except the absent measurement.
-    # It is preservation evidence only and must never become a financial key.
-    return original._pending_state_claim(record) is not None
+    # The legacy gap and raw-row token are separate preservation paths.
+    # Neither supplies financial authority.
+    return original._pending_state_claim(record) is not None or _raw_claim(record) is not None
 
 
 def _row(view,index,pending=False):
@@ -57,13 +72,43 @@ def _row(view,index,pending=False):
 
 def _column(record):
     claim=original._claim(record);key=record.get('key');gap=original._pending_state_claim(record)
-    population=(key[0],key[1]) if key else (gap['owner'],gap['scope'])
+    raw=_raw_claim(record)
+    population=((raw['owner'],'raw_pending',raw['scope_status'],raw['scope'],raw['role'],raw['perimeter']) if raw else
+                (key[0],key[1]) if key else (gap['owner'],gap['scope']))
     return (*population,tuple(record.get('period_claim',())),record.get('unit'),claim[5])
+
+
+def _safe_raw_source(record,view,reviewer):
+    claim=_raw_claim(record)
+    if claim is None or claim['owner']!=reviewer.issuer or getattr(reviewer,'errors',None):
+        return False
+    declared=original._population_literals(view,record,reviewer)
+    if declared!=({claim['scope']} if claim['scope_status']=='explicit' else set()):
+        return False
+    if (view.get('population_context') or {}).get('status')=='ambiguous':
+        return False
+    old_path=tuple(record.get('row_member_path',()));money={'元','万元','亿元'}
+    for source in getattr(reviewer,'preservation_source_records',()):
+        path=tuple(source.get('row_member_path',()))
+        if not path:
+            label=source.get('label_claim') or source.get('account');path=(label,) if label else ()
+        if path:
+            width=min(len(old_path),len(path))
+            if old_path[-width:]!=path[-width:]:continue
+        end=(source.get('period_claim') or (None,None))[1]
+        if end not in (None,claim['period'][1]):continue
+        unit=source.get('unit')
+        if unit not in (None,claim['unit']) and not (unit in money and claim['unit'] in money):continue
+        # Any possibly corresponding raw source is a veto, never an answer.
+        # In particular, do not use the inherited population to exclude it.
+        return False
+    return True
 
 
 def _safe_source(record,view,reviewer):
     if not _eligible(record):
         return False
+    if _raw_claim(record):return _safe_raw_source(record,view,reviewer)
     key=record.get('key')
     if key:
         if reviewer.source_identity_incomplete(key) or reviewer.states.get(key):
@@ -123,6 +168,12 @@ def _contexts(before,after,reviewer,observations=None,views=None):
                 model=_row(current,mi[0],pending=True);target=_row(trial,ti[0],pending=True)
                 if model is None or target is None or model['literal']==old['literal']:
                     continue
+                if any(_raw_claim(r) for r in old['records'].values()):
+                    if not all(_raw_claim(r) for group in (old,model,target) for r in group['records'].values()):
+                        continue
+                    populations=[v.get('population_context') for v in (raw,current,trial)]
+                    if populations[0]!=populations[1] or populations[0]!=populations[2]:
+                        continue
                 label=original._paragraph(current,(mi[0],model['label']))
                 if not original._numeric_revision(label,author):
                     continue
