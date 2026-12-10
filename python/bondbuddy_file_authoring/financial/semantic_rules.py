@@ -390,3 +390,14 @@ COLUMN_GROUP_RULES = {
     'basis':'Raw header roles delimit independent label regions before financial identity; physical amount coordinates and explicit local declarations remain attached. One declared label axis with fully observed legal identifiers on explicit prefix entity axes stays with the existing member-aware reader, without upgrading any account total.',
     'counterexample':'An unknown label/member/entity boundary cannot borrow an adjacent account; merged superheaders are not new label axes; original source review remains mandatory.'
 }
+
+
+RAW_OBSERVATION_RULES = {
+    'version':'raw-office-observations-v1',
+    'authority':'registration_only',
+    'semantic_status':'uninterpreted',
+    'scope':'provided_body_and_auxiliary_layouts',
+    'financial_input_roles':('audit','financial','interimFinancial','notes'),
+    'basis':'Capture provided original/source body cells, literal paragraphs and auxiliary parts before semantic column or active-period interpretation; preserve repeats, raw blanks, dashes and malformed literals. Registration cannot supply a financial key, answer, population or source approval.',
+    'counterexample':'Missing input is explicit missing, never zero; Excel preamble text without cell coordinates remains logical context. A forged raw entry cannot authorize a financial write; independent raw-byte review is still required.'
+}

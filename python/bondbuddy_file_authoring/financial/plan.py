@@ -1,6 +1,7 @@
 """Financial checker plan; moved without behavior changes."""
 from __future__ import annotations
 from .identity import *
+from .raw_inventory import register as register_raw_observations
 from .fact_identity import identity_key, identity_token
 from .identity_plan import finalize_identity_plan
 from .period_binding import annotate_plan,date_roles,freeze_period_requirements
@@ -16,13 +17,14 @@ def requested_periods(data):
 
 
 def build_plan(data, layouts):
+    raw_observations=register_raw_observations(data,layouts)
     baseline = next((l for l in layouts if l["file"] == data.get("baseline_path")), None)
     if baseline is None:
-        return {"version":VERSION,"input_hash":data.get("input_hash"),"positions":[],"unresolved":["baseline_missing"]}
+        return {"version":VERSION,"input_hash":data.get("input_hash"),"positions":[],"unresolved":["baseline_missing"],"raw_observations":raw_observations}
     baseline_material=next((m for m in data.get("materials",[]) if m.get("path")==data.get("baseline_path")),{})
     if (baseline_material.get("source_information") or {}).get("relation") in {"parent","subsidiary","similar_business"}:
         return {"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
-                "positions":[],"tables":[],"source_facts":[],"unresolved":["reference_issuer_financial_inventory_unconfirmed"]}
+                "positions":[],"tables":[],"source_facts":[],"unresolved":["reference_issuer_financial_inventory_unconfirmed"],"raw_observations":raw_observations}
     issuer=compact(data.get("target",{}).get("issuer_name", ""))
     own_aliases={"发行人","公司","本公司",issuer};foreign_aliases=set()
     for block in baseline["blocks"]:
@@ -114,7 +116,7 @@ def build_plan(data, layouts):
     _auxiliary_positions(baseline, label_rx, positions)
     freeze_period_requirements(positions,table_specs,baseline,data.get('target',{}).get('issuer_name'))
     plan=finalize_identity_plan({"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
-            "positions":positions,"tables":table_specs,"unresolved":unresolved,
+            "positions":positions,"tables":table_specs,"unresolved":unresolved,"raw_observations":raw_observations,
             "source_value_states":[state for layout in layouts for state in layout.get('source_value_states',[])]+[
                 {'state':'source_missing','source':m['path'],'reason':'financial_source_unindexed'} for m in data.get('materials',[])
                 if m.get('role') in {'audit','financial','interimFinancial','notes'} and m.get('path') not in indexed],
