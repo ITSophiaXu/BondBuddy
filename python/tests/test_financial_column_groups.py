@@ -257,6 +257,18 @@ class FinancialColumnGroupTests(unittest.TestCase):
         self.assertEqual(len(gaps), 4)
         self.assertTrue(all(x["reason"] == "financial_label_group_unresolved" for x in gaps))
 
+    def test_unbound_group_keeps_zero_dash_and_blank_in_coverage(self):
+        doc = document([["项目", "2026年6月末", "未知栏目", "2026年6月末"],
+                        ["自定义资产", "11", "自定义负债甲", "0"],
+                        ["自定义资产", "12", "自定义负债乙", "—"],
+                        ["自定义资产", "13", "自定义负债丙", ""]])
+        table = layout(doc)
+        fs = f.fields(table, default_scope="consolidated", default_unit="元", source=True)
+        gaps = list(f.unlocated_financial_cells(table, fs, "元"))
+        self.assertEqual(len(gaps), 3)
+        self.assertTrue(all(x["reason"] == "financial_label_group_unresolved" for x in gaps))
+        self.assertTrue(all(x["expected"] is None for x in gaps))
+
     def test_explicit_region_scope_overrides_shared_statement_banner(self):
         doc = document([["合并资产负债表", "", "", ""],
                         ["合并项目", "2026年6月末", "母公司项目", "2026年6月末"],

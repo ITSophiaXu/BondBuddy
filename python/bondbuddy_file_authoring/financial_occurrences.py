@@ -521,22 +521,22 @@ def unlocated_financial_cells(table, located, measure):
     """Keep candidate money/ratio cells in the denominator when their column
     period or basis could not be resolved. Sequence and area columns are not money."""
     used={(f["row"],f["cell"]) for f in located}
-    _,headers=numeric_columns(table,default_scope=table.get("scope"),default_unit=measure)
+    dated,headers=numeric_columns(table,default_scope=table.get("scope"),default_unit=measure)
     headers=max(headers,1)
     for row in table["rows"][headers:]:
         if not row:continue
         a=account(row[0]["text"])
         for c in row[1:]:
             if (c["row"],c["cell"]) in used:continue
-            if decimal(c["text"]) is None and not (table["family"] in {"balance","income","cash","metrics","solvency"}
-                and a in PRIMARY_ACCOUNTS and compact(c["text"]) in {"","-","—","–"}
-                and not compact(row[0]["text"]).endswith((":", "："))):continue
+            gap = next((g for g in table.get("_unresolved_label_groups", [])
+                        if g["start_col"] <= c["col"] < g["end_col"]), None)
+            if decimal(c["text"]) is None and not (compact(c["text"]) in {"","-","—","–"} and (
+                gap and c["col"] in dated or table["family"] in {"balance","income","cash","metrics","solvency"}
+                and a in PRIMARY_ACCOUNTS and not compact(row[0]["text"]).endswith((":", "：")))):continue
             heading=" ".join(h["text"] for r in table["rows"][:headers] for h in r
                              if h["col"]<=c["col"]<h["col"]+h["span"])
             if re.search(r"附注|注释|行次|序号|编号|备注|说明|面积|平方米|㎡|数量",heading):continue
-            if not measure and not re.search(r"金额|余额|账面价值|占比|比例|利率|%",heading) and a not in PRIMARY_ACCOUNTS:continue
-            gap = next((g for g in table.get("_unresolved_label_groups", [])
-                        if g["start_col"] <= c["col"] < g["end_col"]), None)
+            if not gap and not measure and not re.search(r"金额|余额|账面价值|占比|比例|利率|%",heading) and a not in PRIMARY_ACCOUNTS:continue
             yield {"id":f"unlocated:{table['block']}:{c['row']}:{c['cell']}","kind":"unlocated",
                    "account":(table.get("title") or "未识别科目") if gap else a if a and decimal(a) is None else table["title"],"scope":table.get("scope"),"period":None,"expected":None,
                    "action":"uncovered","reason":"financial_label_group_unresolved" if gap else "financial_column_period_or_basis_unresolved"}
