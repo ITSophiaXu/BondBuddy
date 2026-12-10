@@ -243,6 +243,14 @@ class FinancialColumnGroupTests(unittest.TestCase):
         self.assertEqual(f.summary(report)["status"], "not_checked")
         self.assertIn("financial_occurrences_uncovered", f.summary(report)["unchecked"])
 
+    def test_explicit_region_scope_overrides_shared_statement_banner(self):
+        doc = document([["合并资产负债表", "", "", ""],
+                        ["合并项目", "2026年6月末", "母公司项目", "2026年6月末"],
+                        ["货币资金", "1100", "货币资金", "400"]])
+        doc.tables[0].cell(0, 0).merge(doc.tables[0].cell(0, 3))
+        fs = records(doc)
+        self.assertEqual({x["scope"]: x["value"] for x in fs}, {"consolidated": "1100", "parent": "400"})
+
 
 if __name__ == "__main__":
     unittest.main()

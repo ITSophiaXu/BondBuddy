@@ -435,8 +435,8 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
                     merged_label = label if label.get("vmerge") == "restart" else None
             rows.append(clipped)
         header_text = " ".join(c["text"] for r in rows[:count] for c in r)
-        local_scope = scope(header_text) or table.get("scope") or default_scope
-        local_unit = unit(header_text) or default_unit
+        local_scope = (scope(header["text"]) if header else None) or scope(header_text) or table.get("scope") or default_scope
+        local_unit = (unit(header["text"]) if header else None) or unit(header_text) or default_unit
         view = {**table, "rows": rows, "scope": local_scope}
         parsed = _region_fields(view, default_period, local_scope, local_unit, source)
         if view.get("_unresolved_sections"):
