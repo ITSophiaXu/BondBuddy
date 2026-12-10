@@ -131,7 +131,6 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
   const end=async(run:string)=>{await pool.query("UPDATE bb_runs SET state='cancelled' WHERE id=$1",[run]);};
   try{
     await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'payload_'+uid().slice(0,8)]);
-    await transaction(pool,c=>grantCredits(c,{owner,source:'existing_grant',key:uid(),points:1000000,expiresAt:null,actor:'synthetic',reason:'Synthetic recovery credits'}));
     if(localFailure===providerOutputLimit){
       const deadline=new Date(Date.now()+3600_000).toISOString();
       const recoverable={error:providerOutputLimit,capture:'saved',deadline} satisfies Options;
@@ -148,6 +147,7 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
       const sweep=()=>new WorkerRuntime({pool,blobs,runKinds:authoringKinds,directUpdateSlots:1}).sweep();
 
       await publishPrices(pool,{id:'synthetic-provider-output-limit-prices',prices:INITIAL_FIXED_PRICES,effectiveAt:'2026-01-01T00:00:00Z',actor:'synthetic',reason:'#1604 billing regression'});
+      await transaction(pool,c=>grantCredits(c,{owner,source:'existing_grant',key:uid(),points:1000000,expiresAt:null,actor:'synthetic',reason:'Synthetic recovery credits'}));
       const first=await fixture({...recoverable,paid:true}),{runId,jobId}=first.lease;
       const identity=await runIdentity(runId),held=await reservations(runId),before=await cp(jobId);
       const observed=await providerEvidence(first.attempt),usageObserved=await usageEvidence(first.attempt),usageBefore=await usage(first.attempt);
@@ -652,7 +652,7 @@ test(localFailure===providerOutputLimit?'#1604: provider output exhaustion only 
     // Decide the exit evidence before recording the immutable runtime rows.
     for(const [n,p] of prepared.entries())blocked.push(await observe(p.lease,p.project,p.inputHash,1,
       {exit:n===20,error:n%2===0?localFailure:'MODEL_PROVIDER_PAYLOAD_TOO_LARGE'}));
-    const candidates=await fileAuthoringPayloadRecoveryCandidates(pool,100,['update']);
+    const candidates=await fileAuthoringPayloadRecoveryCandidates(pool,100,authoringKinds);
     assert.equal(candidates.length,21);
     assert.deepEqual(await fileAuthoringPayloadRecoveryCandidates(pool,20,['review']),[]);
     const eligible=candidates.at(-1)!,eligibleAttempt=blocked.at(-1)!;
