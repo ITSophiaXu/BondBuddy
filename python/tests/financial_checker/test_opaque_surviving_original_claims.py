@@ -210,4 +210,26 @@ class OpaqueSurvivingOriginalClaimTests(unittest.TestCase):
     with patch.object(surviving,'prepare',bad):f.repair_document(x.original._element,plan,AUTHOR,context)
     self.assertEqual(before,serialized(x.original._element))
 
+ def test_default_population_declaration_cannot_be_changed_or_removed_to_reuse_raw_claims(self):
+  for mode in ('same_decl','changed_decl','removed_decl','changed_domain','ambiguous_decl'):
+   with self.subTest(mode=mode):
+    x,_,context,original,name,_,value,col,oldcol=fixture();statement='本报告中如无特别说明，则财务数据均为合并口径。';nodes=[]
+    for root in (original,x.original._element):
+     node=E.Element(f.q('p'));E.SubElement(E.SubElement(node,f.q('r')),f.q('t')).text=statement;root.find(f.q('body')).insert(1,node);nodes.append(node)
+    baseline=packed(x.original,original);context['baseline']['content']=baseline
+    if mode!='same_decl':
+     text='' if mode=='removed_decl' else statement.replace('合并口径','母公司口径') if mode=='changed_decl' else statement.replace('本报告中','本节') if mode=='changed_domain' else statement+statement.replace('合并口径','母公司口径');Patcher(x.original._element,True,AUTHOR).patch(nodes[1],statement,text)
+    data=copy.deepcopy(x.data)
+    with tempfile.TemporaryDirectory() as td:
+     folder=Path(td);(folder/'original.docx').write_bytes(baseline);inputs=[{'path':'original.docx','role':'baseline'}]
+     for m in context['materials']:(folder/m['name']).write_bytes(m['content']);inputs.append({'path':m['name'],'role':'financial'})
+     data['materials']=inputs
+     if 'baseline_sha256' in data:data['baseline_sha256']=hashlib.sha256(baseline).hexdigest()
+     (folder/'input.json').write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8');plan=f.build_plan(data,[r['financial_layout'] for r in direct_batch._records(folder) if r.get('financial_layout')])
+    self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original));before=serialized(x.original._element);f.repair_document(x.original._element,plan,AUTHOR,context)
+    if mode=='same_decl':
+     history=matching_rows(x.original,col,name);self.assertEqual(len(history),1);self.assertEqual(f.decimal(history[0][oldcol]['text']),value)
+    else:self.assertEqual(before,serialized(x.original._element))
+    self.assertEqual(signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR)),signature(original))
+
 if __name__=='__main__':unittest.main()
