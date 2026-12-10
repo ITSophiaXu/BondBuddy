@@ -40,7 +40,10 @@ def fixture(transform='identity',case='update',kind='mixed',population='unqualif
   if caption_mode.endswith('_business'):text=text.replace('财务信息','合成业务信息')
   if caption_mode!='qualified' and raw_caption in text:
    metadata=re.search(r'(?:金额单位|单位)[:：]\s*(?:人民币)?(?:亿元|万元|元)',text)
-   if metadata:return metadata[0] if caption_mode.startswith('unit_only') else '发行人明细情况表 '+metadata[0]
+   if metadata:
+    continuation=re.search(r'[（(]续(?:表)?[）)]',text)
+    prefix=continuation[0]+' ' if continuation else ''
+    return prefix+(metadata[0] if caption_mode.startswith('unit_only') else '发行人明细情况表 '+metadata[0])
   return text.replace('合并','母公司') if population=='parent' else text if population=='consolidated' else text.replace('合并','').replace('母公司','')
  def ratio_node(cell,root):
   for paragraph in cell.findall(f.q('p')):
