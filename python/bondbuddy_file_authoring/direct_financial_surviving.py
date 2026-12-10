@@ -74,10 +74,36 @@ def _row(view,index,pending=False):
 
 def _column(record):
     claim=original._claim(record);key=record.get('key');gap=original._pending_state_claim(record)
-    raw=_raw_claim(record)
-    population=((raw['owner'],'raw_pending',raw['scope_status'],raw['scope'],raw['role'],raw['perimeter'],raw['column_claim']) if raw else
+    raw=_raw_claim(record);column=raw['column_claim'] if raw else None
+    if raw:
+        from .direct_financial_point_display import normalized_headers
+        headers=normalized_headers(record,raw)
+        if headers is not None:
+            claim=original._claim({**record,'header_claim':headers});column=''
+    population=((raw['owner'],'raw_pending',raw['scope_status'],raw['scope'],raw['role'],raw['perimeter'],column) if raw else
                 (key[0],key[1]) if key else (gap['owner'],gap['scope']))
     return (*population,tuple(record.get('period_claim',())),record.get('unit'),claim[5])
+
+
+
+def _same_original_claim(left,right):
+    a,b=_raw_claim(left),_raw_claim(right)
+    if a or b:
+        return bool(a and b and original._claim(left)[:5]==original._claim(right)[:5]
+                    and _column(left)==_column(right))
+    return original._claim(left)==original._claim(right)
+
+
+def _same_population_context(left,right,reviewer):
+    a,b=left.get('population_context'),right.get('population_context')
+    if a==b:return True
+    if not isinstance(a,dict) or not isinstance(b,dict):return False
+    version=REVIEW_RULES['original_population_context']['version']
+    if a.get('version')!=version or b.get('version')!=version:return False
+    if a.get('status')!='proven' or b.get('status')!='proven':return False
+    ignored={'relative_witness','relative_root_blocks'}
+    if {k:v for k,v in a.items() if k not in ignored}!={k:v for k,v in b.items() if k not in ignored}:return False
+    return original._same_relative_paragraphs(right,reviewer,a,b)
 
 
 def _safe_raw_source(record,view,reviewer):
@@ -173,8 +199,7 @@ def _contexts(before,after,reviewer,observations=None,views=None):
                 if any(_raw_claim(r) for r in old['records'].values()):
                     if not all(_raw_claim(r) for group in (old,model,target) for r in group['records'].values()):
                         continue
-                    populations=[v.get('population_context') for v in (raw,current,trial)]
-                    if populations[0]!=populations[1] or populations[0]!=populations[2]:
+                    if not all(_same_population_context(raw,v,reviewer) for v in (current,trial)):
                         continue
                 label=original._paragraph(current,(mi[0],model['label']))
                 if not original._numeric_revision(label,author):
@@ -243,7 +268,7 @@ def prepare(before,candidate,reviewer,author):
 
 
 def restored_record(record,before,after,reviewer,observations=None,views=None,context=None):
-    if not any(original._claim(record)==original._claim(r) and original._same_value_and_state(record,r)
+    if not any(_same_original_claim(record,r) and original._same_value_and_state(record,r)
                for r in reviewer.retention_records if r.get('kind')=='cell'):
         return False
     if context is None:
@@ -266,7 +291,7 @@ def restored_record(record,before,after,reviewer,observations=None,views=None,co
         if ci not in literals:
             continue
         literal,source=literals[ci]
-        if original._claim(record)!=original._claim(source) or not original._same_value_and_state(record,source):
+        if not _same_original_claim(record,source) or not original._same_value_and_state(record,source):
             continue
         for i,cell in enumerate(restored['node'].findall(q('tc'))):
             wanted=spec['old']['literal'] if i==restored['label'] else literals.get(i,('待核',None))[0]
