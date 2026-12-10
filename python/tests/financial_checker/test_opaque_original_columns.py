@@ -142,7 +142,7 @@ class OpaqueOriginalColumnClaimTests(unittest.TestCase):
                     for table in x.original.tables:
                         for row in table.rows:
                             p=row.cells[-1].paragraphs[0]._p;text=f.paragraph_text(resolve_revisions(copy.deepcopy(p),True,AUTHOR))
-                            if OPAQUE+'乙' in text:Patcher(x.original._element,True,AUTHOR).patch(p,text,text.replace(OPAQUE+'乙',OPAQUE))
+                            if OPAQUE+'乙' in text:replace_text(p,f.paragraph_text(p),text.replace(OPAQUE+'乙',OPAQUE),Patcher(x.original._element,True,AUTHOR),AUTHOR)
                 plan=replan(x,context,original);before=serialized(x.original._element);report=f.repair_document(x.original._element,plan,AUTHOR,context)
                 if mode=='distinct':
                     rows=matching_rows(x.original,col,name);self.assertEqual(len(rows),1);self.assertEqual(f.decimal(rows[0][oldcol]['text']),value);self.assertEqual(f.decimal(rows[0][-1]['text']),value);self.assertNotEqual(f.summary(report)['status'],'passed')
