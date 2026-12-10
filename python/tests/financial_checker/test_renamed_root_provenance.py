@@ -42,13 +42,15 @@ class RenamedRootProvenanceTests(unittest.TestCase):
        self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
 
  def test_no_untracked_foreign_or_missing_original_proof_can_create_root_identity(self):
-  for mode in ('untracked','foreign','missing','removed_declaration','different_scope','different_domain','changed_target_root','changed_outline','duplicate_anchor','forged_marker','inserted_root','reordered_root','inserted_root_wrapper','foreign_header','direct_without_rotation'):
+  for mode in ('untracked','foreign','missing','removed_declaration','different_scope','different_domain','changed_target_root','empty_anchor','changed_outline','duplicate_anchor','forged_marker','inserted_root','reordered_root','inserted_root_wrapper','foreign_header','direct_without_rotation'):
    x,reader,original,decls,anchors,targets=renamed(mode=mode if mode in ('untracked','foreign') else 'tracked');root=x.original._element;body=root.find(q('body'))
    if mode=='missing':reader.retention_original=None
    elif mode in ('removed_declaration','different_scope','different_domain'):
     node=decls[1];old=paragraph_text(node);new='' if mode=='removed_declaration' else old.replace('合并口径','母公司口径') if mode=='different_scope' else old.replace('其他章节','本章');Patcher(root,True,AUTHOR).patch(node,old,new)
    elif mode=='changed_target_root':
     node=targets[1];old=paragraph_text(node);Patcher(root,True,AUTHOR).patch(node,old,old+'改名')
+   elif mode=='empty_anchor':
+    n=anchors[1];old=paragraph_text(n);Patcher(root,True,AUTHOR).patch(n,old,'')
    elif mode=='changed_outline':anchors[1].find(q('pPr')+'/'+q('outlineLvl')).set(q('val'),'1')
    elif mode=='duplicate_anchor':body.insert(len(body)-1,copy.deepcopy(anchors[1]))
    elif mode=='forged_marker':
