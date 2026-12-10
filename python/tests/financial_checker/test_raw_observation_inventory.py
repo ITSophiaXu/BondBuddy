@@ -99,6 +99,25 @@ class RawObservationInventoryTests(unittest.TestCase):
         self.assertEqual(len(a)+len(b),sum(r['file'] in ('one.docx','two.docx') for r in ledger['entries']))
         self.assertTrue(any(r.get('file')=='missing.xlsx' and r.get('reason')=='financial_source_unindexed' for r in ledger.get('missing_inputs',[])))
 
+    def test_real_excel_cells_keep_sheet_coordinates_and_unbound_preamble_is_labeled(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from urllib.parse import quote
+        from bondbuddy_file_authoring import direct_batch
+        x=generate(case='correct')
+        with TemporaryDirectory() as td:
+            root=Path(td);x.save(root);data=copy.deepcopy(x.data)
+            data['materials']=[{'path':'original.docx','role':'baseline'},{'path':'statements.xlsx','role':'financial'}]
+            (root/'input.json').write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
+            layouts=[r['financial_layout'] for r in direct_batch._records(root) if r.get('financial_layout')]
+            ledger=self.inventory(f.build_plan(data,layouts));entries=[r for r in ledger['entries'] if r['file']=='statements.xlsx']
+            wanted='xlsx/'+quote(x.workbook.active.title,safe='')+'/C4'
+            cells=[r for r in entries if r['location']==wanted]
+            self.assertEqual(len(cells),1);self.assertEqual(cells[0]['text'],str(x.workbook.active.cell(4,3).value))
+            preamble=[r for r in entries if r['kind']=='context']
+            self.assertTrue(preamble);self.assertTrue(all(r.get('location_status')=='logical_context_physical_cell_unbound' for r in preamble))
+
     def test_forged_raw_registration_never_authorizes_a_wrong_plan_amount(self):
         x=generate(case='update');plan=planned(x);self.inventory(plan)
         for position in plan['positions']:
