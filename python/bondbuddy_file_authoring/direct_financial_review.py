@@ -16,7 +16,7 @@ from lxml import etree as E
 from .check import parse_xml, resolve_revisions
 from .word_patch import q, paragraph_text
 from .financial.primitives import account, compact, decimal, periods, scope, unit, SCALES, PRIMARY_ACCOUNTS, FLOW, ALIASES,entity_literal,semantic_text,within_declared_name,literal_spans
-from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS,ROLE_EQUIVALENCE
+from .financial.semantic_rules import VOCABULARY, MEASURES, LIMITS, REVIEW_RULES, REVIEW_VERSION, PERIOD_RULES,STRUCTURE_RULES,STATEMENT_ACCOUNTS,ROLE_EQUIVALENCE,NARRATIVE_RULES
 
 EQUATIONS=REVIEW_RULES['statement_equations']['equations']
 
@@ -218,7 +218,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     for date in reversed(periods(residual)):residual=residual[:date['span'][0]]+residual[date['span'][1]:]
     for _,pattern,_,_ in (*MEASURES,*LIMITS):residual=re.sub(pattern,'',residual)
     for name in ('caption_owner','caption_unit','header_context'):residual=re.sub(VOCABULARY[name]['pattern'],'',residual)
-    if column_members is None and re.sub(r'[^\w\u4e00-\u9fff]','',residual):return None
+    opaque_column=re.sub(r'[^\w\u4e00-\u9fff]','',residual)
     if base is None:
         # This is a raw original-row token, not an incomplete financial key.
         # An inherited parser population remains unconfirmed here.
@@ -226,15 +226,19 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
         uncertain=' '.join((raw_label,title,header,*(str(v) for v in member)))
         declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in title+header}
         if (preservation is not None and target_analysis and role in rule['roles'] and
-            column_members is None and member and measure_unit in ('元','万元','亿元','%','倍') and
+            column_members is None and (not opaque_column or not re.search(NARRATIVE_RULES['subset']['pattern'],header)) and member and measure_unit in ('元','万元','亿元','%','倍') and
             canonical not in vocabulary['non_items'] and not re.fullmatch(vocabulary['metadata'],canonical) and
             not re.search(vocabulary['unconfirmed_label'],uncertain) and len(declared)<=1):
             preservation['raw_original_row']={'version':rule['raw_claim_version'],'owner':owner,
                 'scope':next(iter(declared)) if declared else None,
                 'scope_status':'explicit' if declared else 'unconfirmed','role':role,
                 'perimeter':_perimeter(perimeter_title,owner),'members':member,
-                'period':(dt.get('start'),dt['end']),'unit':measure_unit}
+                'period':(dt.get('start'),dt['end']),'unit':measure_unit,
+                'column_claim':entity_literal(opaque_column)}
         return None
+    # An uninterpreted column may retain only its exact original literal.
+    # It never completes a financial account identity.
+    if column_members is None and opaque_column:return None
     if measure is None:
         # This is an opaque raw-document preservation claim, never a financial
         # key. Every dimension except the absent measure must already be known.
