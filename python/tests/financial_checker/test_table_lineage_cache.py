@@ -8,7 +8,8 @@ import copy
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-from docx import Document
+from decimal import Decimal
+from .fixtures import generate, TRANSFORMS
 from bondbuddy_file_authoring import check
 from bondbuddy_file_authoring import direct_financial_preservation as preservation
 from bondbuddy_file_authoring.word_patch import Patcher, q, serialized
@@ -16,43 +17,37 @@ from bondbuddy_file_authoring.word_patch import Patcher, q, serialized
 AUTHOR = 'Synthetic lineage author'
 
 
-def fixture():
-    doc = Document()
-    doc.add_paragraph('Synthetic statement')
-    table = doc.add_table(rows=2, cols=2)
-    for cell, value in zip(table.rows[0].cells, ('Synthetic item', 'Synthetic column')):
-        cell.text = value
-    table.cell(1, 0).text = 'Synthetic account'
-    table.cell(1, 1).text = '17'
-    doc.add_paragraph('Synthetic closing text')
+def fixture(transform='identity'):
+    doc = generate(transform=transform, case='correct').original
+    table = doc.tables[0]
     original = copy.deepcopy(doc._element)
-    paragraph = table.cell(1, 1).paragraphs[0]._p
-    Patcher(doc._element, True, AUTHOR).patch(paragraph, '17', '23')
+    paragraph = table.cell(1, 1).paragraphs[0]
+    old = paragraph.text
+    Patcher(doc._element, True, AUTHOR).patch(paragraph._p, old, str(Decimal(old) + 1))
     return doc._element, SimpleNamespace(retention_original=original, retention_author=AUTHOR)
-
 
 class TableLineageCacheTests(unittest.TestCase):
     def test_equal_roots_reuse_only_the_structural_rejection(self):
         root, reviewer = fixture()
         before = serialized(root)
         with patch.object(check, 'resolve_revisions', wraps=check.resolve_revisions) as resolve:
-            self.assertEqual(preservation._original_tables(root, reviewer), {1: 1})
-            self.assertEqual(preservation._original_tables(copy.deepcopy(root), reviewer), {1: 1})
+            self.assertEqual(preservation._original_tables(root, reviewer), {3: 3})
+            self.assertEqual(preservation._original_tables(copy.deepcopy(root), reviewer), {3: 3})
             self.assertEqual(resolve.call_count, 1)
         self.assertEqual(serialized(root), before)
 
     def test_returned_mapping_is_detached_from_later_results(self):
         root, reviewer = fixture()
         first = preservation._original_tables(root, reviewer)
-        self.assertEqual(first, {1: 1})
+        self.assertEqual(first, {3: 3})
         first.clear()
-        self.assertEqual(preservation._original_tables(root, reviewer), {1: 1})
+        self.assertEqual(preservation._original_tables(root, reviewer), {3: 3})
 
     def test_changed_raw_root_must_repeat_rejection_and_fail_closed(self):
         for mode in ('text', 'structure', 'revision_author'):
             with self.subTest(mode=mode):
                 root, reviewer = fixture()
-                self.assertEqual(preservation._original_tables(root, reviewer), {1: 1})
+                self.assertEqual(preservation._original_tables(root, reviewer), {3: 3})
                 if mode == 'text':
                     root.find(q('body')).find(q('p')).find('.//' + q('t')).text = 'Changed claim'
                 elif mode == 'structure':
@@ -66,7 +61,7 @@ class TableLineageCacheTests(unittest.TestCase):
         for mode in ('original', 'author', 'missing_original', 'missing_author'):
             with self.subTest(mode=mode):
                 root, reviewer = fixture()
-                self.assertEqual(preservation._original_tables(root, reviewer), {1: 1})
+                self.assertEqual(preservation._original_tables(root, reviewer), {3: 3})
                 if mode == 'original':
                     reviewer.retention_original.find('.//' + q('t')).text = 'Changed original'
                 elif mode == 'author':
@@ -83,7 +78,7 @@ class TableLineageCacheTests(unittest.TestCase):
         reviewer.retention_original.find('.//' + q('t')).text = 'Wrong original'
         self.assertEqual(preservation._original_tables(root, reviewer), {})
         reviewer.retention_original = valid
-        self.assertEqual(preservation._original_tables(root, reviewer), {1: 1})
+        self.assertEqual(preservation._original_tables(root, reviewer), {3: 3})
 
     def test_cache_is_bounded_and_reviewer_local(self):
         root, reviewer = fixture()
@@ -92,12 +87,12 @@ class TableLineageCacheTests(unittest.TestCase):
             variant.set('synthetic-raw-variant', str(index))
         with patch.object(check, 'resolve_revisions', wraps=check.resolve_revisions) as resolve:
             for variant in roots:
-                self.assertEqual(preservation._original_tables(variant, reviewer), {1: 1})
+                self.assertEqual(preservation._original_tables(variant, reviewer), {3: 3})
             self.assertEqual(resolve.call_count, 4)
-            self.assertEqual(preservation._original_tables(roots[0], reviewer), {1: 1})
+            self.assertEqual(preservation._original_tables(roots[0], reviewer), {3: 3})
             self.assertEqual(resolve.call_count, 5)
             other = SimpleNamespace(retention_original=reviewer.retention_original, retention_author=AUTHOR)
-            self.assertEqual(preservation._original_tables(root, other), {1: 1})
+            self.assertEqual(preservation._original_tables(root, other), {3: 3})
             self.assertEqual(resolve.call_count, 6)
 
 
