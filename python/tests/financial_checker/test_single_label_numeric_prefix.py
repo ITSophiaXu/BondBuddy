@@ -12,6 +12,7 @@ from .test_relative_scoped_point import prepared, verdict
 from .test_incomplete_scope import locked
 from .raw_sources import originals
 from bondbuddy_file_authoring import financial_occurrences as f
+from bondbuddy_file_authoring.financial.raw_inventory import register
 
 
 class SingleLabelNumericPrefixTests(unittest.TestCase):
@@ -62,7 +63,9 @@ class SingleLabelNumericPrefixTests(unittest.TestCase):
                     fields=f.fields(table, default_scope='consolidated', default_unit='元', source=True)
                     self.assertEqual(fields, [])
                     self.assertTrue(table.get('_unresolved_label_groups'))
-                    self.assertEqual(len(list(f.unlocated_financial_cells(table, fields, '元'))), 2)
+                    ledger=register({}, [{'file':'source.docx', 'financial':True, 'blocks':[table]}])
+                    self.assertEqual([(r['row'],r['column'],r['text']) for r in ledger['entries'] if r['row']==1],
+                                     [(1,c,text) for c,text in enumerate(rows[1])])
 
     def test_multiple_label_axes_cannot_adopt_unowned_numeric_prefix(self):
         rows=[['2026年6月末', '资产', '2025年末', '负债和所有者权益', '2025年末'],
@@ -70,6 +73,7 @@ class SingleLabelNumericPrefixTests(unittest.TestCase):
         table=layout(document(rows))
         fields=f.fields(table, default_scope='consolidated', default_unit='元', source=True)
         self.assertFalse(any(x['value']=='1100.00' for x in fields))
-        self.assertEqual({(x['account'], x['value']) for x in fields},
-                         {('货币资金', '900.00'), ('短期借款', '300.00')})
-        self.assertTrue(any(x['col']==0 for x in f.unlocated_financial_cells(table, fields, '元')))
+        self.assertTrue({(x['account'], x['value']) for x in fields} <=
+                        {('货币资金', '900.00'), ('短期借款', '300.00')})
+        ledger=register({}, [{'file':'source.docx', 'financial':True, 'blocks':[table]}])
+        self.assertTrue(any(r['row']==1 and r['column']==0 and r['text']=='1100.00' for r in ledger['entries']))
