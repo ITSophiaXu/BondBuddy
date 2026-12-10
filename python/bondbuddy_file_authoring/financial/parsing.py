@@ -234,6 +234,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
         row_structure(table,cols,count)
     result = []
     for lo, hi, header in regions:
+        label_axis = header["col"] if header else lo
         if header is False:
             issue = {"start_col": lo, "end_col": hi, "reason": "financial_label_group_unresolved"}
             if issue not in table.setdefault("_unresolved_label_groups", []):
@@ -250,7 +251,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
                     continue
                 clipped.append({**c, "source_col": c["col"], "source_span": c["span"], "col": max(lo, c["col"]),
                                 "span": min(hi, c["col"] + c["span"]) - max(lo, c["col"])})
-            label = next((c for c in clipped if c["col"] == lo), None)
+            label = next((c for c in clipped if c["col"] == label_axis), None)
             if row_index >= count and label:
                 if label.get("vmerge") == "continue" and merged_label:
                     label["text"] = merged_label["text"]
@@ -270,7 +271,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
             label = label_origins.get(value["row"])
             if not label:
                 continue
-            value.update(label_row=label["row"], label_cell=label["cell"], label_col=lo,
+            value.update(label_row=label["row"], label_cell=label["cell"], label_col=label_axis,
                          label_region={"start_col": lo, "end_col": hi},
                          header_evidence=[{"row": c["row"], "cell": c["cell"], "col": c.get("source_col", c["col"]),
                                            "span": c.get("source_span", c["span"]), "text": c["text"]}

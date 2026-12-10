@@ -60,6 +60,19 @@ def label_regions(table, cols, header_count):
                 continue
             if n > min(starts) and any(k >= n + c["span"] for k in cols):
                 starts[n] = False
+    # One explicit label can own independently recognised amount columns on
+    # either side. An additional text/member axis defeats this ownership proof.
+    if len(starts)==1 and next(iter(starts.values())) not in (None,False):
+        axis,header=next(iter(starts.items()))
+        auxiliary_cols=auxiliary|{c['col'] for row in headers for c in row if re.fullmatch(COLUMN_GROUP_RULES['sequence_prefix'],compact(c['text']))}
+        known_headers=all(not compact(c['text']) or c['col']==axis or c['col'] in auxiliary_cols or
+                          all(n in cols for n in range(c['col'],c['col']+c['span']))
+                          for row in headers for c in row)
+        known_rows=all(not compact(c['text']) or c['col']==axis or c['col'] in cols or c['col'] in auxiliary_cols
+                       for row in table['rows'][header_count:] for c in row)
+        if min(cols)<axis and known_headers and known_rows:
+            width=max((c['col']+c['span'] for row in table['rows'] for c in row),default=0)
+            return [(first,width,header)]
     first_label = min((n for n, h in starts.items() if h is not False), default=first)
     if first_label > first:
         prefix = [c for row in headers for c in row if c["col"] < first_label and compact(c["text"])]

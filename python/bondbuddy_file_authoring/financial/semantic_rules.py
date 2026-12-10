@@ -381,13 +381,13 @@ ROLE_EQUIVALENCE = {
 
 
 COLUMN_GROUP_RULES = {
-    'version':'declared-column-label-regions-v2',
+    'version':'declared-column-label-regions-v3',
     'label_pattern':r'^(?:项目|科目|名称|资产(?:项目|科目|名称)?|负债(?:项目|科目|名称)?|负债(?:和|及|与)?(?:所有者权益|股东权益)|所有者权益|股东权益)(?:项目|科目|名称)?$',
     'auxiliary_pattern':r'^(?:附注(?:索引)?|注释|行次|序号|编号|备注|说明)$',
     'unit_annotation':r'\((?:金额)?单位[:：]?(?:人民币)?(?:亿元|万元|元)\)',
     'population_prefix':r'^(?:合并|母公司)',
     'sequence_prefix':r'序号|编号|行次',
-    'basis':'Raw header roles delimit independent label regions before financial identity; physical amount coordinates and explicit local declarations remain attached. One declared label axis with fully observed legal identifiers on explicit prefix entity axes stays with the existing member-aware reader, without upgrading any account total.',
+    'basis':'Raw header roles delimit independent label regions before financial identity; physical amount coordinates and explicit local declarations remain attached. One declared label axis with fully observed legal identifiers on explicit prefix entity axes stays with the existing member-aware reader, without upgrading any account total. A sole explicit label axis with no other text/member axis can own recognised numeric columns on either side while retaining its physical label coordinates.',
     'counterexample':'An unknown label/member/entity boundary cannot borrow an adjacent account; merged superheaders are not new label axes; original source review remains mandatory.'
 }
 
