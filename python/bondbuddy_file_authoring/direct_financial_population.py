@@ -80,7 +80,7 @@ def accepted_bindings(root,issuer,block_attribute=None,table_tag=None):
         if node.tag!=q('p'):continue
         text=paragraph_text(node);texts[index]=text;heading=_heading(node,text,issuer)
         if heading:
-            heading['index']=index;heads[index]=heading
+            heading['index']=index;heading['physical']=int(node.get(block_attribute,str(index))) if block_attribute else index;heads[index]=heading
             if heading['kind'] and heading['style_level'] is not None:style_levels[heading['kind']].add(heading['style_level'])
     counts=Counter(alias for h in heads.values() for alias in {h['title'],h['literal']});stack=[];declarations=[];result={}
     for index,node in enumerate(body):
@@ -104,13 +104,14 @@ def accepted_bindings(root,issuer,block_attribute=None,table_tag=None):
         if node.tag not in (q('tbl'),table_tag):continue
         applicable=[];ambiguous=False
         for declaration in declarations:
-            domain=declaration['domain'];depth=0;witness=None
+            domain=declaration['domain'];depth=0;witness=None;root_blocks=None
             if domain=='unknown':ambiguous=True;break
             if domain=='other_roots':
                 anchor=declaration.get('anchor');target=_relative_root(stack,counts)
                 if anchor is None or target is None:ambiguous=True;break
                 if target['index']==anchor['index']:continue
                 witness=(declaration['literal'],anchor['literal'],anchor['style_level'],target['literal'],target['style_level'])
+                root_blocks=(declaration['literal'],anchor['physical'],anchor['style_level'],target['physical'],target['style_level'],target['literal'])
             if domain=='named':
                 refs=[ref for ref in declaration['reference'] if counts.get(ref)]
                 if len(refs)!=1 or counts[refs[0]]!=1:ambiguous=True;break
@@ -123,14 +124,16 @@ def accepted_bindings(root,issuer,block_attribute=None,table_tag=None):
                 if not places:continue
                 depth=places[-1]+1
             if declaration['scope'] is None:ambiguous=True;break
-            applicable.append((depth,declaration['scope'],domain,witness))
+            applicable.append((depth,declaration['scope'],domain,witness,root_blocks))
         physical=int(node.get(block_attribute,str(index))) if block_attribute else index
         if ambiguous:result[physical]={'version':REVIEW_RULES['original_population_context']['version'],'status':'ambiguous','scope':None};continue
         if not applicable:continue
         nearest=max(row[0] for row in applicable);values={row[1] for row in applicable if row[0]==nearest}
         result[physical]={'version':REVIEW_RULES['original_population_context']['version'],'status':'proven' if len(values)==1 else 'ambiguous','scope':next(iter(values)) if len(values)==1 else None}
         witnesses=tuple(sorted({row[3] for row in applicable if row[0]==nearest and row[3] is not None}))
-        if witnesses:result[physical]['relative_witness']=witnesses
+        if witnesses:
+            result[physical]['relative_witness']=witnesses
+            result[physical]['relative_root_blocks']=tuple(sorted({row[4] for row in applicable if row[0]==nearest and row[4] is not None}))
     return result
 
 
