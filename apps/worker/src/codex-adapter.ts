@@ -17,7 +17,7 @@ import { createMaterialToolTrace, isMaterialModelEnvelope, validateMaterialToolT
 import { REVIEW_TOOLS, createReviewToolTrace, reviewModelEnvelopeAsync, validateReviewToolData, validateReviewToolTraceAsync, type ReviewToolData, type ReviewToolTrace, type ReviewModelEnvelope } from './review-tools.js';
 import { DirectDocxBudget, type DirectDocxTimeBudget } from './direct-docx-budget.js';
 import { DIRECT_DOCX_TIME_LIMIT_MS, directDocxTimeLimitMs, STANDARD_AUTHORING_LIMIT_MS,
-  type DirectDocxBudgetHistory, type DirectDocxBudgetRuntime, isFileAuthoringDeadline, type ModelAdapterAttemptRecord, type ModelAdapterErrorCode } from '@bondbuddy/contracts';
+  type DirectDocxBudgetHistory, type DirectDocxBudgetRuntime, isFileAuthoringDeadline, isFileAuthoringRecoveryCallId, type ModelAdapterAttemptRecord, type ModelAdapterErrorCode } from '@bondbuddy/contracts';
 import type { ProviderCallIntent, ProviderCallObservation, ProviderUsage, ModelAttemptRuntime } from '@bondbuddy/api/provider-results';
 import { READ_ONLY_MATERIAL_ADAPTER_VERSION } from '@bondbuddy/api/provider-results';
 import { CODEX_EXEC_LOG_MAX_BYTES } from '@bondbuddy/api/exec-logs';
@@ -1071,7 +1071,7 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
           try { priorDirectBudget = await journal.priorDirectDocxBudget(intent); }
           catch { writeModelGatewayLog({event:'direct_docx_budget_history_unavailable',run_id:intent.run_id,call_id:intent.call_id}); }
         }
-        const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&/^file-authoring-(?:v1|size-repair-[1-9]\d*|direct-financial-repair-v1)$/.test(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
+        const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
           trace: { run_id: intent.run_id, call_id: intent.call_id, logical_call_id: intent.logical_call_id, attempt_no: intent.attempt_no },
           onGatewayRecord:journal.recordGatewayRequest?record=>journal.recordGatewayRequest!(intent,record):undefined,
           onBeforeSpawn:journal.recordExecutionConfig?(effective_timeout_ms,timeout_deadline_at)=>journal.recordExecutionConfig!(intent,{

@@ -1,5 +1,11 @@
 /** Host-only evidence. It records a capture attempt, never permission to send a model request. */
 export const FILE_AUTHORING_CAPTURE_VERSION = 'file-authoring-recovery-capture-v1' as const;
+/** Host call identities eligible for bounded workspace recovery. Also used by PostgreSQL scans. */
+export const FILE_AUTHORING_RECOVERY_CALL_PATTERN = '^file-authoring-(v1|size-repair-[1-9][0-9]*|direct-(financial|table)-repair-v1)$';
+const recoveryCall = new RegExp(FILE_AUTHORING_RECOVERY_CALL_PATTERN);
+export function isFileAuthoringRecoveryCallId(value:unknown):value is string {
+  return typeof value==='string' && value.length<=128 && recoveryCall.exec(value)?.[0]===value;
+}
 export const FILE_AUTHORING_CAPTURE_FAILURES = ['capacity_exceeded','unsafe_workspace','input_conflict','storage_failed','capture_failed'] as const;
 export type FileAuthoringCaptureFailure = typeof FILE_AUTHORING_CAPTURE_FAILURES[number];
 export type FileAuthoringCaptureOutcome =
