@@ -40,7 +40,7 @@ services:
       BB_WORKER_HOST_ID: ${BB_WORKER_HOST_ID:?set the verified Azure execution host ID}
       NODE_OPTIONS: --max-old-space-size=768
       BB_WORKER_LEASE_SECONDS: ${BB_WORKER_LEASE_SECONDS:-120}
-      BB_WORKER_CONCURRENCY: ${BB_WORKER_CONCURRENCY:-1}
+      BB_WORKER_CONCURRENCY: ${BB_WORKER_CONCURRENCY:-5}
       BB_UPLOAD_CONFIRMATION_ENABLED: '0'
     depends_on: !override
       pg-tunnel: {condition: service_healthy}

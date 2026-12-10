@@ -38,7 +38,7 @@ BB_ENV_FILE=<private-env> bash deploy/m1/scripts/role-compose.sh execution ps
 
 `execution` 的编制、复核及放置于该端的解析服务默认 `BB_WORKER_LEASE_SECONDS=120`，为跨云 PG 续租留出余量；可在执行端私有 env 中覆盖为 5–600 的整数秒，未设置或空值均使用 120。现有续租调度为租约的 40%，120 秒租约对应约 48 秒续租间隔。旧同机 Compose 不新增此参数，全局运行时默认仍为 30 秒。该参数不改变 SIGTERM 排空时限；切换前仍须核实在途调用。
 
-执行端编制 worker（更新/生成/问答）的通用槽位数与 `compose.yaml` 相同，读取执行端私有 env 的 `BB_WORKER_CONCURRENCY`，取 1–16 的整数，未设置或空值为 1；复核与解析服务并发仍固定为 1。每个槽位各自运行一个 Codex 进程及 Word 工具，调高前核实编制 worker 的 CPU/内存上限（当前 0.75 CPU / 2G）、执行主机余量、模型供应商限流与跨云 PG 连接。API 侧试用保护仍按 `BB_TRIAL_ACTIVE_RUNS_PER_USER`（默认 2）与 `BB_TRIAL_GLOBAL_ACTIVE_RUNS`（默认 4）限制活跃任务数，单独调高编制槽位不会超过该上限。修改后按普通 `deploy-role.sh execution <sha>` 重建 worker；重建前仍须确认无在途调用。
+执行端编制 worker（更新/生成/问答）的通用槽位数与 `compose.yaml` 相同，读取执行端私有 env 的 `BB_WORKER_CONCURRENCY`，取 1–16 的整数，未设置或空值时执行端默认为 5（`compose.yaml` 旧同机布局仍默认 1）；私有 env 中已有的取值（例如从旧整栈 env 继承的 `1`）优先于默认值。复核与解析服务并发仍固定为 1。每个槽位各自运行一个 Codex 进程及 Word 工具，调高前核实编制 worker 的 CPU/内存上限（当前 0.75 CPU / 2G）、执行主机余量、模型供应商限流与跨云 PG 连接。API 侧试用保护仍按 `BB_TRIAL_ACTIVE_RUNS_PER_USER`（默认 2）与 `BB_TRIAL_GLOBAL_ACTIVE_RUNS`（默认 4）限制活跃任务数，单独调高编制槽位不会超过该上限。修改后按普通 `deploy-role.sh execution <sha>` 重建 worker；重建前仍须确认无在途调用。
 
 ## 私有覆盖、解析放置与独立配置版本（#911）
 
