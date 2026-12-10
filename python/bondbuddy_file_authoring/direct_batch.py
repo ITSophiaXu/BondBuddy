@@ -56,7 +56,7 @@ def _records(root: Path):
             body = document.find(q('body'))
             yield {'file':material['path'],'location':'financial-layout','text':'',
                    'financial_layout':{'file':material['path'],'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
-                                       'headers':headers,'auxiliary':auxiliary,'blocks':layout_document(body,headers)}}
+                                       'headers':headers,'auxiliary':auxiliary,'blocks':layout_document(body,headers,data.get('target',{}).get('issuer_name',''))}}
             for body_index, node in enumerate(body):
                 if node.tag == q('p'):
                     value = paragraph_text(node)
@@ -81,12 +81,19 @@ def _records(root: Path):
             workbook = load_workbook(path, read_only=True, data_only=True)
             try:
                 for sheet in workbook:
-                    financial_rows=[]; preamble=[]; start=None
+                    financial_rows=[]; preamble=[]; prefix=[]; start=None
                     for row_no, row in enumerate(sheet, 1):
                         cells = [f'{cell.coordinate}={cell.value}' for cell in row if cell.value is not None]
                         if start is None:
-                            preamble.extend(str(c.value) for c in row if c.value is not None)
                             if any(re.sub(r'\s','',str(c.value or ''))=='项目' for c in row):start=row_no
+                            else:
+                                # Office cell boundaries delimit independent publisher,
+                                # period and unit declarations; joining them invents names.
+                                for c in row:
+                                    if c.value is None:continue
+                                    text=str(c.value);preamble.append(text)
+                                    prefix.append({'kind':'p','block':len(prefix),'text':text,
+                                        'scope':None,'external':False,'section':'front','heading_rank':None})
                         if start is not None:
                             financial_rows.append([{'row':row_no-1,'cell':i,'col':i,'span':1,'vmerge':None,
                                                     'text':str(c.value) if c.value is not None else ''}
@@ -95,15 +102,16 @@ def _records(root: Path):
                             yield {'file': material['path'], 'location': f'xlsx/{quote(sheet.title, safe="")}/{row_no}', 'text': ' | '.join(cells)}
                     if start is not None:
                         try:
-                            from .financial_occurrences import family, scope
+                            from .financial_occurrences import family, scope, semantic_text
                         except ImportError:
-                            from financial_occurrences import family, scope
-                        context=' '.join(preamble)
+                            from financial_occurrences import family, scope, semantic_text
+                        context='\n'.join(preamble)
+                        evidence=lambda text:semantic_text(text,(data.get('target',{}).get('issuer_name',''),))
                         yield {'file':material['path'],'location':'financial-layout','text':'',
                                'financial_layout':{'file':material['path'],'sheet':sheet.title,
                                    'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
-                                   'headers':context,'blocks':[{'kind':'t','block':0,'title':sheet.title,'context':context,
-                                   'family':family(sheet.title),'scope':scope(sheet.title+' '+context),'external':False,
+                                   'headers':'','blocks':[*prefix,{'kind':'t','block':len(prefix),'title':sheet.title,'context':context,
+                                   'family':family(evidence(sheet.title)),'scope':scope(evidence(sheet.title+' '+context)),'external':False,
                                    'rows':financial_rows}]}}
             finally:
                 workbook.close()

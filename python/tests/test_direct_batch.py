@@ -195,6 +195,8 @@ class DirectBatchTests(unittest.TestCase):
         shutil.copyfile(Path(word_patch.__file__), self.root / 'word_patch.py')
         from bondbuddy_file_authoring import financial_occurrences
         shutil.copyfile(Path(financial_occurrences.__file__), self.root / 'financial_occurrences.py')
+        shutil.copytree(Path(financial_occurrences.__file__).parent / 'financial', self.root / 'financial',
+                        ignore=shutil.ignore_patterns('__pycache__'))
         completed = subprocess.run([sys.executable, '-X', 'utf8', 'direct_batch.py', 'index'], cwd=self.root,
                                    capture_output=True, text=True, encoding='utf-8', check=True)
         self.assertGreater(json.loads(completed.stdout)['records'], 2)

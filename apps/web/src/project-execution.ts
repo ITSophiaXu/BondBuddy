@@ -1,3 +1,4 @@
+import {directFinancialStatusText} from '@bondbuddy/contracts';
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
 import {int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
@@ -576,7 +577,7 @@ export class ProjectExecution {
       void this.api.request<{page_check:{status:string;baseline_pages:number;result_pages:number};financial_check:{status:string;compared:number;issues:{code:string}[];unchecked:string[]};download_url:string}>(
         'GET',`/runs/${encodeURIComponent(run.run_id)}/work-draft`,undefined,{},this.controller.signal).then(result=>{
           if(!target.isConnected)return;
-          target.innerHTML=`<p>页数：原稿 ${result.page_check.baseline_pages} 页，成稿 ${result.page_check.result_pages} 页；${result.page_check.status==='mismatch'?'超出阈值':'通过'}。</p><p>财务勾稽：${result.financial_check.status==='mismatch'?'存在确定性不一致':result.financial_check.status==='not_checked'?'部分项目未核对':'已核对且一致'}；已比较 ${result.financial_check.compared} 项。</p>${result.financial_check.issues.length?`<p>不一致项目：${esc(result.financial_check.issues.map(issue=>issue.code).join('、'))}</p>`:''}${result.financial_check.unchecked.length?`<p>未核对：${esc(result.financial_check.unchecked.join('、'))}</p>`:''}<a class="button secondary" href="${esc(result.download_url)}">下载修订工作稿</a>`;
+          target.innerHTML=`<p>页数：原稿 ${result.page_check.baseline_pages} 页，成稿 ${result.page_check.result_pages} 页；${result.page_check.status==='mismatch'?'超出阈值':'通过'}。</p><p>财务勾稽：${directFinancialStatusText(result.financial_check.status as 'passed'|'mismatch'|'not_checked'|'rolled_back')}；已比较 ${result.financial_check.compared} 项。</p>${result.financial_check.issues.length?`<p>不一致项目：${esc(result.financial_check.issues.map(issue=>issue.code).join('、'))}</p>`:''}${result.financial_check.unchecked.length?`<p>未核对：${esc(result.financial_check.unchecked.join('、'))}</p>`:''}<a class="button secondary" href="${esc(result.download_url)}">下载修订工作稿</a>`;
         }).catch(error=>{if(target.isConnected)target.textContent=friendlyError(error,'download');});
     });
     for (const [id, action] of [['cancel-run','cancel'],['resume-run','resume'],['pause-run','pause']] as const) {
