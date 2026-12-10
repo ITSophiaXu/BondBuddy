@@ -101,9 +101,14 @@ class RelativeOriginalPopulationTests(unittest.TestCase):
    if mode.endswith('_level'):
     # This untracked outline change must not borrow immutable original evidence.
     outline(node,1);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
+   elif mode in ('anchor','anchor_rename'):
+    # C39 revises the former literal-only policy: a tracked rename with proved
+    # paragraph lineage is tested positively in test_renamed_root_provenance.
+    # These cases still reject a renamed root WITHOUT immutable rejection proof.
+    text_node(node,new);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
    else:Patcher(x.original._element,True,AUTHOR).patch(node,old,new);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
    with self.subTest(mode=mode):
-    if not mode.endswith('_level'):self.assertEqual(signature(resolve_revisions(copy.deepcopy(before),False,AUTHOR)),signature(original))
+    if not mode.endswith('_level') and mode not in ('anchor','anchor_rename'):self.assertEqual(signature(resolve_revisions(copy.deepcopy(before),False,AUTHOR)),signature(original))
     self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
 
  def test_relative_declaration_does_not_replace_local_explicit_population(self):

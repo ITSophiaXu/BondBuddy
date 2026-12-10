@@ -215,16 +215,89 @@ def _population_literals(view,record,reviewer):
     return declared
 
 
+def _original_paragraphs(root,reviewer):
+    """Independent paragraph origins, never a financial match or a write verdict.
+
+    This extra permission supports only the explicit body grammar. Fresh plain
+    markers stay in a private clone, so they cannot alter drawing namespaces or
+    trust an input-supplied origin. Cache exact raw structure, not source verdicts.
+    """
+    from collections import OrderedDict
+    from lxml import etree as E
+    from .check import resolve_revisions,signature
+    original=getattr(reviewer,'retention_original',None);author=getattr(reviewer,'retention_author',None)
+    if original is None or not author:return {}
+    body=root.find(q('body'));old_body=original.find(q('body'))
+    if body is None or old_body is None:return {}
+    transparent={q('bookmarkStart'),q('bookmarkEnd')}
+    allowed={q('p'),q('tbl'),q('sectPr')}|transparent
+    if any(n.tag not in allowed for b in (body,old_body) for n in b):return {}
+    # Standard empty navigation anchors have no heading/content semantics.
+    # Their names/IDs are never consulted, and nonempty lookalikes stay unknown.
+    if any((b.text or '').strip() or any((n.tail or '').strip() for n in b) for b in (body,old_body)):return {}
+    if any(len(n) or (n.text or '').strip() for b in (body,old_body) for n in b if n.tag in transparent):return {}
+    if root is original:return {i:i for i,n in enumerate(body) if n.tag==q('p')}
+    key=(E.tostring(root),E.tostring(original),author)
+    cache=getattr(reviewer,'_paragraph_lineage_cache',None)
+    if cache is None:cache=OrderedDict();reviewer._paragraph_lineage_cache=cache
+    if key in cache:cache.move_to_end(key);return dict(cache[key])
+    marked=copy.deepcopy(root);marker='bb-original-paragraph-block'
+    for i,n in enumerate(marked.find(q('body'))):
+        if n.tag==q('p'):n.attrib.pop(marker,None);n.set(marker,str(i))
+    try:resolve_revisions(marked,False,author)
+    except ValueError:return {}
+    old=[(i,n) for i,n in enumerate(old_body) if n.tag not in transparent]
+    rejected=[n for n in marked.find(q('body')) if n.tag not in transparent]
+    if len(old)!=len(rejected) or any(a.tag!=b.tag or signature(a)!=signature(b) for (_,a),b in zip(old,rejected)):return {}
+    result={}
+    for (i,_),n in zip(old,rejected):
+        if n.tag!=q('p'):continue
+        try:physical=int(n.get(marker))
+        except (ValueError,TypeError):return {}
+        if physical in result:return {}
+        result[physical]=i
+    cache[key]=dict(result)
+    while len(cache)>3:cache.popitem(last=False)
+    return result
+
+
+def _same_relative_paragraphs(view,reviewer,expected_context,current_context):
+    """Allow only an anchor-title rename after proving both original root IDs."""
+    for context in (expected_context,current_context):
+        witnesses=context.get('relative_witness',())
+        if not witnesses or any(not isinstance(w,(tuple,list)) or len(w)!=5 or not w[1] or not w[3] for w in witnesses):return False
+    original=getattr(reviewer,'retention_original',None);node=view.get('node')
+    if original is None or node is None:return False
+    body=node.getparent()
+    if body is None or body.tag!=q('body'):return False
+    root=body.getparent()
+    if root is None or root.tag!=q('document'):return False
+    def normalized(context,origins):
+        rows=context.get('relative_root_blocks',());result=[]
+        if not rows:return None
+        for row in rows:
+            if not isinstance(row,(tuple,list)) or len(row)!=6:return None
+            declaration,anchor,anchor_level,target,target_level,title=row
+            if not isinstance(declaration,str) or not declaration or not isinstance(title,str) or not title:return None
+            if any(type(x) is not int for x in (anchor,anchor_level,target,target_level)):return None
+            if anchor_level!=0 or target_level!=0 or anchor not in origins or target not in origins or origins[anchor]==origins[target]:return None
+            result.append((declaration,origins[anchor],anchor_level,origins[target],target_level,title))
+        return tuple(sorted(result))
+    left=normalized(expected_context,_original_paragraphs(original,reviewer))
+    return left is not None and left==normalized(current_context,_original_paragraphs(root,reviewer))
+
+
 def _state_population_proven(view,record,reviewer,expected_scope=None,expected_context=None):
     expected=expected_scope or (record['key'][1] if record.get('key') else (record.get('preservation_gap') or {}).get('scope'))
     declared=_population_literals(view,record,reviewer)
     if declared:return declared=={expected}
     context=view.get('population_context') or {}
+    if not (_pending_state_claim(record) and context.get('version')==REVIEW_RULES['original_population_context']['version'] and
+            context.get('status')=='proven' and context.get('scope')==expected):return False
     if expected_context is not None:
         original=expected_context.get('relative_witness');current=context.get('relative_witness')
-        if (original or current) and original!=current:return False
-    return bool(_pending_state_claim(record) and context.get('version')==REVIEW_RULES['original_population_context']['version'] and
-                context.get('status')=='proven' and context.get('scope')==expected)
+        if (original or current) and original!=current and not _same_relative_paragraphs(view,reviewer,expected_context,context):return False
+    return True
 
 
 def _pending_state_claim(record):
