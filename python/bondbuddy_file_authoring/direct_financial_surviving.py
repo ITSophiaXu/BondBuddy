@@ -18,7 +18,7 @@ def _raw_claim(record):
     claim=record.get('raw_original_row');rule=REVIEW_RULES['surviving_original_rows']
     if record.get('key') is not None or not isinstance(claim,dict) or claim.get('version')!=rule['raw_claim_version']:
         return None
-    if not isinstance(claim.get('owner'),str) or not claim['owner'] or not claim.get('perimeter') or claim.get('role') not in rule['roles']:
+    if not isinstance(claim.get('owner'),str) or not claim['owner'] or not isinstance(claim.get('perimeter'),str) or claim.get('role') not in rule['roles']:
         return None
     if (claim.get('scope_status'),claim.get('scope')) not in {('unconfirmed',None),('explicit','parent'),('explicit','consolidated')}:
         return None
