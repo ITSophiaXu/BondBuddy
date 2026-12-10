@@ -142,7 +142,7 @@ class OpaqueOriginalColumnClaimTests(unittest.TestCase):
                         grid=table.find(f.q('tblGrid'))
                         if grid is not None:grid.append(copy.deepcopy(list(grid)[source_col]))
                         for row in table.findall(f.q('tr')):
-                            cell=copy.deepcopy(row.findall(f.q('tc'))[source_col]);row.append(cell)
+                            cell=resolve_revisions(copy.deepcopy(row.findall(f.q('tc'))[source_col]),True,AUTHOR);row.append(cell)
                             for n in cell.iter(f.q('t'),f.q('delText')):
                                 if n.text:n.text=n.text.replace(OPAQUE,OPAQUE+'乙')
                 if mode=='duplicate_model_header':
