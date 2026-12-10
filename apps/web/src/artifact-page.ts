@@ -1,3 +1,4 @@
+import {financialStatusMarkup} from './financial-status.js';
 import { ApiClient, ApiError, type Dto } from './api';
 import { ArtifactDownloads, artifactError, artifactFilename } from './artifact-download';
 import { date, esc } from './ui';
@@ -69,15 +70,16 @@ export class ArtifactPage {
       <section class="panel artifact-page artifact-download-panel" aria-labelledby="artifact-downloads"><h2 id="artifact-downloads" tabindex="-1">下载募集书</h2>
         <p class="muted" data-artifact-result-context hidden>本轮成果 · ${artifact.display_version ? `第 ${artifact.display_version} 版` : '显示版本未提供'} · 任务记录时间 <time datetime="${esc(run.updated_at)}">${esc(date(run.updated_at))}</time></p>
         ${artifact.delivery_status === 'test_only' ? '<p>内部测试工作稿·未经专业审核·不得对外使用</p>' : ''}
+        ${directChecks&&directChecks.financial_check.status!=='passed'?'<p role="alert">工作稿／未通过财务核验，请逐项核对下列待确认事项。</p>':''}
         <div class="artifact-files">${files.map((file, index) => `<article class="artifact-file ${index === 0 ? 'artifact-file-primary' : ''}"><h3>${file.label}${file.variant === 'clean' ? '<span class="artifact-recommended">推荐阅读</span>' : ''}</h3><p>${file.description}</p><button class="button ${index === 0 ? 'primary' : 'secondary'}" data-artifact-file="${index}">下载${file.label}</button><p class="artifact-download-status" data-download-status="${index}" role="status"></p></article>`).join('')}</div>
         ${delivery ? `<p class="artifact-download-note">${single?'修订稿':'两版均'}可能保留待人工确认的标记或批注，请在使用前核对。</p>` : ''}
         <a class="button secondary" href="#consistency?${esc(consistency.toString())}">检查文件一致性</a>
       </section>
       <section class="panel artifact-page" aria-labelledby="artifact-summary"><h2 id="artifact-summary">${artifact.delivery_status === 'test_only' ? '内部测试工作稿·未经专业审核·不得对外使用' : pending ? '工作稿已生成，含待人工确认事项' : '工作稿已生成'}</h2>
-        <p>${single?'修订稿已生成，可以下载。':generatedPair ? '修订版和清洁版已生成，可以下载。' : '文件已通过服务端交付检查；生成完成不表示业务事实已全部确认或达到正式申报条件。'}</p>
-        ${directChecks?`<div class="artifact-review"><h3>本次检查状态</h3><p>页数：原稿 ${directChecks.page_check.baseline_pages} 页，成稿 ${directChecks.page_check.result_pages} 页。${directChecks.page_check.status==='mismatch'?`成稿页数低于原稿的 ${Math.round(directChecks.page_check.minimum_ratio*100)}%，请核对是否有正文遗漏或排版变化；页数差距不影响下载。`:'未触发页数差距提示。'}</p><p>财务勾稽：${directChecks.financial_check.status==='passed'?'所列财务位置一致':directChecks.financial_check.status==='not_checked'?'部分项目未核对':'存在不一致'}；已比较 ${directChecks.financial_check.compared} 项。</p>${directChecks.financial_check.coverage?'<p>固定位置 '+directChecks.financial_check.coverage.total+' 个，已覆盖 '+directChecks.financial_check.coverage.covered+' 个；未覆盖 '+directChecks.financial_check.coverage.uncovered+' 个，待核 '+directChecks.financial_check.coverage.unresolved+' 个。</p>':''}${directChecks.financial_check.unchecked.length?`<p>未核对：${esc(directChecks.financial_check.unchecked.join('、'))}</p>`:''}</div>`:''}
+        <p>${directChecks&&directChecks.financial_check.status!=='passed'?'工作稿已生成，可以下载；财务核验尚未通过。':single?'修订稿已生成，可以下载。':generatedPair ? '修订版和清洁版已生成，可以下载。' : '文件已通过服务端交付检查；生成完成不表示业务事实已全部确认或达到正式申报条件。'}</p>
+        ${directChecks?`<div class="artifact-review"><h3>本次检查状态</h3><p>页数：原稿 ${directChecks.page_check.baseline_pages} 页，成稿 ${directChecks.page_check.result_pages} 页。${directChecks.page_check.status==='mismatch'?`成稿页数低于原稿的 ${Math.round(directChecks.page_check.minimum_ratio*100)}%，请核对是否有正文遗漏或排版变化；页数差距不影响下载。`:'未触发页数差距提示。'}</p>${financialStatusMarkup(directChecks.financial_check)}${directChecks.financial_check.coverage?'<p>固定位置 '+directChecks.financial_check.coverage.total+' 个，已覆盖 '+directChecks.financial_check.coverage.covered+' 个；未覆盖 '+directChecks.financial_check.coverage.uncovered+' 个，待核 '+directChecks.financial_check.coverage.unresolved+' 个。</p>':''}${directChecks.financial_check.unchecked.length?`<p>未核对：${esc(directChecks.financial_check.unchecked.join('、'))}</p>`:''}</div>`:''}
         ${delivery ? `<p>${delivery.baseline_kind === 'none' ? '本次为首次编制，没有历史修订对照。' : delivery.replacements !== null && delivery.columns !== null ? `本轮完成 ${delivery.replacements} 处替换、${delivery.columns} 处表格增列。` : ''}</p>${delivery.source_issuer ? `<p>${delivery.baseline_kind === 'project_output' ? '对照本项目上一版成果，发行人：' : '对照原稿企业：'}${esc(delivery.source_issuer)}${delivery.baseline_kind === 'reconstructed_pdf' ? '；原稿来自 PDF，请核对转换后的排版。' : ''}</p>` : ''}
-          ${generatedPair ? '' : `
+          ${`
           <div class="artifact-review" aria-labelledby="artifact-review-title"><h3 id="artifact-review-title">待人工确认（${pending} 项）</h3>
           ${pending ? `<ul>${delivery.pending_review.map(item => `<li><p>${esc(item.message)}</p><span class="muted">原文记录：${esc(item.record_id)}</span></li>`).join('')}</ul>${pending > delivery.pending_review.length ? '<p>部分待确认详情尚未提供，请核对 Word 内的标记与批注。</p>' : ''}` : '<p>本轮交付摘要未列出待确认项，仍需核对原始材料和工作稿。</p>'}</div>`}` : '<p class="muted">此历史成果未提供变更摘要或待确认清单，请核对文档内容。</p>'}
       </section>

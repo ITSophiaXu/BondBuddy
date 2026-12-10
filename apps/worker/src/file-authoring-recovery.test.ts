@@ -1,7 +1,10 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, link } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join,resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { digest } from '@bondbuddy/api/data';
 import { validFileAuthoringRecovery } from '@bondbuddy/api/queue';
@@ -231,7 +234,13 @@ for (const direct of [false, true]) test(direct
   : 'authoring failure checkpoints work and the next authorized stage prepares a fresh context with the saved edits', async () => {
   const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-file-recovery-stage-'));
   try {
-    const source = Buffer.from('synthetic pinned original'); f.objects.set('source', source);
+    // A real direct workspace now refuses an unreadable original before the
+    // supplier call; exercise recovery with a valid PR0-generated package.
+    const source = direct ? (await promisify(execFile)(
+      process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',
+      ['-c', 'import sys;from financial_checker.fixtures import generate;generate(case="correct").original.save(sys.stdout.buffer)'],
+      {encoding:'buffer',env:{...process.env,PYTHONPATH:join(resolve(fileURLToPath(import.meta.url),'../../../..'),'python/tests')}})).stdout
+      : Buffer.from('synthetic pinned original'); f.objects.set('source', source);
     const pin = { material_id: 'source', material_version: 1, sha256: digest(source), role: 'historical' };
     const input: UnifiedInput = { requirements: [], materials: [{ pin, filename: 'source.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', objectKey: 'source', records: [], pending: [] }],
       manifest: { issuer_name: 'Synthetic issuer', market: 'sse', offering: 'private', materials: [pin], update_details: { ...emptyUpdateDetails(), authoring_mode: 'unified_v1' },
