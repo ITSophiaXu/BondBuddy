@@ -526,6 +526,9 @@ def repair_document(root,plan,author,review_sources=None):
     retained=retained_rows+preserve_original(root,candidate,reviewer,author)
     warm_started=time.perf_counter()
     transactions,outcomes=commit_groups(root,candidate,reviewer,author,proposed.get('_inserted_disclosures',()))
+    from ..direct_financial_surviving import settle as settle_pending_original
+    retained,pending_transactions,outcomes=settle_pending_original(root,reviewer,author,retained,outcomes)
+    transactions.extend(pending_transactions)
     body=root.find(q('body'))
     from .prose_locator import original_paragraphs
     report=audit(plan,layout_document(body),provenance=original_paragraphs(root,original if review_sources.get('baseline') else None,author))
@@ -552,13 +555,12 @@ def repair_document(root,plan,author,review_sources=None):
     report['covered']=report['correct']+report['missing']+report['wrong']
     report['corrected']=[p['id'] for p in report['positions'] if p['verdict']=='correct' and
                          p['id'] in proposed.get('corrected',[]) and outcome_at(p,outcomes,root)=='committed']
-    if 'rolled_back' in outcomes.values():
+    if 'rolled_back' in outcomes.values() or any(g['status']=='rolled_back' for g in pending_transactions):
         report['repair_status']='rolled_back'
         report['unresolved_sources']=list(report.get('unresolved_sources',[]))+['independent_group_rolled_back']
     report['groups']=transactions+[{'status':'unresolved','position_id':p['id'],'reason':p.get('reason','unresolved')}
                                    for p in report['positions'] if p['verdict']=='unresolved' and
                                    outcome_at(p,outcomes,root)!='rolled_back']
-    retained=[r for r in retained if outcomes.get((r['block'],'block',0),outcomes.get((r['block'],'row',r['row'])))=='committed']
     report['original_retention']={'restored':len(retained),'status':'pending_source_confirmation' if retained else 'unchanged','cells':retained}
     if retained:report['unresolved_sources'].append('original_restored_pending_source')
     report['independent_review_version']=REVIEW_VERSION

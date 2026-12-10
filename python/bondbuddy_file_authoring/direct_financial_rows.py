@@ -180,4 +180,6 @@ def restored_record(record,before,after,reviewer,observations=None,views=None,co
             expected=spec['old']['literal'] if ci==row['label'] else literals.get(ci,('待核',None))[0]
             if paragraph_text(node.find(q('p')))!=expected:return False
         return True
-    return False
+    from .direct_financial_surviving import restored_record as surviving_record
+    if len(context)<2:context.append([])
+    return surviving_record(record,before,after,reviewer,observations,views,context[1])
