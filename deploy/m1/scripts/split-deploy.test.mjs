@@ -57,6 +57,15 @@ test('execution lease defaults and overrides reach all three groups without loca
   assert.ok(services.worker.depends_on['integrity-beijing-tunnel']);
  }
 });
+test('execution authoring concurrency follows BB_WORKER_CONCURRENCY; review and parse stay single-slot', () => {
+ for(const value of [undefined, '']) {
+  const {services}=config('execution',value===undefined?{}:{BB_WORKER_CONCURRENCY:value});
+  assert.equal(services.worker.environment.BB_WORKER_CONCURRENCY,'1');
+ }
+ const {services}=config('execution',{BB_WORKER_CONCURRENCY:'5'});
+ assert.equal(services.worker.environment.BB_WORKER_CONCURRENCY,'5');
+ for(const name of ['worker-review','worker-parse']) assert.equal(services[name].environment.BB_WORKER_CONCURRENCY,'1',name);
+});
 test('execution lease setting does not change the legacy same-host environment', () => {
  const legacy=JSON.parse(execFileSync('docker',['compose','--project-directory',join(root,'deploy/m1'),'-f',join(root,'deploy/m1/compose.yaml'),
   '--env-file',envFile('legacy',{BB_WORKER_LEASE_SECONDS:'180'}),'config','--format','json'],
