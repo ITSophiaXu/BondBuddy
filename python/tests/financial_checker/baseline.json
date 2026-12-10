@@ -1,0 +1,2536 @@
+{
+  "schema": "synthetic-financial-score-v1",
+  "totals": {
+    "corrected": 19,
+    "broken": 6,
+    "unresolved": 3,
+    "maintained_correct": 745,
+    "maintained_wrong": 3,
+    "total": 773
+  },
+  "cases": [
+    {
+      "transform": "identity",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "identity",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 357,
+        "maintained_wrong": 0,
+        "total": 357
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 357,
+        "maintained_wrong": 0,
+        "total": 357
+      },
+      "failures": [],
+      "denominator": 357
+    },
+    {
+      "transform": "identity",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "identity",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rename",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rename",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rename",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rename",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "members",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "members",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "members",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "members",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "scale",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "scale",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "scale",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "scale",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "perturb",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "perturb",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "perturb",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "perturb",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "annual",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "annual",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "annual",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "annual",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "quarter",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "quarter",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "quarter",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "quarter",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "half",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "half",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "half",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "half",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "unit",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "unit",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "unit",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "unit",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "precision",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "precision",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "precision",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "precision",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rows",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rows",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rows",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "rows",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "columns",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "failures": [
+        {
+          "id": "cell-0",
+          "verdict": "maintained_wrong",
+          "root": "R10"
+        }
+      ],
+      "denominator": 0
+    },
+    {
+      "transform": "columns",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 0
+    },
+    {
+      "transform": "columns",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 0
+    },
+    {
+      "transform": "columns",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 0
+    },
+    {
+      "transform": "tables",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "tables",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "tables",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "tables",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "sections",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "sections",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "sections",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "sections",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "continued",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "continued",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "continued",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "continued",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "omitted_header",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "omitted_header",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "omitted_header",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "omitted_header",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 2,
+        "unresolved": 0,
+        "maintained_correct": 2,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [
+        {
+          "id": "cell-2",
+          "verdict": "broken",
+          "root": "R2"
+        },
+        {
+          "id": "cell-3",
+          "verdict": "broken",
+          "root": "R2"
+        }
+      ],
+      "denominator": 4
+    },
+    {
+      "transform": "alias",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "alias",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "alias",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "alias",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "width",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "failures": [
+        {
+          "id": "cell-0",
+          "verdict": "maintained_wrong",
+          "root": "R10"
+        }
+      ],
+      "denominator": 4
+    },
+    {
+      "transform": "width",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "width",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "width",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "ordinal",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 3,
+        "maintained_wrong": 1,
+        "total": 4
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 3,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "ordinal",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "ordinal",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "ordinal",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 4,
+        "maintained_wrong": 0,
+        "total": 4
+      },
+      "failures": [],
+      "denominator": 4
+    },
+    {
+      "transform": "R1",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R2",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R3",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 1,
+        "unresolved": 0,
+        "maintained_correct": 0,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [
+        {
+          "id": "R3",
+          "verdict": "broken",
+          "root": "R3"
+        }
+      ],
+      "denominator": 5
+    },
+    {
+      "transform": "R4",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R6",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 0,
+        "maintained_wrong": 1,
+        "total": 1
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 0,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R7",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 0,
+        "maintained_wrong": 1,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 0,
+        "maintained_wrong": 1,
+        "total": 1
+      },
+      "failures": [
+        {
+          "id": "R7",
+          "verdict": "maintained_wrong",
+          "root": "R7"
+        }
+      ],
+      "denominator": 8
+    },
+    {
+      "transform": "R8",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R9",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 1,
+        "maintained_correct": 0,
+        "maintained_wrong": 1,
+        "total": 1
+      },
+      "host": {
+        "corrected": 1,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 0,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R10",
+      "case": "update",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 7
+    },
+    {
+      "transform": "R1",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R2",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R3",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 1,
+        "unresolved": 0,
+        "maintained_correct": 0,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [
+        {
+          "id": "R3",
+          "verdict": "broken",
+          "root": "R3"
+        }
+      ],
+      "denominator": 5
+    },
+    {
+      "transform": "R4",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R6",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R7",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 8
+    },
+    {
+      "transform": "R8",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R9",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R10",
+      "case": "correct",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 7
+    },
+    {
+      "transform": "R1",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R2",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R3",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 1,
+        "unresolved": 0,
+        "maintained_correct": 0,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [
+        {
+          "id": "R3",
+          "verdict": "broken",
+          "root": "R3"
+        }
+      ],
+      "denominator": 5
+    },
+    {
+      "transform": "R4",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R6",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R7",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 8
+    },
+    {
+      "transform": "R8",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R9",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R10",
+      "case": "missing",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 7
+    },
+    {
+      "transform": "R1",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R2",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R3",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 1,
+        "unresolved": 0,
+        "maintained_correct": 0,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [
+        {
+          "id": "R3",
+          "verdict": "broken",
+          "root": "R3"
+        }
+      ],
+      "denominator": 5
+    },
+    {
+      "transform": "R4",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 6
+    },
+    {
+      "transform": "R6",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R7",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 8
+    },
+    {
+      "transform": "R8",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R9",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 1,
+        "maintained_wrong": 0,
+        "total": 1
+      },
+      "failures": [],
+      "denominator": 5
+    },
+    {
+      "transform": "R10",
+      "case": "ambiguous",
+      "model": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "host": {
+        "corrected": 0,
+        "broken": 0,
+        "unresolved": 0,
+        "maintained_correct": 6,
+        "maintained_wrong": 0,
+        "total": 6
+      },
+      "failures": [],
+      "denominator": 7
+    }
+  ],
+  "elapsed_seconds": 26.989,
+  "generalization": "unproven; private holdout not scored",
+  "oracle_sha256": {
+    "fixtures.py": "77801e75a2f5c7bbfd0e13c432d51a322d78f24f6139e448dfb15950f38b3c7f",
+    "oracle.py": "ef6bceb280108bcbd6e7c2f931ecb4fee211d6db598d73462f5f17f663c12f97"
+  }
+}

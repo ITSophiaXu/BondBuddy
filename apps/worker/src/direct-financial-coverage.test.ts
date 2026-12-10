@@ -16,7 +16,7 @@ function fixture(){
   const prefix='owners/owner/projects/project/runs/run/file-authoring/';
   const objects=new Map<string,Buffer>();
   const file=(name:string,bytes:Buffer)=>{const key=prefix+digest(bytes)+'/'+name;objects.set(key,bytes);return {key,sha256:digest(bytes),byte_size:bytes.length};};
-  const plan=Buffer.from(JSON.stringify({version:'financial-occurrences-v1',input_hash:hash,baseline_sha256:digest(base),positions:[]}));
+  const plan=Buffer.from(JSON.stringify({version:'financial-occurrences-v2',input_hash:hash,baseline_sha256:digest(base),positions:[]}));
   const value:FileAuthoringResult={version:'codex-file-word-v1',input_hash:hash,
     files:{'baseline.docx':file('baseline.docx',base),'tracked.docx':file('tracked.docx',tracked),
       'input.json':file('input.json',Buffer.from(JSON.stringify({input_hash:hash,baseline_sha256:digest(base),revision_author:'BondBuddy-test'}))),
@@ -28,11 +28,21 @@ function fixture(){
   return {ctx,value,objects,file,plan,tracked};
 }
 
+test('original source integrity failures stop before rendering',async()=>{
+  const f=fixture();let rendered=false;
+  const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>{throw Error('INPUT_REVISION_CONFLICT');},
+    renderDirect:async()=>{rendered=true;throw Error('must not render');}
+  }).run(f.ctx);
+  assert.equal(outcome.kind,'fail');assert.equal(rendered,false);
+});
+
 test('new financial coverage preserves delivery on unresolved findings without another render or financial model round',async()=>{
   const f=fixture();let renders=0,legacyChecks=0;
   const repaired=Buffer.from('synthetic corrected tracked'),clean=Buffer.from('synthetic accepted corrected');
   const coverage={total:4,covered:2,correct:1,missing:1,wrong:0,uncovered:1,unresolved:1};
   const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
     auditTables:async()=>({version:'direct-table-audit-v1',source_tables:0,retained_source_tables:0,
       deleted_source_tables:[],inserted_tables:0,accepted_tables:0,ledger_version:null,reviewed_deletions:0,issues:[]}),
     renderDirect:async input=>{renders++;assert.deepEqual(input.financialPlan,f.plan);return {tracked:repaired,clean,
@@ -52,7 +62,10 @@ test('new financial coverage preserves delivery on unresolved findings without a
   assert.equal((outcome.wordSummary!.pending_review as {record_id:string}[])[0].record_id,'financial-coverage');
   const checks=outcome.wordSummary!.direct_checks as {tracked:{key:string};financial_audit:{key:string}};
   assert.deepEqual(f.objects.get(checks.tracked.key),repaired);
-  assert.equal(f.objects.get(checks.financial_audit.key)!.toString(),'{"synthetic":true}');
+  const audit=JSON.parse(f.objects.get(checks.financial_audit.key)!.toString());
+  assert.equal(audit.synthetic,true);
+  assert.deepEqual(audit.delivered_sha256,{tracked:digest(repaired),clean:digest(clean)});
+  assert.equal(outcome.wordSummary!.financial_delivery_state,'work_draft');
   assert.deepEqual(f.ctx.checkpoint,{});
 });
 
@@ -83,6 +96,7 @@ test('single-revision financial corrections and table findings survive together 
   const f=fixture();f.value.summary.delivery_policy='generated_revision_v1';
   const repaired=Buffer.from('synthetic single corrected tracked');let renderCalls=0,tableCalls=0;
   const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
     renderDirect:async()=>{throw Error('Pair renderer must not run');},
     renderDirectRevision:async input=>{
       renderCalls++;assert.deepEqual(input.financialPlan,f.plan);
@@ -107,4 +121,41 @@ test('single-revision financial corrections and table findings survive together 
   const checks=outcome.wordSummary!.direct_checks as {tracked:{key:string};table_coverage:{issues:unknown[]};financial_audit:{key:string}};
   assert.deepEqual(f.objects.get(checks.tracked.key),repaired);
   assert.equal(checks.table_coverage.issues.length,1);assert.ok(f.objects.has(checks.financial_audit.key));
+});
+
+
+test('mismatch without a frozen plan remains downloadable and lists every missing and wrong position',async()=>{
+  const f=fixture();delete f.value.files['financial-plan.json'];
+  const issues=[{code:'FINANCIAL_MISSING',position_id:'position-a',metric:'资产总计',period:'synthetic-a'},
+    {code:'FINANCIAL_WRONG',position_id:'position-b',metric:'负债合计',period:'synthetic-b'}];
+  const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
+    renderDirect:async()=>({clean:Buffer.from('synthetic clean'),pages:{version:'direct-docx-page-v1',status:'passed',
+      baseline_pages:3,result_pages:3,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'}}),
+    financialCheck:async()=>({version:'direct-financial-v1',status:'mismatch',compared:2,issues,unchecked:[]}),
+    auditTables:async()=>({version:'direct-table-audit-v1',source_tables:0,retained_source_tables:0,deleted_source_tables:[],
+      inserted_tables:0,accepted_tables:0,ledger_version:null,reviewed_deletions:0,issues:[]})
+  }).run(f.ctx);
+  assert.equal(outcome.kind,'deliver');if(outcome.kind!=='deliver')throw Error('expected work draft');
+  assert.equal(outcome.wordSummary!.financial_delivery_state,'work_draft');
+  const pending=outcome.wordSummary!.pending_review as {message:string}[];
+  assert.equal(pending.length,2);assert.match(pending[0]!.message,/position-a.*资产总计.*synthetic-a/);
+  assert.match(pending[1]!.message,/position-b.*负债合计.*synthetic-b/);
+});
+
+test('stale financial audit hashes cannot accompany a passed financial status',async()=>{
+  const f=fixture();
+  const outcome=await fileAuthoringDeliveryStage({
+    loadFinancialSources:async()=>({issuer_name:'synthetic',materials:[]}),
+    renderDirect:async()=>({tracked:f.tracked,clean:Buffer.from('synthetic clean'),pages:{version:'direct-docx-page-v1',status:'passed',
+      baseline_pages:3,result_pages:3,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'},
+      financialCheck:{version:'direct-financial-v1',status:'passed',compared:1,issues:[],unchecked:[]},
+      financialAudit:Buffer.from(JSON.stringify({delivered_sha256:{tracked:'f'.repeat(64)}}))}),
+    auditTables:async()=>({version:'direct-table-audit-v1',source_tables:0,retained_source_tables:0,deleted_source_tables:[],
+      inserted_tables:0,accepted_tables:0,ledger_version:null,reviewed_deletions:0,issues:[]})
+  }).run(f.ctx);
+  assert.equal(outcome.kind,'deliver');if(outcome.kind!=='deliver')throw Error('expected work draft');
+  const check=(outcome.wordSummary!.direct_checks as {financial_check:{status:string;unchecked:string[]}}).financial_check;
+  assert.equal(check.status,'not_checked');assert.ok(check.unchecked.includes('financial_audit_hash_mismatch'));
+  assert.equal(outcome.wordSummary!.financial_delivery_state,'work_draft');
 });
