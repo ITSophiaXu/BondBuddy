@@ -114,7 +114,11 @@ class RawObservationInventoryTests(unittest.TestCase):
             ledger=self.inventory(f.build_plan(data,layouts));entries=[r for r in ledger['entries'] if r['file']=='statements.xlsx']
             wanted='xlsx/'+quote(x.workbook.active.title,safe='')+'/C4'
             cells=[r for r in entries if r['location']==wanted]
-            self.assertEqual(len(cells),1);self.assertEqual(cells[0]['text'],str(x.workbook.active.cell(4,3).value))
+            from openpyxl import load_workbook
+            actual_book=load_workbook(root/'statements.xlsx',read_only=True,data_only=True)
+            try:actual_literal=str(actual_book.active.cell(4,3).value)
+            finally:actual_book.close()
+            self.assertEqual(len(cells),1);self.assertEqual(cells[0]['text'],actual_literal)
             preamble=[r for r in entries if r['kind']=='context']
             self.assertTrue(preamble);self.assertTrue(all(r.get('location_status')=='logical_context_physical_cell_unbound' for r in preamble))
 
