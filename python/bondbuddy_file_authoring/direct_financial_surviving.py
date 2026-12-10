@@ -24,6 +24,8 @@ def _raw_claim(record):
         return None
     if not claim.get('members') or tuple(claim['members'])!=tuple(record.get('row_member_path',())):
         return None
+    if not isinstance(claim.get('column_claim'),str):
+        return None
     if tuple(claim.get('period',()))!=tuple(record.get('period_claim',())) or claim.get('unit')!=record.get('unit'):
         return None
     return claim
@@ -73,7 +75,7 @@ def _row(view,index,pending=False):
 def _column(record):
     claim=original._claim(record);key=record.get('key');gap=original._pending_state_claim(record)
     raw=_raw_claim(record)
-    population=((raw['owner'],'raw_pending',raw['scope_status'],raw['scope'],raw['role'],raw['perimeter']) if raw else
+    population=((raw['owner'],'raw_pending',raw['scope_status'],raw['scope'],raw['role'],raw['perimeter'],raw['column_claim']) if raw else
                 (key[0],key[1]) if key else (gap['owner'],gap['scope']))
     return (*population,tuple(record.get('period_claim',())),record.get('unit'),claim[5])
 
