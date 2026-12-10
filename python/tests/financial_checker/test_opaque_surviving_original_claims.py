@@ -110,7 +110,7 @@ def fixture(transform='identity',case='update',kind='mixed',population='unqualif
  if negative in ('untracked_label','changed_population','no_shared_period'):
   for table in x.original.tables:
    for row in table.rows:
-    if row.cells[label_col].text==new and negative=='untracked_label':
+    if f.paragraph_text(row.cells[label_col].paragraphs[0]._p)==new and negative=='untracked_label':
      p=row.cells[label_col].paragraphs[0]._p
      for child in list(p):p.remove(child)
      run=E.SubElement(p,f.q('r'));E.SubElement(run,f.q('t')).text=new
@@ -126,6 +126,10 @@ def fixture(transform='identity',case='update',kind='mixed',population='unqualif
        for child in list(paragraph):
         if child.tag!=f.q('pPr'):paragraph.remove(child)
        E.SubElement(E.SubElement(paragraph,f.q('r')),f.q('t')).text=prior;Patcher(x.original._element,True,AUTHOR).patch(paragraph,prior,updated)
+  if negative=='untracked_label':
+   labels=[row.cells[label_col].paragraphs[0]._p for table in x.original.tables for row in table.rows if f.paragraph_text(row.cells[label_col].paragraphs[0]._p)==new]
+   assert len(labels)==1 and not any(n.tag in (f.q('ins'),f.q('del'),f.q('moveFrom'),f.q('moveTo')) for n in labels[0].iter())
+   assert signature(resolve_revisions(copy.deepcopy(x.original._element),False,AUTHOR))!=signature(original)
   if negative=='changed_population':
    for p in x.original.paragraphs:
     if raw_caption in p.text:
