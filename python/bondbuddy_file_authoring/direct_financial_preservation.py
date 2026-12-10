@@ -229,8 +229,13 @@ def _original_paragraphs(root,reviewer):
     if original is None or not author:return {}
     body=root.find(q('body'));old_body=original.find(q('body'))
     if body is None or old_body is None:return {}
-    allowed={q('p'),q('tbl'),q('sectPr')}
+    transparent={q('bookmarkStart'),q('bookmarkEnd')}
+    allowed={q('p'),q('tbl'),q('sectPr')}|transparent
     if any(n.tag not in allowed for b in (body,old_body) for n in b):return {}
+    # Standard empty navigation anchors have no heading/content semantics.
+    # Their names/IDs are never consulted, and nonempty lookalikes stay unknown.
+    if any((b.text or '').strip() or any((n.tail or '').strip() for n in b) for b in (body,old_body)):return {}
+    if any(len(n) or (n.text or '').strip() for b in (body,old_body) for n in b if n.tag in transparent):return {}
     if root is original:return {i:i for i,n in enumerate(body) if n.tag==q('p')}
     key=(E.tostring(root),E.tostring(original),author)
     cache=getattr(reviewer,'_paragraph_lineage_cache',None)
@@ -241,10 +246,11 @@ def _original_paragraphs(root,reviewer):
         if n.tag==q('p'):n.attrib.pop(marker,None);n.set(marker,str(i))
     try:resolve_revisions(marked,False,author)
     except ValueError:return {}
-    old=list(old_body);rejected=list(marked.find(q('body')))
-    if len(old)!=len(rejected) or any(a.tag!=b.tag or signature(a)!=signature(b) for a,b in zip(old,rejected)):return {}
+    old=[(i,n) for i,n in enumerate(old_body) if n.tag not in transparent]
+    rejected=[n for n in marked.find(q('body')) if n.tag not in transparent]
+    if len(old)!=len(rejected) or any(a.tag!=b.tag or signature(a)!=signature(b) for (_,a),b in zip(old,rejected)):return {}
     result={}
-    for i,n in enumerate(rejected):
+    for (i,_),n in zip(old,rejected):
         if n.tag!=q('p'):continue
         try:physical=int(n.get(marker))
         except (ValueError,TypeError):return {}
