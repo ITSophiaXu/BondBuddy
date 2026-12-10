@@ -378,11 +378,12 @@ def label_regions(table, cols, header_count):
             if n in starts or n in cols or not text or periods(text) or AUX_HEADER.fullmatch(text):
                 continue
             # A merged super-header describes columns below; it is not a label.
-            if c["span"] > 1 or not any(k < n for k in cols) or not any(k > n for k in cols):
+            if c["span"] > 1 or not any(k > n for k in cols):
                 continue
             if any(any(x["col"] == n and compact(x["text"]) and decimal(x["text"]) is None
                        for x in r) for r in table["rows"][header_count:]):
                 starts.setdefault(n, False)
+    # Member/detail columns before the first amount also need their own identity.
     # Header-less secondary labels cannot borrow the first label's account.
     auxiliary = {c["col"] for row in headers for c in row if AUX_HEADER.fullmatch(compact(c["text"]))}
     for row in table["rows"][header_count:]:
@@ -390,10 +391,11 @@ def label_regions(table, cols, header_count):
             n = c["col"]
             if n in starts or n in cols or n in auxiliary or not re.search(r"[\u4e00-\u9fffA-Za-z]", compact(c["text"])) or decimal(c["text"]) is not None:
                 continue
-            if any(k < n for k in cols) and any(k >= n + c["span"] for k in cols):
+            if n > min(starts) and any(k >= n + c["span"] for k in cols):
                 starts[n] = False
-    if min(starts) > first:
-        prefix = [c for row in headers for c in row if c["col"] < min(starts) and compact(c["text"])]
+    first_label = min((n for n, h in starts.items() if h is not False), default=first)
+    if first_label > first:
+        prefix = [c for row in headers for c in row if c["col"] < first_label and compact(c["text"])]
         if any(not re.fullmatch(r"序号|编号|行次", compact(c["text"])) for c in prefix):
             starts = dict.fromkeys(starts, False)  # Unbound entity/member prefix.
     bounds = sorted(starts)

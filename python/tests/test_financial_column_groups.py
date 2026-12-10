@@ -243,6 +243,20 @@ class FinancialColumnGroupTests(unittest.TestCase):
         self.assertEqual(f.summary(report)["status"], "not_checked")
         self.assertIn("financial_occurrences_uncovered", f.summary(report)["unchecked"])
 
+    def test_merged_group_with_unbound_member_column_cannot_use_account_total(self):
+        doc = document([["项目名称", "关联方", "2026年6月末", "2025年末"],
+                        ["应收账款", "合成甲公司", "11", "8"],
+                        ["", "合成乙公司", "22", "17"]])
+        doc.tables[0].cell(1, 0).merge(doc.tables[0].cell(2, 0))
+        table = layout(doc)
+        fs = f.fields(table, default_scope="consolidated", default_unit="元", source=True)
+        self.assertEqual(fs, [])
+        self.assertTrue(table.get("_unresolved_label_groups"))
+        # Every amount remains in coverage; none becomes the issuer's total.
+        gaps = list(f.unlocated_financial_cells(table, fs, "元"))
+        self.assertEqual(len(gaps), 4)
+        self.assertTrue(all(x["reason"] == "financial_label_group_unresolved" for x in gaps))
+
     def test_explicit_region_scope_overrides_shared_statement_banner(self):
         doc = document([["合并资产负债表", "", "", ""],
                         ["合并项目", "2026年6月末", "母公司项目", "2026年6月末"],
