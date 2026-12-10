@@ -530,7 +530,7 @@ for (const credential of ['env', 'command'] as const) {
       assert.ok(overrides.includes(`model=${JSON.stringify(config.model_id)}`));
       assert.ok(overrides.includes(`model_provider=${JSON.stringify(config.model_provider)}`));
       const catalogs = overrides.filter(v => v.startsWith('model_catalog_json='));
-      const catalog = credential === 'env' ? 'codex-deepseek-model-catalog.json'
+      const catalog = credential === 'env' ? mode === 'file' ? 'codex-deepseek-file-authoring-model-catalog.json' : mode === 'materials' ? 'codex-deepseek-authoring-model-catalog.json' : mode === 'image' ? 'codex-deepseek-image-model-catalog.json' : 'codex-deepseek-model-catalog.json'
         : mode === 'materials' ? 'codex-authoring-model-catalog.json'
         : mode === 'image' ? 'codex-image-model-catalog.json'
         : mode === 'file' ? 'codex-copilot-file-authoring-model-catalog.json' : 'codex-model-catalog.json';
@@ -620,7 +620,7 @@ test('DeepSeek catalog stays selected for review, search and resumed calls witho
     [config, { ...options, ephemeral: false, resumeThreadId: 'synthetic-thread' }],
   ] as const) {
     const catalogs = buildCodexArgs(c, o).filter(v => v.startsWith('model_catalog_json='));
-    assert.deepEqual(catalogs, ['model_catalog_json="/opt/bondbuddy/codex-deepseek-model-catalog.json"']);
+    assert.deepEqual(catalogs, ['reviewDataFile' in o ? 'model_catalog_json="/opt/bondbuddy/codex-deepseek-review-model-catalog.json"' : 'model_catalog_json="/opt/bondbuddy/codex-deepseek-model-catalog.json"']);
   }
   assert.ok(!buildCodexArgs({ ...config, model_id: 'synthetic-other-model' }, options).some(v => v.startsWith('model_catalog_json=')));
   assert.ok(!buildCodexArgs({ ...config, model_provider: 'synthetic_provider' }, options).some(v => v.startsWith('model_catalog_json=')));

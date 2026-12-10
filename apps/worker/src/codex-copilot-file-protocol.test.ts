@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
 import { classifyCodexResult, loadCodexAdapterConfig, runCodexProcess } from './codex-adapter.js';
 import * as policies from './codex-adapter.js';
+import {FILE_AUTHORING_BASE_INSTRUCTIONS} from './file-authoring-instructions.js';
 
 const binary = process.env.BB_TEST_CODEX_BIN;
 const catalogUrl = new URL('../../../deploy/m1/codex-copilot-file-authoring-model-catalog.json', import.meta.url);
@@ -57,11 +58,7 @@ test('Copilot file catalog matches the model and preserves direct bounded image 
   assert.deepEqual(model.input_modalities, ['text', 'image']);
   assert.deepEqual(model.experimental_supported_tools, []);
   assert.equal(model.supports_search_tool, false);
-  assert.match(model.base_instructions, /Read task\.md and input\.json/);
-  assert.match(model.base_instructions, /sandboxed shell and file tools/);
-  assert.match(model.base_instructions, /bb_images\.view_image/);
-  assert.match(model.base_instructions, /required output artifacts/);
-  assert.doesNotMatch(model.base_instructions, /transcribe the supplied image|Do not use tools|Return only the requested structured answer/);
+  assert.equal(model.base_instructions, '', 'the adapter supplies the single shared business role');
   assert.equal(model.model_messages, null, 'no alternate model prompt may override file authoring instructions');
   const dockerfile = await readFile(new URL('../../../deploy/m1/Dockerfile', import.meta.url), 'utf8');
   assert.match(dockerfile, /COPY .*codex-copilot-file-authoring-model-catalog.json \/opt\/bondbuddy\/codex-copilot-file-authoring-model-catalog.json/);
@@ -71,7 +68,7 @@ for (const { executable, compact, label } of [
   { executable: true, compact: false, label: 'recovery preserves 70k preparation reads and image round trips without compaction' },
   { executable: true, compact: true, label: 'recovery continues saved work after 129k compaction' },
   { executable: false, compact: false, label: 'file auth failure preserves unknown usage' },
-]) test(`real Codex 0.169: Copilot ${label}`, {
+]) test(`real pinned Codex: Copilot ${label}`, {
   skip: !binary ? 'set BB_TEST_CODEX_BIN to the pinned Linux CLI' : process.platform !== 'linux' ? 'Linux file sandbox required' : false,
   timeout: 90000,
 }, async t => {
@@ -83,8 +80,9 @@ for (const { executable, compact, label } of [
   await mkdir(join(cwd, 'scratch'), { recursive: true }); await mkdir(join(cwd, 'output')); await mkdir(home); await mkdir(codexHome);
   t.after(() => rm(root, { recursive: true, force: true }));
   const version = await promisify(execFile)(binary!, ['--version'], { env: { ...process.env, HOME: home, CODEX_HOME: codexHome, TMPDIR: home } });
-  assert.equal(version.stdout.trim(), 'codex-cli 0.169.0', 'the wire regression must use the release-pinned CLI');
-  assert.deepEqual(await readFile(packagedCatalog), await readFile(catalogUrl), 'the image must ship the exact source catalog');
+  assert.equal(version.stdout.trim(), 'codex-cli 0.167.0', 'the wire regression must use the release-pinned CLI');
+  const packaged=JSON.parse(await readFile(packagedCatalog,'utf8')).models[0];
+  assert.equal(packaged.base_instructions,FILE_AUTHORING_BASE_INSTRUCTIONS,'the image ships the generated common role');
   const cliRoot = join(cwd, 'codex-test-runtime'), cli = join(cliRoot, 'bin', 'codex');
   await mkdir(join(cliRoot, 'bin'), { recursive: true }); await mkdir(join(cliRoot, 'codex-resources'));
   await copyFile(binary!, cli);
