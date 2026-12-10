@@ -1,4 +1,5 @@
 import { taskPage } from './collection-fixtures';
+import { DEFAULT_UPDATE_SUPPLEMENTARY_NOTES } from '../src/update-default-notes';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { emptyUpdateDetails, reportingWindow, schemas } from '@bondbuddy/contracts';
 import { Value } from '@sinclair/typebox/value';
@@ -6,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import type { Dto } from '../src/api';
 
 // Real Chromium against synthetic, owner-aware HTTP. No model, database or Word acceptance.
@@ -95,7 +97,10 @@ async function setup(page: Page, fixtureState = fixture()) {
     if (state.owner !== 'owner-a') return reply(route, 404, { code: 'NOT_FOUND' });
     if (path === `/projects/${id}`) {
       if (method==='PATCH'&&state.notePatchFailOnce) { state.notePatchFailOnce=false; return reply(route,503,{code:'DATA_UNAVAILABLE'}); }
-      if (method === 'PATCH') Object.assign(state.project, request.postDataJSON(), { draft_revision: state.project.draft_revision + 1 });
+      if (method === 'PATCH') {
+        expect(Value.Check(schemas.ProjectPatchRequest, request.postDataJSON())).toBe(true);
+        Object.assign(state.project, request.postDataJSON(), { draft_revision: state.project.draft_revision + 1 });
+      }
       return reply(route, 200, state.project);
     }
     if (path === `/projects/${id}/messages` && method === 'GET') {
@@ -440,7 +445,7 @@ test('create and material conversation use the prototype desktop and mobile work
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole('button', { name: '创建项目，继续提供材料' }).click();
   await expect(page.locator('#conversation-status')).toContainText('自动保存');
-  await expect(page.getByLabel('补充募集书更新说明')).toHaveValue('');
+  await expect(page.getByLabel('补充募集书更新说明')).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
   if(evidence){
     for(const [device,width,height] of [['desktop',1440,960],['mobile',390,844]] as const){
       await page.setViewportSize({width,height});
@@ -473,9 +478,10 @@ test('latest period derives source-independent windows; supplementary notes are 
   await page.getByRole('button',{name:'创建项目，继续提供材料'}).click();
   await send(page,'上传后补充要求：重点更新经营情况');
   expect(state.project.update_details?.target_reporting_periods?.map(p=>p.end)).toEqual(['2024-12-31','2025-12-31','2026-06-30']);
-  expect(state.saves).toHaveLength(1); expect(state.executes).toHaveLength(0);
+  expect(state.project.update_details?.supplementary_notes).toBe('上传后补充要求：重点更新经营情况');
+  expect(state.saves).toHaveLength(0); expect(state.executes).toHaveLength(0);
   await page.reload();
-  await page.locator('[data-edit-message]').click();
+  await page.getByRole('button',{name:'修改创建时的补充说明'}).click();
   await page.getByLabel('补充募集书更新说明').fill('修改后要求：补充业务变化');
   await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
   await page.locator('#new-project-message').click();
@@ -591,4 +597,158 @@ for(const width of [1440,390])test('autosave presentation at '+width,async({page
   await mkdir('test-evidence/upload-autosave',{recursive:true});await page.locator('#project-conversation-root').scrollIntoViewIfNeeded();
   await page.screenshot({path:'test-evidence/upload-autosave/note-'+width+'.png'});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+for (const width of [1440, 390]) test('new update default is editable and stays cleared after reload at '+width, async ({page}) => {
+  await page.setViewportSize({width,height:960});
+  const {state}=await setup(page);
+  await page.goto('/#/new');
+  await page.getByLabel('发行人全称').fill('合成默认说明发行人');
+  await page.getByRole('button',{name:'创建项目，继续提供材料'}).click();
+  const note=page.getByLabel('补充募集书更新说明');
+  await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  expect(state.project.update_details?.supplementary_notes).toBe(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  if(process.env.BB_UX_EVIDENCE_DIR){
+    await mkdir(process.env.BB_UX_EVIDENCE_DIR,{recursive:true});
+    await page.locator('#project-conversation-root').screenshot({path:join(process.env.BB_UX_EVIDENCE_DIR,'default-implementation-'+width+'.png')});
+  }
+  await page.reload();
+  await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  await note.fill('');
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  expect(state.project.update_details?.supplementary_notes).toBeNull();
+  expect(state.saves).toHaveLength(0);
+  expect(state.executes).toHaveLength(0);
+  await page.reload();
+  await expect(note).toHaveValue('');
+  await expect(page.locator('.cowork-initial')).toHaveCount(0);
+  expect(state.project.update_details?.supplementary_notes).toBeNull();
+  if(process.env.BB_UX_EVIDENCE_DIR){
+    const prototype=fileURLToPath(new URL('../../../product-prototype/public/authoring-materials-entry.html',import.meta.url)).replaceAll('\\','/');
+    await page.goto('/@fs/'+prototype);
+    await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+    await page.locator('#project-conversation-root').screenshot({path:join(process.env.BB_UX_EVIDENCE_DIR,'default-prototype-'+width+'.png')});
+  }
+});
+
+test('clearing the default retries failed autosave without restoring saved text',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {state}=await setup(page,f);
+  state.notePatchFailOnce=true;
+  await page.getByLabel('补充募集书更新说明').fill('');
+  await expect(page.locator('#conversation-status')).toContainText('保存失败');
+  expect(state.project.update_details?.supplementary_notes).toBe(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  await expect(page.getByLabel('补充募集书更新说明')).toHaveValue('');
+  await page.locator('#send-project-message').click();
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  expect(state.project.update_details?.supplementary_notes).toBeNull();
+  expect(state.saves).toHaveLength(0);expect(state.executes).toHaveLength(0);
+});
+
+for(const cleared of [false,true])test('explicit start saves '+(cleared?'a cleared':'the default')+' initial note',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {state}=await setup(page,f);
+  if(cleared)await page.getByLabel('补充募集书更新说明').fill('');
+  await page.locator('#execute-input').click();
+  await expect.poll(()=>state.executes.length).toBe(1);
+  expect(state.project.update_details?.supplementary_notes).toBe(cleared?null:DEFAULT_UPDATE_SUPPLEMENTARY_NOTES);
+  expect(state.saves).toHaveLength(0);
+});
+
+async function openUpdateHandoff(page: Page, f: ReturnType<typeof fixture>, beforeBind?: () => Promise<void>) {
+  await setup(page,f);
+  const intent='仅更新2025年9月财务数据，保留评级章节';
+  const material=f.state.materials[0];
+  const source=beforeBind?{source_project_id:id,material_id:material.material_id,material_version:material.material_version,sha256:material.sha256}:null;
+  await page.route('**/api/v1/m4/topics/update-handoff/workspace',route=>reply(route,200,{
+    topic:{topic_id:'update-handoff',project_id:'handoff-origin',source_project_id:null},
+    project:{project_id:'handoff-origin'},tasks:[],artifacts:[],
+    messages:[{message_id:'handoff-message',role:'user',version:1,content:intent,context:{source_material:source}}]
+  }));
+  if(beforeBind)await page.route('**/api/v1/m4/topics/update-handoff/handoffs/bind',async route=>{
+    await beforeBind();
+    return reply(route,200,{binding:{topic_id:'update-handoff',...route.request().postDataJSON()}});
+  });
+  await page.goto('/#/projects/'+id+'?handoff_topic=update-handoff&handoff_message=handoff-message');
+  const adopt=page.locator('[data-handoff-adopt]');
+  await expect(adopt).toBeVisible();
+  return {intent,adopt,note:page.getByLabel('补充募集书更新说明'),status:page.locator('[data-handoff-status]')};
+}
+
+test('adopted handoff remains in the initial-note editor and survives later edits',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {intent,adopt,note,status}=await openUpdateHandoff(page,f);
+  await adopt.click();await expect(status).toContainText('需求已采用');
+  await expect(note).toHaveValue(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES+'\n'+intent);
+  await note.fill((await note.inputValue())+'\n用户新增约束');
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  expect(f.state.project.update_details?.supplementary_notes).toBe(DEFAULT_UPDATE_SUPPLEMENTARY_NOTES+'\n'+intent+'\n用户新增约束');
+  expect(f.state.executes).toHaveLength(0);
+  await page.reload();await expect(page.locator('.cowork-initial')).toContainText(intent);
+});
+
+test('handoff saves pending initial-note edits before appending its intent',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {intent,adopt,note,status}=await openUpdateHandoff(page,f);
+  await note.fill('用户正在编辑的补充说明');
+  await adopt.click();await expect(status).toContainText('需求已采用');
+  await expect(note).toHaveValue('用户正在编辑的补充说明\n'+intent);
+  expect(f.state.project.update_details?.supplementary_notes).toBe('用户正在编辑的补充说明\n'+intent);
+  expect(f.state.executes).toHaveLength(0);
+});
+
+test('handoff preserves edits typed while its source binding is pending',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  let release!:()=>void,started=false;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const {intent,adopt,note,status}=await openUpdateHandoff(page,f,async()=>{started=true;await gate;});
+  try{
+    await adopt.click();await expect.poll(()=>started).toBe(true);
+    await note.fill('等待来源核对期间继续输入的说明');
+  }finally{release();}
+  await expect(status).toContainText('来源与需求已采用');
+  await expect(note).toHaveValue('等待来源核对期间继续输入的说明\n'+intent);
+  expect(f.state.project.update_details?.supplementary_notes).toBe('等待来源核对期间继续输入的说明\n'+intent);
+  expect(f.state.executes).toHaveLength(0);
+});
+
+test('failed initial-note save prevents handoff success and preserves text for retry',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  const {intent,adopt,note,status}=await openUpdateHandoff(page,f);
+  let failNotes=true;
+  await page.route('**/api/v1/projects/'+id,route=>route.request().method()==='PATCH'&&failNotes?reply(route,503,{code:'DATA_UNAVAILABLE'}):route.fallback());
+  await note.fill('保存失败也应保留的说明');
+  await adopt.click();await expect(adopt).toBeEnabled();
+  await expect(status).not.toContainText('需求已采用');
+  await expect(note).toHaveValue('保存失败也应保留的说明');
+  failNotes=false;
+  await page.locator('#send-project-message').click();
+  await expect(page.locator('#conversation-status')).toHaveText('已自动保存');
+  await adopt.click();await expect(status).toContainText('需求已采用');
+  expect(f.state.project.update_details?.supplementary_notes).toBe('保存失败也应保留的说明\n'+intent);
+  expect(f.state.executes).toHaveLength(0);
+});
+
+test('handoff preserves note edits made while saving other project fields',async({page})=>{
+  const f=fixture();f.state.project.update_details!.supplementary_notes=DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
+  let releaseSource!:()=>void,releasePatch!:()=>void,sourceStarted=false,patchStarted=false;
+  const sourceGate=new Promise<void>(resolve=>{releaseSource=resolve;});
+  const patchGate=new Promise<void>(resolve=>{releasePatch=resolve;});
+  const {intent,adopt,note,status}=await openUpdateHandoff(page,f,async()=>{sourceStarted=true;await sourceGate;});
+  await page.route('**/api/v1/projects/'+id,async route=>{
+    if(route.request().method()==='PATCH'&&!patchStarted){patchStarted=true;await patchGate;}
+    return route.fallback();
+  });
+  try{
+    await adopt.click();await expect.poll(()=>sourceStarted).toBe(true);
+    await page.locator('[data-source-material="synthetic-historical"]').getByRole('radio',{name:'9月末',exact:true}).check();
+    releaseSource();await expect.poll(()=>patchStarted).toBe(true);
+    await note.fill('保存原稿信息期间继续输入的说明');
+  }finally{releaseSource();releasePatch();}
+  await expect(status).toContainText('来源与需求已采用');
+  await expect(note).toHaveValue('保存原稿信息期间继续输入的说明\n'+intent);
+  expect(f.state.project.update_details?.supplementary_notes).toBe('保存原稿信息期间继续输入的说明\n'+intent);
+  expect(f.state.project.update_details?.source_prospectuses?.[0].reporting_periods.at(-1)?.end).toBe('2024-09-30');
+  expect(f.state.executes).toHaveLength(0);
 });

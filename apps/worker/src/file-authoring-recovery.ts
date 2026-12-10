@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { digest } from '@bondbuddy/api/data';
 import { checkpointStage, recordFileAuthoringCaptureOutcome } from '@bondbuddy/api/queue';
 import type { StageContext } from './run-pipeline.js';
-import { FILE_AUTHORING_RECOVERY_LIMITS, isFileAuthoringDeadline, type FileAuthoringCaptureFailure, type FileAuthoringCaptureOutcome } from '@bondbuddy/contracts';
+import { FILE_AUTHORING_RECOVERY_LIMITS, isFileAuthoringDeadline, isFileAuthoringRecoveryCallId, type FileAuthoringCaptureFailure, type FileAuthoringCaptureOutcome } from '@bondbuddy/contracts';
 export { FILE_AUTHORING_RECOVERY_LIMITS } from '@bondbuddy/contracts';
 
 export const FILE_AUTHORING_RECOVERY_STAGE = 'file_authoring_recovery';
@@ -18,7 +18,6 @@ export type FileAuthoringRecovery = {
 type Limits = { files: number; fileBytes: number; totalBytes: number };
 const id = /^[A-Za-z0-9_-]{1,128}$/;
 const hash = /^[a-f0-9]{64}$/;
-const logical = /^file-authoring-(?:v1|size-repair-[1-9][0-9]*|direct-financial-repair-v1)$/;
 class CaptureError extends Error {
   constructor(readonly captureFailure:FileAuthoringCaptureFailure,message:string){super(message);}
 }
@@ -46,7 +45,7 @@ function safePath(path: unknown): path is string {
 function validate(ctx: StageContext, value: unknown, logicalCallId: string): asserts value is FileAuthoringRecovery {
   const s = value as FileAuthoringRecovery;
   if (!s || s.version !== 'file-authoring-recovery-v1' || s.input_hash !== ctx.run.input_hash.trim()
-    || !hash.test(s.input_hash) || !id.test(s.attempt_id) || s.logical_call_id !== logicalCallId || !logical.test(s.logical_call_id)
+    || !hash.test(s.input_hash) || !id.test(s.attempt_id) || s.logical_call_id !== logicalCallId || !isFileAuthoringRecoveryCallId(s.logical_call_id)
     || s.deadline_at!==undefined&&!isFileAuthoringDeadline(s.deadline_at)
     || !Array.isArray(s.files) || !s.files.length || s.files.length > FILE_AUTHORING_RECOVERY_LIMITS.files) throw unsafe();
   const seen = new Set<string>(); let total = 0;
@@ -128,7 +127,7 @@ async function regularBytes(root: string, path: string, max: number, signal: Abo
 export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, intent: { call_id: string; logical_call_id: string }, options: {
   checkpoint?: typeof checkpointStage; limits?: Limits; capture?:CaptureWriter; deadlineAt?:string; captureTimeoutMs?:number;
 } = {}): Promise<FileAuthoringRecovery> {
-  if (!id.test(intent.call_id) || !logical.test(intent.logical_call_id)) throw unsafe();
+  if (!id.test(intent.call_id) || !isFileAuthoringRecoveryCallId(intent.logical_call_id)) throw unsafe();
   const limits = options.limits ?? FILE_AUTHORING_RECOVERY_LIMITS;
   const bound=fileAuthoringContextDeadline(ctx,intent.logical_call_id),deadlineAt=options.deadlineAt??bound;
   if(deadlineAt!==undefined&&!isFileAuthoringDeadline(deadlineAt)||bound!==undefined&&deadlineAt!==bound)throw unsafe();
