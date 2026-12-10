@@ -130,12 +130,19 @@ class OpaqueOriginalColumnClaimTests(unittest.TestCase):
         for mode in ('distinct','duplicate_model_header'):
             with self.subTest(mode=mode):
                 x,_,context,original,name,new,value,col,oldcol=fixture(kind='amount')
+                # Duplicate the same surviving period, not the same physical
+                # slot: the tracked model band has already rolled its dates.
+                current_table=next(x.original._element.iter(f.q('tbl')))
+                shared=f.periods(f.paragraph_text(current_table.findall(f.q('tr'))[0].findall(f.q('tc'))[oldcol].find(f.q('p'))))[0]['end']
                 for root in (original,x.original._element):
                     for table in root.iter(f.q('tbl')):
+                        slots=[ci for ci,cell in enumerate(table.findall(f.q('tr'))[0].findall(f.q('tc'))) if any(d['end']==shared for d in f.periods(f.paragraph_text(cell.find(f.q('p')))))]
+                        self.assertEqual(len(slots),1)
+                        source_col=slots[0]
                         grid=table.find(f.q('tblGrid'))
-                        if grid is not None:grid.append(copy.deepcopy(list(grid)[oldcol]))
+                        if grid is not None:grid.append(copy.deepcopy(list(grid)[source_col]))
                         for row in table.findall(f.q('tr')):
-                            cell=copy.deepcopy(row.findall(f.q('tc'))[oldcol]);row.append(cell)
+                            cell=copy.deepcopy(row.findall(f.q('tc'))[source_col]);row.append(cell)
                             for n in cell.iter(f.q('t'),f.q('delText')):
                                 if n.text:n.text=n.text.replace(OPAQUE,OPAQUE+'乙')
                 if mode=='duplicate_model_header':
