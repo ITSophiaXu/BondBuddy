@@ -21,6 +21,14 @@ try:  # workspace copy and package test both use this module
 except ImportError:
     from word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
 
+try:  # data-only update tasks reject narrative rewrites before any revision is written
+    from .data_only_policy import check_rewrite, valid_policy
+except ImportError:
+    try:
+        from data_only_policy import check_rewrite, valid_policy
+    except ImportError:  # restored legacy workspace without the policy module
+        check_rewrite = valid_policy = None
+
 
 MAX_INDEX_BYTES = 64 * 1024 * 1024
 MAX_OPERATIONS = 5000
@@ -215,7 +223,7 @@ def _edit_target(body, location, used):
     return target
 
 
-def _apply_operations(body, patcher, operations, plan_path):
+def _apply_operations(body, patcher, operations, plan_path, policy=None):
     used, errors = set(), []
     for i, operation in enumerate(operations):
         location = operation.get('location') if isinstance(operation, dict) else None
@@ -228,6 +236,13 @@ def _apply_operations(body, patcher, operations, plan_path):
                 raise PatchError('BAD_LOCATION', '原稿位置应为字符串。')
             if not all(isinstance(s, str) and len(s) <= 100_000 for s in (old, new)) or old == new:
                 raise PatchError('BAD_OPERATION', '修改文字无效或过长。')
+            if policy is not None:
+                violations = check_rewrite(old, new, policy)
+                if violations:
+                    raise PatchError('DATA_ONLY_EDIT_VIOLATION',
+                                     '本任务只允许更新数据（数字、金额、百分比、期间表述、比较词），不得删除或改写其他叙述文字；'
+                                     '仅期间已滑出报告窗口的内容可以整句删除。违规内容：'
+                                     + '；'.join(f"[{v['kind']}] {v['text'][:80]}" for v in violations[:3]))
             target = _edit_target(body, location, used)
             patcher.patch(target, old, new)
         except ValueError as exc:
@@ -243,6 +258,12 @@ def _apply_operations(body, patcher, operations, plan_path):
 
 def apply(root: Path, plan_path: str):
     data = json.loads((root / 'input.json').read_text(encoding='utf-8'))
+    policy = data.get('edit_policy')
+    if policy is not None:
+        if valid_policy is None:
+            raise ValueError('工作台缺少 data_only_policy.py，无法执行 edit_policy 校验')
+        if not valid_policy(policy):
+            raise ValueError('input.json 的 edit_policy 无效')
     path = _workspace_path(root, plan_path)
     if not path.is_file():
         raise InvalidPlan(0, [{'plan':plan_path, 'code':'PLAN_MISSING', 'hint':'找不到编辑计划。'}])
@@ -264,7 +285,7 @@ def apply(root: Path, plan_path: str):
         if body is None:
             raise ValueError('原稿缺少 Word 正文')
         patcher = Patcher(document, revision=True, author=data['revision_author'])
-        _apply_operations(body, patcher, operations, plan_path)
+        _apply_operations(body, patcher, operations, plan_path, policy)
         output = root / 'output' / 'tracked.docx'
         output.parent.mkdir(exist_ok=True)
         with NamedTemporaryFile(dir=output.parent, suffix='.tmp', delete=False) as temp:

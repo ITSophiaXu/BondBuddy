@@ -11,7 +11,7 @@ const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 export type DirectPageReport={version:'direct-docx-page-v1';status:'passed'|'mismatch';baseline_pages:number;result_pages:number;
   ratio:number;minimum_ratio:number;libreoffice_version:string};
 
-type DirectInput={tracked:Buffer;baseline:Buffer;author:string;signal?:AbortSignal;financialPlan?:Buffer};
+type DirectInput={tracked:Buffer;baseline:Buffer;author:string;signal?:AbortSignal;financialPlan?:Buffer;minimumRatio?:number};
 type RenderResult={clean?:Buffer;pages:DirectPageReport;tracked?:Buffer;financialCheck?:DirectFinancialReport;financialAudit?:Buffer};
 export async function acceptAndRenderDirectDocx(input:DirectInput):Promise<RenderResult & {clean:Buffer}>{
   const result=await renderDirect(input,false);return {...result,clean:result.clean!};
@@ -20,7 +20,9 @@ export async function checkAndRenderDirectRevision(input:DirectInput):Promise<Om
   const {clean,...result}=await renderDirect(input,true);return result;
 }
 async function renderDirect(input:DirectInput,single:boolean):Promise<RenderResult>{
-  const minimum=Number(process.env.BB_DIRECT_DOCX_MIN_PAGE_RATIO??'0.7');
+  // Update tasks with a host-computed reporting window pass a tighter bound;
+  // other runs keep the environment default.
+  const minimum=input.minimumRatio??Number(process.env.BB_DIRECT_DOCX_MIN_PAGE_RATIO??'0.7');
   if(!Number.isFinite(minimum)||minimum<=0||minimum>1)throw Error('WORD_PAGE_THRESHOLD_INVALID');
   const root=await mkdtemp(join(tmpdir(),'bb-direct-docx-'));
   try{
