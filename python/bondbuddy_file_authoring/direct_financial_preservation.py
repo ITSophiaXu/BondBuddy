@@ -11,10 +11,29 @@ from .financial.semantic_rules import REVIEW_RULES,VOCABULARY,STRUCTURE_RULES
 
 
 def _original_tables(root,reviewer):
-    """Prove raw table lineage by exact rejection, using a private copy only."""
-    from .check import resolve_revisions,signature
+    """Reuse only exact-input structural proofs, never financial verdicts.
+
+    Cache detached integer maps in a bounded reviewer-local store. Both complete
+    raw XML trees and the revision author are keys, including rejected content.
+    Caller mutation cannot alter a later proof; no live nodes are retained.
+    """
+    from collections import OrderedDict
+    from lxml import etree as E
     original=getattr(reviewer,'retention_original',None);author=getattr(reviewer,'retention_author',None)
     if original is None or not author:return {}
+    key=(E.tostring(root),E.tostring(original),author)
+    cache=getattr(reviewer,'_table_lineage_cache',None)
+    if cache is None:cache=OrderedDict();reviewer._table_lineage_cache=cache
+    if key in cache:cache.move_to_end(key);return dict(cache[key])
+    result=_read_original_tables(root,original,author)
+    cache[key]=dict(result)
+    while len(cache)>3:cache.popitem(last=False)
+    return result
+
+
+def _read_original_tables(root,original,author):
+    """Prove raw table lineage by exact rejection, using a private copy only."""
+    from .check import resolve_revisions,signature
     marked=copy.deepcopy(root);marker='bb-original-table-block'
     for bi,node in enumerate(marked.find(q('body'))):
         if node.tag==q('tbl'):node.set(marker,str(bi))
