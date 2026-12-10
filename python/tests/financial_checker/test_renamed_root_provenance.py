@@ -104,4 +104,29 @@ class RenamedRootProvenanceTests(unittest.TestCase):
      report=f.repair_document(root,plan,AUTHOR,sources);self.assertGreater(report.get('original_retention',{}).get('restored',0),0);self.assertNotEqual(f.summary(report)['status'],'passed');self.assertEqual(signature(resolve_revisions(copy.deepcopy(root),False,AUTHOR)),signature(original));self.assertEqual(signature(resolve_revisions(copy.deepcopy(root),True,AUTHOR)),signature(resolve_revisions(copy.deepcopy(root),True)))
      reader=OriginalReviewer(sources['materials'],sources['issuer_name'],x.data.get('source_reporting_periods',[]));states=[r for r in reader.observations(root,include_empty=True) if r.get('source_state')];self.assertTrue(states);self.assertTrue(all(r['key'] is None and reader.verdict(r)!='independently_verified' for r in states));before=serialized(root);f.repair_document(root,plan,AUTHOR,sources);self.assertEqual(serialized(root),before)
 
+
+ def test_navigation_bookmarks_are_transparent_to_paragraph_origin_not_authority(self):
+  for variant in ('balanced','unbalanced','model_only'):
+   for kind in ('numbered','styled'):
+    for case in ('update','correct','missing','ambiguous'):
+     x,reader,original,_,anchors,targets=renamed(case=case,kind=kind)
+     def start():return E.Element(q('bookmarkStart'),{q('id'):'41',q('name'):'synthetic_navigation'})
+     def end(value='41'):return E.Element(q('bookmarkEnd'),{q('id'):value})
+     if variant!='model_only':anchors[0].addprevious(start());targets[0].addprevious(end())
+     if variant=='balanced':anchors[1].addprevious(start());targets[1].addprevious(end())
+     elif variant=='unbalanced':anchors[1].addprevious(end('91'));targets[1].addprevious(end('92'))
+     else:anchors[1].addprevious(start());targets[1].addprevious(end())
+     reader.bind_original(original)
+     if case=='missing':reader.retention_original=None
+     before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
+     with self.subTest(variant=variant,kind=kind,case=case):
+      self.assertEqual(signature(resolve_revisions(copy.deepcopy(before),False,AUTHOR)),signature(original));self.assertTrue(p._views(before,reader));changes=p.prepare(before,trial,reader,AUTHOR)
+      if case=='update':
+       self.assertTrue(changes);self.assertEqual(reader.check(before,trial,{r['block'] for r in changes})[:2],(True,'independent_original_restored_pending'));self.assertFalse(p.prepare(trial,copy.deepcopy(trial),reader,AUTHOR));self.assertEqual(signature(resolve_revisions(copy.deepcopy(trial),False,AUTHOR)),signature(original))
+       # The complete repair path receives a genuine original DOCX package.
+       baseline=Document();body=baseline._element.find(q('body'));body.clear()
+       for n in original.find(q('body')):body.append(copy.deepcopy(n))
+       stream=BytesIO();baseline.save(stream);sources={**from_fixture(x),'baseline':{'name':'synthetic-original.docx','content':stream.getvalue()}};root=x.original._element;plan=locked(x);report=f.repair_document(root,plan,AUTHOR,sources);self.assertGreater(report.get('original_retention',{}).get('restored',0),0);self.assertNotEqual(f.summary(report)['status'],'passed');self.assertEqual(signature(resolve_revisions(copy.deepcopy(root),False,AUTHOR)),signature(original));raw=serialized(root);f.repair_document(root,plan,AUTHOR,sources);self.assertEqual(serialized(root),raw)
+      else:self.assertFalse(changes);self.assertEqual(serialized(before),serialized(trial))
+
 if __name__=='__main__':unittest.main()
