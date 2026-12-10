@@ -980,7 +980,10 @@ class OriginalReviewer:
         structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
                     len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
         if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
-        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'),repr(r.get('preservation_gap')) if r['key'] is None else None)
+        # Opaque row identity is independent of its reported scalar. An
+        # inserted original claim cannot consume an unchanged distinct peer;
+        # every new claim still needs the same independent restoration proof.
+        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'),repr(r.get('preservation_gap')) if r['key'] is None else None,repr(r.get('raw_original_row')) if r['key'] is None else None)
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
         reviewed=0;retained=0;retention_views=[];row_retention_context=[]
         for r in new:
