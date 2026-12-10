@@ -210,7 +210,7 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     if not dt.get('end'):return None
     if measure=='flow' and dt.get('relative_original') and not dt.get('start'):return None
     start=(dt.get('start') or dt['end'][:4]+'-01-01') if measure=='flow' else None
-    if not all((owner,sc,base,dt.get('end'),measure_unit)):return None
+    if not all((owner,sc,dt.get('end'),measure_unit)):return None
     # Unrecognized column members must not collapse into an account total.
     residual=header
     if dt.get('explicit_prior_closing'):
@@ -219,6 +219,22 @@ def _descriptor(owner, title, label, header, sc, dt, measure_unit,member_path=No
     for _,pattern,_,_ in (*MEASURES,*LIMITS):residual=re.sub(pattern,'',residual)
     for name in ('caption_owner','caption_unit','header_context'):residual=re.sub(VOCABULARY[name]['pattern'],'',residual)
     if column_members is None and re.sub(r'[^\w\u4e00-\u9fff]','',residual):return None
+    if base is None:
+        # This is a raw original-row token, not an incomplete financial key.
+        # An inherited parser population remains unconfirmed here.
+        vocabulary=ROLE_EQUIVALENCE['statement_item_namespace'];rule=REVIEW_RULES['surviving_original_rows']
+        uncertain=' '.join((raw_label,title,header,*(str(v) for v in member)))
+        declared={scope(word) for word in VOCABULARY['reporting_scope_labels']['values'] if word in title+header}
+        if (preservation is not None and target_analysis and role in rule['roles'] and
+            column_members is None and member and measure_unit in ('元','万元','亿元','%','倍') and
+            canonical not in vocabulary['non_items'] and not re.fullmatch(vocabulary['metadata'],canonical) and
+            not re.search(vocabulary['unconfirmed_label'],uncertain) and len(declared)<=1):
+            preservation['raw_original_row']={'version':rule['raw_claim_version'],'owner':owner,
+                'scope':next(iter(declared)) if declared else None,
+                'scope_status':'explicit' if declared else 'unconfirmed','role':role,
+                'perimeter':_perimeter(perimeter_title,owner),'members':member,
+                'period':(dt.get('start'),dt['end']),'unit':measure_unit}
+        return None
     if measure is None:
         # This is an opaque raw-document preservation claim, never a financial
         # key. Every dimension except the absent measure must already be known.
@@ -964,7 +980,10 @@ class OriginalReviewer:
         structural={bi for bi in blocks if old_body[bi].tag==q('tbl') and new_body[bi].tag==q('tbl') and
                     len(old_body[bi].findall(q('tr')))!=len(new_body[bi].findall(q('tr')))}
         if structural and not self.population_check(new,structural):return False,'independent_member_population_unconfirmed',0
-        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'),repr(r.get('preservation_gap')) if r['key'] is None else None)
+        # Opaque row identity is independent of its reported scalar. An
+        # inserted original claim cannot consume an unchanged distinct peer;
+        # every new claim still needs the same independent restoration proof.
+        signature=lambda r:(r['key'],r['value'],r.get('period_claim') if r['key'] is None else None,r.get('period_binding_claim') if r['key'] is None else None,r.get('unit'),repr(r.get('derivation')),r.get('source_state'),repr(r.get('preservation_gap')) if r['key'] is None else None,repr(r.get('raw_original_row')) if r['key'] is None else None)
         unchanged=Counter(signature(r) for r in old if r['block'] in blocks)
         reviewed=0;retained=0;retention_views=[];row_retention_context=[]
         for r in new:
