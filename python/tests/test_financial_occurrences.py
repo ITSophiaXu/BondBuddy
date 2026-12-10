@@ -8,6 +8,7 @@ from docx import Document
 from bondbuddy_file_authoring import financial_occurrences as f
 from bondbuddy_file_authoring.word_patch import q,xml,Patcher,paragraph_text,serialized
 from bondbuddy_file_authoring.check import stories
+from financial_checker.raw_sources import originals
 
 class FinancialOccurrenceTests(unittest.TestCase):
     def fixture(self):
@@ -37,6 +38,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
         layouts=[{"file":"old.docx","financial":False,"headers":"","blocks":f.layout_document(body)},
                  {"file":"financial.docx","financial":True,"headers":"","blocks":f.layout_document(source._element.body)}]
         plan=f.build_plan(data,layouts)
+        self.review_sources=originals(issuer,source)
         return root,base,plan
 
     def model_table_only(self, root):
@@ -63,7 +65,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
 
     def test_repair_prose_and_new_row_preserves_rejection(self):
         root,base,plan=self.fixture();self.model_table_only(root)
-        report=f.repair_document(root,plan,"BondBuddy-test")
+        report=f.repair_document(root,plan,"BondBuddy-test",self.review_sources)
         self.assertEqual(report["missing"],0)
         self.assertEqual(report["wrong"],0)
         self.assertEqual(report["total"],len(plan["positions"]))
@@ -71,13 +73,13 @@ class FinancialOccurrenceTests(unittest.TestCase):
         self.assertEqual(stories(final,False,"BondBuddy-test"),stories(base,True))
         self.assertIn("100.00万元",paragraph_text(root.find(q("body"))[-2]))
 
-    def test_missing_paragraph_is_uncovered_not_removed_from_denominator(self):
+    def test_missing_paragraph_is_deleted_and_not_removed_from_denominator(self):
         root,_,plan=self.fixture();body=root.find(q("body"))
         for node in list(body):
             if node.tag==q("p") and "资产总计为" in paragraph_text(node):body.remove(node)
         report=f.audit(plan,f.layout_document(body))
         self.assertEqual(report["total"],len(plan["positions"]))
-        self.assertEqual(sum(p["verdict"]=="uncovered" for p in report["positions"] if p["kind"]=="prose"),2)
+        self.assertEqual(sum(p["verdict"]=="missing" and p.get('location_status')=='deleted' for p in report["positions"] if p["kind"]=="prose"),2)
 
     def test_statement_account_aliases_preserve_distinct_concepts(self):
         self.assertNotEqual(f.account("营业总收入"),f.account("营业收入"))
@@ -224,7 +226,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
             if p["kind"]=="prose":
                 p["text"]=prefixed;p["span"]=[x+2 for x in p["span"]]
         Patcher(root,True,"BondBuddy-test").patch(node,prefixed,"1、发行人资产总计及负债合计的变化仍需关注，偿债安排应结合项目回款。")
-        report=f.repair_document(root,plan,"BondBuddy-test")
+        report=f.repair_document(root,plan,"BondBuddy-test",self.review_sources)
         self.assertEqual(report["wrong"],0);self.assertEqual(report["missing"],0)
         text=paragraph_text(next(n for n in root.find(q("body")) if n.tag==q("p") and paragraph_text(n).startswith("1、")))
         self.assertIn("偿债安排应结合项目回款",text);self.assertIn("100.00万元",text)
@@ -283,11 +285,15 @@ class FinancialOccurrenceTests(unittest.TestCase):
         for x in originals:
             y=copy.deepcopy(x);y["id"]=x["id"]+":second";y["block"]=bi+1;y["text"]="2、"+old
             plan["positions"].append(y)
+        # This test constructs a new generation-time original with two copies.
+        # Freeze that complete synthetic inventory before the model edits it.
+        from bondbuddy_file_authoring.financial.narrative_types import inventory
+        plan['inventory']=inventory(plan['positions'])
         self.model_table_only(root)
         report=f.audit(plan,f.layout_document(body))
         refs=[x for x in report["positions"] if x["kind"]=="prose"]
         self.assertEqual(len(refs),4);self.assertTrue(all(x["verdict"]=="missing" for x in refs))
-        repaired=f.repair_document(root,plan,"BondBuddy-test")
+        repaired=f.repair_document(root,plan,"BondBuddy-test",self.review_sources)
         self.assertTrue(all(x["verdict"]=="correct" for x in repaired["positions"] if x["kind"]=="prose"))
 
 
@@ -424,7 +430,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
                               {"file":"source","financial":True,"blocks":f.layout_document(source._element.body)}])
         ps=[p for p in plan["positions"] if p["account"]=="资产总计"]
         self.assertEqual(len(ps),4);self.assertEqual(len({p["id"] for p in ps}),4)
-        report=f.repair_document(baseline._element,plan,"BondBuddy-test")
+        report=f.repair_document(baseline._element,plan,"BondBuddy-test",originals(issuer,source))
         checked=[p for p in report["positions"] if p["account"]=="资产总计"]
         self.assertTrue(all(p["verdict"]=="correct" for p in checked))
         self.assertEqual([p["expected"] for p in ps if p["period"]=="2025-12-31"],["1200000","450000"])
@@ -468,7 +474,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
             if n.tag in {q("ins"),q("del")}:n.set(q("author"),"Other-author")
         p=next(p for p in plan["positions"] if p["account"]=="货币资金" and p["period"]=="2025-06-30")
         p["expected"]="900000"
-        report=f.repair_document(root,plan,"BondBuddy-test")
+        report=f.repair_document(root,plan,"BondBuddy-test",self.review_sources)
         self.assertTrue(all(p["verdict"]=="correct" for p in report["positions"] if p["kind"]=="prose"))
         self.assertTrue(any(p["verdict"]=="wrong" for p in report["positions"] if p["account"]=="货币资金"))
 

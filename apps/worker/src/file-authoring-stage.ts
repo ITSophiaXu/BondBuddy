@@ -1,3 +1,4 @@
+import {financialPendingReview,financialDeliveryStatus} from './direct-financial-status.js';
 import { authoringBaselinePin, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
 import { withPerformanceSpan } from '@bondbuddy/api/performance-trace';
 import { mkdir,writeFile,readFile,copyFile,lstat,realpath } from 'node:fs/promises';
@@ -21,9 +22,10 @@ import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, recoverF
 import { deliverWithSizeRepair, readAuthoringFile, type SizeRepair } from './file-authoring-repair.js';
 import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION} from './direct-docx-rules.js';
 import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-docx-delivery.js';
-import {verifyDirectFinancial} from './direct-financial-check.js';
+import {verifyDirectFinancial,loadOriginalFinancialSources} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
-import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
+import {copyDirectAuthoringHelpers} from './direct-authoring-helpers.js';
+import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery,validFrozenFinancialPlan} from './direct-financial-workspace.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -182,7 +184,8 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       originals.set('input.json',digest(await readFile(join(cwd,'input.json'))));
       await writeFile(join(cwd,'task.md'),taskInstructions,{mode:0o400});
       originals.set('task.md',digest(taskInstructions));
-      for(const name of ['read_material.py','word_patch.py','pdf_pages.py',...(direct?['direct_batch.py','financial_occurrences.py']:[])])
+      if(direct)await copyDirectAuthoringHelpers(join(repo,'python'),cwd,originals);
+      else for(const name of ['read_material.py','word_patch.py','pdf_pages.py'])
         await copyFile(join(helpers,name),join(cwd,name));
       if(controlled){
         await writeFile(join(cwd,'fixed-edit.md'),fixedEditInstructions!,{mode:0o400});
@@ -227,8 +230,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         try{
           const plan=await checkedFile(cwd,'scratch/.host-financial-occurrences.json',64*1024*1024);
           const parsed=JSON.parse(plan.toString('utf8'));
-          if(parsed.version!=='financial-occurrences-v1'||parsed.input_hash!==ctx.run.input_hash.trim()
-              ||parsed.baseline_sha256!==source?.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
+          if(!validFrozenFinancialPlan(parsed,{input_hash:ctx.run.input_hash.trim(),baseline_sha256:source?.pin.sha256}))throw Error('INPUT_REVISION_CONFLICT');
           frozenFinancialPlan=plan;
         }catch(error){
           if(!savedRecovery||error instanceof Error&&error.message==='INPUT_REVISION_CONFLICT')throw error;
@@ -342,6 +344,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
 
 type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnifiedInput;checkpoint?:typeof checkpointStage;
   renderDirect?:typeof acceptAndRenderDirectDocx;renderDirectRevision?:typeof checkAndRenderDirectRevision;financialCheck?:typeof verifyDirectFinancial;auditTables?:typeof auditDirectTables;
+  loadFinancialSources?:typeof loadOriginalFinancialSources;
   repair?:Parameters<typeof deliverWithSizeRepair>[1]['repair'];pause?:Parameters<typeof deliverWithSizeRepair>[1]['pause']};
 
 export function fileAuthoringDeliveryStage(options:DeliveryOptions={}):RunStage{
@@ -397,8 +400,24 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         if(!ref.key.startsWith(prefix(ctx))||ref.key.includes('..')||ref.byte_size>64*1024*1024)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
         financialPlan=await readAuthoringFile(ctx,ref,64*1024*1024);
         const data=JSON.parse(financialPlan.toString('utf8'));
-        if(data.version!=='financial-occurrences-v1'||data.input_hash!==ctx.run.input_hash.trim()
+        if(!['financial-occurrences-v1','financial-occurrences-v2'].includes(data.version)||data.input_hash!==ctx.run.input_hash.trim()
           ||data.baseline_sha256!==digest(baseline))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      }
+      let financialSources:Awaited<ReturnType<typeof loadOriginalFinancialSources>>|undefined;
+      if(financialPlan){
+        try{financialSources=await (options.loadFinancialSources??loadOriginalFinancialSources)(ctx);}
+        catch(error){
+          if(ctx.signal.aborted)throw error;
+          if(error instanceof Error&&error.message==='INPUT_REVISION_CONFLICT')return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+          // Source unavailability preserves the model artifact; Python marks
+          // the frozen inventory unchecked and cannot authorize a write.
+        }
+      }
+      if(financialSources&&Array.isArray(lockedInput.source_reporting_periods)){
+        financialSources.baseline_periods=lockedInput.source_reporting_periods.filter((p):p is {end:string;start?:string|null}=>
+          !!p&&typeof p==='object'&&typeof (p as {end?:unknown}).end==='string'&&
+          /^\d{4}-\d{2}-\d{2}$/.test((p as {end:string}).end)&&
+          (!(p as {start?:unknown}).start||typeof (p as {start:unknown}).start==='string'));
       }
       const priorTable=ctx.checkpoint.direct_table_repair_v1 as FileAuthoringResult|undefined;
       if(priorTable){
@@ -407,7 +426,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       }
       const evaluate=async(result:FileAuthoringResult)=>{
         const original=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
-        const rendered=revisionOnly?await (options.renderDirectRevision??checkAndRenderDirectRevision)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan}):await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan});
+        const rendered=revisionOnly?await (options.renderDirectRevision??checkAndRenderDirectRevision)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan,financialSources}):await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan,financialSources});
         const tracked=rendered.tracked??original;
         const finance=rendered.financialCheck??await (options.financialCheck??verifyDirectFinancial)(ctx,revisionOnly?tracked:rendered.clean!);
         const ledger=result.files['table-decisions.json']?await readAuthoringFile(ctx,result.files['table-decisions.json'],FORMAT_JSON_MAX):undefined;
@@ -429,28 +448,9 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
           return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
         throw error;
       }
-      if(assessed.finance.status==='mismatch'&&!prior&&!priorTable&&!financialPlan){
-        const draft={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
-          tracked:candidate.files['tracked.docx'],page_check:assessed.rendered.pages,financial_check:assessed.finance,
-          format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
-        await (options.checkpoint??checkpointStage)(ctx.pool,ctx.lease,'direct_work_draft_v1',draft,false);
-        ctx.checkpoint.direct_work_draft_v1=draft;
-        const feedback=Buffer.from(JSON.stringify(assessed.finance));
-        const sha256=digest(feedback),key=`${prefix(ctx)}quality/${sha256}/financial-feedback.json`;
-        await ctx.blobs.put(key,feedback,'application/json');
-        const saved=await ctx.blobs.getIfExistsBounded(key,FORMAT_JSON_MAX);
-        if(!saved||digest(saved)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
-        const repair=await fileAuthoringStage({load:options.load,directRepair:{kind:'financial',previous:value,feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
-        if(repair.kind==='fail')return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',
-          checkpoint:{...draft,repair_error:repair.code}};
-        if(repair.kind!=='done')return repair;
-        if(!validFileResult(repair.value,ctx)||!validDirectInputs(repair.value,ctx))return {kind:'fail',
-          code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:{...draft,repair_error:'WORD_QUALITY_REJECTED'}};
-        candidate=repair.value;
-        await (options.checkpoint??checkpointStage)(ctx.pool,ctx.lease,'direct_financial_repair_v1',candidate,false);
-        ctx.checkpoint.direct_financial_repair_v1=candidate;
-        assessed=await evaluate(candidate);
-      }
+      // Source ambiguity is delivered explicitly as a work draft. A model
+      // retry cannot establish independent financial evidence; do not silently
+      // turn an unresolved host audit into a success after another model call.
       if(assessed.tables.source_tables>0&&assessed.tables.issues.length&&!priorTable){
         const feedback=Buffer.from(JSON.stringify(assessed.tables));
         const sha256=digest(feedback),key=`${prefix(ctx)}quality/${sha256}/table-feedback.json`;
@@ -465,17 +465,30 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         }
       }
       const {tracked,rendered,finance,tables}=assessed;
+      finance.status=financialDeliveryStatus(finance);
       let trackedRef=candidate.files['tracked.docx'];
       if(digest(tracked)!==trackedRef.sha256){
         const sha256=digest(tracked),key=prefix(ctx)+'financial-corrected/'+sha256+'/tracked.docx';
         await ctx.blobs.put(key,tracked,'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
         trackedRef={key,sha256,byte_size:tracked.length};
       }
+      finance.delivered_sha256={tracked:digest(tracked),...(rendered.clean?{clean:digest(rendered.clean)}:{})};
       let financialAudit:FileRef|undefined;
       if(rendered.financialAudit){
-        const sha256=digest(rendered.financialAudit),key=prefix(ctx)+'financial-audit/'+sha256+'/financial-audit.json';
-        await ctx.blobs.put(key,rendered.financialAudit,'application/json');
-        financialAudit={key,sha256,byte_size:rendered.financialAudit.length};
+        const audit=JSON.parse(rendered.financialAudit.toString('utf8'));
+        const audited=audit.delivered_sha256;
+        const bindingMismatch=audited&&(audited.tracked!==finance.delivered_sha256.tracked||audited.clean!==finance.delivered_sha256.clean);
+        if(bindingMismatch){
+          if(finance.status==='passed')finance.status='not_checked';
+          finance.unchecked.push('financial_audit_hash_mismatch');
+          audit.unresolved_sources=[...(audit.unresolved_sources??[]),'financial_audit_hash_mismatch'];
+        }
+        const auditBytes=Buffer.from(JSON.stringify({...audit,...(audited?{audited_sha256:audited}:{}),
+          audit_binding_status:bindingMismatch?'mismatch':audited?'matched':'recorded',
+          financial_status:finance.status,delivered_sha256:finance.delivered_sha256}));
+        const sha256=digest(auditBytes),key=prefix(ctx)+'financial-audit/'+sha256+'/financial-audit.json';
+        await ctx.blobs.put(key,auditBytes,'application/json');
+        financialAudit={key,sha256,byte_size:auditBytes.length};
       }
       const coverage=finance.coverage;
       const financeSummary=coverage
@@ -487,12 +500,12 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const result={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
         tracked:trackedRef,page_check:rendered.pages,financial_check:finance,table_coverage:tables,...(financialAudit?{financial_audit:financialAudit}:{}),
         format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};
-      if(finance.status==='mismatch'&&!financialPlan)return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',checkpoint:result};
+      const financialPending=financialPendingReview(finance,financeSummary);
       return {kind:'deliver',deliveryPolicy:revisionOnly?'generated_revision_v1':'generated_pair_v1',bytes:tracked,...(revisionOnly?{}:{cleanBytes:rendered.clean!}),
         wordSummary:{...candidate.summary,writer_version:'bondbuddy-direct-docx-v1',delivery_policy:revisionOnly?'generated_revision_v1':'generated_pair_v1',
-          content_review:'not_performed',direct_checks:result,format_diagnostic:result.format_diagnostic,
+          financial_delivery_state:finance.status==='passed'?'checked':'work_draft',content_review:'not_performed',direct_checks:result,format_diagnostic:result.format_diagnostic,
           authoring_summary:authoringSummary,effective_baseline_sha256:digest(baseline),replacements:null,columns:null,
-          pending:tables.issues.length+(finance.status==='passed'?0:1),pending_review:[...(finance.status==='passed'?[]:[{record_id:'financial-coverage',message:financeSummary}]),...tables.issues.map((issue,i)=>({record_id:'table-coverage-'+(i+1),message:'历史稿表格 '+issue.source_table_id+' 的删除需人工核对：'+issue.reason}))]}};
+          pending:tables.issues.length+financialPending.length,pending_review:[...financialPending,...tables.issues.map((issue,i)=>({record_id:'table-coverage-'+(i+1),message:'历史稿表格 '+issue.source_table_id+' 的删除需人工核对：'+issue.reason}))]}};
     }
     if(validControlledInputs(value,ctx)){
       const lockedInput=await read('input.json'), baselineBytes=await read('baseline.docx'), operations=await read('operations.json');

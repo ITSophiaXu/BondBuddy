@@ -20,3 +20,13 @@ test('legacy render output remains valid and invalid page counts still fail',()=
   assert.equal(parsed.financialCheck,undefined);
   assert.throws(()=>parseDirectRenderReport(JSON.stringify({...pages,result_pages:0}),0.7),/WORD_PAGE_REPORT_INVALID/);
 });
+
+test('separate page and financial fields accept rollback without implying page failure',()=>{
+  const financial={version:'direct-financial-v1',status:'rolled_back',compared:0,issues:[],unchecked:['rollback'],
+    delivered_sha256:{tracked:'a'.repeat(64),clean:'b'.repeat(64)}};
+  const parsed=parseDirectRenderReport(JSON.stringify({version:'direct-docx-delivery-v2',status:'work_draft',
+    page_check:pages,financial_status:'rolled_back',financial_check:financial}),0.7);
+  assert.equal(parsed.pages.status,'passed');
+  assert.equal(parsed.financialCheck?.status,'rolled_back');
+  assert.equal(Value.Check(DirectDocxChecksSchema,{page_check:parsed.pages,financial_check:parsed.financialCheck}),true);
+});
