@@ -68,7 +68,9 @@ class RelativeOriginalPopulationTests(unittest.TestCase):
     for root,decl,anchor,target in zip((original,x.original._element),decls,anchors,targets):
      body=root.find(q('body'))
      if mode=='same_root':
-      props=target.find(q('pPr'));props.remove(props.find(q('outlineLvl')))
+      props=target.find(q('pPr'))
+      for prop in list(props):
+       if prop.tag in (q('outlineLvl'),q('pStyle')):props.remove(prop)
       text_node(target,re.sub(r'^第[一二三四五六七八九十]+章','第五节',paragraph_text(target)))
      elif mode=='descendant_root':outline(target,1)
      elif mode=='missing_anchor':body.remove(anchor)
@@ -77,9 +79,11 @@ class RelativeOriginalPopulationTests(unittest.TestCase):
      elif mode=='nested_declaration':
       child=paragraph('合成子段');outline(child,1);decl.addprevious(child)
      elif mode=='duplicate_anchor':body.insert(len(body)-1,copy.deepcopy(anchor))
-     elif mode=='missing_target':body.remove(target)
+     elif mode=='missing_target':target.getparent().replace(target,paragraph(paragraph_text(target)))
      elif mode=='unproved_target_level':
-      props=target.find(q('pPr'));props.remove(props.find(q('outlineLvl')));text_node(target,'合成财务说明')
+      props=target.find(q('pPr'))
+      for prop in list(props):
+       if prop.tag in (q('outlineLvl'),q('pStyle')):props.remove(prop)
      elif mode=='duplicate_target':body.insert(len(body)-1,copy.deepcopy(target))
      elif mode=='late':body.remove(decl);body.insert(len(body)-1,decl)
      elif mode=='partial':text_node(decl,paragraph_text(decl).replace('财务数据','部分财务数据'))
@@ -87,7 +91,9 @@ class RelativeOriginalPopulationTests(unittest.TestCase):
      elif mode=='related':text_node(decl,paragraph_text(decl).replace('其他章节','相关章节'))
      elif mode=='no_condition':text_node(decl,paragraph_text(decl).replace('如无特别说明，则',''))
     reader.bind_original(original);before=copy.deepcopy(x.original._element);trial=copy.deepcopy(before)
-    with self.subTest(mode=mode,kind=kind):self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
+    with self.subTest(mode=mode,kind=kind):
+     self.assertTrue(p._views(before,reader),'negative must retain an independently readable financial table')
+     self.assertFalse(p.prepare(before,trial,reader,AUTHOR));self.assertEqual(serialized(before),serialized(trial))
 
  def test_changed_removed_or_retargeted_model_domain_cannot_borrow_original_proof(self):
   for mode in ('scope','remove','anchor','target','domain','anchor_rename','target_rename','anchor_level','target_level'):
