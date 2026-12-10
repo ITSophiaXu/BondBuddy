@@ -17,13 +17,14 @@ from bondbuddy_file_authoring.word_patch import Patcher, q, serialized
 AUTHOR = 'Synthetic lineage author'
 
 
-def fixture(transform='identity'):
-    doc = generate(transform=transform, case='correct').original
+def fixture(transform='identity', case='update'):
+    doc = generate(transform=transform, case=case).original
     table = doc.tables[0]
     original = copy.deepcopy(doc._element)
-    paragraph = table.cell(1, 1).paragraphs[0]
+    paragraph = table.cell(1, 0 if transform == 'columns' else 1).paragraphs[0]
     old = paragraph.text
-    Patcher(doc._element, True, AUTHOR).patch(paragraph._p, old, str(Decimal(old) + 1))
+    if case != 'correct':
+        Patcher(doc._element, True, AUTHOR).patch(paragraph._p, old, str(Decimal(old) + 1))
     return doc._element, SimpleNamespace(retention_original=original, retention_author=AUTHOR)
 
 class TableLineageCacheTests(unittest.TestCase):
@@ -36,6 +37,15 @@ class TableLineageCacheTests(unittest.TestCase):
             self.assertEqual(resolve.call_count, 1)
         self.assertEqual(serialized(root), before)
 
+    def test_PR0_four_outcomes_and_all_transformations_preserve_lineage(self):
+        for transform in TRANSFORMS:
+            for case in ('update', 'correct', 'missing', 'ambiguous'):
+                with self.subTest(transform=transform, case=case):
+                    root, reviewer = fixture(transform, case)
+                    before = serialized(root)
+                    self.assertEqual(preservation._original_tables(root, reviewer), {3: 3})
+                    self.assertEqual(preservation._original_tables(copy.deepcopy(root), reviewer), {3: 3})
+                    self.assertEqual(serialized(root), before)
     def test_returned_mapping_is_detached_from_later_results(self):
         root, reviewer = fixture()
         first = preservation._original_tables(root, reviewer)
