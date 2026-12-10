@@ -96,6 +96,13 @@ export function dataOnlyEditPolicy(input:UnifiedInput,source:ReturnType<typeof e
   // data-only task: narrative outside the dropped/added periods must survive.
   const quality=qualityContext(input,source);
   if(!quality.update_required)return null;
+  // Cross-variety and cross-issuer adaptations need narrative rewrites, so the
+  // data-only policy only fits a same-issuer, same market/offering window slide.
+  // Unknown market/offering disables the policy rather than guessing.
+  const info=input.manifest.authoring.source_prospectuses.find(s=>s.material_id===source?.pin.material_id
+    && s.material_version===source.pin.material_version && s.sha256===source.pin.sha256);
+  if(info?.relation!=='same_issuer'||!info.market||!info.offering
+    ||info.market!==input.manifest.market||info.offering!==input.manifest.offering)return null;
   const validEnd=(end:unknown):end is string=>typeof end==='string'&&/^\d{4}-\d{2}(-\d{2})?$/.test(end);
   const sourceRaw=[...new Set(quality.source_reporting_periods.map(p=>p.end))];
   const targetRaw=[...new Set((input.manifest.update_details?.target_reporting_periods??[]).map(p=>p.end))];
