@@ -13,6 +13,7 @@ import { filePermissionArgs, verifyFilePermissions } from './codex-file-permissi
 import { fileCompletionArgs } from './file-authoring-completion.js';
 import { FILE_AUTHORING_HOST_RENDER_HANDOFF } from './file-authoring-instructions.js';
 import { CODEX_TASK_PROFILES, codexTaskInstructions, type CodexTaskProfile } from './codex-task-profiles.js';
+import { loadCodexContextConfig, validateCodexContextConfig, resolveCodexContextProfile, type CodexContextConfig, type CodexContextSnapshot } from './codex-context-profiles.js';
 import { MATERIAL_TOOLS, type MaterialToolData } from './authoring-material-tools.js';
 import { createMaterialToolTrace, isMaterialModelEnvelope, validateMaterialToolTrace, type MaterialToolTrace, type MaterialModelEnvelope } from './material-tool-trace.js';
 import { REVIEW_TOOLS, createReviewToolTrace, reviewModelEnvelopeAsync, validateReviewToolData, validateReviewToolTraceAsync, type ReviewToolData, type ReviewToolTrace, type ReviewModelEnvelope } from './review-tools.js';
@@ -67,6 +68,7 @@ export type CodexAdapterConfig = {
   base_url: string;
   wire_api: 'responses';
   model_config_version: string;
+  context_config?: CodexContextConfig;
   reasoning_effort: string | null;
   credential: CodexCredential;
   work_root: string;
@@ -258,6 +260,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
     base_url: env.BB_CODEX_BASE_URL ?? 'https://api.deepseek.com',
     wire_api: 'responses',
     model_config_version: env.BB_CODEX_CONFIG_VERSION || 'codex-deepseek-flash-20260925',
+    context_config: loadCodexContextConfig(env.BB_CODEX_CONTEXT_CONFIG_JSON),
     reasoning_effort: env.BB_CODEX_REASONING_EFFORT || null,
     credential,
     work_root: env.BB_CODEX_WORK_ROOT ?? join(tmpdir(), 'bb-codex'),
@@ -289,6 +292,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
 }
 
 export function assertCodexConfig(c: CodexAdapterConfig) {
+  if (c.context_config !== undefined) validateCodexContextConfig(c.context_config);
   const ok = Array.isArray(c.command) && c.command.length > 0 && c.command.every(p => typeof p === 'string' && p.length > 0) &&
     safeVersion(c.model_id) && /^[a-z0-9_-]{1,64}$/.test(c.model_provider) && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._\/-]*)?$/.test(c.base_url) &&
     c.wire_api === 'responses' && safeVersion(c.model_config_version) && (c.reasoning_effort === null || /^[a-z]{1,16}$/.test(c.reasoning_effort)) &&
@@ -332,13 +336,16 @@ export function fileAuthoringTimeoutMs(config: CodexAdapterConfig, direct: boole
 }
 
 // -c overrides, applied with --ignore-user-config so no host or user config can widen them.
-export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recovery = false, direct = false, profile: CodexTaskProfile = files ? 'file' : 'text'): string[] {
+export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recovery = false, direct = false, profile: CodexTaskProfile = files ? 'file' : 'text', selectedContext?: CodexContextSnapshot): string[] {
   const q = (v: string) => JSON.stringify(v);
   const p = `model_providers.${c.model_provider}`;
+  const context = selectedContext ?? resolveCodexContextProfile(c.model_provider,c.model_id,profile,c.context_config);
+  if(context.model_provider!==c.model_provider || context.model_id!==c.model_id || context.task_role!==profile)
+    throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const kv: string[] = [
     `model=${q(c.model_id)}`, `model_provider=${q(c.model_provider)}`,
     // Recovery still has the same trusted bootstrap and required material reads.
-    'model_context_window=1000000', `model_auto_compact_token_limit=${files ? 128000 : 900000}`,
+    `model_context_window=${context.context_window}`, `model_auto_compact_token_limit=${context.auto_compact_token_limit}`,
     ...(files ? [`tool_output_token_limit=${recovery ? 2048 : 4096}`,
       `developer_instructions=${q(direct && c.direct_docx_fix_hooks ? DIRECT_CONTINUATION_INSTRUCTIONS : FILE_AUTHORING_CONTINUATION_INSTRUCTIONS)}`,
       `compact_prompt=${q(direct && c.direct_docx_fix_hooks ? DIRECT_COMPACT_PROMPT : FILE_AUTHORING_COMPACT_PROMPT)}`] : []),
@@ -363,15 +370,20 @@ export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recov
   return kv.flatMap(v => ['-c', v]);
 }
 
-export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; contextRotation?:boolean; imageFile?: string }): string[] {
+type TaskMode = {fileAuthoring?:boolean; materialDataFile?:string; reviewDataFile?:string; imageFile?:string};
+function taskProfile(o: TaskMode): CodexTaskProfile {
+  return o.fileAuthoring ? 'file' : o.materialDataFile ? 'materials' : o.reviewDataFile ? 'review' : o.imageFile ? 'image' : 'text';
+}
+
+export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; contextRotation?:boolean; imageFile?: string }, selectedContext?: CodexContextSnapshot): string[] {
   if(o.fileCompletion && !o.fileAuthoring)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if([o.fileAuthoring,!!o.materialDataFile,!!o.reviewDataFile,!!o.imageFile].filter(Boolean).length>1)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
-  const profile: CodexTaskProfile = o.fileAuthoring ? 'file' : o.materialDataFile ? 'materials' : o.reviewDataFile ? 'review' : o.imageFile ? 'image' : 'text';
+  const profile = taskProfile(o);
   if (o.materialDataFile && o.reviewDataFile || !!o.reviewDataFile !== !!o.reviewTraceFile) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (c.web_search==='live' && (o.materialDataFile || o.reviewDataFile)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (o.materialTraceFile && (!o.materialDataFile || resolve(o.materialTraceFile)!==resolve(o.cwd,'..','materials-trace.json') || c.web_search==='live')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const args = ['exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...(o.fileAuthoring||c.protected_runtime_files?[]:['--sandbox', 'read-only']), '--cd', o.cwd,
-    ...codexConfigOverrides(c,o.fileAuthoring,o.fileRecovery,o.directDocx,profile), ...c.disabled_features.filter(f=>(!o.fileAuthoring || !['shell_tool','unified_exec'].includes(f)) && !(o.fileCompletion && f==='hooks')).flatMap(f => ['--disable', f])];
+    ...codexConfigOverrides(c,o.fileAuthoring,o.fileRecovery,o.directDocx,profile,selectedContext), ...c.disabled_features.filter(f=>(!o.fileAuthoring || !['shell_tool','unified_exec'].includes(f)) && !(o.fileCompletion && f==='hooks')).flatMap(f => ['--disable', f])];
   if(c.protected_runtime_files&&!o.fileAuthoring)args.push(...filePermissionArgs(o.cwd));
   if(o.fileAuthoring){
     if(o.schemaFile || o.materialDataFile || o.reviewDataFile || o.reviewTraceFile || !o.ephemeral)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
@@ -521,7 +533,7 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // bounded stdout/stderr evidence; it is never logged to the process output.
 // Measure/enforce use a per-process loopback gateway (#994). Only enforce blocks
 // requests; its startup failure must never fall back to an unguarded provider route.
-export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
+export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string,context:CodexContextSnapshot)=>Promise<void> }): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
   if(o.deadlineAt!==undefined&&!isFileAuthoringDeadline(o.deadlineAt))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const env: Record<string, string> = { ...(c.proxy_env ?? {}), PATH: c.path_env, HOME: o.home, CODEX_HOME: o.codexHome, TMPDIR: o.home, LANG: 'C.UTF-8', NO_COLOR: '1' };
@@ -533,7 +545,8 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     env.BB_COPILOT_OAUTH_FILE = c.credential.oauth_file;
     env.NODE_USE_ENV_PROXY = '1';
   }
-  let args = buildCodexArgs(c, o);
+  const context = resolveCodexContextProfile(c.model_provider,c.model_id,taskProfile(o),c.context_config);
+  let args = buildCodexArgs(c, o, context);
   const emitGatewayLog = o.gatewayLog ?? writeModelGatewayLog;
   const gatewayLog = (line: Record<string, unknown>) => { try { emitGatewayLog(line); } catch { /* logging cannot change enforcement */ } };
   const budget = o.directDocx && c.direct_docx_budget_mode === 'measure'
@@ -558,13 +571,13 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
             catch { gatewayRecordWriteDisabled = true; gatewayRecordWriteFailures++; }
           });
         } });
-      args = buildCodexArgs({ ...c, base_url: gateway.baseUrl }, o);
+      args = buildCodexArgs({ ...c, base_url: gateway.baseUrl }, o, context);
       withLoopbackNoProxy(env);
     } catch (error) {
       // Measurement is optional; enforcement must fail closed before spawning.
       gatewayFailed = c.model_gateway === 'enforce';
       await gateway?.close().catch(() => undefined);
-      gateway = null; args = buildCodexArgs(c, o);
+      gateway = null; args = buildCodexArgs(c, o, context);
       gatewayLog({ kind: 'model_gateway', event: 'start_failed', ...(o.trace ?? {}),
         error: error instanceof Error && /^[A-Z0-9_]{1,64}$/.test(error.message) ? error.message : 'MODEL_GATEWAY_START_FAILED' });
     }
@@ -582,6 +595,24 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     return { appendix: reserve ? formatModelGatewayExecLogSection(summary, g.records(), reserve) : undefined,
       outputLimitSeq: outputLimit?.transport_completed ? outputLimit.seq : null };
   };
+  // Runtime operator overrides need a matching catalog ceiling as well as CLI overrides.
+  // Derive a private per-process catalog from the trusted, image-built task catalog.
+  if(c.context_config) {
+    try {
+      const catalogArg=args.find(a=>a.startsWith('model_catalog_json='));
+      if(catalogArg) {
+        const source=JSON.parse(catalogArg.slice('model_catalog_json='.length));
+        const catalog=JSON.parse(await readFile(source,'utf8'));
+        const model=catalog.models?.find((m:{slug:string})=>m.slug===context.model_id);
+        if(!model)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+        Object.assign(model,{context_window:context.context_window,max_context_window:context.max_context_window,
+          auto_compact_token_limit:context.auto_compact_token_limit,effective_context_window_percent:100});
+        const path=join(o.codexHome,'context-catalog-'+randomUUID()+'.json');
+        await writeFile(path,JSON.stringify(catalog),{mode:0o600,flag:'wx'});
+        args=args.map(a=>a===catalogArg?'model_catalog_json='+JSON.stringify(path):a);
+      }
+    } catch(error) { await closeGateway(); throw error; }
+  }
   const startedAt = new Date();
   const t0 = process.hrtime.bigint();
   const performance=createModelProcessPerformance(span);
@@ -595,7 +626,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   }
   const remaining=o.deadlineAt===undefined?c.timeout_ms:Math.max(1,Math.min(c.timeout_ms,Date.parse(o.deadlineAt)-Date.now()));
   const timeoutDeadlineAt=new Date(Date.now()+remaining).toISOString();
-  try { await o.onBeforeSpawn?.(remaining,timeoutDeadlineAt); }
+  try { await o.onBeforeSpawn?.(remaining,timeoutDeadlineAt,context); }
   catch(error) { await closeGateway(); performance.finish('failed',{result_status:'config_evidence_failed'}); throw error; }
   if (o.signal?.aborted) { await closeGateway(); r.stop='cancelled'; performance.finish('cancelled',{result_status:'cancelled_before_spawn'}); return r; }
   return new Promise<CodexProcessResult>(resolveResult => {
@@ -832,6 +863,7 @@ export interface CodexJournal extends ProbeJournal {
 }
 
 export type ModelExecutionConfigEvidence = {
+  context_config: CodexContextSnapshot;
   effective_timeout_ms:number; timeout_deadline_at:string;
   timeout_source:'default'|'environment'|'injected_config'|'authoring_override'|'deadline_cap';
   timeout_branch:'ordinary'|'authoring'|'file_authoring';
@@ -1055,7 +1087,7 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         const useAuthoringTimeout=!!(input.materialTools||input.fileWorkspace||input.reviewTools)&&c.authoring_timeout_ms!==undefined;
         const directDocx = input.fileWorkspace?.directDocx === true;
         const executionConfig = directDocx || useAuthoringTimeout ? {...c,timeout_ms:fileAuthoringTimeoutMs(c,directDocx)} : c;
-        const selectedConfigSha256=createHash('sha256').update(JSON.stringify({model_id:executionConfig.model_id,
+        const selectedConfigDigest = (context_config:CodexContextSnapshot) => createHash('sha256').update(JSON.stringify({context_config,model_id:executionConfig.model_id,
           model_provider:executionConfig.model_provider,model_config_version:executionConfig.model_config_version,
           timeout_ms:executionConfig.timeout_ms,authoring_timeout_ms:executionConfig.authoring_timeout_ms??null,
           credential_kind:executionConfig.credential.kind})).digest('hex');
@@ -1076,14 +1108,14 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
           trace: { run_id: intent.run_id, call_id: intent.call_id, logical_call_id: intent.logical_call_id, attempt_no: intent.attempt_no },
           onGatewayRecord:journal.recordGatewayRequest?record=>journal.recordGatewayRequest!(intent,record):undefined,
-          onBeforeSpawn:journal.recordExecutionConfig?(effective_timeout_ms,timeout_deadline_at)=>journal.recordExecutionConfig!(intent,{
-            effective_timeout_ms,timeout_deadline_at,timeout_source:processDeadlineAt&&effective_timeout_ms<executionConfig.timeout_ms
+          onBeforeSpawn:journal.recordExecutionConfig?(effective_timeout_ms,timeout_deadline_at,context_config)=>journal.recordExecutionConfig!(intent,{
+            context_config,effective_timeout_ms,timeout_deadline_at,timeout_source:processDeadlineAt&&effective_timeout_ms<executionConfig.timeout_ms
               ?'deadline_cap':directDocx ? c.direct_docx_time_limit_origin ?? 'injected_config' : useAuthoringTimeout
               ? c.authoring_timeout_origin_value_ms!==undefined&&c.authoring_timeout_origin_value_ms!==c.authoring_timeout_ms?'injected_config':c.authoring_timeout_origin??'authoring_override'
               : c.timeout_origin_value_ms!==undefined&&c.timeout_origin_value_ms!==c.timeout_ms?'injected_config':c.timeout_origin??'injected_config',
             timeout_branch:input.fileWorkspace?'file_authoring':useAuthoringTimeout?'authoring':'ordinary',
             model_config_version:c.model_config_version,loaded_adapter_sha256:loadedAdapterSha256,
-            selected_config_sha256:selectedConfigSha256,
+            selected_config_sha256:selectedConfigDigest(context_config),
             release_sha:/^[A-Za-z0-9._-]{1,128}$/.test(process.env.BB_RELEASE_SHA??'')?process.env.BB_RELEASE_SHA!:null,
             overlay_sha256:/^[a-f0-9]{64}$/.test(process.env.BB_EXECUTION_OVERLAY_SHA256??'')?process.env.BB_EXECUTION_OVERLAY_SHA256!:null
           }):undefined,

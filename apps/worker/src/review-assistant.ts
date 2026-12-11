@@ -1,3 +1,5 @@
+import { isCodexContextSnapshot } from './codex-context-profiles.js';
+import type { ModelExecutionConfigEvidence } from './codex-adapter.js';
 import type { Pool, PoolClient, QueryConfig } from 'pg';
 import { Value } from '@sinclair/typebox/value';
 import { ReviewContextSchema, ReviewDraftInputSchema, isReviewReport, type ReviewContext, type ReviewDraft,
@@ -363,6 +365,15 @@ export class ReviewAssistantJournal implements CodexJournal {
       });
       return result;
     });
+  }
+  async recordExecutionConfig(intent:ProviderCallIntent,evidence:ModelExecutionConfigEvidence) {
+    if (!isCodexContextSnapshot(evidence.context_config) || evidence.context_config.model_id !== intent.model_id ||
+      evidence.model_config_version !== intent.model_config_version) fail('ASSISTANT_PROTOCOL_INVALID');
+    await guardEvidenceWrite(this.options.pool,'assistant_config_not_persisted',()=>transaction(this.options.pool,async client=>{
+      const prior=await this.attempt(client,intent);
+      if(prior.execution_config) fail('ASSISTANT_EXECUTION_CONFIG_ALREADY_RECORDED');
+      await client.query('UPDATE bb_review_assistant_attempts SET execution_config=$2 WHERE id=$1',[intent.call_id,evidence]);
+    }));
   }
   async recordRuntime(intent:ProviderCallIntent,runtime:ModelAttemptRuntime) {
     await guardEvidenceWrite(this.options.pool,'assistant_runtime_not_persisted',()=>transaction(this.options.pool,async client=>{

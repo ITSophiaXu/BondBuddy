@@ -35,7 +35,7 @@ try {
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const config={model_id:'deepseek-flash',model_provider:'deepseek',base_url:`http://127.0.0.1:${server.address().port}`,wire_api:'responses',credential:{kind:'env',name:'BB_SYNTHETIC_KEY'},reasoning_effort:null};
  const overrides=codexConfigOverrides(config,true);
- assert.ok(overrides.includes('model_context_window=1000000'));assert.ok(overrides.includes('model_auto_compact_token_limit=900000'));
+ assert.ok(overrides.includes('model_context_window=1000000'));assert.ok(overrides.includes('model_auto_compact_token_limit=256000'));
  // The test container has no external network. Allow only this synthetic tool execution so it
  // can validate CLI/catalog capability independently of the deployment's existing file sandbox.
  const args=['exec','--json','--ignore-user-config','--ignore-rules','--skip-git-repo-check','--cd',root,
@@ -50,5 +50,5 @@ try {
  for(const path of await files(join(root,'home')))if(path.endsWith('.jsonl'))for(const line of (await readFile(path,'utf8')).split('\n').filter(Boolean))events.push(JSON.parse(line));
  const windows=events.filter(e=>e.payload?.type==='token_count').map(e=>e.payload.info?.model_context_window).filter(Boolean);
  assert.ok(windows.length,'real CLI emits context diagnostics');assert.ok(windows.every(n=>n===1000000),JSON.stringify(windows));
- console.log(JSON.stringify({cli:actualVersion,provider:'synthetic-loopback',actual_context_windows:windows,configured_compression:900000,tool:toolName,tool_output_observed:toolOutput,calls}));
+ console.log(JSON.stringify({cli:actualVersion,provider:'synthetic-loopback',actual_context_windows:windows,configured_compression:256000,tool:toolName,tool_output_observed:toolOutput,calls}));
 } finally {server?.close();await rm(root,{recursive:true,force:true});}
