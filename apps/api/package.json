@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./model-execution-events": {"types":"./dist/model-execution-events.d.ts","default":"./dist/model-execution-events.js"},
     "./execution-evidence-lease": {"types":"./dist/execution-evidence-lease.d.ts","default":"./dist/execution-evidence-lease.js"},
     "./cos-backup-retention": {"types":"./dist/cos-backup-retention.d.ts","default":"./dist/cos-backup-retention.js"},
     "./cos-storage": {"types":"./dist/cos-storage.d.ts","default":"./dist/cos-storage.js"},

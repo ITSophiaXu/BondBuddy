@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"synthetic-trace-thread"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"trace-command-1","type":"command_execution","command":"cat input.json","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"trace-command-1","type":"command_execution","command":"cat input.json","status":"failed","exit_code":1,"aggregated_output":"private-material-output FileNotFoundError"}}
+{"fake":"hang"}

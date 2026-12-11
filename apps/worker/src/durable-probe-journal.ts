@@ -1,3 +1,5 @@
+import { recordModelExecutionEvent, type ModelExecutionEvent } from '@bondbuddy/api/model-execution-events';
+import { classifyGatewayRequest } from './model-gateway.js';
 import { assertExecutionEvidenceLease } from '@bondbuddy/api/execution-evidence-lease';
 import type { DirectDocxBudgetHistory } from '@bondbuddy/contracts';
 import type { Pool, QueryConfig } from 'pg';
@@ -79,6 +81,10 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
     }
   }
 
+  async recordExecutionEvent(intent:ProviderCallIntent,e:ModelExecutionEvent):Promise<void>{
+    await recordModelExecutionEvent(this.codexInput.pool,this.codexInput.lease,intent,e);
+  }
+
   async recordGatewayRequest(intent: ProviderCallIntent, record: ModelGatewayRecord): Promise<void> {
     const { pool, lease } = this.codexInput;
     if (intent.owner_user_id !== lease.owner || intent.job_id !== lease.jobId || intent.run_id !== lease.runId ||
@@ -88,15 +94,15 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
     await pool.query({text:`INSERT INTO bb_model_http_request_usage
       (attempt_id,seq,owner_user_id,project_id,run_id,job_id,model_id,started_at,duration_ms,path,upstream_attempted,outcome,
        http_status,upstream_request_id,response_id,request_bytes,response_bytes,usage_parse,
-       input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,total_tokens)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+       input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,total_tokens,request_class,request_shape,response_shape)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26::jsonb)
       ON CONFLICT (attempt_id,seq) DO NOTHING`, values:
     [intent.call_id,record.seq,intent.owner_user_id,intent.project_id,intent.run_id,intent.job_id,intent.model_id,
       record.started_at,record.duration_ms,record.path,record.upstream_attempted===true,record.outcome,response?.status ?? null,
       response?.upstream_request_id ?? null,response?.response_id ?? null,record.request_bytes,
       response?.bytes ?? null,response?.parse ?? null,usage?.input_tokens ?? null,
       usage?.cached_input_tokens ?? null,usage?.output_tokens ?? null,usage?.reasoning_tokens ?? null,
-      usage?.total_tokens ?? null],query_timeout:5000} as QueryConfig);
+      usage?.total_tokens ?? null,classifyGatewayRequest(record),JSON.stringify(record.request),JSON.stringify(response)],query_timeout:5000} as QueryConfig);
   }
 
   async recordResultFailure(intent:ProviderCallIntent,evidence:ModelResultFailureEvidence):Promise<void> {
@@ -123,8 +129,8 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
       const inserted=await client.query(`INSERT INTO bb_model_attempt_execution_configs
         (attempt_id,owner_user_id,project_id,run_id,job_id,logical_call_id,attempt_no,effective_timeout_ms,
          timeout_deadline_at,timeout_source,timeout_branch,model_config_version,loaded_adapter_sha256,
-         selected_config_sha256,release_sha,overlay_sha256)
-        SELECT a.id,a.owner_user_id,r.project_id,r.id,a.job_id,a.logical_call_id,a.attempt_no,$6,$7,$8,$9,$10,$11,$12,$13,$14
+         selected_config_sha256,release_sha,overlay_sha256,execution_profile)
+        SELECT a.id,a.owner_user_id,r.project_id,r.id,a.job_id,a.logical_call_id,a.attempt_no,$6,$7,$8,$9,$10,$11,$12,$13,$14,$18::jsonb
         FROM bb_model_call_attempts a JOIN bb_jobs j ON j.id=a.job_id AND j.owner_user_id=a.owner_user_id
         JOIN bb_runs r ON r.id=j.run_id AND r.owner_user_id=j.owner_user_id
         WHERE a.id=$1 AND a.owner_user_id=$2 AND a.job_id=$3 AND a.logical_call_id=$4 AND a.attempt_no=$5
@@ -132,7 +138,7 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
         ON CONFLICT(attempt_id) DO NOTHING`,[intent.call_id,intent.owner_user_id,intent.job_id,intent.logical_call_id,intent.attempt_no,
         evidence.effective_timeout_ms,evidence.timeout_deadline_at,evidence.timeout_source,evidence.timeout_branch,
         evidence.model_config_version,evidence.loaded_adapter_sha256,evidence.selected_config_sha256,
-        evidence.release_sha,evidence.overlay_sha256,intent.run_id,lease.token,intent.project_id]);
+        evidence.release_sha,evidence.overlay_sha256,intent.run_id,lease.token,intent.project_id,JSON.stringify(evidence.execution_profile??null)]);
       if(inserted.rowCount!==1)throw new Error('MODEL_EXECUTION_CONFIG_ALREADY_RECORDED_OR_LEASE_LOST');
     }));
   }

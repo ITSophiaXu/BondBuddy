@@ -1,10 +1,12 @@
+import {createHash} from 'node:crypto';
 // #994 model request measurement and optional byte-budget enforcement.
 //
 // One loopback listener per Codex process. Codex sends its Responses API requests here
 // (base_url=http://127.0.0.1:<port>) and every request is forwarded unchanged to the
 // configured provider, through the same allow-list egress proxy the child would use.
 // The gateway records sizes, counts, status codes, safe identifiers and usage only.
-// Content is inspected transiently in memory, never persisted. Allowed Responses
+// Production content is inspected transiently, never persisted. Explicit isolated-test
+// body observers are installed only by a trusted harness. Allowed Responses
 // requests retain the configured origin/base path and are forwarded unchanged.
 // Enforcement blocks oversized or unverifiable bodies before forwarding and
 // stops after provider 413; the gateway never retries or compresses requests.
@@ -47,6 +49,7 @@ const jsonBytes = (v: unknown): number => { try { return Buffer.byteLength(JSON.
 export type ModelGatewayImage = { location: string; mime: string | null; data_url_bytes: number; decoded_bytes: number; width: number | null; height: number | null };
 export type ModelGatewayRequestShape = {
   analysis: 'parsed' | 'encoded' | 'not_json' | 'empty';
+  instructions_sha256?:string;tools_sha256?:string;reasoning_fingerprints?:string[];reasoning_fingerprint_version?:'encrypted_content_v1';
   content_encoding: string | null;
   json_bytes: number | null;
   model: string | null;
@@ -84,6 +87,7 @@ export type ModelGatewayResponseShape = {
   incomplete_reason: 'max_output_tokens' | 'content_filter' | null;
   /** Fixed keys, terminal response snapshot only; no item payloads are retained. */
   output_item_counts: Partial<Record<ModelOutputItemType, number>> | null;
+  output_item_counts_source?:'terminal_snapshot'|'stream_item_done';reasoning_fingerprints?:string[];reasoning_fingerprint_version?:'encrypted_content_v1';
   usage: ModelGatewayUsage | null;
   error_type: string | null;
   error_code: string | null;
@@ -96,6 +100,7 @@ export type ModelGatewayRecord = {
   response: ModelGatewayResponseShape | null;
   outcome: 'completed' | 'client_closed' | 'upstream_error' | 'gateway_rejected';
   gateway_error: string | null;
+  task_profile?:'file'|'other';
 };
 export type ModelGatewaySummary = {
   kind: 'summary'; v: string; mode: 'measure' | 'enforce'; upstream_host: string; proxied: boolean;
@@ -216,6 +221,9 @@ export function analyzeModelRequest(body: Buffer, contentEncoding?: string | nul
   shape.model = safeToken(p.model) ? p.model : null;
   shape.stream = typeof p.stream === 'boolean' ? p.stream : null;
   shape.max_output_tokens = count(p.max_output_tokens);
+  shape.instructions_sha256=createHash('sha256').update(typeof p.instructions==='string'?p.instructions:'').digest('hex');
+  shape.tools_sha256=createHash('sha256').update(JSON.stringify(p.tools??[])).digest('hex');
+  shape.reasoning_fingerprints=reasoningFingerprints(p.input);shape.reasoning_fingerprint_version='encrypted_content_v1';
   shape.instructions_bytes = typeof p.instructions === 'string' ? Buffer.byteLength(p.instructions) : 0;
   if (Array.isArray(p.tools)) { shape.tool_count = p.tools.length; shape.tools_bytes = jsonBytes(p.tools); }
   const add = (key: string, bytes: number) => {
@@ -229,6 +237,21 @@ export function analyzeModelRequest(body: Buffer, contentEncoding?: string | nul
     for (const item of p.input) { const key = itemKey(item); add(key, jsonBytes(item)); collectImages(item, key, shape, 0); }
   }
   return shape;
+}
+
+export function classifyGatewayRequest(r:Pick<ModelGatewayRecord,'path'|'request'|'task_profile'>):'ordinary'|'compaction'|'unknown' {
+  const path=r.path.split('?')[0];
+  if(path.endsWith('/responses/compact'))return 'compaction';
+  if(r.task_profile==='file'&&path.endsWith('/responses')&&r.request?.analysis==='parsed'&&r.request.tool_count===0)return 'compaction';
+  if(r.request?.analysis==='parsed'&&r.request.tool_count>0)return 'ordinary';
+  return 'unknown';
+}
+function reasoningFingerprints(items:unknown):string[] {
+  if(!Array.isArray(items))return [];
+  // CLI removes response-only id/content fields. Compare the opaque payload itself;
+  // empty/missing encrypted content is unmeasured, never a successful match.
+  return items.filter(x=>x&&typeof x==='object'&&x.type==='reasoning'&&typeof x.encrypted_content==='string'&&x.encrypted_content.length>0)
+    .slice(-16).map(x=>createHash('sha256').update('encrypted_content_v1\0').update(x.encrypted_content).digest('hex'));
 }
 
 // ---------------------------------------------------------------- response metering
@@ -282,6 +305,7 @@ export class ModelGatewayResponseMeter {
   private bodyBytes = 0;
   private readonly mode: 'sse' | 'body' | 'skip';
   private readonly bodyLimit: number;
+  private readonly doneItems=new Map<string,{type:ModelOutputItemType;fingerprint?:string}>();
   constructor(status: number, headers: IncomingHttpHeaders) {
     const rawEncoding = headers['content-encoding'];
     const encoding = typeof rawEncoding === 'string' ? rawEncoding.toLowerCase().trim() : null;
@@ -326,6 +350,11 @@ export class ModelGatewayResponseMeter {
   private apply(e: unknown) {
     if (!e || typeof e !== 'object') return;
     const o = e as Record<string, unknown>;
+    if(o.type==='response.output_item.done'&&o.item&&typeof o.item==='object'){
+      const item=o.item as Record<string,unknown>,key=safeToken(item.id)?item.id:String(o.output_index??this.doneItems.size);
+      if(this.doneItems.size<256){const type=['message','reasoning','function_call','custom_tool_call'].includes(String(item.type))?item.type as ModelOutputItemType:'other';
+        this.doneItems.set(key,{type,...(type==='reasoning'?{fingerprint:reasoningFingerprints([item])[0]}:{})});}
+    }
     const response = o.response && typeof o.response === 'object' ? o.response as Record<string, unknown> : o.object === 'response' ? o : null;
     if (response && safeToken(response.id)) this.shape.response_id = response.id;
     const type = typeof o.type === 'string' ? o.type : null;
@@ -336,6 +365,8 @@ export class ModelGatewayResponseMeter {
       this.shape.terminal_event = type;
       this.shape.incomplete_reason = null;
       this.shape.output_item_counts = null;
+      if(response&&Array.isArray(response.output)){this.shape.output_item_counts=outputItemCounts(response.output);
+        this.shape.output_item_counts_source='terminal_snapshot';this.shape.reasoning_fingerprints=reasoningFingerprints(response.output);}
       if (type === 'response.incomplete' && response && response === o.response) {
         const details = response.incomplete_details;
         const reason = details && typeof details === 'object' ? (details as Record<string, unknown>).reason : null;
@@ -345,6 +376,7 @@ export class ModelGatewayResponseMeter {
           this.shape.parse = 'incomplete';
       }
     }
+    if(response===o&&Array.isArray(response.output)){this.shape.output_item_counts=outputItemCounts(response.output);this.shape.output_item_counts_source='terminal_snapshot';this.shape.reasoning_fingerprints=reasoningFingerprints(response.output);}
     if (response?.usage) this.shape.usage = usageOf(response.usage);
     const error = response?.error && typeof response.error === 'object' ? response.error : o.error && typeof o.error === 'object' ? o.error : type === 'error' ? o : null;
     if (error) {
@@ -368,6 +400,14 @@ export class ModelGatewayResponseMeter {
       else if (this.bodyBytes) { try { this.apply(JSON.parse(Buffer.concat(this.body).toString('utf8'))); } catch { this.shape.parse = 'incomplete'; } }
       this.body = [];
     }
+    if(this.shape.output_item_counts===null&&this.doneItems.size){this.shape.output_item_counts={};this.shape.output_item_counts_source='stream_item_done';
+      for(const x of this.doneItems.values())this.shape.output_item_counts[x.type]=(this.shape.output_item_counts[x.type]??0)+1;
+      this.shape.reasoning_fingerprints=[...this.doneItems.values()].flatMap(x=>x.fingerprint?[x.fingerprint]:[]).slice(-16);}
+    // Providers may re-encrypt between output_item.done and response.completed.
+    // Native CLI continues from item.done; retain both candidates with done first.
+    const streamFingerprints=[...this.doneItems.values()].flatMap(x=>x.fingerprint?[x.fingerprint]:[]);
+    this.shape.reasoning_fingerprints=[...new Set([...streamFingerprints,...(this.shape.reasoning_fingerprints??[])])].slice(0,16);
+    this.shape.reasoning_fingerprint_version='encrypted_content_v1';
     return { ...this.shape, usage: this.shape.usage ? { ...this.shape.usage } : null };
   }
 }
@@ -476,13 +516,28 @@ export type ModelGatewayPayloadRejection = {
   request_bytes: number;
   max_request_bytes: number;
 };
+/** Explicit isolated-test injection only. Production never installs a body observer. No headers are exposed. */
+export type ModelGatewayWireObserver = {
+  request(seq:number,body:Buffer,encoding:string|null):void;
+  responseStart(seq:number,encoding:string|null):void;
+  responseChunk(seq:number,chunk:Buffer):void;
+  finish(record:ModelGatewayRecord):void;
+};
+let isolatedWireObserverFactory:((trace:ModelGatewayTrace|undefined)=>ModelGatewayWireObserver)|undefined;
+export function installIsolatedModelWireObserver(factory:((trace:ModelGatewayTrace|undefined)=>ModelGatewayWireObserver)|undefined){
+  if(factory&&(process.env.BB_DEPLOYMENT_TIER!=='preprod'||process.env.BB_NON_PRODUCTION_TEST_CHANNEL!=='enabled'||process.env.BB_EXECUTION_ENROLLMENT_FILE))
+    throw Error('MODEL_WIRE_OBSERVER_TEST_ONLY');
+  isolatedWireObserverFactory=factory;
+}
 export type ModelGatewayOptions = {
   upstreamBaseUrl: string;
+  trace?:ModelGatewayTrace;
   proxyEnv?: Record<string, string>;
   mode?: 'measure' | 'enforce';
   /** Test-only trust anchor for a synthetic TLS upstream; production uses the system store. */
   tlsCa?: string | Buffer;
   onRecord?: (record: ModelGatewayRecord) => void;
+  onRequestStarted?:(seq:number)=>void;
   /** Exactly once after the first enforcement rejection; the gateway remains latched. */
   onPayloadRejected?: (rejection: ModelGatewayPayloadRejection) => void;
   /** Required in enforce mode; applies to both wire bytes and decoded body bytes. */
@@ -499,6 +554,8 @@ export type ModelGateway = {
 };
 
 export async function startModelGateway(options: ModelGatewayOptions): Promise<ModelGateway> {
+  const wire=isolatedWireObserverFactory?.(options.trace);let wireFailed=false;
+  const observe=(fn:()=>void)=>{if(!wire||wireFailed)return;try{fn();}catch{wireFailed=true;process.emitWarning('ISOLATED_WIRE_CAPTURE_INCOMPLETE');}};
   const mode = options.mode ?? 'measure';
   if (!['measure', 'enforce'].includes(mode) || mode === 'enforce' &&
       (!Number.isSafeInteger(options.maxRequestBytes) || options.maxRequestBytes! < 1 || options.maxRequestBytes! > DEFAULT_MAX_REQUEST_BYTES))
@@ -571,6 +628,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
     const record: ModelGatewayRecord = { kind: 'request', v: MODEL_GATEWAY_RECORD_VERSION, seq: ++seq, started_at: new Date().toISOString(), duration_ms: 0,
       method: safeToken(req.method, 16) ? req.method : 'OTHER', path: safePath(req.url), request_bytes: 0, upstream_attempted: false, request: null, response: null,
       outcome: 'completed', gateway_error: null };
+    try{options.onRequestStarted?.(record.seq);}catch{/* observation cannot alter transport */}
     let meter: ModelGatewayResponseMeter | null = null;
     let done = false;
     // Replace at arrival, not finalization: even a newer request whose body
@@ -588,6 +646,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
       try { record.response = meter ? meter.finish() : null; } catch { record.response = null; }
       record.duration_ms = Number((process.hrtime.bigint() - t0) / 1000000n);
       keep(record);
+      observe(()=>wire!.finish(structuredClone(record)));
     };
     if (!['GET', 'POST'].includes(req.method ?? '')) { req.resume(); reject(res, 405, 'METHOD_NOT_ALLOWED'); finalize('gateway_rejected', 'METHOD_NOT_ALLOWED'); return; }
     const target = modelRequestTarget(req.url, upstream, prefix);
@@ -635,14 +694,16 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
           return;
         }
       }
+      observe(()=>wire!.request(record.seq,Buffer.from(body),encoding));
       const upstreamReq = send(target, { method: req.method, headers: forwardRequestHeaders(req.headers, upstream.host, body.length), agent });
       record.upstream_attempted = true;
       upstreamRequests.add(upstreamReq);
       upstreamReq.once('close', () => upstreamRequests.delete(upstreamReq));
       upstreamReq.on('response', (ures: IncomingMessage) => {
         meter = new ModelGatewayResponseMeter(ures.statusCode ?? 0, ures.headers);
+        observe(()=>wire!.responseStart(record.seq,typeof ures.headers['content-encoding']==='string'?ures.headers['content-encoding']:null));
         res.writeHead(ures.statusCode ?? 502, ures.statusMessage, forwardResponseHeaders(ures.headers));
-        ures.on('data', (chunk: Buffer) => { try { meter?.push(chunk); } catch { /* metering never interrupts the stream */ } });
+        ures.on('data', (chunk: Buffer) => { observe(()=>wire!.responseChunk(record.seq,Buffer.from(chunk)));try { meter?.push(chunk); } catch { /* metering never interrupts the stream */ } });
         ures.on('end', () => finalize('completed', null));
         ures.on('close', () => { if (!ures.complete) { res.destroy(); finalize('upstream_error', 'UPSTREAM_STREAM_ABORTED'); } });
         ures.on('error', () => { res.destroy(); finalize('upstream_error', 'UPSTREAM_STREAM_ERROR'); });

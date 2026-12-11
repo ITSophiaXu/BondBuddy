@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -62,13 +62,14 @@ test('synthetic durable Codex attempts write #79 rows, re-ask under lease, pause
     // The child ignores TERM, so the adapter must reap it and retain the evidence after KILL.
     const cancelled=await fixture('cancelled-close'),cancelController=new AbortController();
     let cancellation:Promise<void>|undefined;
-    const cancelledCall=await runContainedModelCall({...callFor(cancelled,'SCENARIO:hang'),signal:cancelController.signal,
-      onEvent:event=>{if(event.type==='thread.started' && !cancellation)cancellation=(async()=>{
+    const cancelledCall=await runContainedModelCall({...callFor(cancelled,'SCENARIO:trace_hang'),output:{kind:'text'},signal:cancelController.signal,
+      fileWorkspace:{prepare:async cwd=>{await mkdir(join(cwd,'scratch'));await mkdir(join(cwd,'output'));},collect:async()=>null},
+      onEvent:event=>{if(event.type==='item.completed' && (event.item as {id?:string})?.id==='trace-command-1' && !cancellation)cancellation=(async()=>{
         await action(pool,owner,cancelled.runId,'cancel');cancelController.abort();
-      })();}},journalFor(cancelled),config);
+      })();}},journalFor(cancelled),{...config,command:[process.execPath,fileURLToPath(new URL('../test-fixtures/codex/fake-trace-cli.mjs',import.meta.url))],exec_log_max_bytes:512});
     await cancellation;
     assert.equal(cancelledCall.error_code,'MODEL_CANCELLED');assert.equal(cancelledCall.attempts.length,1);
-    const cancelledRow=(await pool.query(`SELECT r.state,j.state AS job_state,a.status,t.error_code,t.exit_signal,l.object_key,l.sha256,l.byte_size,
+    const cancelledRow=(await pool.query(`SELECT r.state,j.state AS job_state,a.status,t.error_code,t.exit_signal,l.object_key,l.sha256,l.byte_size,l.truncated,
       (SELECT count(*)::int FROM bb_provider_call_observations WHERE attempt_id=a.id) observations,
       (SELECT count(*)::int FROM bb_provider_result_refs WHERE attempt_id=a.id) results
       FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id JOIN bb_model_call_attempts a ON a.job_id=j.id
@@ -80,7 +81,12 @@ test('synthetic durable Codex attempts write #79 rows, re-ask under lease, pause
     assert.equal(cancelledRow.observations,0);assert.equal(cancelledRow.results,0);
     const cancelledLog=await blobs.get(cancelledRow.object_key);
     assert.equal(createHash('sha256').update(cancelledLog).digest('hex'),cancelledRow.sha256.trim());
-    assert.match(cancelledLog.toString('utf8'),/thread.started/);
+    assert.equal(cancelledRow.truncated,true);assert.ok(cancelledLog.length<=512);
+    const trace=(await pool.query('SELECT event_type,payload FROM bb_model_execution_events WHERE run_id=$1 ORDER BY event_seq',[cancelled.runId])).rows;
+    assert.deepEqual(trace.map(x=>x.event_type),['item.started','item.completed','trace.summary']);
+    assert.equal(trace[1].payload.exit_code,1);assert.equal(trace[2].payload.expected_events,2);assert.equal(trace[2].payload.trace_complete,true);
+    assert.doesNotMatch(JSON.stringify(trace),/private-material-output/);
+
 
     const web=await fixture('web-evidence'),webJournal=journalFor(web);
     let webIntent!: Parameters<CodexDurableJournal['recordIntent']>[0];
