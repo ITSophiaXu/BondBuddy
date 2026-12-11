@@ -54,3 +54,14 @@ test('400k compaction intervention changes file auto-compaction only',()=>{
  assert.deepEqual(codexConfigOverrides(a,false),codexConfigOverrides(b,false));
  for(const x of ['0','-1','900001','abc'])assert.throws(()=>loadCodexAdapterConfig({BB_CODEX_FILE_AUTO_COMPACT_TOKEN_LIMIT:x}));
 });
+
+
+test('reasoning carryover matches item.done ciphertext when terminal reencrypts and CLI strips envelope',()=>{
+ const m=new ModelGatewayResponseMeter(200,{'content-type':'text/event-stream'});
+ for(const e of [{type:'response.output_item.done',item:{type:'reasoning',id:'rs',content:[{type:'reasoning_text',text:'private-thought'}],summary:[],encrypted_content:'stream-opaque'}},{type:'response.completed',response:{id:'r',output:[{type:'reasoning',id:'rs',content:[],summary:[],encrypted_content:'terminal-opaque'}]}}])m.push(Buffer.from('data: '+JSON.stringify(e)+'\n\n'));
+ const response=m.finish(),next=analyzeModelRequest(Buffer.from(JSON.stringify({input:[{type:'reasoning',summary:[],encrypted_content:'stream-opaque'}]})));
+ assert.equal(response.reasoning_fingerprint_version,'encrypted_content_v1');assert.equal(next.reasoning_fingerprint_version,'encrypted_content_v1');
+ assert.ok(response.reasoning_fingerprints?.includes(next.reasoning_fingerprints![0]));assert.equal(response.reasoning_fingerprints?.length,2);
+ const empty=analyzeModelRequest(Buffer.from(JSON.stringify({input:[{type:'reasoning',id:'r',summary:[]}]})));assert.deepEqual(empty.reasoning_fingerprints,[]);
+ assert.doesNotMatch(JSON.stringify({response,next}),/private-thought|stream-opaque|terminal-opaque/);
+});

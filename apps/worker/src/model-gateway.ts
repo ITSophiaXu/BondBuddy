@@ -49,7 +49,7 @@ const jsonBytes = (v: unknown): number => { try { return Buffer.byteLength(JSON.
 export type ModelGatewayImage = { location: string; mime: string | null; data_url_bytes: number; decoded_bytes: number; width: number | null; height: number | null };
 export type ModelGatewayRequestShape = {
   analysis: 'parsed' | 'encoded' | 'not_json' | 'empty';
-  instructions_sha256?:string;tools_sha256?:string;reasoning_fingerprints?:string[];
+  instructions_sha256?:string;tools_sha256?:string;reasoning_fingerprints?:string[];reasoning_fingerprint_version?:'encrypted_content_v1';
   content_encoding: string | null;
   json_bytes: number | null;
   model: string | null;
@@ -87,7 +87,7 @@ export type ModelGatewayResponseShape = {
   incomplete_reason: 'max_output_tokens' | 'content_filter' | null;
   /** Fixed keys, terminal response snapshot only; no item payloads are retained. */
   output_item_counts: Partial<Record<ModelOutputItemType, number>> | null;
-  output_item_counts_source?:'terminal_snapshot'|'stream_item_done';reasoning_fingerprints?:string[];
+  output_item_counts_source?:'terminal_snapshot'|'stream_item_done';reasoning_fingerprints?:string[];reasoning_fingerprint_version?:'encrypted_content_v1';
   usage: ModelGatewayUsage | null;
   error_type: string | null;
   error_code: string | null;
@@ -223,7 +223,7 @@ export function analyzeModelRequest(body: Buffer, contentEncoding?: string | nul
   shape.max_output_tokens = count(p.max_output_tokens);
   shape.instructions_sha256=createHash('sha256').update(typeof p.instructions==='string'?p.instructions:'').digest('hex');
   shape.tools_sha256=createHash('sha256').update(JSON.stringify(p.tools??[])).digest('hex');
-  shape.reasoning_fingerprints=reasoningFingerprints(p.input);
+  shape.reasoning_fingerprints=reasoningFingerprints(p.input);shape.reasoning_fingerprint_version='encrypted_content_v1';
   shape.instructions_bytes = typeof p.instructions === 'string' ? Buffer.byteLength(p.instructions) : 0;
   if (Array.isArray(p.tools)) { shape.tool_count = p.tools.length; shape.tools_bytes = jsonBytes(p.tools); }
   const add = (key: string, bytes: number) => {
@@ -248,8 +248,10 @@ export function classifyGatewayRequest(r:Pick<ModelGatewayRecord,'path'|'request
 }
 function reasoningFingerprints(items:unknown):string[] {
   if(!Array.isArray(items))return [];
-  const stable=(v:unknown):string=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b))):x);
-  return items.filter(x=>x&&typeof x==='object'&&x.type==='reasoning').slice(-16).map(x=>createHash('sha256').update(stable(x)).digest('hex'));
+  // CLI removes response-only id/content fields. Compare the opaque payload itself;
+  // empty/missing encrypted content is unmeasured, never a successful match.
+  return items.filter(x=>x&&typeof x==='object'&&x.type==='reasoning'&&typeof x.encrypted_content==='string'&&x.encrypted_content.length>0)
+    .slice(-16).map(x=>createHash('sha256').update('encrypted_content_v1\0').update(x.encrypted_content).digest('hex'));
 }
 
 // ---------------------------------------------------------------- response metering
@@ -401,6 +403,11 @@ export class ModelGatewayResponseMeter {
     if(this.shape.output_item_counts===null&&this.doneItems.size){this.shape.output_item_counts={};this.shape.output_item_counts_source='stream_item_done';
       for(const x of this.doneItems.values())this.shape.output_item_counts[x.type]=(this.shape.output_item_counts[x.type]??0)+1;
       this.shape.reasoning_fingerprints=[...this.doneItems.values()].flatMap(x=>x.fingerprint?[x.fingerprint]:[]).slice(-16);}
+    // Providers may re-encrypt between output_item.done and response.completed.
+    // Native CLI continues from item.done; retain both candidates with done first.
+    const streamFingerprints=[...this.doneItems.values()].flatMap(x=>x.fingerprint?[x.fingerprint]:[]);
+    this.shape.reasoning_fingerprints=[...new Set([...streamFingerprints,...(this.shape.reasoning_fingerprints??[])])].slice(0,16);
+    this.shape.reasoning_fingerprint_version='encrypted_content_v1';
     return { ...this.shape, usage: this.shape.usage ? { ...this.shape.usage } : null };
   }
 }
