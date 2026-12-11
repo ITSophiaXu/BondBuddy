@@ -9,7 +9,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
-import { analyzeModelRequest, formatModelGatewayExecLogSection, imageDimensions, modelGatewayRequestLog, selectModelGatewayProxy, startModelGateway, ModelGatewayResponseMeter, MODEL_GATEWAY_EXEC_LOG_MARKER, MODEL_GATEWAY_LARGE_REQUEST_BYTES, type ModelGatewayRecord, type ModelGatewayPayloadRejection } from './model-gateway.js';
+import { installIsolatedModelWireObserver, analyzeModelRequest, formatModelGatewayExecLogSection, imageDimensions, modelGatewayRequestLog, selectModelGatewayProxy, startModelGateway, ModelGatewayResponseMeter, MODEL_GATEWAY_EXEC_LOG_MARKER, MODEL_GATEWAY_LARGE_REQUEST_BYTES, type ModelGatewayRecord, type ModelGatewayPayloadRejection } from './model-gateway.js';
 import { createCodexExecLogCapture, loadCodexAdapterConfig, runCodexProcess, DEFAULT_DISABLED_FEATURES, type CodexAdapterConfig } from './codex-adapter.js';
 
 const SECRET = 'SYNTHETIC-PRIVATE-CONTENT-7f3a';
@@ -635,3 +635,20 @@ test('a gateway start failure falls back to the direct provider route and is log
   assert.match(failing.exec_log!.bytes.toString(), /base=http:\/\/127\.0\.0\.1:\d+\/\?bad=query/, 'child used the configured provider URL directly');
 });
 
+
+
+test('isolated wire injection preserves upstream bytes and credentials stay outside observer data',async()=>{
+ const oldTier=process.env.BB_DEPLOYMENT_TIER,oldChannel=process.env.BB_NON_PRODUCTION_TEST_CHANNEL,oldEnrollment=process.env.BB_EXECUTION_ENROLLMENT_FILE;
+ const seen:Buffer[]=[],responses:Buffer[]=[],metadata:unknown[]=[];let received:Buffer|null=null,auth:string|undefined;
+ const upstream=createServer(async(req,res)=>{received=await collect(req);auth=req.headers.authorization;res.writeHead(200,{'content-type':'application/json'});res.end('{"output":[],"private":"synthetic-body"}');});
+ let gateway:Awaited<ReturnType<typeof startModelGateway>>|undefined;
+ try{
+  process.env.BB_DEPLOYMENT_TIER='production';assert.throws(()=>installIsolatedModelWireObserver(()=>({request(){},responseStart(){},responseChunk(){},finish(){}})),/TEST_ONLY/);
+  process.env.BB_DEPLOYMENT_TIER='preprod';process.env.BB_NON_PRODUCTION_TEST_CHANNEL='enabled';delete process.env.BB_EXECUTION_ENROLLMENT_FILE;
+  installIsolatedModelWireObserver(trace=>{metadata.push(trace);return {request(_n,b){seen.push(b);},responseStart(_n,e){metadata.push(e);},responseChunk(_n,b){responses.push(b);},finish(r){metadata.push(r);}};});
+  const port=await listen(upstream);gateway=await startModelGateway({upstreamBaseUrl:'http://127.0.0.1:'+port,trace:{run_id:'r',call_id:'c',logical_call_id:'l',attempt_no:1}});
+  const body=Buffer.from(JSON.stringify(responsesBody(false))),result=await post(gateway.baseUrl+'/responses',body);assert.deepEqual(received,body);assert.deepEqual(seen,[body]);assert.equal(auth,'Bearer '+KEY);assert.equal(Buffer.concat(responses).toString(),result.body.toString());assert.doesNotMatch(JSON.stringify(metadata),new RegExp(KEY));
+  await gateway.close();gateway=undefined;installIsolatedModelWireObserver(undefined);
+  const before=seen.length;gateway=await startModelGateway({upstreamBaseUrl:'http://127.0.0.1:'+port});await post(gateway.baseUrl+'/responses',body);assert.equal(seen.length,before);
+ }finally{installIsolatedModelWireObserver(undefined);await gateway?.close();await closeServer(upstream);for(const [k,v] of Object.entries({BB_DEPLOYMENT_TIER:oldTier,BB_NON_PRODUCTION_TEST_CHANNEL:oldChannel,BB_EXECUTION_ENROLLMENT_FILE:oldEnrollment})){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

@@ -5,7 +5,8 @@ import {createHash} from 'node:crypto';
 // (base_url=http://127.0.0.1:<port>) and every request is forwarded unchanged to the
 // configured provider, through the same allow-list egress proxy the child would use.
 // The gateway records sizes, counts, status codes, safe identifiers and usage only.
-// Content is inspected transiently in memory, never persisted. Allowed Responses
+// Production content is inspected transiently, never persisted. Explicit isolated-test
+// body observers are installed only by a trusted harness. Allowed Responses
 // requests retain the configured origin/base path and are forwarded unchanged.
 // Enforcement blocks oversized or unverifiable bodies before forwarding and
 // stops after provider 413; the gateway never retries or compresses requests.
@@ -508,8 +509,22 @@ export type ModelGatewayPayloadRejection = {
   request_bytes: number;
   max_request_bytes: number;
 };
+/** Explicit isolated-test injection only. Production never installs a body observer. No headers are exposed. */
+export type ModelGatewayWireObserver = {
+  request(seq:number,body:Buffer,encoding:string|null):void;
+  responseStart(seq:number,encoding:string|null):void;
+  responseChunk(seq:number,chunk:Buffer):void;
+  finish(record:ModelGatewayRecord):void;
+};
+let isolatedWireObserverFactory:((trace:ModelGatewayTrace|undefined)=>ModelGatewayWireObserver)|undefined;
+export function installIsolatedModelWireObserver(factory:((trace:ModelGatewayTrace|undefined)=>ModelGatewayWireObserver)|undefined){
+  if(factory&&(process.env.BB_DEPLOYMENT_TIER!=='preprod'||process.env.BB_NON_PRODUCTION_TEST_CHANNEL!=='enabled'||process.env.BB_EXECUTION_ENROLLMENT_FILE))
+    throw Error('MODEL_WIRE_OBSERVER_TEST_ONLY');
+  isolatedWireObserverFactory=factory;
+}
 export type ModelGatewayOptions = {
   upstreamBaseUrl: string;
+  trace?:ModelGatewayTrace;
   proxyEnv?: Record<string, string>;
   mode?: 'measure' | 'enforce';
   /** Test-only trust anchor for a synthetic TLS upstream; production uses the system store. */
@@ -532,6 +547,8 @@ export type ModelGateway = {
 };
 
 export async function startModelGateway(options: ModelGatewayOptions): Promise<ModelGateway> {
+  const wire=isolatedWireObserverFactory?.(options.trace);let wireFailed=false;
+  const observe=(fn:()=>void)=>{if(!wire||wireFailed)return;try{fn();}catch{wireFailed=true;process.emitWarning('ISOLATED_WIRE_CAPTURE_INCOMPLETE');}};
   const mode = options.mode ?? 'measure';
   if (!['measure', 'enforce'].includes(mode) || mode === 'enforce' &&
       (!Number.isSafeInteger(options.maxRequestBytes) || options.maxRequestBytes! < 1 || options.maxRequestBytes! > DEFAULT_MAX_REQUEST_BYTES))
@@ -622,6 +639,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
       try { record.response = meter ? meter.finish() : null; } catch { record.response = null; }
       record.duration_ms = Number((process.hrtime.bigint() - t0) / 1000000n);
       keep(record);
+      observe(()=>wire!.finish(structuredClone(record)));
     };
     if (!['GET', 'POST'].includes(req.method ?? '')) { req.resume(); reject(res, 405, 'METHOD_NOT_ALLOWED'); finalize('gateway_rejected', 'METHOD_NOT_ALLOWED'); return; }
     const target = modelRequestTarget(req.url, upstream, prefix);
@@ -669,14 +687,16 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
           return;
         }
       }
+      observe(()=>wire!.request(record.seq,Buffer.from(body),encoding));
       const upstreamReq = send(target, { method: req.method, headers: forwardRequestHeaders(req.headers, upstream.host, body.length), agent });
       record.upstream_attempted = true;
       upstreamRequests.add(upstreamReq);
       upstreamReq.once('close', () => upstreamRequests.delete(upstreamReq));
       upstreamReq.on('response', (ures: IncomingMessage) => {
         meter = new ModelGatewayResponseMeter(ures.statusCode ?? 0, ures.headers);
+        observe(()=>wire!.responseStart(record.seq,typeof ures.headers['content-encoding']==='string'?ures.headers['content-encoding']:null));
         res.writeHead(ures.statusCode ?? 502, ures.statusMessage, forwardResponseHeaders(ures.headers));
-        ures.on('data', (chunk: Buffer) => { try { meter?.push(chunk); } catch { /* metering never interrupts the stream */ } });
+        ures.on('data', (chunk: Buffer) => { observe(()=>wire!.responseChunk(record.seq,Buffer.from(chunk)));try { meter?.push(chunk); } catch { /* metering never interrupts the stream */ } });
         ures.on('end', () => finalize('completed', null));
         ures.on('close', () => { if (!ures.complete) { res.destroy(); finalize('upstream_error', 'UPSTREAM_STREAM_ABORTED'); } });
         ures.on('error', () => { res.destroy(); finalize('upstream_error', 'UPSTREAM_STREAM_ERROR'); });

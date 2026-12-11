@@ -562,7 +562,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   let stopRejectedPayload: (() => void) | null = null;
   if ((c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
     try {
-      gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway,
+      gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, trace:o.trace, proxyEnv: c.proxy_env, mode: c.model_gateway,
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
         onRequestStarted:seq=>{latestStartedRequestSeq=seq;},
