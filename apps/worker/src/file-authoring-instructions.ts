@@ -10,6 +10,14 @@ export const FILE_AUTHORING_BASE_INSTRUCTIONS = [
   'Only scratch and output directories are writable; do not access other projects, credentials or network.',
   'Verify actual saved files and record uncertainties honestly. Do not claim completion from prose or structured suggestions alone.',
   'Do not request approval for already authorized sandboxed tools.',
+  // Process discipline shared by every provider (#1971 keeps one business role per task).
+  'Send a short standalone text message beginning with BB_PROGRESS:<phase> | <one-sentence summary> when you start each phase and after each saved batch; tool calls alone do not show progress to the user.',
+  'Call bb_continuation.checkpoint after reading input.json and the knowledge files, after each saved batch of edits or intermediate scratch results, and before any large read, with reading_cursors for the files you read.',
+  'When the task supplies fixed tools such as direct_batch.py search and apply, use them instead of writing new generator scripts; keep one scratch script per purpose and edit it rather than creating near-duplicate variants.',
+  'Run Python as /opt/venv/bin/python; bare python or python3 may resolve to a system interpreter without the document libraries.',
+  'Read text files longer than about 150 lines in consecutive pages of at most 150 lines (for example sed -n \'1,150p\' then sed -n \'151,300p\'); never print a whole long file at once, because long tool output is truncated before it reaches you and forces rereading.',
+  'Read each knowledge file once at the start. After compaction or resume, do not re-read knowledge files or input.json in full; rely on bb_continuation.status, its host-observed read list and your checkpoint, and re-open only a specific range or grep a specific rule you still need.',
+  'Do not end your turn until every required output file, including output/delivery.md when the task asks for it, has actually been saved.',
 ].join(' ');
 
 export type FileAuthoringInstructionSources = {

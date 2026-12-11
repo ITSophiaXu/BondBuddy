@@ -34,7 +34,12 @@ test('direct DOCX limit and minimal hook override keep other routes and recovery
   const base = {cwd:'/tmp/job',schemaFile:null,ephemeral:true,resumeThreadId:null,fileAuthoring:true,fileCompletion:true};
   const enabled = loadCodexAdapterConfig({BB_DIRECT_DOCX_FIX_HOOKS:'1'});
   const direct = {...base,directDocx:true};
-  assert.deepEqual(buildCodexArgs(normal, direct), buildCodexArgs(enabled, base));
+  // Without fix hooks, direct prompts match the common route; only the Stop hook
+  // switches to direct mode so a missing delivery note is still caught.
+  const withoutHooks = (args:string[]) => args.filter(arg => !arg.startsWith('hooks='));
+  assert.deepEqual(withoutHooks(buildCodexArgs(normal, direct)), withoutHooks(buildCodexArgs(enabled, base)));
+  assert.match(buildCodexArgs(normal, direct).find(a=>a.startsWith('hooks='))!, /--mode=direct/);
+  assert.doesNotMatch(buildCodexArgs(normal, base).find(a=>a.startsWith('hooks='))!, /--mode=direct/);
   for (const recovery of [true,false]) {
     const common = buildCodexArgs(enabled,{...base,fileRecovery:recovery});
     const actual = buildCodexArgs(enabled,{...direct,fileRecovery:recovery});
