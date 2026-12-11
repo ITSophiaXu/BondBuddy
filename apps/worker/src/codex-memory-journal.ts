@@ -1,3 +1,4 @@
+import type {ModelExecutionEvent} from '@bondbuddy/api/model-execution-events';
 // Non-durable CodexJournal for the operator probe CLI and unit tests. It keeps the same
 // ordering rules as the durable journal but persists nothing; never use it for real runs.
 import { createHash } from 'node:crypto';
@@ -6,6 +7,8 @@ import type { CodexJournal, ModelExecutionConfigEvidence, ModelResultFailureEvid
 
 export class MemoryCodexJournal implements CodexJournal {
   readonly events: string[] = [];
+  readonly executionEvents:ModelExecutionEvent[]=[];
+  async recordExecutionEvent(_intent:ProviderCallIntent,e:ModelExecutionEvent){this.executionEvents.push(e);}
   readonly intents: ProviderCallIntent[] = [];
   readonly observations: { observation: ProviderCallObservation; retryable: boolean }[] = [];
   readonly runtimes: ModelAttemptRuntime[] = [];

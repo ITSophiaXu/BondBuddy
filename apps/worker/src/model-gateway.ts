@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 // #994 model request measurement and optional byte-budget enforcement.
 //
 // One loopback listener per Codex process. Codex sends its Responses API requests here
@@ -47,6 +48,7 @@ const jsonBytes = (v: unknown): number => { try { return Buffer.byteLength(JSON.
 export type ModelGatewayImage = { location: string; mime: string | null; data_url_bytes: number; decoded_bytes: number; width: number | null; height: number | null };
 export type ModelGatewayRequestShape = {
   analysis: 'parsed' | 'encoded' | 'not_json' | 'empty';
+  instructions_sha256?:string;tools_sha256?:string;reasoning_fingerprints?:string[];
   content_encoding: string | null;
   json_bytes: number | null;
   model: string | null;
@@ -84,6 +86,7 @@ export type ModelGatewayResponseShape = {
   incomplete_reason: 'max_output_tokens' | 'content_filter' | null;
   /** Fixed keys, terminal response snapshot only; no item payloads are retained. */
   output_item_counts: Partial<Record<ModelOutputItemType, number>> | null;
+  output_item_counts_source?:'terminal_snapshot'|'stream_item_done';reasoning_fingerprints?:string[];
   usage: ModelGatewayUsage | null;
   error_type: string | null;
   error_code: string | null;
@@ -96,6 +99,7 @@ export type ModelGatewayRecord = {
   response: ModelGatewayResponseShape | null;
   outcome: 'completed' | 'client_closed' | 'upstream_error' | 'gateway_rejected';
   gateway_error: string | null;
+  task_profile?:'file'|'other';
 };
 export type ModelGatewaySummary = {
   kind: 'summary'; v: string; mode: 'measure' | 'enforce'; upstream_host: string; proxied: boolean;
@@ -216,6 +220,9 @@ export function analyzeModelRequest(body: Buffer, contentEncoding?: string | nul
   shape.model = safeToken(p.model) ? p.model : null;
   shape.stream = typeof p.stream === 'boolean' ? p.stream : null;
   shape.max_output_tokens = count(p.max_output_tokens);
+  shape.instructions_sha256=createHash('sha256').update(typeof p.instructions==='string'?p.instructions:'').digest('hex');
+  shape.tools_sha256=createHash('sha256').update(JSON.stringify(p.tools??[])).digest('hex');
+  shape.reasoning_fingerprints=reasoningFingerprints(p.input);
   shape.instructions_bytes = typeof p.instructions === 'string' ? Buffer.byteLength(p.instructions) : 0;
   if (Array.isArray(p.tools)) { shape.tool_count = p.tools.length; shape.tools_bytes = jsonBytes(p.tools); }
   const add = (key: string, bytes: number) => {
@@ -229,6 +236,19 @@ export function analyzeModelRequest(body: Buffer, contentEncoding?: string | nul
     for (const item of p.input) { const key = itemKey(item); add(key, jsonBytes(item)); collectImages(item, key, shape, 0); }
   }
   return shape;
+}
+
+export function classifyGatewayRequest(r:Pick<ModelGatewayRecord,'path'|'request'|'task_profile'>):'ordinary'|'compaction'|'unknown' {
+  const path=r.path.split('?')[0];
+  if(path.endsWith('/responses/compact'))return 'compaction';
+  if(r.task_profile==='file'&&path.endsWith('/responses')&&r.request?.analysis==='parsed'&&r.request.tool_count===0)return 'compaction';
+  if(r.request?.analysis==='parsed'&&r.request.tool_count>0)return 'ordinary';
+  return 'unknown';
+}
+function reasoningFingerprints(items:unknown):string[] {
+  if(!Array.isArray(items))return [];
+  const stable=(v:unknown):string=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b))):x);
+  return items.filter(x=>x&&typeof x==='object'&&x.type==='reasoning').slice(-16).map(x=>createHash('sha256').update(stable(x)).digest('hex'));
 }
 
 // ---------------------------------------------------------------- response metering
@@ -282,6 +302,7 @@ export class ModelGatewayResponseMeter {
   private bodyBytes = 0;
   private readonly mode: 'sse' | 'body' | 'skip';
   private readonly bodyLimit: number;
+  private readonly doneItems=new Map<string,{type:ModelOutputItemType;fingerprint?:string}>();
   constructor(status: number, headers: IncomingHttpHeaders) {
     const rawEncoding = headers['content-encoding'];
     const encoding = typeof rawEncoding === 'string' ? rawEncoding.toLowerCase().trim() : null;
@@ -326,6 +347,11 @@ export class ModelGatewayResponseMeter {
   private apply(e: unknown) {
     if (!e || typeof e !== 'object') return;
     const o = e as Record<string, unknown>;
+    if(o.type==='response.output_item.done'&&o.item&&typeof o.item==='object'){
+      const item=o.item as Record<string,unknown>,key=safeToken(item.id)?item.id:String(o.output_index??this.doneItems.size);
+      if(this.doneItems.size<256){const type=['message','reasoning','function_call','custom_tool_call'].includes(String(item.type))?item.type as ModelOutputItemType:'other';
+        this.doneItems.set(key,{type,...(type==='reasoning'?{fingerprint:reasoningFingerprints([item])[0]}:{})});}
+    }
     const response = o.response && typeof o.response === 'object' ? o.response as Record<string, unknown> : o.object === 'response' ? o : null;
     if (response && safeToken(response.id)) this.shape.response_id = response.id;
     const type = typeof o.type === 'string' ? o.type : null;
@@ -336,6 +362,8 @@ export class ModelGatewayResponseMeter {
       this.shape.terminal_event = type;
       this.shape.incomplete_reason = null;
       this.shape.output_item_counts = null;
+      if(response&&Array.isArray(response.output)){this.shape.output_item_counts=outputItemCounts(response.output);
+        this.shape.output_item_counts_source='terminal_snapshot';this.shape.reasoning_fingerprints=reasoningFingerprints(response.output);}
       if (type === 'response.incomplete' && response && response === o.response) {
         const details = response.incomplete_details;
         const reason = details && typeof details === 'object' ? (details as Record<string, unknown>).reason : null;
@@ -345,6 +373,7 @@ export class ModelGatewayResponseMeter {
           this.shape.parse = 'incomplete';
       }
     }
+    if(response===o&&Array.isArray(response.output)){this.shape.output_item_counts=outputItemCounts(response.output);this.shape.output_item_counts_source='terminal_snapshot';this.shape.reasoning_fingerprints=reasoningFingerprints(response.output);}
     if (response?.usage) this.shape.usage = usageOf(response.usage);
     const error = response?.error && typeof response.error === 'object' ? response.error : o.error && typeof o.error === 'object' ? o.error : type === 'error' ? o : null;
     if (error) {
@@ -368,6 +397,9 @@ export class ModelGatewayResponseMeter {
       else if (this.bodyBytes) { try { this.apply(JSON.parse(Buffer.concat(this.body).toString('utf8'))); } catch { this.shape.parse = 'incomplete'; } }
       this.body = [];
     }
+    if(this.shape.output_item_counts===null&&this.doneItems.size){this.shape.output_item_counts={};this.shape.output_item_counts_source='stream_item_done';
+      for(const x of this.doneItems.values())this.shape.output_item_counts[x.type]=(this.shape.output_item_counts[x.type]??0)+1;
+      this.shape.reasoning_fingerprints=[...this.doneItems.values()].flatMap(x=>x.fingerprint?[x.fingerprint]:[]).slice(-16);}
     return { ...this.shape, usage: this.shape.usage ? { ...this.shape.usage } : null };
   }
 }
@@ -483,6 +515,7 @@ export type ModelGatewayOptions = {
   /** Test-only trust anchor for a synthetic TLS upstream; production uses the system store. */
   tlsCa?: string | Buffer;
   onRecord?: (record: ModelGatewayRecord) => void;
+  onRequestStarted?:(seq:number)=>void;
   /** Exactly once after the first enforcement rejection; the gateway remains latched. */
   onPayloadRejected?: (rejection: ModelGatewayPayloadRejection) => void;
   /** Required in enforce mode; applies to both wire bytes and decoded body bytes. */
@@ -571,6 +604,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
     const record: ModelGatewayRecord = { kind: 'request', v: MODEL_GATEWAY_RECORD_VERSION, seq: ++seq, started_at: new Date().toISOString(), duration_ms: 0,
       method: safeToken(req.method, 16) ? req.method : 'OTHER', path: safePath(req.url), request_bytes: 0, upstream_attempted: false, request: null, response: null,
       outcome: 'completed', gateway_error: null };
+    try{options.onRequestStarted?.(record.seq);}catch{/* observation cannot alter transport */}
     let meter: ModelGatewayResponseMeter | null = null;
     let done = false;
     // Replace at arrival, not finalization: even a newer request whose body

@@ -1,3 +1,6 @@
+import { projectExecutionEvent } from './model-execution-trace.js';
+import { createExecutionEvidenceWriter } from './execution-evidence-writer.js';
+import type { ModelExecutionEvent } from '@bondbuddy/api/model-execution-events';
 import { AUTHORING_IMAGE_BUDGET_SIGNAL } from './authoring-image-tools.js';
 // Server-side Codex adapter with durable intent, usage, cancellation and result replay.
 // Ordinary calls disable tools; legacy authoring permits only fixed read-only material tools.
@@ -100,6 +103,7 @@ export type CodexAdapterConfig = {
   /** #994 operator switch. Enforce requires an explicit provider/path byte budget. */
   model_gateway?: ModelGatewayMode;
   model_max_request_bytes?: number;
+  file_auto_compact_token_limit?:number;
 };
 
 // codex honours HTTPS_PROXY for its supplier requests; the worker only reaches the internet
@@ -237,6 +241,8 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
   const configuredAuthoringTimeoutMs=Number(env.BB_CODEX_AUTHORING_TIMEOUT_MS || STANDARD_AUTHORING_LIMIT_MS);
   if(!Number.isSafeInteger(configuredAuthoringTimeoutMs)||configuredAuthoringTimeoutMs<=0||configuredAuthoringTimeoutMs>2147483647)
     throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+  const compactLimit=Number(env.BB_CODEX_FILE_AUTO_COMPACT_TOKEN_LIMIT??128000);
+  if(!Number.isSafeInteger(compactLimit)||compactLimit<64000||compactLimit>900000)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const commandMode = env.BB_CODEX_AUTH_MODE === 'copilot_enterprise';
   let directLimit: number;
   try { directLimit = directDocxTimeLimitMs(env.BB_DIRECT_DOCX_TIME_LIMIT_MS); }
@@ -267,6 +273,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
     authoring_timeout_ms: Math.min(configuredAuthoringTimeoutMs,STANDARD_AUTHORING_LIMIT_MS),
     direct_docx_time_limit_ms: directLimit,
     direct_docx_time_limit_origin: env.BB_DIRECT_DOCX_TIME_LIMIT_MS ? 'environment' : 'default',
+    file_auto_compact_token_limit:compactLimit,
     direct_docx_fix_hooks: env.BB_DIRECT_DOCX_FIX_HOOKS === '1',
     direct_docx_budget_mode: budgetMode,
     authoring_timeout_origin: env.BB_CODEX_AUTHORING_TIMEOUT_MS ? 'environment' : 'default',
@@ -289,6 +296,7 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
 }
 
 export function assertCodexConfig(c: CodexAdapterConfig) {
+  if(c.file_auto_compact_token_limit!==undefined&&(!Number.isSafeInteger(c.file_auto_compact_token_limit)||c.file_auto_compact_token_limit<64000||c.file_auto_compact_token_limit>900000))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const ok = Array.isArray(c.command) && c.command.length > 0 && c.command.every(p => typeof p === 'string' && p.length > 0) &&
     safeVersion(c.model_id) && /^[a-z0-9_-]{1,64}$/.test(c.model_provider) && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._\/-]*)?$/.test(c.base_url) &&
     c.wire_api === 'responses' && safeVersion(c.model_config_version) && (c.reasoning_effort === null || /^[a-z]{1,16}$/.test(c.reasoning_effort)) &&
@@ -338,7 +346,7 @@ export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recov
   const kv: string[] = [
     `model=${q(c.model_id)}`, `model_provider=${q(c.model_provider)}`,
     // Recovery still has the same trusted bootstrap and required material reads.
-    'model_context_window=1000000', `model_auto_compact_token_limit=${files ? 128000 : 900000}`,
+    'model_context_window=1000000', `model_auto_compact_token_limit=${files ? c.file_auto_compact_token_limit??128000 : 900000}`,
     ...(files ? [`tool_output_token_limit=${recovery ? 2048 : 4096}`,
       `developer_instructions=${q(direct && c.direct_docx_fix_hooks ? DIRECT_CONTINUATION_INSTRUCTIONS : FILE_AUTHORING_CONTINUATION_INSTRUCTIONS)}`,
       `compact_prompt=${q(direct && c.direct_docx_fix_hooks ? DIRECT_COMPACT_PROMPT : FILE_AUTHORING_COMPACT_PROMPT)}`] : []),
@@ -521,7 +529,7 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // bounded stdout/stderr evidence; it is never logged to the process output.
 // Measure/enforce use a per-process loopback gateway (#994). Only enforce blocks
 // requests; its startup failure must never fall back to an unguarded provider route.
-export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
+export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onExecutionEvent?:(event:ModelExecutionEvent)=>Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
   if(o.deadlineAt!==undefined&&!isFileAuthoringDeadline(o.deadlineAt))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const env: Record<string, string> = { ...(c.proxy_env ?? {}), PATH: c.path_env, HOME: o.home, CODEX_HOME: o.codexHome, TMPDIR: o.home, LANG: 'C.UTF-8', NO_COLOR: '1' };
@@ -539,9 +547,17 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   const budget = o.directDocx && c.direct_docx_budget_mode === 'measure'
     ? new DirectDocxBudget(o.timeBudget ?? {limitMs:fileAuthoringTimeoutMs(c,true),source:'active_execution'}, line=>gatewayLog({...line,...o.trace}), o.priorDirectBudget) : undefined;
   let gateway: ModelGateway | null = null;
-  let gatewayRecordWrites = Promise.resolve();
-  let gatewayRecordWriteFailures = 0;
-  let gatewayRecordWriteDisabled = false;
+  let gatewayRecordWriteFailures = 0,operationWriteFailures=0;
+  let latestStartedRequestSeq:number|null=null,eventSeq=0;
+  let stopEvidenceFailure:(()=>void)|undefined;
+  const evidenceWriter=createExecutionEvidenceWriter((kind,seq,error)=>{
+    if(kind==='request')gatewayRecordWriteFailures++;else operationWriteFailures++;
+    const raw=error&&typeof error==='object'&&'code' in error?String(error.code):'';
+    gatewayLog({kind:'model_evidence_write_failed',event:'stream_write_failed',evidence:kind,seq,error_code:/^[A-Z0-9_]{2,64}$/.test(raw)?raw:'UNCLASSIFIED',...(o.trace??{})});
+    stopEvidenceFailure?.();
+  });
+  const eventRequest=new Map<string,number|null>();
+  const eventStartedAt=new Map<string,bigint>();
   let gatewayFailed = false, payloadRejected = false, payloadTooLarge = true;
   let stopRejectedPayload: (() => void) | null = null;
   if ((c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
@@ -549,14 +565,11 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway,
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
+        onRequestStarted:seq=>{latestStartedRequestSeq=seq;},
         onRecord: record => {
           budget?.request(record);
           const line = modelGatewayRequestLog(record, o.trace); if (line) gatewayLog(line);
-          if (o.onGatewayRecord) gatewayRecordWrites = gatewayRecordWrites.then(async () => {
-            if (gatewayRecordWriteDisabled) { gatewayRecordWriteFailures++; return; }
-            try { await o.onGatewayRecord!(record); }
-            catch { gatewayRecordWriteDisabled = true; gatewayRecordWriteFailures++; }
-          });
+          if(o.onGatewayRecord)evidenceWriter.enqueue('request',record.seq,()=>o.onGatewayRecord!({...record,task_profile:o.fileAuthoring?'file':'other'}));
         } });
       args = buildCodexArgs({ ...c, base_url: gateway.baseUrl }, o);
       withLoopbackNoProxy(env);
@@ -573,7 +586,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     if (!gateway) return undefined;
     const g = gateway; gateway = null;
     const cleanClose = await g.close().then(() => true, () => false);
-    await gatewayRecordWrites;
+    await evidenceWriter.drain();
     const summary = g.summary();
     gatewayLog({ ...summary, kind: 'model_gateway', event: 'summary', ...(o.trace ?? {}) });
     if (gatewayRecordWriteFailures) gatewayLog({ kind: 'model_gateway', event: 'request_persist_failed', ...(o.trace ?? {}), count: gatewayRecordWriteFailures });
@@ -644,6 +657,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     const timer = setTimeout(() => stop('timeout', false), Math.max(1,Date.parse(timeoutDeadlineAt)-Date.now()));
     const warningTimer = budget ? setTimeout(()=>budget.timeWarning(), Math.max(0, budget.warningAt(Date.parse(timeoutDeadlineAt)) - Date.now())) : undefined;
     warningTimer?.unref();
+    stopEvidenceFailure=()=>stop('broken',false);
     const onAbort = () => stop('cancelled', false);
     const noteProviderError = (error: unknown) => {
       const code = providerErrorCode(error);
@@ -716,6 +730,16 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       }
       // Activity callbacks observe only events that passed the existing containment checks.
       performance.activity(ev);
+      if(o.onExecutionEvent){
+        const item=ev.item as Record<string,unknown>|undefined;
+        if(typeof item?.id==='string'&&ev.type==='item.started'){eventRequest.set(item.id,latestStartedRequestSeq);eventStartedAt.set(item.id,process.hrtime.bigint());}
+        const preceding=typeof item?.id==='string'&&eventRequest.has(item.id)?eventRequest.get(item.id)!:latestStartedRequestSeq;
+        const projected=projectExecutionEvent(ev,eventSeq+1,preceding);
+        if(projected){
+          if(ev.type==='item.completed'&&typeof item?.id==='string'&&eventStartedAt.has(item.id))projected.payload.duration_ms=Number(process.hrtime.bigint()-eventStartedAt.get(item.id)!)/1e6;
+          eventSeq++;evidenceWriter.enqueue('operation',eventSeq,()=>o.onExecutionEvent!(projected));}
+        if(ev.type==='item.completed'&&typeof item?.id==='string'){eventRequest.delete(item.id);eventStartedAt.delete(item.id);}
+      }
       o.onActivity?.(ev);
     };
     child.stdout!.setEncoding('utf8');
@@ -768,7 +792,16 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       r.exit_code = code; r.exit_signal = sig;
       r.duration_ms = Number((process.hrtime.bigint() - t0) / 1000000n);
       // The child has exited, so every gateway request has finished or is being torn down.
-      void closeGateway().catch(() => undefined).then(closed => {
+      void closeGateway().catch(() => undefined).then(async closed => {
+        await evidenceWriter.drain();
+        if(o.onExecutionEvent){
+          const summary:ModelExecutionEvent={event_seq:eventSeq+1,event_type:'trace.summary',item_id:'trace-summary',observed_at:new Date().toISOString(),
+            preceding_request_seq:latestStartedRequestSeq,payload:{expected_events:eventSeq,failed_request_writes:gatewayRecordWriteFailures,
+              failed_operation_writes:operationWriteFailures,last_request_seq:latestStartedRequestSeq,trace_complete:gatewayRecordWriteFailures===0&&operationWriteFailures===0}};
+          const finalWriter=createExecutionEvidenceWriter(()=>{operationWriteFailures++;gatewayLog({kind:'model_execution_trace',event:'summary_persist_failed',...(o.trace??{})});});
+          finalWriter.enqueue('summary',eventSeq+1,()=>o.onExecutionEvent!(summary));await finalWriter.drain();
+          gatewayLog({kind:'model_execution_trace',event:'summary',...(o.trace??{}),expected_events:eventSeq,failed_request_writes:gatewayRecordWriteFailures,failed_operation_writes:operationWriteFailures});
+        }
         if (budget) r.direct_docx_budget = budget.snapshot(r.duration_ms);
         if (code === 1 && sig === null && !r.stop && !r.turn_completed && !r.provider_error_code && !o.signal?.aborted &&
             outputLimitSeq !== null && outputLimitSeq === closed?.outputLimitSeq)
@@ -821,6 +854,7 @@ export interface CodexJournal extends ProbeJournal {
   /** Persist the bounded private stdout/stderr evidence for this attempt. */
   storeExecLog?(intent: ProviderCallIntent, bytes: Buffer, meta: { truncated: boolean }): Promise<void>;
   /** One content-free row per provider HTTP request, including incomplete calls. */
+  recordExecutionEvent?(intent:ProviderCallIntent,event:ModelExecutionEvent):Promise<void>;
   recordGatewayRequest?(intent: ProviderCallIntent, record: ModelGatewayRecord): Promise<void>;
   recordObservation(observation: ProviderCallObservation, options?: { retryable?: boolean }): Promise<void>;
   recordRuntime(intent: ProviderCallIntent, runtime: ModelAttemptRuntime): Promise<void>;
@@ -837,6 +871,7 @@ export type ModelExecutionConfigEvidence = {
   timeout_branch:'ordinary'|'authoring'|'file_authoring';
   model_config_version:string; loaded_adapter_sha256:string; selected_config_sha256:string;
   release_sha:string|null; overlay_sha256:string|null;
+  execution_profile?:Record<string,string|number|null>;
 };
 export type ModelResultFailureEvidence = {
   substage:'collect'|'envelope'|'serialize'|'validate'|'object_write'|'object_verify'|'reference_record';
@@ -1075,6 +1110,7 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         }
         const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
           trace: { run_id: intent.run_id, call_id: intent.call_id, logical_call_id: intent.logical_call_id, attempt_no: intent.attempt_no },
+          onExecutionEvent:journal.recordExecutionEvent?e=>journal.recordExecutionEvent!(intent,e):undefined,
           onGatewayRecord:journal.recordGatewayRequest?record=>journal.recordGatewayRequest!(intent,record):undefined,
           onBeforeSpawn:journal.recordExecutionConfig?(effective_timeout_ms,timeout_deadline_at)=>journal.recordExecutionConfig!(intent,{
             effective_timeout_ms,timeout_deadline_at,timeout_source:processDeadlineAt&&effective_timeout_ms<executionConfig.timeout_ms
@@ -1082,6 +1118,11 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
               ? c.authoring_timeout_origin_value_ms!==undefined&&c.authoring_timeout_origin_value_ms!==c.authoring_timeout_ms?'injected_config':c.authoring_timeout_origin??'authoring_override'
               : c.timeout_origin_value_ms!==undefined&&c.timeout_origin_value_ms!==c.timeout_ms?'injected_config':c.timeout_origin??'injected_config',
             timeout_branch:input.fileWorkspace?'file_authoring':useAuthoringTimeout?'authoring':'ordinary',
+            execution_profile:{version:'native-cli-profile-v1',task_role:input.fileWorkspace?'file':input.materialTools?'materials':input.reviewTools?'review':input.imageInput?'image':'text',
+              model_context_window:1000000,auto_compact_token_limit:input.fileWorkspace?c.file_auto_compact_token_limit??128000:900000,
+              tool_output_token_limit:input.fileWorkspace?(input.fileWorkspace.recovery?2048:4096):null,
+              max_request_bytes:executionConfig.model_max_request_bytes??null,
+              instructions_sha256:createHash('sha256').update(codexTaskInstructions(input.fileWorkspace?'file':input.materialTools?'materials':input.reviewTools?'review':input.imageInput?'image':'text',c.web_search==='live')).digest('hex')},
             model_config_version:c.model_config_version,loaded_adapter_sha256:loadedAdapterSha256,
             selected_config_sha256:selectedConfigSha256,
             release_sha:/^[A-Za-z0-9._-]{1,128}$/.test(process.env.BB_RELEASE_SHA??'')?process.env.BB_RELEASE_SHA!:null,

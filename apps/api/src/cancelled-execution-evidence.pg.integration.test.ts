@@ -1,3 +1,4 @@
+import {recordModelExecutionEvent} from './model-execution-events.js';
 // Synthetic cancellation races on an isolated PostgreSQL clone. No supplier calls.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -56,6 +57,16 @@ test('original execution may finalize cancelled diagnostics without reviving the
     await t.test('cancellation before close retains immutable log and interrupted runtime only',async()=>{
       const f=await fixture();await cancel(f);
       assert.equal((await save(f)).sha256,digest(bytes));
+      const event={event_seq:1,observed_at:new Date().toISOString(),event_type:'item.completed' as const,item_id:'command-1',preceding_request_seq:1,
+        payload:{item_type:'command_execution',command_summary:'cat',command_sha256:digest('cat input.json'),targets:['input.json'],exit_code:0,output_bytes:10}};
+      await recordModelExecutionEvent(pool,f.lease,f.intent,event);await recordModelExecutionEvent(pool,f.lease,f.intent,event);
+      assert.equal((await pool.query('SELECT count(*)::int n FROM bb_model_execution_events WHERE attempt_id=$1',[f.intent.call_id])).rows[0].n,1);
+      await assert.rejects(recordModelExecutionEvent(pool,f.lease,f.intent,{...event,payload:{command:'private script'}}));
+      for(const payload of [{targets:['private material body']},{stage:'private text'},{output_bytes:-1},{trace_complete:'yes'},{error_codes:['private text']}])
+        await assert.rejects(recordModelExecutionEvent(pool,f.lease,f.intent,{...event,payload}));
+      await assert.rejects(recordModelExecutionEvent(pool,f.lease,f.intent,{...event,payload:{...event.payload,exit_code:1}}),{code:'IDEMPOTENCY_CONFLICT'});
+      await assert.rejects(recordModelExecutionEvent(pool,{...f.lease,token:randomUUID()},f.intent,{...event,event_seq:2}),{code:'CAPABILITY_NOT_READY'});
+
       assert.equal((await recordModelAttemptRuntime(pool,f.lease,f.intent,runtime)).idempotent,false);
       assert.equal((await save(f)).idempotent,true);
       assert.equal((await recordModelAttemptRuntime(pool,f.lease,f.intent,runtime)).idempotent,true);
