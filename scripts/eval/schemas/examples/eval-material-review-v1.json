@@ -1,0 +1,13 @@
+{
+  "version": "eval-material-review-v1",
+  "case_id": "upd-synthetic-score",
+  "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reviewer": "synthetic-reviewer",
+  "materials": [
+    {"role": "historical", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"role": "financial", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+  ],
+  "items": [
+    {"item_id": "N-12345678", "status": "missing", "reason": "The synthetic case lacks the reserve agreement."}
+  ]
+}

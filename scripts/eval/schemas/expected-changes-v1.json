@@ -8,6 +8,7 @@
     "version": {"const": "expected-changes-v1"},
     "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
     "extractor_version": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"},
+    "period_alignment": {"const": "separate_tenure"},
     "sources": {
       "type": "object",
       "properties": {
@@ -59,6 +60,29 @@
       },
       "required": ["retain", "change", "insert", "delete", "reword", "strict", "soft"],
       "additionalProperties": false
+    },
+    "text_locations": {
+      "description": "Reference address and role context for retained text whose address or context moved.",
+      "type": "object", "propertyNames": {"pattern": "^B-[0-9a-f]{64}$"},
+      "additionalProperties": {"type": "object", "properties": {"locator": {"type": "object"}, "context": {"type": "string"}},
+        "required": ["locator", "context"], "additionalProperties": false}
+    },
+    "text_changes": {
+      "description": "Historical-to-reference visible text differences. Independent verification is required before scoring a disclosure.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "pattern": "^B-[0-9a-f]{64}$"},
+          "anchor": {"type": "object", "minProperties": 1},
+          "old": {"type": ["string", "null"]}, "new": {"type": ["string", "null"]},
+          "old_locator": {"type": ["object", "null"]}, "new_locator": {"type": ["object", "null"]},
+          "context": {"type": "string"}, "old_context": {"type": "string"}, "new_context": {"type": "string"},
+          "reasons": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+        },
+        "required": ["id", "anchor", "old", "new", "old_locator", "new_locator", "context", "reasons"],
+        "additionalProperties": false
+      }
     },
     "items": {
       "type": "array",
@@ -126,6 +150,11 @@
     }
   },
   "required": ["version", "case_id", "extractor_version", "sources", "target", "alignment", "counts", "items"],
+  "allOf": [{
+    "if": {"type": "object", "properties": {"extractor_version": {"const": "eval-expect-5"}}},
+    "then": {"type": "object", "properties": {"text_changes": {}, "text_locations": {}},
+             "required": ["text_changes", "text_locations"]}
+  }],
   "additionalProperties": false,
   "$defs": {
     "anchor": {

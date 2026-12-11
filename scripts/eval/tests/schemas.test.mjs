@@ -6,7 +6,7 @@ import { assertValid, loadSchema, validate } from '../lib/schema.mjs';
 const directory = new URL('../schemas/', import.meta.url);
 const exampleDirectory = new URL('examples/', directory);
 const versions = [
-  'core-metrics-v1', 'eval-case-v1', 'eval-launch-v1', 'eval-perf-baseline-v1',
+  'core-metrics-v1', 'eval-case-v1', 'eval-launch-v1', 'eval-material-review-v1', 'eval-perf-baseline-v1',
   'eval-quality-baseline-v1', 'eval-run-v1', 'eval-scorecard-v1', 'expected-changes-v1',
   'ignore-v1', 'metric-set-v1', 'pricing-v1', 'waiver-v1',
 ];
@@ -22,7 +22,7 @@ function invalid(version, value) {
   return errors;
 }
 
-test('the M0 schema inventory and examples match the twelve published contracts', () => {
+test('the evaluation schema inventory and examples match the declared contracts', () => {
   const names = versions.map(version => version + '.json').sort();
   assert.deepEqual(readdirSync(directory).filter(name => name.endsWith('.json')).sort(), names);
   assert.deepEqual(readdirSync(exampleDirectory).sort(), names);
@@ -32,6 +32,7 @@ const invalidEdits = {
   'core-metrics-v1': value => { value.metrics[0].source.value = 2; },
   'eval-case-v1': value => { value.materials[0].role = 'gold'; },
   'eval-launch-v1': value => { delete value.checks.O6; },
+  'eval-material-review-v1': value => { value.items[0].reason = '  '; },
   'eval-perf-baseline-v1': value => { value.cases[0].medians.exec_ms = -1; },
   'eval-quality-baseline-v1': value => { value.cases[0].items[0].stability = 'sometimes'; },
   'eval-run-v1': value => { value.tokens.cached_input = -1; },

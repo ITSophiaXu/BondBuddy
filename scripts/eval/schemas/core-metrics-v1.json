@@ -20,6 +20,20 @@
         {"type": "null"}
       ]
     },
+    "entity_coverage": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["verified", "unavailable"]},
+        "ref": {"type": "string", "pattern": "^private://(?:holdout/)?source-evidence/[a-z0-9][a-z0-9_-]*/entities(?:-v(?:[2-9]|[1-9][0-9]+))?\\.json$"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["status"],
+      "additionalProperties": false,
+      "if": {"properties": {"status": {"const": "verified"}}, "required": ["status"], "type": "object"},
+      "then": {"required": ["ref", "sha256"], "properties": {"ref": {}, "sha256": {}}, "type": "object"},
+      "else": {"required": ["reason"], "properties": {"reason": {}}, "type": "object"}
+    },
     "entities": {
       "type": "object",
       "properties": {

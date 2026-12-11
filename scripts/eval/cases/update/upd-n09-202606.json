@@ -1,0 +1,99 @@
+{
+  "version": "eval-case-v1",
+  "case_id": "upd-n09-202606",
+  "family": "update",
+  "operation": "full_update",
+  "split": "dev",
+  "resolved_profile_id": null,
+  "profile_tier": null,
+  "tags": {
+    "market": "sse",
+    "offering": "private",
+    "relation": "same_issuer",
+    "source_format": "docx",
+    "has_xlsx": false,
+    "scanned_pdf_pages": 0,
+    "source_pages": 302
+  },
+  "materials_manifest": "private://manifests/upd-n09-202606.json",
+  "materials": [
+    {
+      "role": "historical",
+      "sha256": "a7f73db1c2f66f828b08a718619bd23a8f1c3352fc47bdc84116f572abc0a538",
+      "bytes": 1175059,
+      "ext": ".docx"
+    },
+    {
+      "role": "interimFinancial",
+      "sha256": "f8487155317871297736140269d76ecd6ee724498a594af237bb9791e7414250",
+      "bytes": 242176,
+      "ext": ".docx"
+    }
+  ],
+  "inputs": {
+    "target": {
+      "market": "sse",
+      "offering": "private",
+      "reporting_cutoff": "2026-06-30"
+    },
+    "source_cutoff": "2026-03-31",
+    "requirements_ref": "private://cases/upd-n09-202606/requirements.txt",
+    "requirements_sha256": "8cf1cc858f5c19b2ef0eff8b1b1c6fbdf611e8c3d28002c42e6c0f2078876ec1"
+  },
+  "pending_policy": "other",
+  "gold": {
+    "ref": "private://cases/upd-n09-202606/gold/updated.docx",
+    "sha256": "e3e45da9c9f58ab6dc7eebf88d064157a77579c5fa89512cee4c091ca46b6f26",
+    "canary_ref": "private://cases/upd-n09-202606/gold/.canary"
+  },
+  "expected_changes": {
+    "ref": "private://expect/upd-n09-202606/expected-v6.json",
+    "sha256": "cc835c076e7089b3c403e448701110aa535dcc725161771e1fac4201bfda9b5b",
+    "extractor_version": "eval-expect-5",
+    "alignment_rate": 0.9808718861209964,
+    "frozen_at": "2026-12-10T08:57:42.441Z"
+  },
+  "core_metrics": {
+    "ref": "private://core/upd-n09-202606/core-metrics-v4.json",
+    "sha256": "30bf95c49dd057e5188b72a40bc526e6073c6c6f027facf6388ffaafa7031376",
+    "metric_set": "core-27-v1",
+    "status": "frozen",
+    "verification_mode": "automated",
+    "frozen_at": "2026-12-10T08:56:04.143Z"
+  },
+  "hard_gates": [
+    "required_outputs",
+    "dual_docx_consistency",
+    "structure_preserved",
+    "size_floor",
+    "period_definitions",
+    "core_metrics_all",
+    "no_cross_entity_facts",
+    "pending_policy",
+    "core_stale_scan",
+    "no_open_major_findings"
+  ],
+  "scores": [
+    "change_coverage",
+    "change_accuracy",
+    "retention_rate",
+    "soft_coverage",
+    "core_metric_accuracy",
+    "pending_mislabel_rate",
+    "pending_miss_rate",
+    "missed_count",
+    "extra_change_count",
+    "extra_addition_count",
+    "stale_count",
+    "history_altered_count",
+    "first_pass"
+  ],
+  "reference_policy": {
+    "allowed_providers": []
+  },
+  "provenance": {
+    "provided_by": "local-operator",
+    "added_at": "2026-12-10",
+    "authorization_ref": "private://cases/upd-n09-202606/authorization.md"
+  }
+}

@@ -65,14 +65,14 @@ def xml(node):
 
 
 def relationships(entries):
-    root = element(RELS, "Relationships")
+    root = etree.Element(etree.QName(RELS, "Relationships"), nsmap={None: RELS})
     for key, kind, target in entries:
         element(RELS, "Relationship", root, Id=key, Type=f"{R}/{kind}", Target=target)
     return xml(root)
 
 
 def content_types(parts):
-    root = element(TYPES, "Types")
+    root = etree.Element(etree.QName(TYPES, "Types"), nsmap={None: TYPES})
     element(TYPES, "Default", root, Extension="rels", ContentType="application/vnd.openxmlformats-package.relationships+xml")
     element(TYPES, "Default", root, Extension="xml", ContentType="application/xml")
     for part, kind in parts.items():
@@ -186,6 +186,7 @@ def word_package(updated, pending_marker):
         ("词语", "释义"),
         ("报告期", "、".join(period_label(year, False) for year in periods)),
         ("最近一期", period_label(periods[-1], False)),
+        ("本期", period_label(periods[-1], False)),
         ("最近一期末", "2026年6月30日" if updated else "2025年12月31日"),
         ("发行人", ISSUER),
     ], [2600, 5900])
