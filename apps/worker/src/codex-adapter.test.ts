@@ -580,13 +580,11 @@ test('file authoring and recovery retain the same 128k compaction headroom with 
   assert.match(FILE_AUTHORING_COMPACT_PROMPT, /stale hash or mixed failures never permits/);
 });
 
-test('DeepSeek catalog preserves the official 0.166 fallback prompt and capabilities with a 1M ceiling', async () => {
-  // openai/codex@6ff1e1ca3b30fc8b914720681fcf5fe62e95f856:
-  // codex-rs/models-manager/src/model_info.rs::model_info_from_slug and prompt.md;
-  // codex-rs/protocol/src/openai_models.rs::default_input_modalities returns text + image.
+test('DeepSeek capability template has no independent business prompt and retains a 1M ceiling', async () => {
+  // Business instructions are generated from CODEX_TASK_PROFILES for each role.
   const catalog = JSON.parse(await readFile(new URL('../../../deploy/m1/codex-deepseek-model-catalog.json', import.meta.url), 'utf8'));
   assert.equal(catalog.models.length, 1);
-  const { model_messages, ...metadata } = catalog.models[0];
+  const { model_messages, base_instructions, ...metadata } = catalog.models[0];
   assert.deepEqual(metadata, {
     slug: 'deepseek-flash', display_name: 'deepseek-flash', description: null,
     default_reasoning_level: null, supported_reasoning_levels: [], shell_type: 'unified_exec',
@@ -602,11 +600,8 @@ test('DeepSeek catalog preserves the official 0.166 fallback prompt and capabili
     supports_reasoning_effort_updates: false, guardian: null, node_repl_auto_review_required: false, node_repl_disabled: false,
     auto_review_model_override: null, model_specialty: null, tool_mode: null, multi_agent_version: null, multi_agent_reasoning_effort: null,
   });
-  const { instructions_template, ...messages } = model_messages;
-  assert.deepEqual(messages, { approvals: null, collaboration_modes: null, auto_review: null, permissions: null, multi_agent: null });
-  assert.equal(Buffer.byteLength(instructions_template, 'utf8'), 20903);
-  assert.equal(createHash('sha256').update(instructions_template, 'utf8').digest('hex'),
-    'ac8ae107a0d72fe3476b430afb161ea4e67da2e446d778aefc44828160559807');
+  assert.equal(base_instructions, '', 'the capability template cannot maintain a separate provider prompt');
+  assert.equal(model_messages, null, 'alternate model messages cannot override the shared task role');
   assert.match(await readFile(new URL('../../../deploy/m1/Dockerfile', import.meta.url), 'utf8'),
     /COPY .*codex-deepseek-model-catalog.json \/opt\/bondbuddy\/codex-deepseek-model-catalog.json/);
 });
