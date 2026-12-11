@@ -11,6 +11,10 @@ test('command trace retains references and fingerprints without script/output co
  assert.match(String(e.payload.command_sha256),/^[a-f0-9]{64}$/);assert.deepEqual(e.payload.error_codes,['FileNotFoundError']);
  assert.ok((e.payload.targets as string[]).includes('/app/python/docx.py'));assert.doesNotMatch(JSON.stringify(e),/private-secret|private-material-body|open\(/);
  assert.equal(projectExecutionEvent({type:'item.completed',item:{id:'thought',type:'reasoning',text:'private-thought'}},2,null),null);
+ const chinese=projectExecutionEvent({type:'item.completed',item:{id:'cn',type:'command_execution',command:'cat scratch/财务映射.json',exit_code:0}},3,2)!;
+ assert.deepEqual(chinese.payload.targets,['scratch/财务映射.json']);
+ const file=projectExecutionEvent({type:'item.completed',item:{id:'cf',type:'file_change',changes:[{path:'scratch/财务映射.json'}]}},4,2)!;
+ assert.deepEqual(file.payload.paths,['scratch/财务映射.json']);
 });
 test('checkpoint failure and explicit progress are distinct from verified business completion',()=>{
  const e=projectExecutionEvent({type:'item.completed',item:{id:'i',type:'mcp_tool_call',server:'bb_continuation',tool:'checkpoint',status:'failed',result:{content:[{type:'text',text:'CONTINUATION_PATH_UNSAFE private-body'}]}}},1,3)!;

@@ -19,7 +19,7 @@ export function projectExecutionEvent(event:Record<string,unknown>,seq:number,pr
     const c=typeof item.command==='string'?item.command:'';
     const normalized=c.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/g,'<UUID>').replace(/attempt-[A-Za-z0-9]+/g,'attempt-<ID>').replace(/\b[0-9a-f]{64}\b/g,'<HASH>').replace(/\s+/g,' ').trim();
     const exe=/(?:^|[\s'"])(python3?|cat|sed|head|tail|ls|find|rg|grep|node|wc|unzip|zip)(?:\s|$)/.exec(c)?.[1]??'shell';
-    const targets=[...new Set(c.match(/(?:materials|knowledge|scratch|output|\/app\/python|\/opt\/bondbuddy)\/[A-Za-z0-9_./-]{1,180}|\binput\.json\b|\btask\.md\b|\bfixed-edit\.md\b/g)??[])].slice(0,12);
+    const targets=[...new Set(c.match(/(?:materials|knowledge|scratch|output|\/app\/python|\/opt\/bondbuddy)\/[A-Za-z0-9_\u4e00-\u9fff./-]{1,180}|\binput\.json\b|\btask\.md\b|\bfixed-edit\.md\b/g)??[])].slice(0,12);
     const ranges=[...c.matchAll(/(?:sed\s+-n\s+['"]?)([0-9]+,[0-9]+)p|\[([0-9]+:[0-9]+)\]/g)].map(m=>m[1]??m[2]).slice(0,8);
     Object.assign(payload,{command_sha256:hash(c),normalized_command_sha256:hash(normalized),command_summary:exe,
       targets,ranges,reference_tags:[...new Set(targets.map(p=>p==='input.json'?'input':p.startsWith('/app/python')||p.startsWith('/opt/bondbuddy')?'sourcecode':p.split('/')[0]))],exit_code:Number.isSafeInteger(item.exit_code)?item.exit_code:null});
@@ -44,7 +44,7 @@ export function projectExecutionEvent(event:Record<string,unknown>,seq:number,pr
       }}catch{/* no raw content */}}
     payload.checkpoint_statuses=[...new Set(statuses)];payload.error_codes=[...new Set(errors)].slice(0,8);
   } else if(item.type==='file_change') {
-    payload.paths=(Array.isArray(item.changes)?item.changes:[]).flatMap(x=>{const c=object(x);return typeof c?.path==='string'&&/^(?:scratch|output)\/[A-Za-z0-9_./-]{1,180}$/.test(c.path)?[c.path]:[];}).slice(0,12);
+    payload.paths=(Array.isArray(item.changes)?item.changes:[]).flatMap(x=>{const c=object(x);return typeof c?.path==='string'&&/^(?:scratch|output)\/[A-Za-z0-9_\u4e00-\u9fff./-]{1,180}$/.test(c.path)?[c.path]:[];}).slice(0,12);
   } else return null;
   payload.status=['completed','failed','in_progress','error'].includes(String(item.status))?item.status:'unknown';
   return {event_seq:seq,observed_at:now,event_type:type,item_id:item.id,preceding_request_seq:preceding,payload};

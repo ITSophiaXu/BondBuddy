@@ -23,8 +23,8 @@ export async function recordModelExecutionEvent(pool:Pool,lease:Lease,intent:Pro
   if(e.payload.exit_code!==undefined&&e.payload.exit_code!==null&&!Number.isSafeInteger(e.payload.exit_code))throw Error('MODEL_EXECUTION_EVENT_NUMBER_INVALID');
   for(const key of ['trace_complete','command_missing','checkpoint_snapshot_current'])if(e.payload[key]!==undefined&&typeof e.payload[key]!=='boolean')throw Error('MODEL_EXECUTION_EVENT_VALUE_INVALID');
   const arrays:Record<string,{max:number;pattern:RegExp}>={
-    targets:{max:12,pattern:/^(?:(?:materials|knowledge|scratch|output|\/app\/python|\/opt\/bondbuddy)\/[A-Za-z0-9_./-]{1,180}|input\.json|task\.md|fixed-edit\.md)$/},
-    paths:{max:12,pattern:/^(?:scratch|output)\/[A-Za-z0-9_./-]{1,180}$/},ranges:{max:8,pattern:/^\d+[,:]\d+$/},
+    targets:{max:12,pattern:/^(?:(?:materials|knowledge|scratch|output|\/app\/python|\/opt\/bondbuddy)\/[A-Za-z0-9_\u4e00-\u9fff./-]{1,180}|input\.json|task\.md|fixed-edit\.md)$/},
+    paths:{max:12,pattern:/^(?:scratch|output)\/[A-Za-z0-9_\u4e00-\u9fff./-]{1,180}$/},ranges:{max:8,pattern:/^\d+[,:]\d+$/},
     reference_tags:{max:12,pattern:/^(?:input|sourcecode|materials|knowledge|scratch|output|task\.md|fixed-edit\.md)$/},
     error_codes:{max:8,pattern:/^(?:(?:AUTHORING_)?CONTINUATION_[A-Z_]{1,50}|WORD_[A-Z_]{1,50}|ModuleNotFoundError|FileNotFoundError|SyntaxError|NameError)$/},
     checkpoint_statuses:{max:8,pattern:/^(?:current|stale|missing|failed|invalid)$/}};
