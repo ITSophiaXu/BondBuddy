@@ -229,7 +229,8 @@ export class CodexAdapterError extends Error {
 // the adapter never reads or logs their values.
 export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): CodexAdapterConfig {
   if (env.BB_CODEX_RETAIN_INVALID_OUTPUT && !['0', '1'].includes(env.BB_CODEX_RETAIN_INVALID_OUTPUT)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
-  const gatewayMode = env.BB_MODEL_GATEWAY_MODE || ((env.BB_CODEX_PROVIDER || 'deepseek') === 'deepseek' ? 'measure' : 'off');
+  // One default for every provider: measured requests keep DeepSeek and Copilot runs comparable.
+  const gatewayMode = env.BB_MODEL_GATEWAY_MODE || 'measure';
   if (!(MODEL_GATEWAY_MODES as readonly string[]).includes(gatewayMode)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const budgetValue = env.BB_MODEL_MAX_REQUEST_BYTES;
   if (budgetValue && !/^[1-9]\d*$/.test(budgetValue)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
@@ -238,6 +239,9 @@ export function loadCodexAdapterConfig(env: NodeJS.ProcessEnv = process.env): Co
   if(!Number.isSafeInteger(configuredAuthoringTimeoutMs)||configuredAuthoringTimeoutMs<=0||configuredAuthoringTimeoutMs>2147483647)
     throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const commandMode = env.BB_CODEX_AUTH_MODE === 'copilot_enterprise';
+  // deepseek-flash exposes no reasoning levels; reject a configured effort instead of silently ignoring it.
+  if (!commandMode && (env.BB_CODEX_MODEL ?? 'deepseek-flash') === 'deepseek-flash' && env.BB_CODEX_REASONING_EFFORT)
+    throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   let directLimit: number;
   try { directLimit = directDocxTimeLimitMs(env.BB_DIRECT_DOCX_TIME_LIMIT_MS); }
   catch { throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID'); }
