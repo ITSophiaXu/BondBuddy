@@ -264,14 +264,15 @@ def resolve_view(root, cursor, selection):
             continue
         if any(selection[key] != binding[key] for key in ['cache_sha256', 'identity_sha256'] if key in selection):
             continue
-        if cursor['offset'] > fragments or cursor['next_offset'] is not None and cursor['next_offset'] > fragments:
-            fail('READ_VIEW_INVALID')
-        matches.append(binding)
+        matches.append((binding, fragments))
     if len(matches) > 1:
         fail('READ_VIEW_AMBIGUOUS')
     if not matches:
         fail('READ_VIEW_INVALID')
-    return matches[0]
+    binding, fragments = matches[0]
+    if cursor['offset'] > fragments or cursor['next_offset'] is not None and cursor['next_offset'] > fragments:
+        fail('READ_VIEW_INVALID')
+    return binding
 
 
 def reference(root, value, *, cursor=False, bind_views=False):

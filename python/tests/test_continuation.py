@@ -525,6 +525,26 @@ class ContinuationTests(unittest.TestCase):
         result = self.checkpoint()
         self.assertEqual(result['progress']['reading_cursors'][0]['view']['cache_sha256'], digest(first.read_bytes()))
 
+    def test_ambiguous_pdf_view_rejects_checkpoint_before_checking_offsets(self):
+        short, cursor = self.pdf_cache(engine_version='short-engine')
+        long, _ = self.pdf_cache(engine_version='long-engine')
+        short_cache = json.loads(short.read_bytes())
+        short_cache['data']['records'] = short_cache['data']['records'][1:]
+        short_cache['sha256'] = digest(encoded(short_cache['data']))
+        short.write_bytes(encoded(short_cache))
+
+        self.checkpoint()
+        prior = (self.root / STATE_PATH).read_bytes()
+        cursor['next_offset'] = 2  # Valid only in the longer cache.
+        self.progress['reading_cursors'] = [cursor]
+        for order in [(short, long), (long, short)]:
+            paths = [path.relative_to(self.root).as_posix() for path in order]
+            with self.subTest(short_first=order[0] == short), patch(
+                    'bondbuddy_file_authoring.continuation.cache_candidates', return_value=paths):
+                with self.assertRaisesRegex(ValueError, 'READ_VIEW_AMBIGUOUS'):
+                    self.checkpoint()
+                self.assertEqual((self.root / STATE_PATH).read_bytes(), prior)
+
     def test_pdf_cache_changed_bytes_make_saved_view_stale(self):
         cache, cursor = self.pdf_cache()
         self.progress['reading_cursors'] = [cursor]
