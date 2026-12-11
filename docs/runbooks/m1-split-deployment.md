@@ -40,6 +40,8 @@ BB_ENV_FILE=<private-env> bash deploy/m1/scripts/role-compose.sh execution ps
 
 执行端编制 worker（更新/生成/问答）的通用槽位数与 `compose.yaml` 相同，读取执行端私有 env 的 `BB_WORKER_CONCURRENCY`，取 1–16 的整数，未设置或空值时执行端默认为 5（`compose.yaml` 旧同机布局仍默认 1）；私有 env 中已有的取值（例如从旧整栈 env 继承的 `1`）优先于默认值。复核与解析服务并发仍固定为 1。每个槽位各自运行一个 Codex 进程及 Word 工具，调高前核实编制 worker 的 CPU/内存上限（当前 0.75 CPU / 2G）、执行主机余量、模型供应商限流与跨云 PG 连接。API 侧试用保护仍按 `BB_TRIAL_ACTIVE_RUNS_PER_USER`（默认 2）与 `BB_TRIAL_GLOBAL_ACTIVE_RUNS`（默认 4）限制活跃任务数，单独调高编制槽位不会超过该上限。修改后按普通 `deploy-role.sh execution <sha>` 重建 worker；重建前仍须确认无在途调用。
 
+直接 DOCX 更新（`update_direct`）只由专用槽位认领，专用槽位从上述通用槽位中划出，其余槽位认领普通更新/生成/问答。执行端读取私有 env 的 `BB_WORKER_DIRECT_UPDATE_SLOTS`（0–16 的整数，不得大于 `BB_WORKER_CONCURRENCY`），当前生产按 `BB_WORKER_CONCURRENCY=5`、`BB_WORKER_DIRECT_UPDATE_SLOTS=4` 配置，保留 1 个槽位给不满足直接更新条件的普通任务。仅在编制 worker 的 `BB_WORKER_RUN_KINDS` 含 `update_direct` 时设置为正数，否则 worker 拒绝启动；未设置或空值使用运行时默认（含 `update_direct` 时为 1，否则为 0）。只调高 `BB_WORKER_CONCURRENCY` 不会增加直接更新并发。
+
 ## 私有覆盖、解析放置与独立配置版本（#911）
 
 普通 `deploy-role.sh`、`role-compose.sh` 的重建/探测及上述应用回滚统一读取同一私有 env：

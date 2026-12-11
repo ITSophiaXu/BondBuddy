@@ -68,6 +68,12 @@ test('execution authoring concurrency defaults to 5 and follows BB_WORKER_CONCUR
   for(const name of ['worker-review','worker-parse']) assert.equal(services[name].environment.BB_WORKER_CONCURRENCY,'1',name);
  }
 });
+test('execution direct update slots follow BB_WORKER_DIRECT_UPDATE_SLOTS on the authoring worker only', () => {
+ assert.equal(config('execution').services.worker.environment.BB_WORKER_DIRECT_UPDATE_SLOTS,'');
+ const {services}=config('execution',{BB_WORKER_DIRECT_UPDATE_SLOTS:'4'});
+ assert.equal(services.worker.environment.BB_WORKER_DIRECT_UPDATE_SLOTS,'4');
+ for(const name of ['worker-review','worker-parse']) assert.equal(services[name].environment.BB_WORKER_DIRECT_UPDATE_SLOTS,undefined,name);
+});
 test('execution lease setting does not change the legacy same-host environment', () => {
  const legacy=JSON.parse(execFileSync('docker',['compose','--project-directory',join(root,'deploy/m1'),'-f',join(root,'deploy/m1/compose.yaml'),
   '--env-file',envFile('legacy',{BB_WORKER_LEASE_SECONDS:'180'}),'config','--format','json'],
