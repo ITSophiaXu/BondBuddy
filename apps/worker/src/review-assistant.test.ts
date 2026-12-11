@@ -169,15 +169,15 @@ out({type:'turn.completed',...(usage==='missing'?{}:{usage:JSON.parse(usage)})})
       }
     });
 
-    await t.test('runtime evidence outage preserves unknown usage and pauses subsequent model sends',async ctx=>{
+    for(const phase of ['runtime','execution_config'] as const) await t.test(`${phase} evidence outage preserves unknown usage and pauses subsequent model sends`,async ctx=>{
       const f=await fixture(ctx),first=await f.queue();let injected=false;
-      // Only one runtime UPDATE fails. Rollback, pause/alert writes and all other queries use real PostgreSQL.
+      // Only one selected evidence UPDATE fails. Rollback, pause/alert writes and all other queries use real PostgreSQL.
       const faultPool=new Proxy(pool,{get(target,key){
         if(key==='connect')return async()=>{
           const client=await target.connect();
           return new Proxy(client,{get(target,key){
             if(key==='query')return(...args:unknown[])=>{
-              if(!injected&&typeof args[0]==='string'&&args[0].startsWith('UPDATE bb_review_assistant_attempts SET runtime=')) {
+              if(!injected&&typeof args[0]==='string'&&args[0].startsWith(`UPDATE bb_review_assistant_attempts SET ${phase}=`)) {
                 injected=true;throw Object.assign(new Error('synthetic runtime evidence outage'),{code:'08006'});
               }
               return Reflect.apply(target.query,target,args);
@@ -189,16 +189,16 @@ out({type:'turn.completed',...(usage==='missing'?{}:{usage:JSON.parse(usage)})})
       }});
       try {
         assert.equal(await runReviewAssistantOnce({pool:faultPool,blobs:f.blobs,config:f.config()}),'unknown');
-        assert.equal(injected,true);assert.equal(await f.sends(),1);
+        assert.equal(injected,true);assert.equal(await f.sends(),phase==='runtime'?1:0);
         const saved=await f.attempt(first.id);
         assert.equal(saved.status,'pending_reconcile');assert.equal(saved.usage_status,'unknown');
-        assert.equal(saved.runtime,null);assert.equal(saved.observation,null);assert.ok(saved.result_ref);
+        assert.equal(saved.runtime,null);assert.equal(saved.observation,null);if(phase==='runtime')assert.ok(saved.result_ref);else assert.equal(saved.result_ref,null);
         for(const key of ['input_tokens','cached_input_tokens','output_tokens','reasoning_tokens','total_tokens','internal_cost'])assert.equal(saved[key],null);
         assert.equal((await f.replies(first.id)).length,0);
         const gate=(await pool.query('SELECT state,reason_code FROM bb_evidence_gate_events ORDER BY seq DESC LIMIT 1')).rows[0];
-        assert.deepEqual(gate,{state:'paused',reason_code:'assistant_runtime_not_persisted'});
+        assert.deepEqual(gate,{state:'paused',reason_code:phase==='runtime'?'assistant_runtime_not_persisted':'assistant_config_not_persisted'});
         const next=await f.queue();assert.equal(await runReviewAssistantOnce({pool,blobs:f.blobs,config:f.config()}),'failed');
-        assert.equal((await f.row(next.id)).error,'DATA_UNAVAILABLE');assert.equal(await f.attempt(next.id),undefined);assert.equal(await f.sends(),1);
+        assert.equal((await f.row(next.id)).error,'DATA_UNAVAILABLE');assert.equal(await f.attempt(next.id),undefined);assert.equal(await f.sends(),phase==='runtime'?1:0);
       } finally {await evidenceGate('open');}
     });
 
@@ -284,6 +284,9 @@ out({type:'turn.completed',...(usage==='missing'?{}:{usage:JSON.parse(usage)})})
       assert.equal(attempt.status,'completed');assert.equal(attempt.usage_status,'measured');assert.equal(Number(attempt.total_tokens),100);
       assert.equal(Number(attempt.input_tokens),83);assert.equal(Number(attempt.cached_input_tokens),41);assert.equal(Number(attempt.reasoning_tokens),3);
       assert.equal(attempt.internal_cost,null);assert.equal(attempt.pricing_status,'unknown');assert.equal(attempt.runtime.model_provider,'deepseek');
+      assert.equal(attempt.execution_config.context_config.task_role,'text');
+      assert.equal(attempt.execution_config.context_config.model_provider,'deepseek');
+      assert.equal(attempt.execution_config.context_config.auto_compact_token_limit,256000);
       assert.equal(attempt.runtime.error_code,null);assert.equal(attempt.observation.error_code,null);
       assert.deepEqual(JSON.parse((await f.blobs.get(attempt.result_ref)).toString('utf8')),proposedReply);
       assert.equal(digest(await f.blobs.get(attempt.result_ref)),String(attempt.result_sha256).trim());

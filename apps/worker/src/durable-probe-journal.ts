@@ -1,3 +1,4 @@
+import { isCodexContextSnapshot } from './codex-context-profiles.js';
 import { assertExecutionEvidenceLease } from '@bondbuddy/api/execution-evidence-lease';
 import type { DirectDocxBudgetHistory } from '@bondbuddy/contracts';
 import type { Pool, QueryConfig } from 'pg';
@@ -115,6 +116,7 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
   async recordExecutionConfig(intent:ProviderCallIntent,evidence:ModelExecutionConfigEvidence):Promise<void> {
     const {pool,lease}=this.codexInput;
     if(intent.owner_user_id!==lease.owner||intent.job_id!==lease.jobId||intent.run_id!==lease.runId||
+      !isCodexContextSnapshot(evidence.context_config)||evidence.context_config.model_id!==intent.model_id||
       !Number.isSafeInteger(evidence.effective_timeout_ms)||evidence.effective_timeout_ms<1||
       Number.isNaN(Date.parse(evidence.timeout_deadline_at))||
       evidence.model_config_version!==intent.model_config_version||
@@ -123,8 +125,8 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
       const inserted=await client.query(`INSERT INTO bb_model_attempt_execution_configs
         (attempt_id,owner_user_id,project_id,run_id,job_id,logical_call_id,attempt_no,effective_timeout_ms,
          timeout_deadline_at,timeout_source,timeout_branch,model_config_version,loaded_adapter_sha256,
-         selected_config_sha256,release_sha,overlay_sha256)
-        SELECT a.id,a.owner_user_id,r.project_id,r.id,a.job_id,a.logical_call_id,a.attempt_no,$6,$7,$8,$9,$10,$11,$12,$13,$14
+         selected_config_sha256,release_sha,overlay_sha256,context_config)
+        SELECT a.id,a.owner_user_id,r.project_id,r.id,a.job_id,a.logical_call_id,a.attempt_no,$6,$7,$8,$9,$10,$11,$12,$13,$14,$18::jsonb
         FROM bb_model_call_attempts a JOIN bb_jobs j ON j.id=a.job_id AND j.owner_user_id=a.owner_user_id
         JOIN bb_runs r ON r.id=j.run_id AND r.owner_user_id=j.owner_user_id
         WHERE a.id=$1 AND a.owner_user_id=$2 AND a.job_id=$3 AND a.logical_call_id=$4 AND a.attempt_no=$5
@@ -132,7 +134,7 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
         ON CONFLICT(attempt_id) DO NOTHING`,[intent.call_id,intent.owner_user_id,intent.job_id,intent.logical_call_id,intent.attempt_no,
         evidence.effective_timeout_ms,evidence.timeout_deadline_at,evidence.timeout_source,evidence.timeout_branch,
         evidence.model_config_version,evidence.loaded_adapter_sha256,evidence.selected_config_sha256,
-        evidence.release_sha,evidence.overlay_sha256,intent.run_id,lease.token,intent.project_id]);
+        evidence.release_sha,evidence.overlay_sha256,intent.run_id,lease.token,intent.project_id,JSON.stringify(evidence.context_config)]);
       if(inserted.rowCount!==1)throw new Error('MODEL_EXECUTION_CONFIG_ALREADY_RECORDED_OR_LEASE_LOST');
     }));
   }

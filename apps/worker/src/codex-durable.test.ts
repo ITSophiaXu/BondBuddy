@@ -88,9 +88,15 @@ test('synthetic durable Codex attempts write #79 rows, re-ask under lease, pause
     webJournal.recordIntent=async intent=>{webIntent=intent;await recordIntent(intent);};
     const searched=await runContainedModelCall(callFor(web,'SCENARIO:web_search'),webJournal,{...config,web_search:'live'});
     assert.equal(searched.status,'completed');
-    const executionConfig=(await pool.query('SELECT effective_timeout_ms,timeout_branch,loaded_adapter_sha256 FROM bb_model_attempt_execution_configs WHERE attempt_id=$1',[webIntent.call_id])).rows[0];
+    const executionConfig=(await pool.query('SELECT effective_timeout_ms,timeout_branch,loaded_adapter_sha256,context_config FROM bb_model_attempt_execution_configs WHERE attempt_id=$1',[webIntent.call_id])).rows[0];
     assert.equal(executionConfig.effective_timeout_ms,3000);
     assert.equal(executionConfig.timeout_branch,'ordinary');
+    assert.equal(executionConfig.context_config.task_role,'text');assert.equal(executionConfig.context_config.model_provider,'deepseek');
+    assert.equal(executionConfig.context_config.auto_compact_token_limit,256000);assert.equal(executionConfig.context_config.context_window,1000000);
+    assert.equal(executionConfig.context_config.context_config_version,'codex-context-20261211-v1');
+    const cancelledConfig=(await pool.query('SELECT context_config FROM bb_model_attempt_execution_configs WHERE run_id=$1',[cancelled.runId])).rows[0];
+    assert.equal(cancelledConfig.context_config.auto_compact_token_limit,256000);
+    await assert.rejects(pool.query("UPDATE bb_model_attempt_execution_configs SET context_config='{}' WHERE attempt_id=$1",[webIntent.call_id]));
     assert.match(executionConfig.loaded_adapter_sha256,/^[a-f0-9]{64}$/);
     const stored=(await pool.query('SELECT events,content_sha256 FROM bb_model_web_search_evidence WHERE call_id=$1',[webIntent.call_id])).rows[0];
     assert.equal(stored.events.length,1);assert.equal(stored.events[0].item.id,'search-1');
