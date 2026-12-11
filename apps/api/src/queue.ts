@@ -1,3 +1,4 @@
+import { executionEvidenceLeaseHash } from './execution-evidence-lease.js';
 import { FILE_AUTHORING_RECOVERY_LIMITS, FILE_AUTHORING_CONTEXT_ROTATION_LIMIT, FILE_AUTHORING_CAPTURE_VERSION, FILE_AUTHORING_CAPTURE_FAILURES, isFileAuthoringDeadline, isFileAuthoringRecoveryCallId, FILE_AUTHORING_RECOVERY_CALL_PATTERN,
   type FileAuthoringCapture, type FileAuthoringCaptureOutcome } from '@bondbuddy/contracts';
 import { lockWalletSafetyForControl } from './billing-safety.js';
@@ -298,7 +299,7 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
     }
     const sequence=await client.query('SELECT COALESCE(max(attempt_no),0)::int AS last_attempt FROM bb_model_call_attempts WHERE job_id=$1 AND logical_call_id=$2',[lease.jobId,logicalCallId]);
     if(attemptNo!==Number(sequence.rows[0].last_attempt)+1)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Provider attempt numbers must increase monotonically');
-    await client.query("INSERT INTO bb_model_call_attempts(id,owner_user_id,job_id,logical_call_id,attempt_no,status,model_id,prompt_snapshot_id,channel) VALUES($1,$2,$3,$4,$5,'pending_reconcile',$6,$7,$8)",[attemptId,lease.owner,lease.jobId,logicalCallId,attemptNo,metadata.modelId??null,metadata.promptSnapshotId??null,r.channel]);
+    await client.query("INSERT INTO bb_model_call_attempts(id,owner_user_id,job_id,logical_call_id,attempt_no,status,model_id,prompt_snapshot_id,channel,evidence_lease_sha256,evidence_job_attempt) VALUES($1,$2,$3,$4,$5,'pending_reconcile',$6,$7,$8,$9,$10)",[attemptId,lease.owner,lease.jobId,logicalCallId,attemptNo,metadata.modelId??null,metadata.promptSnapshotId??null,r.channel,executionEvidenceLeaseHash(lease.token),j.attempts]);
     if(metadata.fileAuthoringRecoveryCapture===true){
       // Reopen the active meter only when the next authorized model send starts.
       // A prior timed-out attempt may have left the job in recovery_capture.

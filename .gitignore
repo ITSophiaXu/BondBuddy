@@ -116,3 +116,5 @@ docs/runbooks/*
 !docs/runbooks/model-gateway-measure.md
 !deploy/m1/.env.main.example
 !deploy/m1/.env.execution.example
+
+!docs/runbooks/compare-model-authoring.md

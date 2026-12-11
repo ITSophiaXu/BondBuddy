@@ -54,7 +54,7 @@ test('execution logs persist as immutable owner-scoped evidence under the active
       const bytes = Buffer.from('[stdout]\n{"type":"thread.started"}\n[stderr]\nsynthetic stderr\n', 'utf8');
       const first = await recordCodexExecLog(pool, blobs, f.lease, f.intent, bytes, { truncated: false });
       assert.equal(first.idempotent, false);
-      assert.equal(first.object_key, codexExecLogObjectKey(f.intent));
+      assert.equal(first.object_key, codexExecLogObjectKey(f.intent,digest(bytes)));
       assert.equal(first.sha256, digest(bytes));
       assert.deepEqual(blobs.objects.get(first.object_key), bytes);
       const row = (await observer.query('SELECT attempt_id,owner_user_id,project_id,run_id,job_id,object_key,sha256,byte_size,truncated FROM bb_codex_exec_logs WHERE attempt_id=$1', [f.intent.call_id])).rows[0];
