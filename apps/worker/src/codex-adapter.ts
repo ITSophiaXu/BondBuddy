@@ -1092,7 +1092,12 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
           raw.duration_ms===0&&raw.exit_code===null?'before_spawn':'native',intent.call_id));
         // The execution log is private evidence only. A storage failure must never
         // change the provider outcome or block reconciliation.
-        if (raw.exec_log) try { await journal.storeExecLog?.(intent, raw.exec_log.bytes, { truncated: raw.exec_log.truncated }); } catch { /* retained failure stays visible through the observation */ }
+        if (raw.exec_log) try { await journal.storeExecLog?.(intent, raw.exec_log.bytes, { truncated: raw.exec_log.truncated }); }
+        catch (error) {
+          const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+          try { process.stderr.write(JSON.stringify({kind:'model_evidence_write_failed',evidence:'exec_log',attempt_id:intent.call_id,
+            error_code:/^[A-Z0-9_]{2,64}$/.test(code)?code:'UNCLASSIFIED'})+'\n'); } catch { /* preserve provider outcome */ }
+        }
         if (!input.fileWorkspace && c.web_search === 'live') await journal.recordWebSearchEvents!(intent, raw.web_search_events ?? []);
         if (raw.thread_id) threadId = raw.thread_id;
         // File delivery is decided by the trusted collector, not a final prose message.

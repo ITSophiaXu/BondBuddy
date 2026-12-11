@@ -10,11 +10,10 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { createServer } from '@bondbuddy/api';
 import { azureBlobs, uid } from '@bondbuddy/api/data';
 import { saveSnapshotRef } from '@bondbuddy/api/observability';
 import { readCheckpointedProviderResult } from '@bondbuddy/api/provider-results';
-import { claim, jobSnapshot, pauseRun } from '@bondbuddy/api/queue';
+import { action, claim, jobSnapshot, pauseRun } from '@bondbuddy/api/queue';
 import { DEFAULT_DISABLED_FEATURES, runContainedModelCall, type CodexAdapterConfig } from './codex-adapter.js';
 import { CodexDurableJournal } from './durable-probe-journal.js';
 import { runReconcileCommand } from './reconcile-run.js';
@@ -32,22 +31,22 @@ test('synthetic durable Codex attempts write #79 rows, re-ask under lease, pause
   const pool = new Pool({ connectionString: connection });
   const blobs = azureBlobs(blobConnection!, 'bondbuddy-m1-11-codex');
   const owner = `synthetic-codex-owner-${uid()}`;
-  const app = createServer({ pool, blobs, allowedOrigin: 'http://bondbuddy.test', principal: async () => ({ userId: owner, csrfVerified: true }), enableSyntheticQueue: true });
-  const send = (method: string, url: string, payload?: unknown) => app.inject({ method: method as any, url, headers: { origin: 'http://bondbuddy.test' }, payload: payload as any });
   const root = await mkdtemp(join(tmpdir(), 'bb-codex-durable-'));
   const config: CodexAdapterConfig = { command: [process.execPath, fake], model_id: 'deepseek-flash', model_provider: 'deepseek', base_url: 'https://api.deepseek.com', wire_api: 'responses', model_config_version: 'codex-deepseek-flash-test', reasoning_effort: null, credential: { kind: 'env', name: 'BB_SYNTHETIC_DEEPSEEK_KEY' }, work_root: join(root, 'work'), timeout_ms: 3000, kill_grace_ms: 100, max_output_bytes: 1 << 20, max_schema_reasks: 1, disabled_features: DEFAULT_DISABLED_FEATURES, path_env: '/usr/bin:/bin' };
   async function fixture(label: string) {
-    const p = await send('POST', '/api/v1/projects', { name: `Synthetic codex ${label}`, kind: 'update', issuer_name: null, market: null, offering: null });
-    assert.equal(p.statusCode, 201, p.body);
-    const projectId = p.json().project_id;
-    const input = await send('POST', `/api/v1/projects/${projectId}/input-revisions`, { draft_revision: 1, material_versions: [], requirement_message_ids: [] });
-    const submitted = await send('POST', '/api/v1/runs/execute', { execution_request_id: `synthetic-codex-${label}-${uid()}`, project_id: projectId, input_revision: 1, input_hash: input.json().input_hash, task_kind: 'update', input_manifest_ref: 'synthetic-manifest', storage_origin: 'cloud', workspace_id: 'synthetic-worker' });
-    assert.equal(submitted.statusCode, 202, submitted.body);
-    const runId = submitted.json().run_id;
+    // Seed only infrastructure rows: current material admission has separate API
+    // coverage. This fixture never submits a document or calls a supplier.
+    const projectId=uid(),runId=uid(),inputHash='a'.repeat(64);
+    await pool.query("INSERT INTO bb_projects(id,owner_user_id,name,kind) VALUES($1,$2,$3,'update')",[projectId,owner,`Synthetic codex ${label}`]);
+    await pool.query(`INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids)
+      VALUES($1,1,$2,1,$3,'{}','[]','[]')`,[projectId,owner,inputHash]);
+    await pool.query(`INSERT INTO bb_runs(id,owner_user_id,project_id,input_revision,input_hash,execution_request_id,task_kind,request_hash,state,stage)
+      VALUES($1,$2,$3,1,$4,$1,'update',$4,'queued','queued')`,[runId,owner,projectId,inputHash]);
+    await pool.query("INSERT INTO bb_jobs(id,owner_user_id,run_id,job_type,subtype,state,stage) VALUES($1,$2,$3,'update','synthetic','queued','queued')",[uid(),owner,runId]);
     const prompt = Buffer.from(`synthetic codex prompt ${label}`);
     const objectKey = `users/${owner}/projects/${projectId}/snapshots/prompt-${runId}`;
     await blobs.put(objectKey, prompt, 'text/plain');
-    const promptRef = await saveSnapshotRef(pool, { owner, projectId, runId, kind: 'model_request', version: 1, objectKey, sha256: createHash('sha256').update(prompt).digest('hex'), redactionVersion: 'synthetic_redaction_v1', inputRevision: 1, inputHash: input.json().input_hash, blobs });
+    const promptRef = await saveSnapshotRef(pool, { owner, projectId, runId, kind: 'model_request', version: 1, objectKey, sha256: createHash('sha256').update(prompt).digest('hex'), redactionVersion: 'synthetic_redaction_v1', inputRevision: 1, inputHash, blobs });
     const lease = await claim(pool, 30);
     assert.ok(lease); assert.equal(lease.runId, runId);
     return { projectId, runId, promptRef, lease };
@@ -58,6 +57,30 @@ test('synthetic durable Codex attempts write #79 rows, re-ask under lease, pause
   try {
     const active = await pool.query("SELECT count(*)::int AS count FROM bb_jobs WHERE state IN ('queued','running')");
     assert.equal(active.rows[0].count, 0, 'requires a dedicated database');
+
+    // Commit the product cancellation while a real fake-CLI child is running.
+    // The child ignores TERM, so the adapter must reap it and retain the evidence after KILL.
+    const cancelled=await fixture('cancelled-close'),cancelController=new AbortController();
+    let cancellation:Promise<void>|undefined;
+    const cancelledCall=await runContainedModelCall({...callFor(cancelled,'SCENARIO:hang'),signal:cancelController.signal,
+      onEvent:event=>{if(event.type==='thread.started' && !cancellation)cancellation=(async()=>{
+        await action(pool,owner,cancelled.runId,'cancel');cancelController.abort();
+      })();}},journalFor(cancelled),config);
+    await cancellation;
+    assert.equal(cancelledCall.error_code,'MODEL_CANCELLED');assert.equal(cancelledCall.attempts.length,1);
+    const cancelledRow=(await pool.query(`SELECT r.state,j.state AS job_state,a.status,t.error_code,t.exit_signal,l.object_key,l.sha256,l.byte_size,
+      (SELECT count(*)::int FROM bb_provider_call_observations WHERE attempt_id=a.id) observations,
+      (SELECT count(*)::int FROM bb_provider_result_refs WHERE attempt_id=a.id) results
+      FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id JOIN bb_model_call_attempts a ON a.job_id=j.id
+      JOIN bb_model_call_attempt_runtime t ON t.attempt_id=a.id JOIN bb_codex_exec_logs l ON l.attempt_id=a.id WHERE r.id=$1`,[cancelled.runId])).rows[0];
+    assert.ok(cancelledRow,'cancelled child retains both original log and runtime');
+    assert.equal(cancelledRow.state,'cancelled');assert.equal(cancelledRow.job_state,'cancelled');
+    assert.equal(cancelledRow.status,'pending_reconcile');assert.equal(cancelledRow.error_code,'MODEL_CANCELLED');
+    assert.ok(['SIGTERM','SIGKILL'].includes(cancelledRow.exit_signal));
+    assert.equal(cancelledRow.observations,0);assert.equal(cancelledRow.results,0);
+    const cancelledLog=await blobs.get(cancelledRow.object_key);
+    assert.equal(createHash('sha256').update(cancelledLog).digest('hex'),cancelledRow.sha256.trim());
+    assert.match(cancelledLog.toString('utf8'),/thread.started/);
 
     const web=await fixture('web-evidence'),webJournal=journalFor(web);
     let webIntent!: Parameters<CodexDurableJournal['recordIntent']>[0];
@@ -206,6 +229,6 @@ test('synthetic durable Codex attempts write #79 rows, re-ask under lease, pause
     // Runtime rows are append-only.
     await assert.rejects(pool.query('UPDATE bb_model_call_attempt_runtime SET duration_ms=0 WHERE job_id=$1', [ok.lease.jobId]));
   } finally {
-    await app.close(); await pool.end(); await rm(root, { recursive: true, force: true });
+    await pool.end(); await rm(root, { recursive: true, force: true });
   }
 });

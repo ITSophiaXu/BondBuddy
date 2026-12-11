@@ -1,3 +1,4 @@
+import { assertExecutionEvidenceLease } from './execution-evidence-lease.js';
 import type { DirectDocxBudgetRuntime } from '@bondbuddy/contracts';
 import { inputManifestHash } from './production-rule-pin.js';
 import { syncAuthoringProgress } from './authoring-progress.js';
@@ -535,27 +536,21 @@ export async function recordModelAttemptRuntime(pool: Pool, lease: Lease, intent
       (runtime.error_code!==null && !safeError(runtime.error_code)) || Number.isNaN(Date.parse(runtime.started_at))) throw new Error('Invalid model attempt runtime');
   if (lease.owner!==intent.owner_user_id || lease.jobId!==intent.job_id || lease.runId!==intent.run_id) throw missing();
   return transaction(pool,async client=>{
-    // Match renewal/cancellation's run -> job lock order. The runtime INSERT's
-    // run foreign key otherwise takes a KEY SHARE lock while already holding
-    // the job lock, which can deadlock a renewal holding the run row.
-    const r=await getRun(client,lease.owner,lease.runId,true);
-    if(r.project_id!==intent.project_id)throw missing();
-    if(['succeeded','test_completed','failed','cancelled','rejected'].includes(r.state))
-      throw new Problem(409,'CAPABILITY_NOT_READY','Model attempt runtime lease is no longer active');
-    const job=(await client.query('SELECT state,lease_token,lease_until FROM bb_jobs WHERE owner_user_id=$1 AND id=$2 AND run_id=$3 FOR UPDATE',[lease.owner,lease.jobId,lease.runId])).rows[0];
-    const a=(await client.query('SELECT id FROM bb_model_call_attempts WHERE owner_user_id=$1 AND job_id=$2 AND logical_call_id=$3 AND attempt_no=$4',[intent.owner_user_id,intent.job_id,intent.logical_call_id,intent.attempt_no])).rows[0];
-    if (!job || !a || a.id!==intent.call_id) throw missing();
-    // Written before the observation, which may pause the job and release the lease.
-    if (job.state!=='running' || job.lease_token!==lease.token || !job.lease_until || new Date(job.lease_until).getTime()<=Date.now()) throw new Problem(409,'CAPABILITY_NOT_READY','Model attempt runtime lease is no longer active');
+    const scope = await assertExecutionEvidenceLease(client, lease, intent, true);
+    if (scope.cancelled && runtime.error_code !== 'MODEL_CANCELLED')
+      throw new Problem(409, 'CAPABILITY_NOT_READY', 'Cancelled attempts accept cancellation runtime evidence only');
     const budget = runtime.direct_docx_budget ? JSON.stringify(runtime.direct_docx_budget) : null;
-    const existing=(await client.query('SELECT *, direct_docx_budget IS NOT DISTINCT FROM $2::jsonb AS same_budget FROM bb_model_call_attempt_runtime WHERE attempt_id=$1',[a.id,budget])).rows[0];
+    const existing=(await client.query('SELECT *, direct_docx_budget IS NOT DISTINCT FROM $2::jsonb AS same_budget FROM bb_model_call_attempt_runtime WHERE attempt_id=$1',[intent.call_id,budget])).rows[0];
     if (existing) {
-      const same=existing.same_budget && existing.adapter_version===runtime.adapter_version && existing.duration_ms===runtime.duration_ms && existing.error_code===runtime.error_code && existing.framework_thread_id===runtime.framework_thread_id && existing.tool_attempts===runtime.tool_attempts;
+      const same=existing.same_budget && existing.adapter_version===runtime.adapter_version && existing.duration_ms===runtime.duration_ms && existing.error_code===runtime.error_code && existing.framework_thread_id===runtime.framework_thread_id && existing.tool_attempts===runtime.tool_attempts && existing.adapter===runtime.adapter && existing.model_provider===runtime.model_provider &&
+        existing.model_config_version===runtime.model_config_version && existing.exit_code===runtime.exit_code &&
+        existing.exit_signal===runtime.exit_signal && existing.finish_reason===runtime.finish_reason &&
+        new Date(existing.started_at).getTime()===Date.parse(runtime.started_at);
       if (!same) throw new Problem(409,'IDEMPOTENCY_CONFLICT','Model attempt already has different runtime evidence');
       return {idempotent:true};
     }
     await client.query('INSERT INTO bb_model_call_attempt_runtime(id,owner_user_id,project_id,job_id,run_id,trace_id,attempt_id,logical_call_id,attempt_no,adapter,adapter_version,model_provider,model_config_version,provider_request_id_status,framework_thread_id,started_at,duration_ms,exit_code,exit_signal,finish_reason,error_code,tool_attempts,pricing_status,exit_capture_status,finish_reason_capture_status,direct_docx_budget) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26::jsonb)',
-      [uid(),intent.owner_user_id,intent.project_id,intent.job_id,intent.run_id,intent.trace_id,a.id,intent.logical_call_id,intent.attempt_no,runtime.adapter,runtime.adapter_version,runtime.model_provider,runtime.model_config_version,runtime.provider_request_id_status,runtime.framework_thread_id,runtime.started_at,runtime.duration_ms,runtime.exit_code,runtime.exit_signal,runtime.finish_reason,runtime.error_code,runtime.tool_attempts,runtime.pricing_status,
+      [uid(),intent.owner_user_id,intent.project_id,intent.job_id,intent.run_id,intent.trace_id,intent.call_id,intent.logical_call_id,intent.attempt_no,runtime.adapter,runtime.adapter_version,runtime.model_provider,runtime.model_config_version,runtime.provider_request_id_status,runtime.framework_thread_id,runtime.started_at,runtime.duration_ms,runtime.exit_code,runtime.exit_signal,runtime.finish_reason,runtime.error_code,runtime.tool_attempts,runtime.pricing_status,
         runtime.exit_code!==null||runtime.exit_signal!==null?'captured':'unavailable',runtime.finish_reason!==null?'captured':'unavailable',budget]);
     return {idempotent:false};
   });

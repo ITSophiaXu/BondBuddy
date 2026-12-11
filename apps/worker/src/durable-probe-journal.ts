@@ -1,3 +1,4 @@
+import { assertExecutionEvidenceLease } from '@bondbuddy/api/execution-evidence-lease';
 import type { DirectDocxBudgetHistory } from '@bondbuddy/contracts';
 import type { Pool, QueryConfig } from 'pg';
 import {randomUUID} from 'node:crypto';
@@ -63,6 +64,20 @@ export class DurableProbeJournal implements ProbeJournal {
 // #16 Codex adapter journal: adds #79 runtime rows and restart lookups to the probe journal.
 export class CodexDurableJournal extends DurableProbeJournal implements CodexJournal {
   constructor(private readonly codexInput: ConstructorParameters<typeof DurableProbeJournal>[0]) { super(codexInput); }
+
+  // Cancellation keeps its run/attempt/ledger states untouched. The just-stored
+  // runtime and private log are diagnostics, not a late supplier observation.
+  override async recordObservation(observation: ProviderCallObservation, options: {retryable?: boolean} = {}): Promise<void> {
+    try { await super.recordObservation(observation, options); }
+    catch (error) {
+      if (observation.error_code === 'MODEL_CANCELLED' && observation.outcome === 'pending_reconcile') {
+        const scope = await transaction(this.codexInput.pool, client =>
+          assertExecutionEvidenceLease(client, this.codexInput.lease, observation, true));
+        if (scope.cancelled) return;
+      }
+      throw error;
+    }
+  }
 
   async recordGatewayRequest(intent: ProviderCallIntent, record: ModelGatewayRecord): Promise<void> {
     const { pool, lease } = this.codexInput;
