@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Ajv } from 'ajv';
 import { authoringContinuationBrief, continuationDeveloperData, parseContinuationStatus, readAuthoringContinuation, CONTINUATION_MAX_BYTES, continuationErrorCode, continuationToolDefinitions } from './authoring-continuation-tools.js';
 
@@ -137,6 +139,56 @@ test('missing or invalid continuation never invents completed work or blocks an 
   assert.match(brief.next_action,/bb_continuation.status/);
   assert.equal(brief.host_acceptance,undefined);
  } finally {await rm(root,{recursive:true,force:true})}
+});
+
+test('checkpoint reports only fixed entry coordinates and codes while saving the remaining work', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'bb-continuation-entry-'));
+ try {
+  for (const name of ['scratch', 'output', 'knowledge']) await mkdir(join(root, name));
+  const inputHash = 'a'.repeat(64);
+  const source = 'SYNTHETIC_KNOWLEDGE';
+  const sha256 = createHash('sha256').update(source).digest('hex');
+  await writeFile(join(root, 'input.json'), JSON.stringify({version:'codex-file-input-v1', input_hash:inputHash}));
+  await writeFile(join(root, 'knowledge/summary.md'), source);
+  const cursor = {path:'knowledge/summary.md', sha256, offset:0, next_offset:1, complete:false};
+  const progress = {
+   phase:'analyze', next_action:'Finish the synthetic mapping.', pending:['Section 2'],
+   reading_cursors:[{...cursor, path:'input.json', sha256:inputHash}, {...cursor, page:null, view:null, unit:null}],
+   evidence:[{path:'scratch/private-placeholder-name', sha256:'pending'}, {path:'knowledge/summary.md', sha256}],
+  };
+  const saved = await readAuthoringContinuation(root, progress);
+  assert.deepEqual(saved.dropped_entries, [
+   {field:'reading_cursors', index:0, code:'REFERENCE_CHANGED'},
+   {field:'evidence', index:0, code:'PROGRESS_INVALID'},
+  ]);
+  assert.equal(saved.status, 'current');
+  assert.deepEqual((saved.progress as any).reading_cursors, [{...cursor, file_state:'current'}]);
+  assert.deepEqual((saved.progress as any).evidence, [{...progress.evidence[1], file_state:'current'}]);
+  assert.doesNotMatch(JSON.stringify(saved), /private-placeholder-name/);
+  assert.deepEqual((await readAuthoringContinuation(root)).progress, saved.progress);
+  const tool = continuationToolDefinitions[1];
+  const schema = tool.inputSchema.properties as any;
+  assert.match(tool.description, /zero-based index/);
+  assert.match(tool.description, /omit unused optional fields/i);
+  assert.match(schema.reading_cursors.items.properties.view.description, /omit page and view/i);
+  const validate = new Ajv({strict:false}).compile(tool.inputSchema);
+  assert.equal(validate(progress), true, JSON.stringify(validate.errors));
+  const request = {jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'checkpoint', arguments:progress}};
+  const toolPath = fileURLToPath(new URL('./authoring-continuation-tools.js', import.meta.url));
+  const response = JSON.parse(execFileSync(process.execPath, [toolPath, root], {
+   input:JSON.stringify(request) + '\n', encoding:'utf8', timeout:15000,
+  })).result;
+  assert.deepEqual(JSON.parse(response.content[0].text).dropped_entries, saved.dropped_entries);
+  assert.match(response.content[1].text, /reading_cursors\[0\].*REFERENCE_CHANGED.*missing or changed/);
+  assert.match(response.content[1].text, /evidence\[0\].*PROGRESS_INVALID.*invalid entry or digest/);
+  assert.doesNotMatch(JSON.stringify(response), /private-placeholder-name/);
+  for (const field of ['reading_cursors', 'evidence']) {
+   assert.match(schema[field].items.properties.path.description, /materials\/.+knowledge\/.+scratch\/.+output\//);
+   assert.match(schema[field].items.properties.sha256.description, /SHA-256 of the file bytes/);
+   assert.equal(schema[field].items.properties.sha256.pattern, undefined);
+  }
+  for (const field of ['page', 'view', 'unit']) assert.ok(schema.reading_cursors.items.properties[field].type.includes('null'));
+ } finally {await rm(root, {recursive:true, force:true})}
 });
 
 test('UTF-8 checkpoint limits return bounded technical errors and preserve the last valid checkpoint', async () => {
