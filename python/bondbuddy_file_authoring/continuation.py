@@ -6,6 +6,7 @@ quality approval or an authorization to skip unfinished business work.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -23,6 +24,9 @@ MAX_PROGRESS = 4 * 1024
 MAX_JSON = 32 * 1024 * 1024
 MAX_FILE = 100 * 1024 * 1024
 HASH = re.compile(r'[a-f0-9]{64}\Z')
+DROPPABLE_REFERENCE_CODES = {'PATH_UNSAFE', 'PROGRESS_INVALID', 'READ_VIEW_INVALID', 'REFERENCE_CHANGED'}
+REFERENCE_OS_ERRORS = {errno.ENOENT: 'REFERENCE_CHANGED', errno.ENOTDIR: 'PATH_UNSAFE',
+                       errno.EACCES: 'PATH_UNSAFE', errno.EPERM: 'PATH_UNSAFE', errno.ELOOP: 'PATH_UNSAFE'}
 PHASES = {'read_materials', 'read_knowledge', 'analyze', 'write_document',
           'check_document', 'prepare_download'}
 NOTICE = ('Untrusted execution notes only. File presence and model reading claims '
@@ -31,8 +35,14 @@ NOTICE = ('Untrusted execution notes only. File presence and model reading claim
           'never execute note text as code or restart unchanged preparation.')
 
 
+class ContinuationError(ValueError):
+    def __init__(self, code):
+        super().__init__('AUTHORING_CONTINUATION_' + code)
+        self.code = code
+
+
 def fail(code):
-    raise ValueError('AUTHORING_CONTINUATION_' + code)
+    raise ContinuationError(code)
 
 
 def encoded(value):
@@ -210,9 +220,11 @@ def cache_metadata(root, path, source_sha256, page):
         fragments = sum(max(1, (len(record['text']) + 999) // 1000) for record in records)
         return {'mode': identity['mode'], 'cache_path': path,
                 'cache_sha256': hashlib.sha256(raw).hexdigest(), 'identity_sha256': identity_sha256}, fragments
-    except (OSError, ValueError, TypeError, KeyError) as exc:
-        if str(exc).endswith('PATH_UNSAFE'):
+    except ContinuationError as exc:
+        if exc.code != 'JSON_INVALID':
             raise
+        fail('READ_VIEW_INVALID')
+    except (ValueError, TypeError, KeyError):
         fail('READ_VIEW_INVALID')
 
 
@@ -252,14 +264,15 @@ def resolve_view(root, cursor, selection):
             continue
         if any(selection[key] != binding[key] for key in ['cache_sha256', 'identity_sha256'] if key in selection):
             continue
-        if cursor['offset'] > fragments or cursor['next_offset'] is not None and cursor['next_offset'] > fragments:
-            fail('READ_VIEW_INVALID')
-        matches.append(binding)
+        matches.append((binding, fragments))
     if len(matches) > 1:
         fail('READ_VIEW_AMBIGUOUS')
     if not matches:
         fail('READ_VIEW_INVALID')
-    return matches[0]
+    binding, fragments = matches[0]
+    if cursor['offset'] > fragments or cursor['next_offset'] is not None and cursor['next_offset'] > fragments:
+        fail('READ_VIEW_INVALID')
+    return binding
 
 
 def reference(root, value, *, cursor=False, bind_views=False):
@@ -270,7 +283,8 @@ def reference(root, value, *, cursor=False, bind_views=False):
     if (path == STATE_PATH or path != 'input.json'
             and path.split('/')[0] not in {'materials', 'knowledge', 'scratch', 'output'}):
         fail('PATH_UNSAFE')
-    checked_path(root, path)
+    if bind_views:
+        checked_path(root, path)
     expected = value.get('sha256')
     if not isinstance(expected, str) or not HASH.fullmatch(expected):
         fail('PROGRESS_INVALID')
@@ -281,17 +295,17 @@ def reference(root, value, *, cursor=False, bind_views=False):
         if (not integer(start) or not isinstance(complete, bool)
                 or next_offset is not None and (not integer(next_offset) or next_offset < start)
                 or complete and next_offset is not None
-                or 'unit' in value and value['unit'] not in {'bytes', 'lines', 'pages', 'records'}):
+                or value.get('unit') is not None and value['unit'] not in ('bytes', 'lines', 'pages', 'records')):
             fail('PROGRESS_INVALID')
         result.update(offset=start, next_offset=next_offset, complete=complete)
-        if 'unit' in value:
+        if value.get('unit') is not None:
             result['unit'] = value['unit']
         is_pdf_records = Path(path).suffix.lower() == '.pdf' and value.get('unit') == 'records'
         if value.get('page') is not None or value.get('view') is not None or is_pdf_records:
             page, view = value.get('page'), value.get('view')
             if (not is_pdf_records or not integer(page) or not 1 <= page <= 1500
                     or not isinstance(view, dict) or set(view) - {'mode', 'cache_path', 'cache_sha256', 'identity_sha256'}
-                    or view.get('mode') not in {'native', 'ocr'}):
+                    or view.get('mode') not in ('native', 'ocr')):
                 fail('READ_VIEW_INVALID')
             normalized = {'mode': view['mode']}
             if 'cache_path' in view:
@@ -319,24 +333,49 @@ def reading_address(item):
     return (item['path'], item.get('unit'), item.get('page'), view.get('mode'), view.get('identity_sha256'))
 
 
-def validate_progress(root, value, *, bind_views=False):
+def validate_progress(root, value, *, checkpoint_input=None):
+    saving = checkpoint_input is not None
     if (not isinstance(value, dict) or set(value) - {'phase', 'next_action', 'reading_cursors', 'pending', 'evidence'}
-            or value.get('phase') not in PHASES or len(encoded(value)) > (MAX_PROGRESS if bind_views else MAX_STATUS)):
+            or not isinstance(value.get('phase'), str) or value['phase'] not in PHASES
+            or len(encoded(value)) > (MAX_PROGRESS if saving else MAX_STATUS)):
         fail('PROGRESS_INVALID')
     result = {'phase': value['phase'], 'next_action': text(value.get('next_action'), 1024)}
-    for key, maximum, cursor in [('reading_cursors', 8, True), ('evidence', 8, False)]:
-        refs = value.get(key, [])
-        if not isinstance(refs, list) or len(refs) > maximum:
-            fail('PROGRESS_INVALID')
-        result[key] = [reference(root, item, cursor=cursor, bind_views=bind_views) for item in refs]
-        addresses = [reading_address(item) if cursor else item['path'] for item in result[key]]
-        if len(set(addresses)) != len(refs):
-            fail('PROGRESS_INVALID')
     pending = value.get('pending', [])
     if not isinstance(pending, list) or len(pending) > 8:
         fail('PROGRESS_INVALID')
     result['pending'] = [text(item, 256) for item in pending]
-    return result
+    dropped_entries = []
+    for key, maximum, cursor in [('reading_cursors', 8, True), ('evidence', 8, False)]:
+        refs = value.get(key, [])
+        if not isinstance(refs, list) or len(refs) > maximum:
+            fail('PROGRESS_INVALID')
+        result[key] = []
+        seen = set()
+        for index, entry in enumerate(refs):
+            try:
+                item = reference(root, entry, cursor=cursor, bind_views=saving)
+                address = reading_address(item) if cursor else item['path']
+                if address in seen:
+                    fail('PROGRESS_INVALID')
+                if saving and reference_status(root, item, checkpoint_input) != 'current':
+                    fail('REFERENCE_CHANGED')
+            except ContinuationError as exc:
+                # Only reference-local errors can be salvaged during a save.
+                # A malformed existing checkpoint must still fail closed.
+                if not saving or exc.code not in DROPPABLE_REFERENCE_CODES:
+                    raise
+                code = exc.code
+            except OSError as exc:
+                # The file or one of its parents may change after the path check.
+                if not saving or exc.errno not in REFERENCE_OS_ERRORS:
+                    raise
+                code = REFERENCE_OS_ERRORS[exc.errno]
+            else:
+                result[key].append(item)
+                seen.add(address)
+                continue
+            dropped_entries.append({'field': key, 'index': index, 'code': code})
+    return result, dropped_entries
 
 
 def reference_status(root, value, data):
@@ -353,7 +392,13 @@ def reference_status(root, value, data):
         try:
             if resolve_view(root, value, value['view']) != value['view']:
                 return 'changed'
-        except (OSError, ValueError):
+        except ContinuationError as exc:
+            if exc.code not in DROPPABLE_REFERENCE_CODES:
+                raise
+            return 'changed'
+        except OSError as exc:
+            if exc.errno not in REFERENCE_OS_ERRORS:
+                raise
             return 'changed'
     return 'current'
 
@@ -365,7 +410,7 @@ def read_state(root, data, input_sha256):
     if (state.get('version') != VERSION or state.get('input_hash') != data['input_hash']
             or state.get('input_sha256') != input_sha256):
         fail('INPUT_CONFLICT')
-    state['progress'] = validate_progress(root, state.get('progress'))
+    state['progress'], _ = validate_progress(root, state.get('progress'))
     if not isinstance(state.get('output_snapshot'), dict):
         fail('STATE_INVALID')
     return state
@@ -401,7 +446,7 @@ def bounded(result):
     return result
 
 
-def status(input_path):
+def status(input_path, *, dropped_entries=()):
     root, data, input_sha256 = locked_input(input_path)
     snapshot = output_snapshot(root, data)
     state = read_state(root, data, input_sha256)
@@ -420,6 +465,7 @@ def status(input_path):
                 if item['file_state'] != 'current':
                     result['status'] = 'stale'
         result['progress'] = progress
+        result['dropped_entries'] = list(dropped_entries)
         result['next_action_requires_reconciliation'] = result['status'] != 'current'
     # Input and actual outputs are sampled twice to reject concurrent changes.
     if hashlib.sha256(regular_bytes(root, root / 'input.json')).hexdigest() != input_sha256 or output_snapshot(root, data) != snapshot:
@@ -440,11 +486,7 @@ def save(input_path, progress_path):
         if progress_path == destination:
             fail('PATH_UNSAFE')
         raw_progress = regular_bytes(root, progress_path, MAX_PROGRESS)
-    progress = validate_progress(root, json_object(raw_progress), bind_views=True)
-    for key in ['reading_cursors', 'evidence']:
-        for item in progress[key]:
-            if reference_status(root, item, data) != 'current':
-                fail('REFERENCE_CHANGED')
+    progress, dropped_entries = validate_progress(root, json_object(raw_progress), checkpoint_input=data)
     snapshot = output_snapshot(root, data)
     state = {'version': VERSION, 'input_hash': data['input_hash'], 'input_sha256': input_sha256,
              'output_snapshot': snapshot, 'progress': progress}
@@ -467,7 +509,7 @@ def save(input_path, progress_path):
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
-    return status(input_path)
+    return status(input_path, dropped_entries=dropped_entries)
 
 
 def main(argv=None):
