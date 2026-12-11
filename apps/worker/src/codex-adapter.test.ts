@@ -544,7 +544,7 @@ test('file authoring and recovery retain the same 128k compaction headroom with 
   const config = loadCodexAdapterConfig({});
   for (const recovery of [false, true]) {
     const args = buildCodexArgs(config, { cwd: '/synthetic/workspace', schemaFile: null, ephemeral: true,
-      resumeThreadId: null, fileAuthoring: true, fileRecovery: recovery });
+      resumeThreadId: null, fileAuthoring: true, fileCompletion: true, fileRecovery: recovery });
     assert.ok(args.some((value, index) => value === 'view_image' && args[index - 1] === '--disable'));
     assert.ok(!args.some((value, index) => value === 'view_image' && args[index - 1] === '--enable'));
     assert.ok(args.includes('mcp_servers.bb_images.enabled_tools=["view_image"]'));

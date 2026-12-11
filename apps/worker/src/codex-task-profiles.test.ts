@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {buildCodexArgs,loadCodexAdapterConfig,type CodexAdapterConfig} from './codex-adapter.js';
 import {CODEX_TASK_PROFILES,codexTaskInstructions,type CodexTaskProfile} from './codex-task-profiles.js';
+import {spawnSync} from 'node:child_process';
 
 const options={cwd:'/synthetic/cwd',schemaFile:null,ephemeral:true,resumeThreadId:null};
 const modes={text:{},materials:{materialDataFile:'/synthetic/cwd/materials.json'},
@@ -26,6 +27,43 @@ for(const role of Object.keys(modes) as CodexTaskProfile[]) test(`${role}: both 
     if(role!=='file')assert.ok(args.includes('read-only'));
     if(role==='materials')assert.ok(args.includes('mcp_servers.bb_materials.required=true'));
     if(role==='review')assert.ok(args.includes('mcp_servers.bb_review.required=true'));
+  }
+});
+
+test('file authoring checkpoints intermediate scratch deliverables for both providers and instruction variants', () => {
+  function instructions(config: CodexAdapterConfig, fileCompletion: boolean, directDocx: boolean): string[] {
+    const args = buildCodexArgs({...config, direct_docx_fix_hooks: true}, {
+      ...options, fileAuthoring: true, fileCompletion, directDocx,
+    });
+    function setting(key: string) {
+      const arg = args.find(value => value.startsWith(key + '='));
+      assert.ok(arg, key);
+      return JSON.parse(arg.slice(key.length + 1));
+    }
+    const result = spawnSync(process.execPath, setting('mcp_servers.bb_continuation.args'), {
+      input: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'}) + '\n',
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const tools: {name: string; description: string}[] = JSON.parse(result.stdout).result.tools;
+    const checkpoint = tools.find(tool => tool.name === 'checkpoint');
+    assert.ok(checkpoint);
+    return [setting('developer_instructions'), checkpoint.description];
+  }
+
+  for (const config of [deepseek, copilot]) {
+    for (const directDocx of [false, true]) {
+      for (const text of instructions(config, true, directDocx)) {
+        assert.match(text, /deliverables.*at the end/i);
+        assert.match(text, /checkpoint after saving each intermediate result in scratch\//i);
+        assert.match(text, /index, a mapping table or a part of an editing plan/i);
+        assert.match(text, /saved file in evidence.*remaining scope in pending/i);
+        assert.match(text, /save.*before.*compaction limit/i);
+      }
+    }
+    for (const text of instructions(config, false, false)) {
+      assert.doesNotMatch(text, /checkpoint after saving each intermediate result in scratch\//i);
+    }
   }
 });
 
