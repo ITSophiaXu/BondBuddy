@@ -140,7 +140,8 @@ def locked_input(input_path):
 
 def output_snapshot(root, data):
     controlled = data.get('format_tools', {}).get('version') == 'controlled-docx-v1'
-    names = ['operations.json'] if controlled else ['tracked.docx', 'clean.docx']
+    revision_only = data.get('delivery_policy') == 'generated_revision_v1'
+    names = ['operations.json'] if controlled else ['tracked.docx'] if revision_only else ['tracked.docx', 'clean.docx']
     result = {'mode': 'controlled' if controlled else 'direct', 'files': {}}
     for name in names:
         path = checked_path(root, 'output/' + name, scope='output')
@@ -266,7 +267,8 @@ def reference(root, value, *, cursor=False, bind_views=False):
     if not isinstance(value, dict) or set(value) - keys:
         fail('PROGRESS_INVALID')
     path = canonical_reference(value.get('path'))
-    if Path(path).is_absolute() or path == STATE_PATH or path.split('/')[0] not in {'materials', 'knowledge', 'scratch', 'output'}:
+    if (path == STATE_PATH or path != 'input.json'
+            and path.split('/')[0] not in {'materials', 'knowledge', 'scratch', 'output'}):
         fail('PATH_UNSAFE')
     checked_path(root, path)
     expected = value.get('sha256')
@@ -285,7 +287,7 @@ def reference(root, value, *, cursor=False, bind_views=False):
         if 'unit' in value:
             result['unit'] = value['unit']
         is_pdf_records = Path(path).suffix.lower() == '.pdf' and value.get('unit') == 'records'
-        if 'page' in value or 'view' in value or is_pdf_records:
+        if value.get('page') is not None or value.get('view') is not None or is_pdf_records:
             page, view = value.get('page'), value.get('view')
             if (not is_pdf_records or not integer(page) or not 1 <= page <= 1500
                     or not isinstance(view, dict) or set(view) - {'mode', 'cache_path', 'cache_sha256', 'identity_sha256'}

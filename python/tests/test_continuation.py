@@ -109,6 +109,43 @@ class ContinuationTests(unittest.TestCase):
         (self.root / 'output/clean.docx').write_bytes(b'SYNTHETIC_CLEAN_CHANGED')
         self.assertEqual(status(self.input)['status'], 'stale')
 
+    def test_revision_only_snapshot_tracks_only_the_declared_manuscript(self):
+        self.data.pop('format_tools')
+        self.data['delivery_policy'] = 'generated_revision_v1'
+        self.input.write_bytes(encoded(self.data))
+        (self.root / 'output/tracked.docx').write_bytes(b'SYNTHETIC_TRACKED')
+        result = self.checkpoint()
+        self.assertEqual(set(result['output_snapshot']['files']), {'tracked.docx'})
+        self.assert_bounded_unverified(result)
+        (self.root / 'output/clean.docx').write_bytes(b'UNREQUESTED_LEGACY_FILE')
+        self.assertEqual(status(self.input)['status'], 'current')
+        (self.root / 'output/tracked.docx').write_bytes(b'CHANGED_TRACKED')
+        self.assertEqual(status(self.input)['status'], 'stale')
+
+    def test_locked_input_can_be_bound_as_a_cursor_and_evidence(self):
+        binding = {'path': 'input.json', 'sha256': digest(self.input.read_bytes())}
+        self.progress['reading_cursors'].append(dict(binding, offset=0, next_offset=None,
+                                                     complete=True, unit='bytes'))
+        self.progress['evidence'].append(binding)
+        saved = self.checkpoint()
+        self.assertEqual(saved['status'], 'current')
+        self.assertEqual(saved['progress']['evidence'][0]['file_state'], 'current')
+        self.assert_bounded_unverified(saved)
+        previous = (self.root / STATE_PATH).read_bytes()
+        self.progress['evidence'][0]['sha256'] = 'e' * 64
+        with self.assertRaisesRegex(ValueError, 'REFERENCE_CHANGED'):
+            self.checkpoint()
+        self.assertEqual((self.root / STATE_PATH).read_bytes(), previous)
+
+    def test_non_pdf_cursor_accepts_absent_optional_page_and_view_as_null(self):
+        self.progress['reading_cursors'][0].update(page=None, view=None)
+        result = self.checkpoint()
+        cursor = result['progress']['reading_cursors'][0]
+        self.assertNotIn('page', cursor)
+        self.assertNotIn('view', cursor)
+        self.assertEqual(cursor['next_offset'], 40)
+        self.assert_bounded_unverified(result)
+
     def test_legacy_large_worklog_returns_only_bounded_tail_and_never_writes(self):
         raw = ('old preparation notes\n' * 10000 + 'ACTUAL_NEXT_UNFINISHED_STEP\n').encode()
         (self.root / 'scratch/工作记录.md').write_bytes(raw)
