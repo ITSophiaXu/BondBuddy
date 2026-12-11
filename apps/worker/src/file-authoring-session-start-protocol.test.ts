@@ -10,7 +10,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCodexAdapterConfig, runCodexProcess } from './codex-adapter.js';
+import { CODEX_TASK_PROFILES } from './codex-task-profiles.js';
+import { buildCodexArgs, loadCodexAdapterConfig, runCodexProcess } from './codex-adapter.js';
 
 const binary=process.env.BB_TEST_CODEX_BIN;
 const digest=(bytes:string|Buffer)=>createHash('sha256').update(bytes).digest('hex');
@@ -18,9 +19,9 @@ const flatten=(value:any):string=>typeof value==='string'?value:Array.isArray(va
 function tools(value:any,namespace?:string):{name:string;namespace?:string;type:string}[]{return Array.isArray(value)?value.flatMap(x=>x.type==='namespace'?tools(x.tools,x.name):[{type:x.type,name:x.name,...(namespace?{namespace}:{})}]):[];}
 
 for(const model of [
-  {id:'gpt-6-sol',catalog:'codex-copilot-file-authoring-model-catalog.json',controlled:true},
-  {id:'gpt-6-sol',catalog:'codex-copilot-file-authoring-model-catalog.json',controlled:false},
-  {id:'deepseek-flash',catalog:'codex-deepseek-model-catalog.json',controlled:false},
+  {id:'gpt-6-sol',catalog:CODEX_TASK_PROFILES.file.copilot,controlled:true},
+  {id:'gpt-6-sol',catalog:CODEX_TASK_PROFILES.file.copilot,controlled:false},
+  {id:'deepseek-flash',catalog:CODEX_TASK_PROFILES.file.deepseek,controlled:false},
 ]) test(`pinned Codex ${model.id} ${model.controlled?'operations':'single revision'} restores the newest checkpoint after native compaction`,{
   skip:!binary?'set BB_TEST_CODEX_BIN to pinned Linux CLI':process.platform!=='linux'?'Linux native sandbox required':false,
   timeout:90000,
@@ -40,8 +41,15 @@ for(const model of [
   const artifactBytes=model.controlled?JSON.stringify({version:'word-operations-v1',input_hash:'a'.repeat(64),baseline_sha256:'b'.repeat(64),operations:[{id:'synthetic_saved_edit',kind:'replace_text'}]}):'SYNTHETIC_SAVED_REVISION_NOT_AN_ACCEPTED_WORD';
   await writeFile(join(cwd,'input.json'),locked);await writeFile(join(cwd,'output',artifactName),artifactBytes);
   await writeFile(join(cwd,'scratch/工作记录.md'),'SYNTHETIC_OLD_PREFIX_MUST_NOT_BE_REREAD\n'+'historical notes '.repeat(20000)+'\nSYNTHETIC_LEGACY_TAIL_ONLY');
+  const catalogDir=join(root,'catalogs');
+  const source=fileURLToPath(new URL('../../../deploy/m1',import.meta.url));
+  const generator=await import(new URL('../../../deploy/m1/scripts/build-task-model-catalogs.mjs',import.meta.url).href);
+  await generator.buildTaskModelCatalogs(source,catalogDir,CODEX_TASK_PROFILES);
+  const catalogOverride='model_catalog_json='+JSON.stringify(join(catalogDir,model.catalog));
+  const provider=model.id==='deepseek-flash'?'deepseek':'copilot_enterprise';
+  const expectedLimit=provider==='deepseek'?256000:128000;
   const wrapper=join(root,'wrapper.mjs');
-  await writeFile(wrapper,`import {spawn} from 'node:child_process';const args=process.argv.slice(2);args.splice(1,0,'-c','model_catalog_json="/opt/bondbuddy/${model.catalog}"');const c=spawn(${JSON.stringify(binary)},args,{stdio:'inherit'});c.on('error',()=>process.exit(97));c.on('close',code=>process.exit(code??98));`);
+  await writeFile(wrapper,`import {spawn} from 'node:child_process';const args=process.argv.slice(2);const override=${JSON.stringify(catalogOverride)};const i=args.findIndex(a=>a.startsWith('model_catalog_json='));if(i<0)args.splice(1,0,'-c',override);else args[i]=override;const c=spawn(${JSON.stringify(binary)},args,{stdio:'inherit'});c.on('error',()=>process.exit(97));c.on('close',code=>process.exit(code??98));`);
   const tokenName='BB_SYNTHETIC_SESSION_START_TOKEN',prior=process.env[tokenName];process.env[tokenName]='synthetic-session-start-only';
   t.after(()=>{if(prior===undefined)delete process.env[tokenName];else process.env[tokenName]=prior;});
   const seen:{compact:boolean;fresh:boolean;prefix:boolean;hashes:boolean;sessionStart:boolean}[]=[],violations:string[]=[];
@@ -63,15 +71,17 @@ for(const model of [
         item={type:'function_call',id:'fc_'+name,call_id:'call_'+name,name:tool.name,...(tool.namespace?{namespace:tool.namespace}:{}),arguments:JSON.stringify(normal===1?{phase:'write_document',next_action:nextAction,pending:['SYNTHETIC_REMAINING_SOURCE_CHECK'],reading_cursors:[{path:'input.json',sha256:digest(locked),unit:'bytes',offset:0,next_offset:null,complete:true,page:null,view:null}],evidence:[{path:'input.json',sha256:digest(locked)}]}: {})};
       } else item={type:'message',id:'msg_done',role:'assistant',status:'completed',content:[{type:'output_text',text:'synthetic protocol completed; no real delivery claimed',annotations:[]}]};
     }
-    const inputTokens=isCompact?100:normal===1?129000:100,response={id:'resp_'+seen.length,object:'response',status:'completed',model:model.id,output:[item],usage:{input_tokens:inputTokens,output_tokens:5,total_tokens:inputTokens+5,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:0}}};
+    const inputTokens=isCompact?100:normal===1?expectedLimit+1000:100,response={id:'resp_'+seen.length,object:'response',status:'completed',model:model.id,output:[item],usage:{input_tokens:inputTokens,output_tokens:5,total_tokens:inputTokens+5,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:0}}};
     res.writeHead(200,{'content-type':'text/event-stream'});
     for(const event of [{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}])res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n');
     res.end();
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());}));
-  const config=loadCodexAdapterConfig({BB_CODEX_PROVIDER:'synthetic',BB_CODEX_MODEL:model.id,BB_CODEX_CREDENTIAL_ENV:tokenName,BB_CODEX_REASONING_EFFORT:'max',BB_CODEX_CONFIG_VERSION:'synthetic-session-start-v1',BB_MODEL_GATEWAY_MODE:'enforce',BB_MODEL_MAX_REQUEST_BYTES:'2097152'});
-  const result=await runCodexProcess({...config,command:[process.execPath,wrapper],base_url:'http://127.0.0.1:'+(server.address() as AddressInfo).port,work_root:root,timeout_ms:60000,kill_grace_ms:500},{prompt:'SYNTHETIC same ongoing task; continue actual saved work.',cwd,home,codexHome:home,schemaFile:null,ephemeral:true,resumeThreadId:null,fileAuthoring:true,fileRecovery:true,fileCompletion:true,captureExecLog:true,gatewayLog:()=>{}});
+  const config=loadCodexAdapterConfig({BB_CODEX_PROVIDER:provider,BB_CODEX_MODEL:model.id,BB_CODEX_CREDENTIAL_ENV:tokenName,BB_CODEX_REASONING_EFFORT:'max',BB_CODEX_CONFIG_VERSION:'synthetic-session-start-v1',BB_MODEL_GATEWAY_MODE:'enforce',BB_MODEL_MAX_REQUEST_BYTES:'2097152'});
+  const invocation={cwd,schemaFile:null,ephemeral:true,resumeThreadId:null,fileAuthoring:true,fileRecovery:true,fileCompletion:true};
+  assert.deepEqual(buildCodexArgs(config,invocation).filter(a=>a.startsWith('model_auto_compact_token_limit=')),['model_auto_compact_token_limit='+expectedLimit]);
+  const result=await runCodexProcess({...config,command:[process.execPath,wrapper],base_url:'http://127.0.0.1:'+(server.address() as AddressInfo).port,work_root:root,timeout_ms:60000,kill_grace_ms:500},{prompt:'SYNTHETIC same ongoing task; continue actual saved work.',...invocation,home,codexHome:home,captureExecLog:true,gatewayLog:()=>{}});
   assert.equal(result.turn_completed,true,result.exec_log?.bytes.toString());assert.equal(result.stop,null);
   assert.doesNotMatch(result.exec_log?.bytes.toString()??'',/MCP tool call requires approval/,'the fixed local checkpoint writer must remain callable under approval_policy=never');
   assert.equal(seen.filter(x=>x.compact).length,1);assert.equal(seen.filter(x=>!x.compact).length,3);assert.deepEqual(violations,[],JSON.stringify({seen}));
