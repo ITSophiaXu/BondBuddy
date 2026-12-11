@@ -338,10 +338,11 @@ export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recov
   const q = (v: string) => JSON.stringify(v);
   const p = `model_providers.${c.model_provider}`;
   const continuation = documentAuthoring ? DIRECT_CONTINUATION_INSTRUCTIONS : FILE_WORKSPACE_CONTINUATION_INSTRUCTIONS;
+  const fileCompactionLimit = documentAuthoring && c.model_provider === 'deepseek' ? 256000 : 128000;
   const kv: string[] = [
     `model=${q(c.model_id)}`, `model_provider=${q(c.model_provider)}`,
     // Recovery still has the same trusted bootstrap and required material reads.
-    'model_context_window=1000000', `model_auto_compact_token_limit=${files ? 128000 : 900000}`,
+    'model_context_window=1000000', `model_auto_compact_token_limit=${files ? fileCompactionLimit : 900000}`,
     ...(files ? [`tool_output_token_limit=${recovery ? 2048 : 4096}`,
       `developer_instructions=${q(direct && c.direct_docx_fix_hooks ? continuation : continuation + '\n' + FILE_AUTHORING_HOST_RENDER_HANDOFF)}`,
       `compact_prompt=${q(direct && c.direct_docx_fix_hooks ? DIRECT_COMPACT_PROMPT : FILE_AUTHORING_COMPACT_PROMPT)}`] : []),

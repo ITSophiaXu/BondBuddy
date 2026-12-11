@@ -35,7 +35,12 @@ test(`native task profile: ${provider}/${role}`,{skip:!binary?'set BB_TEST_CODEX
   await writeFile(helper,`#!${process.execPath}\nprocess.stdout.write('synthetic-profile-only\\n');\n`);await chmod(helper,0o700);
   await writeFile(wrapper,`import {spawn} from 'node:child_process';const args=process.argv.slice(2).map(x=>x.startsWith('model_providers.copilot_enterprise.auth.command=')?'model_providers.copilot_enterprise.auth.command='+JSON.stringify(${JSON.stringify(helper)}):x);const p=spawn(${JSON.stringify(binary)},args,{stdio:'inherit'});p.on('close',c=>process.exit(c??99));`);
   const opts={};
-  if(role==='file'){opts.fileAuthoring=true;opts.directDocx=true;}
+  if(role==='file'){
+    opts.fileAuthoring=true;opts.directDocx=true;opts.fileCompletion=true;
+    // The real Stop hook checks availability. Synthetic fixtures carry no delivery claim.
+    await writeFile(join(cwd,'output/tracked.docx'),'SYNTHETIC_PROTOCOL_FIXTURE');
+    await writeFile(join(cwd,'output/delivery.md'),'Synthetic protocol fixture.');
+  }
   if(role==='materials'){opts.materialDataFile=join(cwd,'materials.json');await writeFile(opts.materialDataFile,JSON.stringify({materials:[]}));}
   if(role==='review'){
     const f=reviewFixture();f.addRecord('disclosed','合成甲公司 营业收入100.00');
@@ -53,7 +58,12 @@ test(`native task profile: ${provider}/${role}`,{skip:!binary?'set BB_TEST_CODEX
     let item;if(compact)item={type:'message',id:'summary',role:'assistant',status:'completed',content:[{type:'output_text',text:'SYNTHETIC_HANDOFF: continue the same task from scratch/progress.txt.',annotations:[]}]};
     else if(role==='file'&&++normal<=2){const tool=declared.find(x=>x.name==='exec_command');assert.ok(tool);item={type:'function_call',id:'fc_write_'+normal,call_id:'call_write_'+normal,name:tool.name,...(tool.namespace?{namespace:tool.namespace}:{}),arguments:JSON.stringify({cmd:normal===1?"printf 'SYNTHETIC_SAVED_PROGRESS' > scratch/progress.txt":"cat scratch/progress.txt",max_output_tokens:1000})};}
     else item={type:'message',id:'done',role:'assistant',status:'completed',content:[{type:'output_text',text:'{"ok":true}',annotations:[]}]};
-    const tokens=role==='file'&&!compact&&normal===2?129000:100;
+    const overFileLimit = provider === 'deepseek' ? 257000 : 129000;
+    let tokens=100;
+    if(role==='file'&&!compact){
+      if(normal===1&&provider==='deepseek')tokens=129000;
+      if(normal===2)tokens=overFileLimit;
+    }
     const response={id:'resp_'+seen.length,object:'response',status:'completed',model:provider==='deepseek'?'deepseek-flash':'gpt-6-sol',output:[item],usage:{input_tokens:tokens,output_tokens:5,total_tokens:tokens+5,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:0}}};
     res.writeHead(200,{'content-type':'text/event-stream'});
     for(const e of [{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}])res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n');res.end();
@@ -66,7 +76,7 @@ test(`native task profile: ${provider}/${role}`,{skip:!binary?'set BB_TEST_CODEX
   assert.ok(seen.length>0);assert.ok(seen.every(x=>x.shared&&!x.generic),JSON.stringify(seen));
   const first=seen.find(x=>!x.compact);
   t.diagnostic(JSON.stringify({provider,role,requests:seen.length,compactions:seen.filter(x=>x.compact).length,tools:first.tools}));
-  if(role==='file'){assert.equal(seen.filter(x=>x.compact).length,1);assert.ok(existsSync(join(cwd,'scratch/progress.txt')),result.exec_log?.bytes.toString().slice(-4500));assert.equal(await readFile(join(cwd,'scratch/progress.txt'),'utf8'),'SYNTHETIC_SAVED_PROGRESS');}
+  if(role==='file'){assert.equal(seen.filter(x=>x.compact).length,1);assert.equal(seen.findIndex(x=>x.compact),2,'compaction must follow the second normal response');assert.ok(existsSync(join(cwd,'scratch/progress.txt')),result.exec_log?.bytes.toString().slice(-4500));assert.equal(await readFile(join(cwd,'scratch/progress.txt'),'utf8'),'SYNTHETIC_SAVED_PROGRESS');}
   else {assert.ok(!first.tools.includes('exec_command'));assert.ok(!first.tools.includes('apply_patch'));assert.ok(!first.tools.includes('exec'));}
   if(role==='materials')assert.ok(first.tools.some(x=>x.includes('list_materials')),result.exec_log?.bytes.toString().slice(-3500));
   if(role==='review')assert.ok(first.tools.some(x=>x.includes('check_financial')),result.exec_log?.bytes.toString().slice(-3500));

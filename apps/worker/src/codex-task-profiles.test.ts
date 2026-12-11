@@ -23,7 +23,9 @@ for(const role of Object.keys(modes) as CodexTaskProfile[]) test(`${role}: both 
     const catalogs=args.filter(x=>x.startsWith('model_catalog_json='));
     assert.deepEqual(catalogs,[`model_catalog_json="/opt/bondbuddy/${CODEX_TASK_PROFILES[role][config===deepseek?'deepseek':'copilot']}"`]);
     assert.deepEqual(args.filter(x=>x.startsWith('instructions=')),['instructions='+JSON.stringify(CODEX_TASK_PROFILES[role].instructions)]);
-    assert.ok(args.includes(role==='file'?'model_auto_compact_token_limit=128000':'model_auto_compact_token_limit=900000'));
+    const fileLimit = config === deepseek ? 256000 : 128000;
+    const expectedLimit = role === 'file' ? fileLimit : 900000;
+    assert.ok(args.includes(`model_auto_compact_token_limit=${expectedLimit}`));
     if(role!=='file')assert.ok(args.includes('read-only'));
     if(role==='materials')assert.ok(args.includes('mcp_servers.bb_materials.required=true'));
     if(role==='review')assert.ok(args.includes('mcp_servers.bb_review.required=true'));
@@ -65,6 +67,15 @@ test('file authoring checkpoints intermediate scratch deliverables for both prov
       assert.doesNotMatch(text, /checkpoint after saving each intermediate result in scratch\//i);
     }
   }
+});
+
+test('shared workspaces and file jobs on other providers keep their 128k limit', () => {
+  for (const config of [deepseek, copilot]) {
+    const shared = buildCodexArgs(config, {...options, fileAuthoring: true});
+    assert.ok(shared.includes('model_auto_compact_token_limit=128000'));
+  }
+  const args = buildCodexArgs({...deepseek, model_provider: 'synthetic'}, {...options, ...modes.file});
+  assert.ok(args.includes('model_auto_compact_token_limit=128000'));
 });
 
 test('all provider catalogs are built from the same authoritative task roles',async()=>{

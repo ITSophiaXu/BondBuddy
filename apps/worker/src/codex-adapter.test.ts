@@ -41,7 +41,7 @@ test('direct DOCX limit and minimal hook override keep other routes and recovery
     const prompt = (args:string[], key:string) => JSON.parse(args.find(arg=>arg.startsWith(key+'='))!.slice(key.length+1));
     for (const key of ['developer_instructions','compact_prompt'])
       assert.equal(prompt(actual,key)+'\n'+FILE_AUTHORING_HOST_RENDER_HANDOFF,prompt(common,key));
-    assert.ok(actual.includes('model_auto_compact_token_limit=128000'));
+    assert.ok(actual.includes('model_auto_compact_token_limit=256000'));
     assert.ok(actual.includes(`tool_output_token_limit=${recovery ? 2048 : 4096}`));
     assert.match(actual.find(a=>a.startsWith('hooks='))!,/--mode=direct/);
     assert.doesNotMatch(common.find(a=>a.startsWith('hooks='))!,/--mode=direct/);
@@ -514,13 +514,14 @@ for (const credential of ['env', 'command'] as const) {
         cwd: '/synthetic/cwd', schemaFile: null, ephemeral: true, resumeThreadId: null,
         ...(mode === 'materials' ? { materialDataFile: '/synthetic/cwd/materials.json' } : {}),
         ...(mode === 'image' ? { imageFile: '/synthetic/input.png' } : {}),
-        ...(mode === 'file' ? { fileAuthoring: true } : {}),
+        ...(mode === 'file' ? { fileAuthoring: true, fileCompletion: true } : {}),
       });
       assert.equal(args[0], 'exec', 'config overrides must belong to exec, not the root command');
       assert.ok(args.includes('--ignore-user-config'));
       const overrides = args.filter((_, index) => args[index - 1] === '-c');
       assert.deepEqual(overrides.filter(v => v.startsWith('model_context_window=')), ['model_context_window=1000000']);
-      const compaction = mode === 'file' ? 128000 : 900000;
+      const fileLimit = credential === 'env' ? 256000 : 128000;
+      const compaction = mode === 'file' ? fileLimit : 900000;
       assert.deepEqual(overrides.filter(v => v.startsWith('model_auto_compact_token_limit=')), [`model_auto_compact_token_limit=${compaction}`]);
       for (const setting of ['model_context_window=1000000', `model_auto_compact_token_limit=${compaction}`]) {
         const index = args.indexOf(setting);
@@ -540,7 +541,7 @@ for (const credential of ['env', 'command'] as const) {
   }
 }
 
-test('file authoring and recovery retain the same 128k compaction headroom with bounded tools', () => {
+test('DeepSeek file authoring and recovery use the 256k compaction limit with bounded tools', () => {
   const config = loadCodexAdapterConfig({});
   for (const recovery of [false, true]) {
     const args = buildCodexArgs(config, { cwd: '/synthetic/workspace', schemaFile: null, ephemeral: true,
@@ -553,7 +554,7 @@ test('file authoring and recovery retain the same 128k compaction headroom with 
     assert.ok(args.includes('mcp_servers.bb_continuation.tools.status.approval_mode="writes"'));
     assert.ok(args.includes('mcp_servers.bb_continuation.tools.checkpoint.approval_mode="approve"'));
     assert.ok(args.includes('mcp_servers.bb_continuation.required=true'));
-    assert.ok(args.includes('model_auto_compact_token_limit=128000'));
+    assert.ok(args.includes('model_auto_compact_token_limit=256000'));
     assert.ok(args.includes(`tool_output_token_limit=${recovery ? 2048 : 4096}`));
     assert.ok(args.includes(`developer_instructions=${JSON.stringify(FILE_AUTHORING_CONTINUATION_INSTRUCTIONS)}`), 'runtime continuation applies even when the original prompt is already pinned');
     assert.ok(args.includes(`compact_prompt=${JSON.stringify(FILE_AUTHORING_COMPACT_PROMPT)}`));
