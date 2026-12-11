@@ -381,7 +381,10 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
   if(o.fileAuthoring){
     if(o.schemaFile || o.materialDataFile || o.reviewDataFile || o.reviewTraceFile || !o.ephemeral)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
     args.push(...filePermissionArgs(o.cwd),'--enable','shell_tool','--enable','unified_exec',
-      '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH="/app/python",PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`);
+      '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH="/app/python",PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`,
+      // Login shells (bash -lc) source Debian's /etc/profile, which resets PATH for the
+      // unprivileged worker and drops /opt/venv/bin (python/lxml). Supported by pinned 0.167.0.
+      '-c','allow_login_shell=false');
     // Native view_image can put multi-megabyte PNGs directly into history. Only
     // this host-controlled reader may supply images; originals remain on disk.
     args.push('--disable','view_image');

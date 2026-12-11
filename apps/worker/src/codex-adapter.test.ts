@@ -559,6 +559,9 @@ test('DeepSeek file authoring and recovery use the 256k compaction limit with bo
     assert.ok(args.includes('mcp_servers.bb_continuation.tools.status.approval_mode="writes"'));
     assert.ok(args.includes('mcp_servers.bb_continuation.tools.checkpoint.approval_mode="approve"'));
     assert.ok(args.includes('mcp_servers.bb_continuation.required=true'));
+    // Non-login shells keep the configured /opt/venv/bin PATH (Debian /etc/profile resets it).
+    assert.ok(args.includes('allow_login_shell=false'));
+    assert.ok(args.some(arg => arg.startsWith('shell_environment_policy.set={PATH="/opt/venv/bin:')));
     assert.ok(args.includes('model_auto_compact_token_limit=256000'));
     assert.ok(args.includes(`tool_output_token_limit=${recovery ? 2048 : 4096}`));
     assert.ok(args.includes(`developer_instructions=${JSON.stringify(FILE_AUTHORING_CONTINUATION_INSTRUCTIONS)}`), 'runtime continuation applies even when the original prompt is already pinned');

@@ -19,6 +19,8 @@ test('reads are derived from the command forms seen in real authoring runs', () 
   assert.deepEqual(readsFromCommand(`/bin/bash -lc "echo '---- knowledge/k0.md lines 1–175 ----'; sed -n '1,175p' knowledge/k0.md"`, cwd),
     [{ path: 'knowledge/k0.md', range: [1, 175] }]);
   assert.deepEqual(readsFromCommand("/bin/bash -lc 'cat input.json'", cwd), [{ path: 'input.json', range: [1, TO_END] }]);
+  // allow_login_shell=false runs commands as non-login `bash -c`.
+  assert.deepEqual(readsFromCommand("/bin/bash -c \"sed -n '1,150p' knowledge/k2.md\"", cwd), [{ path: 'knowledge/k2.md', range: [1, 150] }]);
   assert.deepEqual(readsFromCommand("/bin/bash -lc 'nl -ba knowledge/k0.md | sed -n \"40,60p\"'", cwd), [{ path: 'knowledge/k0.md', range: [40, 60] }]);
   assert.deepEqual(readsFromCommand("/bin/bash -lc 'head -n 80 scratch/m0_paragraphs.txt'", cwd), [{ path: 'scratch/m0_paragraphs.txt', range: [1, 80] }]);
   assert.deepEqual(readsFromCommand("/bin/bash -lc 'tail -n +200 scratch/recon_dump.txt'", cwd), [{ path: 'scratch/recon_dump.txt', range: [200, TO_END] }]);
