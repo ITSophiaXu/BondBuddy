@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { Ajv } from 'ajv';
 import { authoringContinuationBrief, continuationDeveloperData, parseContinuationStatus, readAuthoringContinuation, CONTINUATION_MAX_BYTES, continuationErrorCode, continuationToolDefinitions } from './authoring-continuation-tools.js';
 
 test('continuation context is bounded JSON data and cannot insert a delimiter or claim approval',()=>{
@@ -15,6 +16,32 @@ test('continuation context is bounded JSON data and cannot insert a delimiter or
  assert.match(context,/BB_CONTINUATION_OBSERVATION_SHA256=[a-f0-9]{64}/);
  assert.throws(()=>parseContinuationStatus('x'.repeat(CONTINUATION_MAX_BYTES+1)));
  assert.throws(()=>parseContinuationStatus('{"version":"other"}'));
+});
+
+test('single-revision checkpoint accepts locked input bindings and null non-PDF view fields',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'bb-continuation-revision-'));
+ const digest=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
+ try {
+  for(const name of ['scratch','output','knowledge'])await mkdir(join(root,name));
+  const locked=JSON.stringify({version:'codex-file-input-v1',input_hash:'a'.repeat(64),delivery_policy:'generated_revision_v1'});
+  const knowledge='synthetic source facts';
+  await writeFile(join(root,'input.json'),locked);await writeFile(join(root,'knowledge/k0.md'),knowledge);
+  await writeFile(join(root,'output/tracked.docx'),'synthetic saved revision; not a valid or accepted Word');
+  const progress={phase:'write_document',next_action:'Continue the next unfinished source-backed edit.',reading_cursors:[
+   {path:'input.json',sha256:digest(locked),unit:'bytes',offset:0,next_offset:null,complete:true},
+   {path:'knowledge/k0.md',sha256:digest(knowledge),unit:'lines',offset:0,next_offset:null,complete:true,page:null,view:null},
+  ],evidence:[{path:'input.json',sha256:digest(locked)}]};
+  const validate=new Ajv({strict:false}).compile(continuationToolDefinitions[1].inputSchema);
+  assert.equal(validate(progress),true,JSON.stringify(validate.errors));
+  const saved=await readAuthoringContinuation(root,progress);
+  assert.equal(saved.status,'current');assert.equal(saved.host_acceptance,false);assert.equal(saved.coverage_verified,false);
+  assert.deepEqual(Object.keys((saved.output_snapshot as any).files),['tracked.docx']);
+  assert.equal((saved.progress as any).evidence[0].file_state,'current');
+  assert.equal((saved.progress as any).reading_cursors[1].page,undefined);
+  const brief=JSON.parse(await authoringContinuationBrief(root));
+  assert.equal(brief.progress.next_action,progress.next_action);
+  assert.equal(brief.progress.reading_cursors.length,2);
+ } finally {await rm(root,{recursive:true,force:true})}
 });
 
 test('one Python line ending fits outside the JSON limit but overlarge bodies remain rejected',()=>{
