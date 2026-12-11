@@ -26,6 +26,25 @@ npm run eval:list
 
 `--financial`、`--interim`、`--notes`、`--audit` 各自可重复。跨品种更新同时给 `--relation cross_product`、`--source-market` 和 `--source-offering`。归档样本可用 `--from-sample rq-202509 --sample-root <授权批次私有目录>`，登记会核对原件哈希。提供的模型厂商范围记录在 `--allowed-providers` 中；纯本地比较可留空。
 
+### 已登记的三个草案案例
+
+| 匿名索引 | 目标期间 | 案例基线状态 |
+|---|---|---|
+| [upd-n07-202509](cases/update/upd-n07-202509.json) | 2025 年 9 月末 | draft |
+| [upd-n08-202603](cases/update/upd-n08-202603.json) | 2025 年度及 2026 年 3 月末 | draft |
+| [upd-n09-202606](cases/update/upd-n09-202606.json) | 2026 年 6 月末 | draft |
+
+三个案例均可用于单稿调试评分。案例基线状态由私有发布清单的 `reference_status` 记录。`eval:list` 的 `core_status` 单列核心指标表的状态。
+
+在有权读取对应材料的评分机上，从私有发布根的 `releases/当前基线.json` 读取 `cases[案例 ID].runtime_home`。将该相对路径与私有发布根拼成绝对路径，设为 `BB_EVAL_HOME`。仓库根目录下可执行以下命令，`--case-dir` 指向本 PR 登记的索引。
+
+```sh
+npm run eval:list -- --case-dir scripts/eval/cases/update
+npm run eval:score -- --case-dir scripts/eval/cases/update --case upd-n07-202509 --docx /private/example/candidate.docx --label candidate
+```
+
+此命令生成原生评分卡。逐字段有据应改、缺件及勘误的专项统计另见私有发布包的逐案回执。
+
 ## 核心指标
 
 `BB_EVAL_HOME` 和 `BB_EVAL_CASES_DIR` 使用案例登记时的设置。在每个案例上分别运行以下命令。

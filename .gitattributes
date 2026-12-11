@@ -65,3 +65,5 @@
 /knowledge/nafmii/drafts/ppn/writing-20261013/*.md text eol=lf
 /knowledge/nafmii/drafts/ppn/writing-20261013/*.json text eol=lf
 /knowledge/nafmii/drafts/ppn/writing-20261013/writing-framework.md linguist-generated=true
+# The private release manifest pins the case index bytes.
+/scripts/eval/cases/update/*.json text eol=lf
