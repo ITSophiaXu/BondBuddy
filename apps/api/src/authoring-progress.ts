@@ -28,6 +28,7 @@ export async function syncAuthoringProgress(c:PoolClient,r:any,next?:{state:stri
   // Completing an in-flight operation after pause cannot increase the frozen bill.
   const work=Math.max(m.work_bps,!j.user_pause_requested&&!j.credit_pause_requested&&(next?.reason==='checkpoint_saved'||next?.reason==='stage_completed')?(milestones[next.stage??'']??0):0);
   const reservation=r.reservation_id?(await c.query('SELECT points,billing_policy FROM bb_credit_reservations WHERE id=$1 AND owner_user_id=$2',[r.reservation_id,r.owner_user_id])).rows[0]:null;
+  if(reservation?.billing_policy==='llm_usage_markup_v1')return;
   const price=Number(reservation?.points??0),calculated=accruedAuthoringPoints(price,active,work);
   // An exhausted sample may cross the zero point. Discard that unfunded excess;
   // topping up must not collect it while the saved task is still queued.
@@ -54,7 +55,7 @@ export async function readAuthoringProgress(db:Pool|PoolClient,owner:string,runI
     LEFT JOIN bb_authoring_progress m ON m.run_id=r.id AND m.owner_user_id=r.owner_user_id
     LEFT JOIN bb_credit_reservations c ON c.id=r.reservation_id AND c.owner_user_id=r.owner_user_id
     WHERE r.id=$1 AND r.owner_user_id=$2 AND r.task_kind IN ('update','generation','review') AND (j.subtype NOT LIKE 'm4_%' OR j.subtype='m4_document_v1')`,[runId,owner])).rows[0];
-  if(!row)return undefined;
+  if(!row||row.billing_policy==='llm_usage_markup_v1')return undefined;
   const active=row.clock_at?measuredActiveMs(row,new Date(row.sampled_at)):0,points=Number(row.points??0);
   const terminal=['succeeded','test_completed','failed','cancelled','rejected'].includes(row.state);
   const charged=row.charge_state==='released'||row.billing_policy===DYNAMIC_AUTHORING_POLICY&&['failed','rejected'].includes(row.state)?0:Number(row.charged_points??(row.charge_state==='settled'?points:0));

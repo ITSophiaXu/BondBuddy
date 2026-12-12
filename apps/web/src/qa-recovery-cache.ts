@@ -85,7 +85,7 @@ function clone(value:QaRecoveryValue):QaRecoveryValue{
   if(value.pending?.kind==='draft')pending={kind:'draft',request:{expected_revision:value.pending.request.expected_revision,draft:copyDraft(value.pending.request.draft)}};
   if(value.pending?.kind==='prepare')pending={kind:'prepare',request:{request_id:value.pending.request.request_id,source:copyAsset(value.pending.request.source)}};
   if(value.pending?.kind==='answer')pending={kind:'answer',request:{request_id:value.pending.request.request_id,expected_revision:value.pending.request.expected_revision,
-    expected_points:value.pending.request.expected_points,price_version:value.pending.request.price_version,...(value.pending.request.scope_quote_id?{scope_quote_id:value.pending.request.scope_quote_id}:{}),...(value.pending.request.included_followup_of?{included_followup_of:value.pending.request.included_followup_of}:{})}};
+    expected_points:value.pending.request.expected_points,price_version:value.pending.request.price_version,...(value.pending.request.usage_policy_version?{usage_policy_version:value.pending.request.usage_policy_version}:{}),...(value.pending.request.scope_quote_id?{scope_quote_id:value.pending.request.scope_quote_id}:{}),...(value.pending.request.included_followup_of?{included_followup_of:value.pending.request.included_followup_of}:{})}};
   return {revision:value.revision,draft:copyDraft(value.draft),...(value.needsKnowledgeChoice!==undefined?{needsKnowledgeChoice:value.needsKnowledgeChoice}:{}),
     ...(value.sourceRun!==undefined?{sourceRun:value.sourceRun}:{}),...(pending?{pending}:{})};
 }

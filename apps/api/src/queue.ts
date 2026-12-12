@@ -25,7 +25,7 @@ import { debitAuthoringCredits } from './authoring-credit-debit.js';
 
 const terminal = new Set(['succeeded','test_completed','failed','cancelled','rejected']);
 const fileAuthoringOutputLimitErrors: readonly string[] = ['MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT'];
-const fileAuthoringRecoveryErrors = ['MODEL_PROVIDER_PAYLOAD_TOO_LARGE',...fileAuthoringOutputLimitErrors,'MODEL_TIMEOUT','MODEL_CONTEXT_ROTATION_REQUIRED'];
+const fileAuthoringRecoveryErrors = ['MODEL_PROVIDER_PAYLOAD_TOO_LARGE',...fileAuthoringOutputLimitErrors,'MODEL_TIMEOUT','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_USAGE_ADMISSION_BLOCKED'];
 function isTerminatedProviderOutputLimit(runtime:{error_code?:string;finish_reason?:string;exit_code?:number;exit_signal?:string|null}) {
   return runtime.error_code==='MODEL_PROVIDER_OUTPUT_LIMIT' && runtime.finish_reason==='max_output_tokens' &&
     runtime.exit_code===1 && runtime.exit_signal===null;
@@ -1162,18 +1162,18 @@ export function validFileAuthoringRecovery(value:unknown,scope:{owner:string;pro
   return paths.has('input.json');
 }
 
-const fileAuthoringAutoRetryReasons=['file_authoring_payload_auto_retry','file_authoring_output_limit_auto_retry','file_authoring_timeout_auto_retry'];
+const fileAuthoringAutoRetryReasons=['file_authoring_usage_pause','file_authoring_payload_auto_retry','file_authoring_output_limit_auto_retry','file_authoring_timeout_auto_retry'];
 function fileAuthoringRetryLimitReached(checkpoint:any,logical:string):boolean {
   const history=Object.values(checkpoint?.operator_reconciliations??{}) as {reason_code?:string;logical_call_id?:string}[];
   const retries=history.filter(h=>fileAuthoringAutoRetryReasons.includes(h.reason_code??'')||h.reason_code==='file_authoring_manual_restart');
   return retries.length>=6||retries.filter(h=>h.logical_call_id===logical).length>=2;
 }
 function fileAuthoringRetryReason(error:string):string {
-  return error==='MODEL_CONTEXT_ROTATION_REQUIRED'?'file_authoring_context_rotation':error==='MODEL_TIMEOUT'?'file_authoring_timeout_auto_retry':
+  return error==='MODEL_USAGE_ADMISSION_BLOCKED'?'file_authoring_usage_pause':error==='MODEL_CONTEXT_ROTATION_REQUIRED'?'file_authoring_context_rotation':error==='MODEL_TIMEOUT'?'file_authoring_timeout_auto_retry':
     fileAuthoringOutputLimitErrors.includes(error)?'file_authoring_output_limit_auto_retry':'file_authoring_payload_auto_retry';
 }
 function fileAuthoringRecoveryEvent(error:string,suffix:string):string {
-  return `${error==='MODEL_CONTEXT_ROTATION_REQUIRED'?'file_authoring_context_rotation':error==='MODEL_TIMEOUT'?'file_authoring_timeout':fileAuthoringOutputLimitErrors.includes(error)?'file_authoring_output_limit':'file_authoring_payload'}_${suffix}`;
+  return `${error==='MODEL_USAGE_ADMISSION_BLOCKED'?'file_authoring_usage_pause':error==='MODEL_CONTEXT_ROTATION_REQUIRED'?'file_authoring_context_rotation':error==='MODEL_TIMEOUT'?'file_authoring_timeout':fileAuthoringOutputLimitErrors.includes(error)?'file_authoring_output_limit':'file_authoring_payload'}_${suffix}`;
 }
 /** Recovery uses immutable evidence. Supplier output exhaustion also requires
  * the exact finish reason in the observation, not just a runtime error code. */

@@ -7,6 +7,8 @@ import { historicalExclusions, lockNoneBaseline, NoneBaselineConflict } from './
 import { FIRST_DRAFT_EXCLUSION_SCOPE, type FirstDraftConfirmationRequest } from '@bondbuddy/contracts';
 import { registerQaKnowledge } from './qa-knowledge.js';
 import { registerIntegrity } from './integrity.js';
+import {installUsageBillingMaintenance} from './usage-billing-maintenance.js';
+import {usageBillingSummary} from './usage-billing.js';
 import { readAuthoringProgress } from './authoring-progress.js';
 import { installCreditHistory } from './credit-history.js';
 import { installAccountRecovery } from './account-recovery.js';
@@ -164,6 +166,7 @@ export function createServer(settings: Settings = {}) {
   // Fastify runs onClose hooks in reverse registration order. Register the
   // owned pool first so in-flight payment/statement reconciliation drains first.
   if(!settings.pool)app.addHook('onClose',async()=>{await pool.end();});
+  installUsageBillingMaintenance(app,pool);
   const subscriptionBilling=settings.enableSubscriptionBilling??process.env.BB_SUBSCRIPTION_BILLING_ENABLED==='1';
   configureAutomaticBilling(pool,subscriptionBilling);
   app.addHook('onRequest',(_request,_reply,done)=>withAutomaticBillingRequest(subscriptionBilling,done));
@@ -1376,6 +1379,8 @@ export function createServer(settings: Settings = {}) {
   });
   app.get('/api/v1/runs/:run_id/credit-charge',{schema:{response:{200:schemas.RunCreditChargeResponse}}},async request=>{
     const user=await owner(request),r=await run(db(),user,param(request,'run_id'));
+    const usage=await usageBillingSummary(db(),user,r.id);
+    if(usage)return {usage,quote:null,state:usage.state};
     const progress=await readAuthoringProgress(db(),user,r.id);
     if(!r.reservation_id)return {quote:null,state:null,...(progress?{progress}:{})};
     // Published scope expiry is immutable; retain the accepted terms even after the scope closes.
