@@ -109,9 +109,11 @@ test('page readiness, query conditions, retries and honest results in real Chrom
    const r=await run(url=>url.pathname==='/query'?'ok':html('<form onsubmit="return false"><select><option>请选择</option><option>企业名称</option><option>证书编号或报告编号</option></select><input placeholder="请输入搜索内容"><button id="submit" onclick="searchForm()"> </button></form><main>请输入名称</main>',submit.replace('const q=',"if(document.querySelector('select').value!=='企业名称')return;const q=")),options,INTEGRITY_SITES.find(s=>s.id==='commerce-credit')!);
    assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
   });
-  await t.test('MOA legacy qt field is recognized without a placeholder',async()=>{
-   const r=await run(url=>url.pathname==='/query'?'ok':html('<form onsubmit="return false"><input name="qt" id="loginname" value="请输入关键字"><button id="submit">搜索</button></form><main>请输入名称</main>',submit));
-   assert.equal(r.outcome,'no_results');
+  await t.test('MOA legacy qt and standard q fields are recognized without a placeholder',async()=>{
+   for(const name of ['qt','q']){
+    const r=await run(url=>url.pathname==='/query'?'ok':html(`<form onsubmit="return false"><input name="${name}" id="loginname" value="请输入关键字"><button id="submit">搜索</button></form><main>请输入名称</main>`,submit));
+    assert.equal(r.outcome,'no_results');
+   }
   });
   await t.test('an inert form does not claim that a search was submitted',async()=>{
    const r=await run(()=>html(form),{...options,waitMs:4000});
@@ -157,6 +159,23 @@ test('page readiness, query conditions, retries and honest results in real Chrom
    const context=await browser.newContext();
    await context.route('**/*',route=>new URL(route.request().url()).pathname==='/style.css'?(mode==='abort'?route.abort():route.fulfill({status:503,body:''})):route.fulfill({contentType:'text/html; charset=utf-8',body:html('<link rel="stylesheet" href="/style.css">'+form+'<aside class="feedback"><input placeholder="请输入验证码"></aside>',submit)}));
    try{const r=await collectInContext(context,site,subject,new AbortController().signal,options);assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.code,'network_error');assert.match(r.diagnostic?.detail??'',/^OFFICIAL_STYLESHEET_LOAD_FAILED/);assert.equal(r.search_performed,false);}finally{await context.close();}
+  });
+  for(const styleMode of ['external','inline','empty-inline','none'] as const)await t.test(`blocked third-party stylesheet is ignored only when official CSS loaded intact (${styleMode})`,async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if(u.hostname==='static.thirdparty.invalid')return route.abort('blockedbyclient');
+    if(u.pathname==='/official.css')return route.fulfill({contentType:'text/css',body:'body{margin:0}'});
+    if(u.pathname==='/query')return route.fulfill({contentType:'application/json',body:'{"total":0}'});
+    const own=styleMode==='external'?'<link rel="stylesheet" href="/official.css">':styleMode==='inline'?'<style>body{margin:0}</style>':styleMode==='empty-inline'?'<style></style>':'';
+    const links=own+'<link rel="stylesheet" href="http://static.thirdparty.invalid/share.css">';
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:html(links+form,submit)});
+   });
+   try{
+    const r=await collectInContext(context,site,subject,new AbortController().signal,options);
+    if(styleMode==='external'||styleMode==='inline'){assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);}
+    else {assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.code,'network_error');assert.match(r.diagnostic?.detail??'',/^OFFICIAL_STYLESHEET_LOAD_FAILED/);}
+   }finally{await context.close();}
   });
   await t.test('unchanged stale zero is never accepted as this query',async()=>{
    const r=await run(url=>url.pathname==='/query'?'ok':html(form.replace('请输入名称','共0条'),`document.querySelector('#submit').onclick=()=>fetch('/query?q='+encodeURIComponent(document.querySelector('input').value));`));assert.equal(r.outcome,'unverified');

@@ -121,5 +121,69 @@ test('connection failures and resource lifetime in real Chromium',{skip:!process
     assert.ok(r.diagnostic!.elapsed_ms!<waitMs,'a completed failed request must not consume the full result wait');assert.equal(r.captures.length,1);
    }finally{await context.close();}
   });
+  const submitQuery="document.querySelector('button').onclick=async()=>{const q=document.querySelector('input').value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};";
+  for(const status of [502,504] as const)await t.test(`transient HTTP ${status} recovers on attempt 2 after bounded backoff`,async()=>{
+   const context=await browser.newContext();let hits=0;
+   await context.route('**/*',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/query')return route.fulfill({contentType:'application/json',body:'{"total":0}'});
+    return ++hits===1?route.fulfill({status,contentType:'text/html',body:html(`${status} Bad Gateway`)}):route.fulfill({contentType:'text/html',body:html(form,submitQuery)});
+   });
+   try{
+    const started=Date.now();
+    const r=await collectInContext(context,site,subject,new AbortController().signal,{...options,waitMs:90000,attempts:2,retryBackoffMs:1200});
+    const elapsed=Date.now()-started;
+    assert.equal(r.outcome,'no_results');assert.equal(hits,2);assert.ok(elapsed>=1200&&elapsed<15000,`expected bounded backoff recovery, got ${elapsed}ms`);
+   }finally{await context.close();}
+  });
+  for(const status of [502,504] as const)await t.test(`persistent HTTP ${status} fails closed fast without stalling 90s`,async()=>{
+   const context=await browser.newContext();let hits=0;
+   await context.route('**/*',route=>{hits++;return route.fulfill({status,contentType:'text/html',body:html(`${status} Gateway Error`)});});
+   try{
+    const started=Date.now();
+    const r=await collectInContext(context,site,subject,new AbortController().signal,{...options,waitMs:90000,attempts:2,retryBackoffMs:800});
+    const elapsed=Date.now()-started;
+    assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.http_status,status);assert.equal(hits,2);
+    assert.ok(elapsed<15000,`persistent ${status} must fail fast, got ${elapsed}ms`);
+    assert.ok(r.captures.every(c=>c.kind!=='result'));
+   }finally{await context.close();}
+  });
+  await t.test('403 WAF access denied fails closed on attempt 1 without retry',async()=>{
+   const context=await browser.newContext();let hits=0;
+   await context.route('**/*',route=>{hits++;return route.fulfill({status:403,contentType:'text/html',body:html('403 Forbidden - 访问受限')});});
+   try{
+    const started=Date.now();
+    const r=await collectInContext(context,site,subject,new AbortController().signal,{...options,waitMs:90000,attempts:2});
+    assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.code,'access_denied');assert.equal(hits,1);
+    assert.ok(Date.now()-started<10000);
+   }finally{await context.close();}
+  });
+  await t.test('connection reset fails closed fast',async()=>{
+   const context=await browser.newContext();let hits=0;
+   await context.route('**/*',route=>{hits++;return route.abort('connectionreset');});
+   try{
+    const started=Date.now();
+    const r=await collectInContext(context,site,subject,new AbortController().signal,{...options,waitMs:90000,attempts:2,retryBackoffMs:400});
+    assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.code,'network_error');assert.equal(hits,2);
+    assert.ok(Date.now()-started<10000);
+   }finally{await context.close();}
+  });
+  await t.test('settled page without search form fails closed fast as query_form_unavailable while delayed SPA form still succeeds',async()=>{
+   const c1=await browser.newContext();
+   await c1.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:html('<h1>官方网站</h1><p>欢迎访问，本页面不含检索表单。</p>')}));
+   try{
+    const started=Date.now();
+    const r=await collectInContext(c1,site,subject,new AbortController().signal,{...options,waitMs:90000,attempts:1,noFormSettleMs:1500});
+    const elapsed=Date.now()-started;
+    assert.equal(r.outcome,'unverified');assert.equal(r.diagnostic?.code,'query_form_unavailable');
+    assert.ok(elapsed<10000,`no-form settled page must fail fast, got ${elapsed}ms`);
+   }finally{await c1.close();}
+   const c2=await browser.newContext();
+   await c2.route('**/*',route=>new URL(route.request().url()).pathname==='/query'?route.fulfill({contentType:'application/json',body:'{"total":0}'}):route.fulfill({contentType:'text/html; charset=utf-8',body:html('<h1>门户</h1><div id="mount">正在初始化组件</div>',`setTimeout(()=>{document.querySelector('#mount').innerHTML=${JSON.stringify(form)};${submitQuery}},2200);`)}));
+   try{
+    const r=await collectInContext(c2,site,subject,new AbortController().signal,{...options,waitMs:15000,attempts:1,noFormSettleMs:5000});
+    assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+   }finally{await c2.close();}
+  });
  }finally{await browser.close();}
 });

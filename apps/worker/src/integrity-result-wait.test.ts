@@ -14,10 +14,30 @@ const fast={waitMs:6000,maxPages:1,attempts:1,resultStableMs:150,zeroConfirmMs:3
 const run=(context:BrowserContext,options:Partial<Parameters<typeof collectInContext>[4]>={})=>collectInContext(context,site,subject,new AbortController().signal,{...fast,...options});
 
 test('JSON zero evidence rejects error envelopes, conflicting totals and unknown objects',()=>{
- for(const data of [{total:0},{data:{totalCount:'0',rows:[]}},[]])assert.equal(integrityResponseCount(data).count,0);
- for(const data of [{total:1},{data:{items:[{name:'synthetic'}]}},[{id:1}]])assert.equal(integrityResponseCount(data).count,1);
- for(const data of [{success:false,total:0},{code:500,total:0},{total:0,items:[{}]},{total:0,data:{total:1}}])assert.equal(integrityResponseCount(data).invalid,true);
- for(const data of [{},{status:'ok'},{total:-1},{total:'unknown'}])assert.equal(integrityResponseCount(data).count,undefined);
+ for(const data of [
+  {total:0},
+  {data:{totalCount:'0',rows:[]}},
+  [],
+  {totalSearch:0,searchResultAll:{total:0},hotArticleRange:{total:3230220}},
+  {code:200,data:{errcode:0,data:{wcmDocuments:{dataList:[],total:0}}}},
+  {code:200,data:{errcode:0,data:{searchListVos:{dataList:[],total:0}}}},
+  {ok:true,code:0,msg:'<p>很抱歉！未能搜到您想要的内容</p>',data:{param:{qt:'synthetic'}}},
+ ])assert.equal(integrityResponseCount(data).count,0,JSON.stringify(data));
+ for(const data of [
+  {total:1},
+  {data:{items:[{name:'synthetic'}]}},
+  [{id:1}],
+  {ok:true,code:0,data:{search:{totalHits:1,searchResult:{totalHits:1,resultList:[{title:'synthetic'}]}}}},
+ ])assert.equal(integrityResponseCount(data).count,1,JSON.stringify(data));
+ for(const data of [
+  {success:false,total:0},
+  {ok:false,msg:'未能搜到您想要的内容'},
+  {code:500,total:0},
+  {total:0,items:[{}]},
+  {total:0,data:{total:1}},
+  {totalSearch:0,searchResultAll:{total:2}},
+ ])assert.equal(integrityResponseCount(data).invalid,true,JSON.stringify(data));
+ for(const data of [{},{status:'ok'},{ok:true,msg:'查询成功'},{data:{}},{total:-1},{total:'unknown'}])assert.equal(integrityResponseCount(data).count,undefined,JSON.stringify(data));
 });
 
 test('result capture waits for complete query evidence',{skip:!process.env.BB_TEST_INTEGRITY_BROWSER,timeout:180000},async t=>{
@@ -100,6 +120,63 @@ test('result capture waits for complete query evidence',{skip:!process.env.BB_TE
     return route.fulfill({contentType:'text/html',body:url.pathname==='/search'?html('<main>共0条</main>',"fetch('/api?failed=1');fetch('/api?ok=1');"):html(form,navigation)});
    });
    try{const r=await run(context);assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.http_status,503);assert.ok(r.captures.every(c=>c.kind!=='result'));}finally{await context.close();}
+  });
+  await t.test('unrelated header/sidebar JSON and auxiliary visit/website-guess endpoints do not poison query-carrying zero evidence',async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/sidebar.json')return route.fulfill({contentType:'application/json',body:'{"data":{"total":261,"rows":[{"id":1}]}}'});
+    if(path==='/menu.json')return route.fulfill({contentType:'application/json',body:'{"ok":true}'});
+    if(path==='/visit/portrait')return route.fulfill({contentType:'application/json',body:'{"success":false,"message":"invalid"}'});
+    if(path==='/api/website/website-guess')return route.fulfill({status:404,body:'not found'});
+    if(path==='/api/search')return route.fulfill({contentType:'application/json',body:'{"data":{"total":0,"lists":[]}}'});
+    return route.fulfill({contentType:'text/html',body:path==='/search'?html('<main>加载中</main>',"const q=encodeURIComponent(new URL(location.href).searchParams.get('q'));Promise.all([fetch('/sidebar.json'),fetch('/menu.json'),fetch('/visit/portrait?q='+q),fetch('/api/website/website-guess?q='+q),fetch('/api/search?q='+q)]).then(()=>{document.querySelector('main').textContent='抱歉，在当前分类下均未找到与相关的信息。';});"):html(form,navigation)});
+   });
+   try{const r=await run(context);assert.equal(r.outcome,'no_results');assert.match(r.captures[0].text,/未找到/);}finally{await context.close();}
+  });
+  await t.test('server-rendered POST result echoing query settles as no_results while blank/error echo fails closed',async()=>{
+   for(const mode of ['valid-zero','blank-body','missing-zero-label','http-500'] as const){
+    const context=await browser.newContext();
+    await context.route('**/*',route=>{
+     const req=route.request(),path=new URL(req.url()).pathname;
+     if(path==='/was/search'){
+      if(mode==='http-500')return route.fulfill({status:500,contentType:'text/html',body:html(`<main>500 Server Error ${subject.name}</main>`,'window._nav=1;')});
+      const body=mode==='valid-zero'?`<input id="sw" value=""><main>全部网页结果共0条 抱歉，没有找到相关结果。</main><script>var _q=${JSON.stringify(subject.name)};</script>`:mode==='blank-body'?`<script>var _q=${JSON.stringify(subject.name)};</script>`:`<main>欢迎访问 ${subject.name}</main><script>window._nav=1;</script>`;
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body>${body}</body>`});
+     }
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body><form method="POST" action="/was/search"><input type="search" name="searchword"><button type="submit">搜索</button></form></body>`});
+    });
+    try{
+     const r=await run(context,{waitMs:3500});
+     if(mode==='valid-zero'){assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}
+     else {assert.notEqual(r.outcome,'no_results');assert.notEqual(r.outcome,'results');assert.ok(r.captures.every(c=>c.kind!=='result'));}
+    }finally{await context.close();}
+   }
+  });
+  await t.test('outer shell userInfo/hot JSON does not poison a server-rendered query iframe while blank iframe fails closed',async()=>{
+   for(const mode of ['valid-zero','blank-iframe','zero-wording-nea'] as const){
+    const context=await browser.newContext();
+    await context.route('**/*',route=>{
+     const u=new URL(route.request().url()),path=u.pathname;
+     if(path==='/login/userInfo')return route.fulfill({contentType:'application/json',body:'{"data":null,"message":"用户未登录","status":false}'});
+     if(path==='/json/hot.json')return route.fulfill({contentType:'application/json',body:'[{"id":1},{"id":2}]'});
+     if(path==='/iframe/search'){
+      const q=u.searchParams.get('q')??'';
+      const body=mode==='blank-iframe'?`<script>var _q=${JSON.stringify(q)};</script>`:mode==='zero-wording-nea'?`<main>搜索：${q} 找到相关稿件约:0篇 暂无内容！</main><script>window._ok=1;</script>`:`<main>搜索：${q} 共有 0 条结果</main><script>window._ok=1;</script>`;
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body>${body}</body>`});
+     }
+     if(path==='/search'){
+      const q=encodeURIComponent(u.searchParams.get('q')??'');
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:html(`<iframe src="/iframe/search?q=${q}" width="800" height="400"></iframe>`,"fetch('/login/userInfo');fetch('/json/hot.json');")});
+     }
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:html(form,navigation)});
+    });
+    try{
+     const r=await run(context,{waitMs:3500});
+     if(mode==='blank-iframe'){assert.notEqual(r.outcome,'no_results');assert.notEqual(r.outcome,'results');assert.ok(r.captures.every(c=>c.kind!=='result'));}
+     else {assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}
+    }finally{await context.close();}
+   }
   });
   await t.test('unknown scripted zero and a deadline shorter than confirmation remain unverified',async()=>{
    for(const scripted of [false,true]){
