@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
+import { formatReadingLedger, readReadingLedger } from './authoring-reading-ledger.js';
 
 export const CONTINUATION_MAX_BYTES = 6 * 1024;
 export const CONTINUATION_PROGRESS_MAX_BYTES = 4 * 1024;
@@ -126,6 +127,11 @@ export async function serveContinuationTools(root:string, documentAuthoring = fa
           const entries = saved.dropped_entries.map(({field, index, code}) =>
             `${field}[${index}] ${code} (${droppedEntryReasons[code]})`);
           content.push({type:'text', text:'Dropped references: ' + entries.join(', ')});
+        }
+        // Host-recorded reads are separate from the model's bounded checkpoint JSON.
+        if (name === 'status') {
+          const reads = formatReadingLedger(await readReadingLedger(root));
+          if (reads) content.push({type:'text', text:reads});
         }
         result = {content};
       } else throw Error('CONTINUATION_INVALID');

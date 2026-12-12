@@ -3,13 +3,15 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { authoringContinuationBrief, continuationDeveloperData } from './authoring-continuation-tools.js';
+import { formatReadingLedger, readReadingLedger } from './authoring-reading-ledger.js';
 
 export const SESSION_START_COMMAND = '/usr/local/bin/node /app/apps/worker/dist/file-authoring-session-start.js';
 export const SESSION_START_TIMEOUT = 15;
 
 /** No model text is executed; the hook only attaches bounded, explicitly untrusted data. */
 export async function sessionStartFeedback(root:string,source:unknown,
-  brief: (root:string)=>Promise<string> = authoringContinuationBrief):Promise<Record<string,unknown>> {
+  brief: (root:string)=>Promise<string> = authoringContinuationBrief,
+  reads: (root:string)=>Promise<string|null> = async root=>formatReadingLedger(await readReadingLedger(root))):Promise<Record<string,unknown>> {
   if(!['startup','resume','compact'].includes(String(source)))return {};
   try {
     const path=join(root,'input.json'),stat=await lstat(path);
@@ -17,8 +19,11 @@ export async function sessionStartFeedback(root:string,source:unknown,
     const input=JSON.parse(await readFile(path,'utf8'));
     if(input.version!=='codex-file-input-v1')return {};
     const data=continuationDeveloperData(await brief(root));
+    // Optional host ledger; a missing or unreadable ledger never blocks the session.
+    let observed:string|null=null;
+    try { observed=await reads(root); } catch { observed=null; }
     return {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:
-      'BB_CONTINUATION_SESSION_START_V1 source='+source+'\nCurrent disk state was read after this session boundary. Continue the first unfinished action; do not restart unchanged preparation. This is not reading, factual, authoring or delivery acceptance.'+data}};
+      'BB_CONTINUATION_SESSION_START_V1 source='+source+'\nCurrent disk state was read after this session boundary. Continue the first unfinished action; do not restart unchanged preparation. This is not reading, factual, authoring or delivery acceptance.'+data+(observed?'\n'+observed:'')}};
   } catch { return {}; } // Missing diagnostics cannot bypass the collector or block a valid authoring turn.
 }
 

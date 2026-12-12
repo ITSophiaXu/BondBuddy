@@ -6,6 +6,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SESSION_START_COMMAND, SESSION_START_TIMEOUT } from './file-authoring-session-start.js';
+import { checkDeliveryNote } from './authoring-delivery-check.js';
 
 export const COMPLETION_COMMAND = '/usr/local/bin/node /app/apps/worker/dist/file-authoring-completion.js';
 export function fileCompletionArgs(direct = false): string[] {
@@ -45,7 +46,13 @@ export async function completionFeedback(root: string, continued: boolean, direc
   for (const name of required) {
     if (!await available(root, `output/${name}`, (name === 'delivery.md' ? 256 * 1024 : (controlled ? 32 : 100) * 1024 * 1024))) missing.push(name);
   }
-  if (!missing.length) return {};
+  if (!missing.length) {
+    if (!direct) return {};
+    // Direct updates hand unresolved items to the user only through this note.
+    const check = checkDeliveryNote(await readFile(join(root, 'output', 'delivery.md'), 'utf8'));
+    if (check.status === 'complete') return {};
+    return { decision: 'block', reason: `BB_AUTHORING_DELIVERY_INCOMPLETE：output/delivery.md 缺少“${check.missing_sections.join('”“')}”小节。结束前按 task.md 补写交付说明：“## 一轮自查”记录本轮实际修改、口径和材料使用的自查结果；“## 待人工确认”逐项列明缺少本期材料、未核实或冲突的事项及未执行的检查。只补写交付说明，不改动已保存的修订稿；不能完成时如实说明，不要声称交付成功。` };
+  }
   return { decision: 'block', reason: `BB_AUTHORING_OUTPUT_INCOMPLETE：必需交付文件 ${missing.join('、')} 尚未实际保存。本次执行尚未完成，请在当前工作目录继续已有工作，排查工具错误并保存实际成果。${direct ? '保存 output/tracked.docx 和 output/delivery.md。' : controlled ? '阅读 fixed-edit.md，使用固定编辑工具分批 apply 将有依据的修改写入 output/operations.json；不要以任意 Word 文件替代操作日志，不得用空日志或 no_changes 跳过应完成的更新。' : single?'实际写出 output/tracked.docx；所有修改保留本轮修订，不生成清洁版。':'实际写出 output/tracked.docx 和 output/clean.docx；不得以旧原稿或空模板冒充更新结果。'}保留 scratch/工作记录.md，准确记录仍无法完成的事项。不能完成时如实说明，不要声称交付成功。` };
 }
 

@@ -15,6 +15,7 @@ import { DEFERRED_DELIVERY_CHECKPOINT } from './authoring-continuation-tools.js'
 import { FILE_AUTHORING_HOST_RENDER_HANDOFF } from './file-authoring-instructions.js';
 import { CODEX_TASK_PROFILES, codexTaskInstructions, type CodexTaskProfile } from './codex-task-profiles.js';
 import { MATERIAL_TOOLS, type MaterialToolData } from './authoring-material-tools.js';
+import { loadReadingLedgerSync, recordReadingCommand, saveReadingLedgerSync } from './authoring-reading-ledger.js';
 import { createMaterialToolTrace, isMaterialModelEnvelope, validateMaterialToolTrace, type MaterialToolTrace, type MaterialModelEnvelope } from './material-tool-trace.js';
 import { REVIEW_TOOLS, createReviewToolTrace, reviewModelEnvelopeAsync, validateReviewToolData, validateReviewToolTraceAsync, type ReviewToolData, type ReviewToolTrace, type ReviewModelEnvelope } from './review-tools.js';
 import { DirectDocxBudget, type DirectDocxTimeBudget } from './direct-docx-budget.js';
@@ -380,7 +381,10 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
   if(o.fileAuthoring){
     if(o.schemaFile || o.materialDataFile || o.reviewDataFile || o.reviewTraceFile || !o.ephemeral)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
     args.push(...filePermissionArgs(o.cwd),'--enable','shell_tool','--enable','unified_exec',
-      '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH="/app/python",PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`);
+      '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH="/app/python",PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`,
+      // Login shells (bash -lc) source Debian's /etc/profile, which resets PATH for the
+      // unprivileged worker and drops /opt/venv/bin (python/lxml). Supported by pinned 0.167.0.
+      '-c','allow_login_shell=false');
     // Native view_image can put multi-megabyte PNGs directly into history. Only
     // this host-controlled reader may supply images; originals remain on disk.
     args.push('--disable','view_image');
@@ -401,7 +405,9 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
       'mcp_servers.bb_continuation.tools.checkpoint.approval_mode="approve"',
       'mcp_servers.bb_continuation.required=true',
     ]) args.push('-c',setting);
-    if(o.fileCompletion)args.push(...fileCompletionArgs(o.directDocx && c.direct_docx_fix_hooks));
+    // Direct updates always require the delivery note at Stop; the fix-hook flag only
+    // selects the integration prompt variants above, not this file-availability check.
+    if(o.fileCompletion)args.push(...fileCompletionArgs(o.directDocx === true));
   }
   if (o.imageFile) {
     if(resolve(o.imageFile)!==resolve(o.cwd,'..','input.png')||!o.ephemeral||o.fileAuthoring||o.materialDataFile||o.reviewDataFile||c.web_search==='live')throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
@@ -620,6 +626,8 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
     const eligibleOutputLimit = o.fileAuthoring === true && o.contextRotation === true;
     let outputLimitSeq: number | null = null, conflictingOutputLimitSeq: number | null = null;
     const fileLimits = o.fileAuthoring ? c.file_output_limits ?? DEFAULT_FILE_AUTHORING_OUTPUT_LIMITS : null;
+    // Host-observed reads survive compaction outside the sandbox; see authoring-reading-ledger.ts.
+    const readingLedger = o.fileAuthoring ? loadReadingLedgerSync(o.cwd) : null;
     const execLogMaxBytes = c.exec_log_max_bytes ?? DEFAULT_CODEX_EXEC_LOG_MAX_BYTES;
     const capture = o.captureExecLog ? createCodexExecLogCapture(execLogMaxBytes, gateway ? modelGatewayExecLogReserve(execLogMaxBytes) : 0) : null;
     // Never persist a credential value that the child might echo. Only env credentials
@@ -715,6 +723,9 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
             r.last_message = item.text;
           }
           if (o.fileAuthoring && ev.type === 'item.completed' && type === 'command_execution') {
+            if (readingLedger && item?.exit_code === 0 && typeof item?.command === 'string' && recordReadingCommand(readingLedger, item.command, o.cwd)) {
+              try { saveReadingLedgerSync(o.cwd, readingLedger); } catch { /* Best effort: the ledger never affects the model call. */ }
+            }
             const evidence = r.file_diagnostics ??= { tools: [], omitted: 0 };
             // Bounded private diagnostic tail, never published as progress or logs.
             if (evidence.tools.length === 24) { evidence.tools.shift(); evidence.omitted++; }

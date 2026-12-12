@@ -24,6 +24,7 @@ import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-d
 import {verifyDirectFinancial} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
 import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
+import {checkDeliveryNote,deliveryNoteNotice} from './authoring-delivery-check.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -39,7 +40,11 @@ export function directAuthoringSummary(delivery:string):string[]{
   // model's self-check and unresolved items, not claims about its scratch copy.
   const sections=delivery.split(/(?=^##\s+)/m).filter(part=>
     /^##\s+[^\r\n]*(?:自查|待人工确认|签发前须核实)/.test(part));
-  return sections.length?[sections.join('\n\n').slice(0,12000)]:['模型的一轮自查记录已保存；清洁版及检查状态以宿主交付结果为准。'];
+  const kept=sections.length?[sections.join('\n\n').slice(0,12000)]:[];
+  // Never claim a self-check was saved when the model left no usable note.
+  const notice=deliveryNoteNotice(checkDeliveryNote(delivery));
+  if(notice)return [notice,...kept];
+  return kept.length?kept:['模型的一轮自查记录已保存；清洁版及检查状态以宿主交付结果为准。'];
 }
 function prefix(ctx:StageContext){return `owners/${ctx.run.owner_user_id}/projects/${ctx.run.project_id}/runs/${ctx.run.id}/file-authoring/`;}
 function validPair(r:FileAuthoringResult,ctx:StageContext){
@@ -294,7 +299,8 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         ...(options.repair?{quality_repair_round:options.repair.round,previous_quality_report:options.repair.reportRef}:{}),
         ...(options.directRepair?{[`${options.directRepair.kind}_repair_round`]:1,previous_direct_feedback:options.directRepair.feedback}:{}),
         ...(controlled?{format_policy:input.manifest.authoring.format_policy,format_execution:'controlled-docx-v1',format_state:'operations_ready'}:{}),
-        ...(direct?{format_policy:input.manifest.authoring.format_policy,format_execution:'direct-docx-v1',rule_list_version:input.manifest.authoring.direct_rule_list_version,instruction_bytes:taskInstructions.length}:{}),
+        ...(direct?{format_policy:input.manifest.authoring.format_policy,format_execution:'direct-docx-v1',rule_list_version:input.manifest.authoring.direct_rule_list_version,instruction_bytes:taskInstructions.length,
+          delivery_check:checkDeliveryNote(delivery)}:{}),
         baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
         source_sha256:source?.pin.sha256??null,effective_baseline_sha256:files['baseline.docx']?.sha256??null,
         authoring_summary:direct?directAuthoringSummary(delivery):delivery?[delivery.slice(0,12000)]:[],

@@ -8,6 +8,8 @@ import { buildCodexArgs, loadCodexAdapterConfig } from './codex-adapter.js';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const deliveryNote = '## 一轮自查\n- 已核对主体与报告期。\n\n## 待人工确认\n- 本期发行条款缺材料。\n';
+
 test('phase one direct Stop accepts tracked and delivery and reports either missing file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bb-direct-stop-'));
   const hook = fileURLToPath(new URL('./file-authoring-completion.js', import.meta.url));
@@ -19,7 +21,8 @@ test('phase one direct Stop accepts tracked and delivery and reports either miss
   try {
     await mkdir(join(root, 'output'));
     await writeFile(join(root, 'input.json'), JSON.stringify({version:'codex-file-input-v1'}));
-    for (const name of ['tracked.docx','delivery.md']) await writeFile(join(root,'output',name),'present');
+    const content = (name:string) => name === 'delivery.md' ? deliveryNote : 'present';
+    for (const name of ['tracked.docx','delivery.md']) await writeFile(join(root,'output',name),content(name));
     assert.deepEqual(feedback(), {});
     for (const name of ['tracked.docx','delivery.md']) {
       await rm(join(root,'output',name));
@@ -27,9 +30,30 @@ test('phase one direct Stop accepts tracked and delivery and reports either miss
       assert.equal(decision, 'block');
       assert.ok(reason.includes(name));
       assert.ok(!reason.includes('clean.docx'));
-      await writeFile(join(root,'output',name),'present');
+      await writeFile(join(root,'output',name),content(name));
     }
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('direct Stop blocks once when the delivery note lacks a required section', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bb-direct-delivery-'));
+  try {
+    await mkdir(join(root, 'output'));
+    await writeFile(join(root, 'input.json'), JSON.stringify({version:'codex-file-input-v1',delivery_policy:'generated_revision_v1'}));
+    await writeFile(join(root, 'output/tracked.docx'), 'present');
+    await writeFile(join(root, 'output/delivery.md'), '## 一轮自查\n已完成。\n');
+    const blocked = await completionFeedback(root, false, true);
+    assert.equal(blocked.decision, 'block');
+    assert.match(String(blocked.reason), /BB_AUTHORING_DELIVERY_INCOMPLETE/);
+    assert.match(String(blocked.reason), /待人工确认/);
+    assert.doesNotMatch(String(blocked.reason), /“一轮自查”“/);
+    assert.deepEqual(await completionFeedback(root, true, true), {}, 'one correction only; the collector stays authoritative');
+    await writeFile(join(root, 'output/delivery.md'), deliveryNote);
+    assert.deepEqual(await completionFeedback(root, false, true), {});
+    // Without direct mode the revision-only route still checks the Word file only.
+    await writeFile(join(root, 'output/delivery.md'), 'free text');
+    assert.deepEqual(await completionFeedback(root, false, false), {});
+  } finally { await rm(root, {recursive:true, force:true}); }
 });
 
 test('only opted-in prospectus authoring enables the fixed trusted hook', () => {

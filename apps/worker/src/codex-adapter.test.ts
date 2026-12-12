@@ -34,7 +34,12 @@ test('direct DOCX limit and minimal hook override keep other routes and recovery
   const base = {cwd:'/tmp/job',schemaFile:null,ephemeral:true,resumeThreadId:null,fileAuthoring:true,fileCompletion:true};
   const enabled = loadCodexAdapterConfig({BB_DIRECT_DOCX_FIX_HOOKS:'1'});
   const direct = {...base,directDocx:true};
-  assert.deepEqual(buildCodexArgs(normal, direct), buildCodexArgs(enabled, base));
+  // Without fix hooks, direct prompts match the common route; only the Stop hook
+  // switches to direct mode so a missing delivery note is still caught.
+  const withoutHooks = (args:string[]) => args.filter(arg => !arg.startsWith('hooks='));
+  assert.deepEqual(withoutHooks(buildCodexArgs(normal, direct)), withoutHooks(buildCodexArgs(enabled, base)));
+  assert.match(buildCodexArgs(normal, direct).find(a=>a.startsWith('hooks='))!, /--mode=direct/);
+  assert.doesNotMatch(buildCodexArgs(normal, base).find(a=>a.startsWith('hooks='))!, /--mode=direct/);
   for (const recovery of [true,false]) {
     const common = buildCodexArgs(enabled,{...base,fileRecovery:recovery});
     const actual = buildCodexArgs(enabled,{...direct,fileRecovery:recovery});
@@ -560,6 +565,9 @@ test('DeepSeek file authoring and recovery use the 256k compaction limit with bo
     assert.ok(args.includes('mcp_servers.bb_continuation.tools.status.approval_mode="writes"'));
     assert.ok(args.includes('mcp_servers.bb_continuation.tools.checkpoint.approval_mode="approve"'));
     assert.ok(args.includes('mcp_servers.bb_continuation.required=true'));
+    // Non-login shells keep the configured /opt/venv/bin PATH (Debian /etc/profile resets it).
+    assert.ok(args.includes('allow_login_shell=false'));
+    assert.ok(args.some(arg => arg.startsWith('shell_environment_policy.set={PATH="/opt/venv/bin:')));
     assert.ok(args.includes('model_auto_compact_token_limit=256000'));
     assert.ok(args.includes(`tool_output_token_limit=${recovery ? 2048 : 4096}`));
     assert.ok(args.includes(`developer_instructions=${JSON.stringify(FILE_AUTHORING_CONTINUATION_INSTRUCTIONS)}`), 'runtime continuation applies even when the original prompt is already pinned');
