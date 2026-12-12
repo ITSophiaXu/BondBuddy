@@ -88,15 +88,15 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
     await pool.query({text:`INSERT INTO bb_model_http_request_usage
       (attempt_id,seq,owner_user_id,project_id,run_id,job_id,model_id,started_at,duration_ms,path,upstream_attempted,outcome,
        http_status,upstream_request_id,response_id,request_bytes,response_bytes,usage_parse,
-       input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,total_tokens)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+       input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,total_tokens,dispatched_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
       ON CONFLICT (attempt_id,seq) DO NOTHING`, values:
     [intent.call_id,record.seq,intent.owner_user_id,intent.project_id,intent.run_id,intent.job_id,intent.model_id,
       record.started_at,record.duration_ms,record.path,record.upstream_attempted===true,record.outcome,response?.status ?? null,
       response?.upstream_request_id ?? null,response?.response_id ?? null,record.request_bytes,
       response?.bytes ?? null,response?.parse ?? null,usage?.input_tokens ?? null,
       usage?.cached_input_tokens ?? null,usage?.output_tokens ?? null,usage?.reasoning_tokens ?? null,
-      usage?.total_tokens ?? null],query_timeout:5000} as QueryConfig);
+      usage?.total_tokens ?? null,record.dispatched_at ?? null],query_timeout:5000} as QueryConfig);
   }
 
   async recordResultFailure(intent:ProviderCallIntent,evidence:ModelResultFailureEvidence):Promise<void> {

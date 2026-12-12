@@ -525,7 +525,9 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // bounded stdout/stderr evidence; it is never logged to the process output.
 // Measure/enforce use a per-process loopback gateway (#994). Only enforce blocks
 // requests; its startup failure must never fall back to an unguarded provider route.
-export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
+export type GatewayUsagePolicy = { beforeDispatch: (request: {seq:number;dispatched_at:string;shape:ModelGatewayRecord['request']}) => Promise<void> };
+
+export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; usageBilling?:GatewayUsagePolicy; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
   if(o.deadlineAt!==undefined&&!isFileAuthoringDeadline(o.deadlineAt))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const env: Record<string, string> = { ...(c.proxy_env ?? {}), PATH: c.path_env, HOME: o.home, CODEX_HOME: o.codexHome, TMPDIR: o.home, LANG: 'C.UTF-8', NO_COLOR: '1' };
@@ -545,28 +547,34 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   let gateway: ModelGateway | null = null;
   let gatewayRecordWrites = Promise.resolve();
   let gatewayRecordWriteFailures = 0;
-  let gatewayRecordWriteDisabled = false;
   let gatewayFailed = false, payloadRejected = false, payloadTooLarge = true;
   let stopRejectedPayload: (() => void) | null = null;
-  if ((c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
+  if ((o.usageBilling || c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
     try {
-      gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway,
+      gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway === 'enforce' ? 'enforce' : 'measure',
+        beforeDispatch: o.usageBilling ? async request => {
+          await gatewayRecordWrites;
+          if(gatewayRecordWriteFailures)throw Error('MODEL_USAGE_RECORDING_UNAVAILABLE');
+          await o.usageBilling!.beforeDispatch(request);
+        } : undefined,
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
         onRecord: record => {
           budget?.request(record);
           const line = modelGatewayRequestLog(record, o.trace); if (line) gatewayLog(line);
           if (o.onGatewayRecord) gatewayRecordWrites = gatewayRecordWrites.then(async () => {
-            if (gatewayRecordWriteDisabled) { gatewayRecordWriteFailures++; return; }
-            try { await o.onGatewayRecord!(record); }
-            catch { gatewayRecordWriteDisabled = true; gatewayRecordWriteFailures++; }
+            // Bounded retry only; #1980 supplies the shared evidence writer on integration.
+            for(let retry=0;retry<3;retry++){
+              try { await o.onGatewayRecord!(record); return; }
+              catch { if(retry===2){gatewayRecordWriteFailures++;return;} await new Promise(resolve=>setTimeout(resolve,retry===0?100:500)); }
+            }
           });
         } });
       args = buildCodexArgs({ ...c, base_url: gateway.baseUrl }, o);
       withLoopbackNoProxy(env);
     } catch (error) {
       // Measurement is optional; enforcement must fail closed before spawning.
-      gatewayFailed = c.model_gateway === 'enforce';
+      gatewayFailed = !!o.usageBilling || c.model_gateway === 'enforce';
       await gateway?.close().catch(() => undefined);
       gateway = null; args = buildCodexArgs(c, o);
       gatewayLog({ kind: 'model_gateway', event: 'start_failed', ...(o.trace ?? {}),
@@ -826,6 +834,7 @@ export interface CodexJournal extends ProbeJournal {
   storeExecLog?(intent: ProviderCallIntent, bytes: Buffer, meta: { truncated: boolean }): Promise<void>;
   /** One content-free row per provider HTTP request, including incomplete calls. */
   recordGatewayRequest?(intent: ProviderCallIntent, record: ModelGatewayRecord): Promise<void>;
+  gatewayUsagePolicy?(intent: ProviderCallIntent): Promise<GatewayUsagePolicy|undefined>;
   recordObservation(observation: ProviderCallObservation, options?: { retryable?: boolean }): Promise<void>;
   recordRuntime(intent: ProviderCallIntent, runtime: ModelAttemptRuntime): Promise<void>;
   priorDirectDocxBudget?(intent: ProviderCallIntent): Promise<DirectDocxBudgetHistory>;
@@ -1077,8 +1086,11 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
           try { priorDirectBudget = await journal.priorDirectDocxBudget(intent); }
           catch { writeModelGatewayLog({event:'direct_docx_budget_history_unavailable',run_id:intent.run_id,call_id:intent.call_id}); }
         }
+        const usageBilling=await journal.gatewayUsagePolicy?.(intent);
+        if(usageBilling&&!journal.recordGatewayRequest)throw Error('MODEL_USAGE_RECORDING_REQUIRED');
         const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
           trace: { run_id: intent.run_id, call_id: intent.call_id, logical_call_id: intent.logical_call_id, attempt_no: intent.attempt_no },
+          usageBilling,
           onGatewayRecord:journal.recordGatewayRequest?record=>journal.recordGatewayRequest!(intent,record):undefined,
           onBeforeSpawn:journal.recordExecutionConfig?(effective_timeout_ms,timeout_deadline_at)=>journal.recordExecutionConfig!(intent,{
             effective_timeout_ms,timeout_deadline_at,timeout_source:processDeadlineAt&&effective_timeout_ms<executionConfig.timeout_ms
