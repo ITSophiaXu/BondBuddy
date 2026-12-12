@@ -26,7 +26,7 @@ test('roles have disjoint local services; internal execution containers use only
  for(const name of ['worker','worker-review','worker-parse']) {
   const s=execution.services[name]; assert.deepEqual(Object.keys(s.networks),['backend']); assert.ok(s.depends_on['pg-tunnel']);
   assert.equal(s.depends_on.postgres,undefined); assert.equal(s.depends_on.migrate,undefined);
-  assert.equal(new URL(s.environment.DATABASE_URL).hostname,'pg-tunnel'); assert.equal(s.environment.BB_WORKER_CONCURRENCY,'1');
+  assert.equal(new URL(s.environment.DATABASE_URL).hostname,'pg-tunnel'); assert.equal(s.environment.BB_WORKER_CONCURRENCY,name==='worker'?'5':'1');
  }
  assert.equal(execution.networks.backend.internal,true);
  assert.deepEqual(Object.keys(execution.services['pg-tunnel'].networks).sort(),['backend','edge']);
@@ -48,7 +48,7 @@ test('execution lease defaults and overrides reach all three groups without loca
   for(const name of ['worker','worker-review','worker-parse']) {
    const s=services[name];
    assert.equal(s.environment.BB_WORKER_LEASE_SECONDS,lease || '120',name);
-   assert.equal(s.environment.BB_WORKER_CONCURRENCY,'1',name);
+   assert.equal(s.environment.BB_WORKER_CONCURRENCY,name==='worker'?'5':'1',name);
    assert.equal(new URL(s.environment.DATABASE_URL).hostname,'pg-tunnel',name);
    assert.ok(s.depends_on['pg-tunnel'],name);
    assert.equal(s.depends_on.postgres,undefined,name); assert.equal(s.depends_on.migrate,undefined,name);
@@ -56,6 +56,23 @@ test('execution lease defaults and overrides reach all three groups without loca
   assert.equal(services.worker.environment.BB_INTEGRITY_EGRESS_PROXY_URL,'http://integrity-beijing-tunnel:3129');
   assert.ok(services.worker.depends_on['integrity-beijing-tunnel']);
  }
+});
+test('execution authoring concurrency defaults to 5 and follows BB_WORKER_CONCURRENCY; review and parse stay single-slot', () => {
+ for(const value of [undefined, '']) {
+  const {services}=config('execution',value===undefined?{}:{BB_WORKER_CONCURRENCY:value});
+  assert.equal(services.worker.environment.BB_WORKER_CONCURRENCY,'5');
+ }
+ for(const value of ['1','3']) {
+  const {services}=config('execution',{BB_WORKER_CONCURRENCY:value});
+  assert.equal(services.worker.environment.BB_WORKER_CONCURRENCY,value);
+  for(const name of ['worker-review','worker-parse']) assert.equal(services[name].environment.BB_WORKER_CONCURRENCY,'1',name);
+ }
+});
+test('execution direct update slots follow BB_WORKER_DIRECT_UPDATE_SLOTS on the authoring worker only', () => {
+ assert.equal(config('execution').services.worker.environment.BB_WORKER_DIRECT_UPDATE_SLOTS,'');
+ const {services}=config('execution',{BB_WORKER_DIRECT_UPDATE_SLOTS:'4'});
+ assert.equal(services.worker.environment.BB_WORKER_DIRECT_UPDATE_SLOTS,'4');
+ for(const name of ['worker-review','worker-parse']) assert.equal(services[name].environment.BB_WORKER_DIRECT_UPDATE_SLOTS,undefined,name);
 });
 test('execution lease setting does not change the legacy same-host environment', () => {
  const legacy=JSON.parse(execFileSync('docker',['compose','--project-directory',join(root,'deploy/m1'),'-f',join(root,'deploy/m1/compose.yaml'),
