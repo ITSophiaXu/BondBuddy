@@ -91,7 +91,7 @@ export type ModelGatewayResponseShape = {
 };
 export type ModelGatewayRecord = {
   kind: 'request'; v: string; seq: number; started_at: string; duration_ms: number;
-  method: string; path: string; request_bytes: number; upstream_attempted?: boolean;
+  method: string; path: string; request_bytes: number; upstream_attempted?: boolean; dispatched_at?:string;
   request: ModelGatewayRequestShape | null;
   response: ModelGatewayResponseShape | null;
   outcome: 'completed' | 'client_closed' | 'upstream_error' | 'gateway_rejected';
@@ -252,8 +252,8 @@ function usageOf(raw: unknown): ModelGatewayUsage | null {
   if (!raw || typeof raw !== 'object') return null;
   const u = raw as Record<string, unknown>;
   const detail = (k: string, f: string) => { const d = u[k]; return d && typeof d === 'object' ? count((d as Record<string, unknown>)[f]) : null; };
-  return { input_tokens: count(u.input_tokens), cached_input_tokens: detail('input_tokens_details', 'cached_tokens'),
-    output_tokens: count(u.output_tokens), reasoning_tokens: detail('output_tokens_details', 'reasoning_tokens'), total_tokens: count(u.total_tokens) };
+  return { input_tokens: count(u.input_tokens ?? u.prompt_tokens), cached_input_tokens: count(u.prompt_cache_hit_tokens) ?? detail('input_tokens_details', 'cached_tokens') ?? detail('prompt_tokens_details', 'cached_tokens'),
+    output_tokens: count(u.output_tokens ?? u.completion_tokens), reasoning_tokens: detail('output_tokens_details', 'reasoning_tokens') ?? detail('completion_tokens_details', 'reasoning_tokens'), total_tokens: count(u.total_tokens) };
 }
 
 function isOutputLimitedResponse(shape: ModelGatewayResponseShape | null): boolean {
@@ -280,7 +280,7 @@ export class ModelGatewayResponseMeter {
   private overflow = false;
   private body: Buffer[] = [];
   private bodyBytes = 0;
-  private readonly mode: 'sse' | 'body' | 'skip';
+  private readonly mode: 'sse' | 'body' | 'skip' | 'compressed';
   private readonly bodyLimit: number;
   constructor(status: number, headers: IncomingHttpHeaders) {
     const rawEncoding = headers['content-encoding'];
@@ -290,14 +290,14 @@ export class ModelGatewayResponseMeter {
       upstream_request_id: requestIdHeader(headers), response_id: null, sse_events: 0, terminal_event: null, incomplete_reason: null, output_item_counts: null,
       usage: null, error_type: null, error_code: null, parse: 'ok' };
     const compressed = !!encoding && encoding !== 'identity';
-    this.mode = compressed ? 'skip' : kind === 'event-stream' ? 'sse' : kind === 'json' ? 'body' : 'skip';
+    this.mode = compressed ? (['gzip','x-gzip','br','deflate'].includes(encoding!) && (kind === 'json' || kind === 'event-stream') ? 'compressed' : 'skip') : kind === 'event-stream' ? 'sse' : kind === 'json' ? 'body' : 'skip';
     this.bodyLimit = status >= 400 ? MAX_ERROR_BODY_BYTES : MAX_JSON_RESPONSE_BYTES;
     if (this.mode === 'skip') this.shape.parse = 'skipped';
   }
   push(chunk: Buffer) {
     this.shape.bytes += chunk.length;
     if (this.mode === 'sse') this.sse(this.decoder.write(chunk));
-    else if (this.mode === 'body' && this.bodyBytes <= this.bodyLimit) { this.body.push(chunk); this.bodyBytes += chunk.length; }
+    else if ((this.mode === 'body' || this.mode === 'compressed') && this.bodyBytes <= this.bodyLimit) { this.body.push(chunk); this.bodyBytes += chunk.length; }
   }
   private sse(text: string) {
     let start = 0;
@@ -326,7 +326,7 @@ export class ModelGatewayResponseMeter {
   private apply(e: unknown) {
     if (!e || typeof e !== 'object') return;
     const o = e as Record<string, unknown>;
-    const response = o.response && typeof o.response === 'object' ? o.response as Record<string, unknown> : o.object === 'response' ? o : null;
+    const response = o.response && typeof o.response === 'object' ? o.response as Record<string, unknown> : o.object === 'response' || o.usage && typeof o.usage === 'object' ? o : null;
     if (response && safeToken(response.id)) this.shape.response_id = response.id;
     const type = typeof o.type === 'string' ? o.type : null;
     if (type && ['response.completed', 'response.failed', 'response.incomplete', 'response.cancelled', 'error'].includes(type)) {
@@ -355,6 +355,16 @@ export class ModelGatewayResponseMeter {
   }
   observedOutputLimit(): boolean { return isOutputLimitedResponse(this.shape); }
   finish(): ModelGatewayResponseShape {
+    if (this.mode === 'compressed') {
+      const decoded = this.bodyBytes <= this.bodyLimit ? decodeBody(Buffer.concat(this.body), this.shape.content_encoding!, this.bodyLimit) : null;
+      this.body = [];
+      if (decoded?.kind === 'decoded') {
+        const meter = new ModelGatewayResponseMeter(this.shape.status, {'content-type': this.shape.content_type === 'event-stream' ? 'text/event-stream' : 'application/json'});
+        meter.push(decoded.body);
+        return {...meter.finish(), bytes:this.shape.bytes, content_encoding:this.shape.content_encoding, upstream_request_id:this.shape.upstream_request_id};
+      }
+      this.shape.parse = 'incomplete';
+    }
     if (this.mode === 'sse') {
       const tail = this.decoder.end();
       if (!this.overflow) {
@@ -362,6 +372,7 @@ export class ModelGatewayResponseMeter {
         else if (this.line || tail) this.event(this.line + tail);
       }
       this.line = '';
+      if(this.shape.terminal_event===null)this.shape.parse='incomplete';
     }
     if (this.mode === 'body') {
       if (this.bodyBytes > this.bodyLimit) this.shape.parse = 'incomplete';
@@ -483,6 +494,8 @@ export type ModelGatewayOptions = {
   /** Test-only trust anchor for a synthetic TLS upstream; production uses the system store. */
   tlsCa?: string | Buffer;
   onRecord?: (record: ModelGatewayRecord) => void;
+  beforeDispatch?: (request: {seq:number; dispatched_at:string; shape:ModelGatewayRequestShape}) => Promise<void>;
+  onDispatch?: (seq:number, dispatchedAt:string) => void;
   /** Exactly once after the first enforcement rejection; the gateway remains latched. */
   onPayloadRejected?: (rejection: ModelGatewayPayloadRejection) => void;
   /** Required in enforce mode; applies to both wire bytes and decoded body bytes. */
@@ -614,7 +627,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
       } else chunks.push(chunk);
     });
     req.on('close', () => { if (!req.complete) { record.request_bytes = received; finalize('client_closed', null); } });
-    req.on('end', () => {
+    req.on('end', async () => {
       if (done) return;
       record.request_bytes = received;
       if (payloadRejection) { rejectPayload(payloadRejection, false); return; }
@@ -635,6 +648,16 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
           return;
         }
       }
+      if (options.beforeDispatch) {
+        try {
+          record.request = analyzeModelRequest(body, encoding);
+          await options.beforeDispatch({seq:record.seq, dispatched_at:new Date().toISOString(), shape:structuredClone(record.request)});
+        } catch { reject(res, 402, 'MODEL_USAGE_ADMISSION_REJECTED'); finalize('gateway_rejected','MODEL_USAGE_ADMISSION_REJECTED'); return; }
+        if (done || res.destroyed) return;
+      }
+      record.dispatched_at = new Date().toISOString();
+      try { options.onDispatch?.(record.seq, record.dispatched_at); }
+      catch { reject(res,503,'MODEL_USAGE_DISPATCH_NOT_RECORDED'); finalize('gateway_rejected','MODEL_USAGE_DISPATCH_NOT_RECORDED'); return; }
       const upstreamReq = send(target, { method: req.method, headers: forwardRequestHeaders(req.headers, upstream.host, body.length), agent });
       record.upstream_attempted = true;
       upstreamRequests.add(upstreamReq);

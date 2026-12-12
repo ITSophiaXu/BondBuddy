@@ -412,6 +412,12 @@ test('enforcement gateway startup failure never spawns or falls back; measuremen
         assert.ok(events.some(event => event.type === 'fake.trace'));
       }
     }
+    const strict = await runCodexProcess({...invalid,model_gateway:undefined}, {
+      prompt:'SCENARIO:structured',cwd:root,codexHome:root,home:root,schemaFile:null,
+      ephemeral:true,resumeThreadId:null,usageBilling:{beforeDispatch:async()=>{}},onGatewayRecord:async()=>{},
+    });
+    assert.equal(strict.stop,'gateway_failed','usage billing cannot spawn on a direct fallback, even when gateway mode was off');
+    assert.equal(strict.exit_code,null);
   } finally { await cleanup(); }
 });
 
