@@ -494,6 +494,8 @@ export type ModelGatewayOptions = {
   /** Test-only trust anchor for a synthetic TLS upstream; production uses the system store. */
   tlsCa?: string | Buffer;
   onRecord?: (record: ModelGatewayRecord) => void;
+  maxOutputTokens?:number;
+  onUsageRejected?:()=>void;
   beforeDispatch?: (request: {seq:number; dispatched_at:string; shape:ModelGatewayRequestShape}) => Promise<void>;
   onDispatch?: (seq:number, dispatchedAt:string) => void;
   /** Exactly once after the first enforcement rejection; the gateway remains latched. */
@@ -635,9 +637,9 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
         chunks.length = 0; reject(res, 413, 'GATEWAY_REQUEST_LIMIT'); finalize('gateway_rejected', 'GATEWAY_REQUEST_LIMIT');
         return;
       }
-      const body = Buffer.concat(chunks);
+      let body = Buffer.concat(chunks);
       chunks.length = 0;
-      const encoding = typeof req.headers['content-encoding'] === 'string' ? req.headers['content-encoding'].trim().toLowerCase() : null;
+      let encoding = typeof req.headers['content-encoding'] === 'string' ? req.headers['content-encoding'].trim().toLowerCase() : null;
       if (mode === 'enforce' && encoding && encoding !== 'identity') {
         const decoded = decodeBody(body, encoding, maxRequestBytes);
         if (decoded.kind !== 'decoded') {
@@ -647,6 +649,18 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
             request_bytes: received, max_request_bytes: maxRequestBytes }, true);
           return;
         }
+      }
+      if(options.maxOutputTokens!==undefined){
+        try{
+          if(!Number.isSafeInteger(options.maxOutputTokens)||options.maxOutputTokens<1)throw Error();
+          const decoded=encoding&&encoding!=='identity'?decodeBody(body,encoding):{kind:'decoded',body} as const;
+          if(decoded.kind!=='decoded')throw Error();
+          const payload=JSON.parse(decoded.body.toString('utf8'));
+          const limit=payload.max_output_tokens;
+          if(limit!==undefined&&(!Number.isSafeInteger(limit)||limit<1))throw Error();
+          payload.max_output_tokens=Math.min(limit??options.maxOutputTokens,options.maxOutputTokens);
+          body=Buffer.from(JSON.stringify(payload));encoding=null;delete req.headers['content-encoding'];
+        }catch{options.onUsageRejected?.();reject(res,415,'MODEL_USAGE_REQUEST_UNVERIFIABLE');finalize('gateway_rejected','MODEL_USAGE_REQUEST_UNVERIFIABLE');return;}
       }
       if (options.beforeDispatch) {
         try {

@@ -54,7 +54,7 @@ async function event(c:PoolClient,row:any,key:string,kind:'reserve'|'settle'|'re
  if(points===0n)return;
  await c.query(`INSERT INTO bb_credit_events(id,owner_user_id,event_key,kind,points,reservation_id,run_id,lot_id,actor,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'system','measured_model_usage')`,[uid(),row.owner_user_id,key,kind,String(points),row.id,row.run_id,lot??null]);
 }
-export async function reserveUsageRequest(c:PoolClient,owner:string,runId:string,key:string,maxCostUnits:string,eligible=true){
+export async function reserveUsageRequest(c:PoolClient,owner:string,runId:string,key:string,maxCostUnits:string,eligible=true,prepayCostUnits=maxCostUnits){
  const {run,row,s}=await locked(c,owner,runId);if(!/^[A-Za-z0-9._:-]{1,200}$/.test(key))throw new Problem(422,'VALIDATION_FAILED','Invalid metering identity');
  if(row.state!=='held'||terminal(run.state))return {admitted:false,reason:'terminal'};
  const old=(await c.query('SELECT 1 FROM bb_usage_request_billing WHERE reservation_id=$1 AND request_key=$2',[row.id,key])).rowCount;
@@ -63,7 +63,7 @@ export async function reserveUsageRequest(c:PoolClient,owner:string,runId:string
  if(cost(sum.amount)+maxCost>cost(s.platform_budget_units))return {admitted:false,reason:'platform_budget'};
  const ceiling=min(usageInteger(s.cap_points),usageInteger(s.budget_points)),charged=BigInt(row.charged_points??0),pending=BigInt(sum.held);
  if(charged+pending>=ceiling&&ceiling<usageInteger(s.cap_points))return {admitted:false,reason:'task_budget'};
- const wanted=eligible?usagePoints(maxCostUnits,s.multiplier_bps,s.cap_points):0n;
+ const wanted=eligible?usagePoints(String(min(cost(maxCostUnits),cost(prepayCostUnits))),s.multiplier_bps,s.cap_points):0n;
  const available=ceiling>charged+pending?ceiling-charged-pending:0n,points=min(wanted,available);
  if((await creditBalanceExact(c,owner)).available<points)return {admitted:false,reason:'credits'};
  await hold(c,row,points);
@@ -97,7 +97,8 @@ export async function finalizeUsageBilling(c:PoolClient,owner:string,runId:strin
  await c.query("UPDATE bb_usage_request_billing SET state='unknown',held_points=0,updated_at=now() WHERE reservation_id=$1 AND state='prepared'",[row.id]);
  // Conservatively refund unsuccessful/cancelled tasks; a partial deliverable may be
  // retained only through a separately verified successful task, never guessed here.
- const refund=run.state!=='succeeded',charged=BigInt(row.charged_points??0);
+ const disrupted=(await c.query(`SELECT 1 FROM bb_model_call_attempt_runtime t JOIN bb_model_call_attempts a ON a.id=t.attempt_id WHERE a.owner_user_id=$1 AND a.job_id IN(SELECT id FROM bb_jobs WHERE run_id=$2) AND t.error_code IS NOT NULL LIMIT 1`,[owner,runId])).rowCount;
+ const refund=run.state!=='succeeded'||!!disrupted,charged=BigInt(row.charged_points??0);
  if(refund&&charged){await assertCreditIssuanceFits(c,owner,charged);
   const slices=(await c.query('SELECT a.*,l.source,l.expires_at FROM bb_credit_allocations a JOIN bb_credit_lots l ON l.id=a.lot_id WHERE a.reservation_id=$1 AND a.charged_points>0 ORDER BY l.id',[row.id])).rows;
   for(const a of slices){const points=BigInt(a.charged_points),id=uid(),source=a.source==='purchase'?'purchase':a.source==='subscription'?'subscription':'correction';

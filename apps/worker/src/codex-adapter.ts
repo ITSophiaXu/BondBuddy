@@ -477,7 +477,7 @@ export type CodexProcessResult = {
   tool_attempts: number; turn_failed: boolean; saw_error: boolean; provider_error_code?: ModelAdapterErrorCode | null;
   /** Set only after the snapshot-capable CLI and its last gateway stream agree. */
   provider_output_limit?: 'max_output_tokens';
-  stop: null | 'tool' | 'timeout' | 'cancelled' | 'broken' | 'too_large' | 'spawn_failed' | 'payload_rejected' | 'gateway_failed' | 'context_rotation' | 'deadline_exceeded';
+  stop: null | 'tool' | 'timeout' | 'cancelled' | 'broken' | 'too_large' | 'spawn_failed' | 'payload_rejected' | 'gateway_failed' | 'usage_blocked' | 'context_rotation' | 'deadline_exceeded';
 };
 
 /** One bounded buffer shared by stdout and stderr. Sections keep raw JSONL intact.
@@ -525,7 +525,7 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // bounded stdout/stderr evidence; it is never logged to the process output.
 // Measure/enforce use a per-process loopback gateway (#994). Only enforce blocks
 // requests; its startup failure must never fall back to an unguarded provider route.
-export type GatewayUsagePolicy = { beforeDispatch: (request: {seq:number;dispatched_at:string;shape:ModelGatewayRecord['request']}) => Promise<void> };
+export type GatewayUsagePolicy = { maxOutputTokens?:number;beforeDispatch: (request: {seq:number;dispatched_at:string;shape:ModelGatewayRecord['request']}) => Promise<void> };
 
 export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; usageBilling?:GatewayUsagePolicy; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
@@ -548,14 +548,18 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   let gatewayRecordWrites = Promise.resolve();
   let gatewayRecordWriteFailures = 0;
   let gatewayFailed = false, payloadRejected = false, payloadTooLarge = true;
+  let stopUsageBlocked:(()=>void)|null=null,usageBlocked=false;
   let stopRejectedPayload: (() => void) | null = null;
   if ((o.usageBilling || c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
     try {
       gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway === 'enforce' ? 'enforce' : 'measure',
+        maxOutputTokens:o.usageBilling?.maxOutputTokens,
+        onUsageRejected:o.usageBilling?()=>{usageBlocked=true;stopUsageBlocked?.();}:undefined,
         beforeDispatch: o.usageBilling ? async request => {
-          await gatewayRecordWrites;
+          try{await gatewayRecordWrites;
           if(gatewayRecordWriteFailures)throw Error('MODEL_USAGE_RECORDING_UNAVAILABLE');
           await o.usageBilling!.beforeDispatch(request);
+          }catch(error){usageBlocked=true;stopUsageBlocked?.();throw error;}
         } : undefined,
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
@@ -647,6 +651,8 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       killGroup(hard ? 'SIGKILL' : 'SIGTERM');
       if (!hard) graceTimer = setTimeout(() => killGroup('SIGKILL'), c.kill_grace_ms);
     };
+    stopUsageBlocked=()=>stop('usage_blocked',false);
+    if(usageBlocked)stopUsageBlocked();
     stopRejectedPayload = () => {
       if (r.turn_completed) return;
       r.provider_error_code = payloadTooLarge ? 'MODEL_PROVIDER_PAYLOAD_TOO_LARGE' : 'MODEL_PROVIDER_REQUEST_REJECTED';
@@ -770,7 +776,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       settled = true;
       if(childCounted)modelChildFinished();
       if (buffer.trim()) handle(buffer);
-      stopRejectedPayload = null;
+      stopRejectedPayload = null;stopUsageBlocked=null;
       if (stderrPrefix) noteProviderError({ message: stderrPrefix });
       stderrPrefix = ''; stderrTail = '';
       clearTimeout(timer); if (graceTimer) clearTimeout(graceTimer);
@@ -803,6 +809,7 @@ export function classifyCodexResult(r: CodexProcessResult, parse: (text: string)
   const unknown = normalizeCodexUsage(null);
   const usage = r.turn_completed ? r.usage : unknown;
   if (r.stop === 'spawn_failed') return { outcome: 'confirmed_not_sent', error_code: 'MODEL_SPAWN_FAILED', finish_reason: null, usage: unknown };
+  if(r.stop==='usage_blocked')return {outcome:'pending_reconcile',error_code:'MODEL_USAGE_ADMISSION_BLOCKED',finish_reason:'local_usage_admission',usage:unknown};
   if (r.stop === 'gateway_failed') return { outcome: 'failed', error_code: 'MODEL_ADAPTER_CONFIG_INVALID', finish_reason: 'gateway_unavailable', usage: unknown };
   if (r.stop === 'deadline_exceeded') return { outcome: 'confirmed_not_sent', error_code: 'MODEL_TIMEOUT', finish_reason: 'context_deadline_exhausted', usage: unknown };
   if (r.stop === 'context_rotation') return { outcome: 'pending_reconcile', error_code: 'MODEL_CONTEXT_ROTATION_REQUIRED', finish_reason: 'image_context_budget', usage: unknown };
@@ -1150,7 +1157,7 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
           } catch { return { ok: false }; }
         });
         if (cls.error_code === 'MODEL_OUTPUT_SCHEMA_INVALID') await retainInvalidCodexOutput(c, input, intent, raw, invalidCategory, reviewTraceJson);
-        if (['MODEL_PROVIDER_PAYLOAD_TOO_LARGE','MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_TIMEOUT','MODEL_CONTEXT_ROTATION_REQUIRED'].includes(cls.error_code ?? '') && input.fileWorkspace?.onFailure &&
+        if (['MODEL_PROVIDER_PAYLOAD_TOO_LARGE','MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_TIMEOUT','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_USAGE_ADMISSION_BLOCKED'].includes(cls.error_code ?? '') && input.fileWorkspace?.onFailure &&
             !executionSignal?.aborted && (raw.exit_code !== null || ['SIGTERM','SIGKILL'].includes(raw.exit_signal ?? ''))) {
           try { await input.fileWorkspace.onFailure(cwd,intent); } catch { /* No complete checkpoint can authorize continuation. */ }
         }

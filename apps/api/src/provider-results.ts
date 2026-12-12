@@ -349,6 +349,8 @@ export async function recordProviderCallObservation(
     // An explicit supplier output exhaustion and a local byte cap are distinct,
     // but neither proves the whole CLI attempt's usage. The recovery sweep
     // separately verifies termination and the latest saved workspace.
+    const usageBlocked=observation.error_code==='MODEL_USAGE_ADMISSION_BLOCKED'&&observation.outcome==='pending_reconcile';
+    if(usageBlocked&&!job.credit_pause_requested)await client.query('UPDATE bb_jobs SET user_pause_requested=true WHERE id=$1',[job.id]);
     const providerOutputLimit=observation.error_code==='MODEL_PROVIDER_OUTPUT_LIMIT' && observation.finish_reason==='max_output_tokens';
     const outputLimitRecovery=observation.outcome==='pending_reconcile' && (observation.error_code==='MODEL_OUTPUT_TOO_LARGE' || providerOutputLimit)
       && observation.usage.status==='unknown' && candidateCount===0 && r.task_kind==='update'
@@ -393,6 +395,15 @@ export async function recordProviderCallObservation(
         [job.id,a.id,JSON.stringify({logical_call_id:observation.logical_call_id,attempt_no:observation.attempt_no,status:nextAttemptStatus,error_code:observation.error_code,usage_status:usageStatus})]);
       await appendRunEvent(client,r,r.state,r.stage??'provider_call','provider_call_deferred','run.progress',eventErrorCode);
       await appendCallFinished(client,observation,failed?'failed':'paused');
+    } else if(usageBlocked&&r.task_kind==='generation'&&(await client.query("SELECT 1 FROM bb_project_qa_runs WHERE run_id=$1 AND operation='answer'",[r.id])).rowCount){
+      // All HTTP requests have ended before this local stop. Unknown costs stay
+      // platform-borne; a new read-only answer attempt never claims zero usage.
+      const disposition={actor:'worker_usage_admission',reason_code:'usage_admission_paused',decision:'retry_unknown_usage'};
+      await client.query(`UPDATE bb_jobs SET state='paused',stage=$4,lease_token=NULL,lease_until=NULL,
+        checkpoint=jsonb_set(checkpoint,'{operator_reconciliations}',COALESCE(checkpoint->'operator_reconciliations','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb),true) WHERE id=$1`,[job.id,a.id,disposition,job.credit_pause_requested?'credits_exhausted':'user_paused']);
+      await client.query("UPDATE bb_model_call_attempts SET status='failed' WHERE id=$1",[a.id]);
+      await appendRunEvent(client,r,'paused',job.credit_pause_requested?'credits_exhausted':'user_paused','usage_admission_paused','run.state_changed','MODEL_USAGE_ADMISSION_BLOCKED');
+      await appendCallFinished(client,observation,'paused');
     } else if (providerBlocked) {
       const reason = observation.error_code === 'MODEL_PROVIDER_BALANCE_EXHAUSTED' ? 'provider_balance_exhausted' :
         observation.error_code === 'MODEL_PROVIDER_AUTH_FAILED' ? 'provider_auth_failed' : 'provider_rate_limited';

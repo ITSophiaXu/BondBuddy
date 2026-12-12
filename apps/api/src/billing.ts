@@ -1,3 +1,5 @@
+import {usagePilotSnapshot,usageBillingOffer} from './usage-billing-policy.js';
+import {createUsageReservation} from './usage-billing.js';
 import {isAutomaticPriceVersion,int64,serializeInt64,safeBillingNumber,addInt64,subtractInt64,minInt64,shortageInt64,formatFen} from '@bondbuddy/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { BILLING_TASKS, AUTHORING_BILLING_TASKS, DYNAMIC_REVIEW_BILLING_TASKS, isOutcomePriceVersion, type BillingTask, type CreditBalance, type FixedQuote } from '@bondbuddy/contracts';
@@ -86,7 +88,7 @@ export async function activePrice(client: PoolClient, commercial=false) {
   if (!p) throw new Problem(503, 'BILLING_NOT_READY', 'Fixed prices are not configured');
   validatePrices(p.prices); return p;
 }
-export const quoteDto = (q: any): FixedQuote => ({ quote_id: q.id, project_id: q.project_id, input_revision: q.input_revision,
+export const quoteDto = (q: any): FixedQuote => ({ ...(q.usage_snapshot?{usage_offer:usageBillingOffer(q.usage_snapshot)}:{}),quote_id: q.id, project_id: q.project_id, input_revision: q.input_revision,
   input_hash: q.input_hash.trim(), task_type: q.task_type, points: Number(q.points), price_version: q.price_version, reason: q.reason, created_at: date(q.created_at),...(q.pricing_mode===OUTCOME_MODE?{...outcomeMetadata(Number(q.points),Number(q.points),1,q.price_version),scope_quote_id:q.scope_quote_id,quote_status:q.quote_status??'ready',scope_expires_at:q.scope_expires_at==null?null:date(q.scope_expires_at),scope_lines:q.scope_lines??[]}:{}) });
 
 export async function quoteCreditsExact(pool: Pool, owner: string, projectId: string, revision: number, hash: string, commercial=false) {
@@ -112,9 +114,10 @@ export async function quoteCreditsExact(pool: Pool, owner: string, projectId: st
     if(scope&&scope.quote_status!=='ready')return {enabled:true,quote:{quote_id:scope.scope_quote_id,project_id:projectId,input_revision:revision,input_hash:hash,task_type:task,points:0,
        reason:'本次范围待核实；确认实际编制范围并给出明细后，才能确认费用并执行。',created_at:new Date().toISOString(),...outcomeMetadata(0),...scope},balance,shortage:0n,reason:'本次范围待核实，尚未形成可执行报价。'};
     const points=scope?.amount_fen??price.prices[task],priceVersion=scope?.price_version??price.id,reason=isAutomaticPriceVersion(priceVersion)?'按已保存材料和业务目标锁定积分，开始自动预留，成功交付后结算。':commercial?'按本次输入和已核定的范围明细锁定人民币总价，成功交付后结算。':classification.reason;
-    const inserted = await c.query(`INSERT INTO bb_credit_quotes(id,owner_user_id,project_id,input_revision,input_hash,price_version,task_type,points,reason,pricing_mode,outcome_key,scope_quote_id,scope_lines)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING *`,
-      [uid(), owner, projectId, revision, hash, priceVersion, task, points, reason,commercial?OUTCOME_MODE:'legacy_credit',commercial?'scoped_authoring':null,scope?.scope_quote_id??null,JSON.stringify(scope?.scope_lines??[])]);
+    const usage=(!commercial||isAutomaticPriceVersion(priceVersion))&&i.manifest.kind==='update'?usagePilotSnapshot(owner,String(points)):undefined;
+    const inserted = await c.query(`INSERT INTO bb_credit_quotes(id,owner_user_id,project_id,input_revision,input_hash,price_version,task_type,points,reason,pricing_mode,outcome_key,scope_quote_id,scope_lines,usage_snapshot)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING *`,
+      [uid(), owner, projectId, revision, hash, priceVersion, task, points, reason,commercial?OUTCOME_MODE:'legacy_credit',commercial?'scoped_authoring':null,scope?.scope_quote_id??null,JSON.stringify(scope?.scope_lines??[]),usage??null]);
     const row = inserted.rows[0] ?? (await c.query('SELECT * FROM bb_credit_quotes WHERE owner_user_id=$1 AND project_id=$2 AND input_revision=$3 AND price_version=$4 AND intent_hash IS NULL AND scope_quote_id IS NOT DISTINCT FROM $5::text', [owner, projectId, revision, priceVersion,scope?.scope_quote_id??null])).rows[0];
     if(!row || row.input_hash.trim()!==hash)throw new Problem(409,'QUOTE_CHANGED','当前输入版本与已有报价冲突，请重新保存输入后获取报价。');
     const quote = quoteDto({...row,...scope});
@@ -145,6 +148,10 @@ export async function reserveCredits(c: PoolClient, owner: string, run: any, quo
   const price = outcome?null:await activePrice(c,false);
   if (!outcome&&(price!.id !== quote.price_version || int64(price!.prices[quote.task_type]) !== int64(quote.points)))
     throw new Problem(409, 'QUOTE_CHANGED', '价格已更新，请查看新报价后确认。');
+  if((!outcome||isAutomaticPriceVersion(quote.price_version))&&!reviewIntentHash&&quote.usage_snapshot){
+    if((await c.query('SELECT 1 FROM bb_credit_reservations WHERE quote_id=$1 AND run_id<>$2',[quote.id,run.id])).rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Quote already used');
+    await createUsageReservation(c,run,quote.id,quote.usage_snapshot);if(outcome)await bindCommerceScopeRun(c,owner,quote.scope_quote_id,run.id);return;
+  }
   await lockCreditAccount(c, owner);
   const balance = await creditBalanceExact(c, owner), points = int64(quote.points);
   const dynamic = !outcome&&((!reviewIntentHash && quote.task_type in AUTHORING_BILLING_TASKS) || (!!reviewIntentHash && quote.task_type in DYNAMIC_REVIEW_BILLING_TASKS));

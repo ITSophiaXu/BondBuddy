@@ -77,3 +77,14 @@ test('accounting retry failure cannot undo the independent task terminal state',
  }finally{await pool.query('DROP TRIGGER bb_synthetic_usage_refund_failure ON bb_credit_events; DROP FUNCTION bb_synthetic_usage_refund_failure()');}
  await reconcileUsageBilling(pool,h.owner,h.run);assert.equal((await creditBalanceExact(pool,h.owner)).available,1000n);
 }));
+
+test('pilot request prepayment uses explicit allowance and never later chases platform excess',{skip:!db},withPool(async pool=>{
+ const h=await setup(pool,{points:20});
+ const hold=await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,'p99',String(10n*S),true,String(S/10n)));
+ assert.equal(hold.admitted,true);assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.reserved_points,'10');
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,'p99',{cost_units:String(S),fingerprint:digest('p99')}));
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.charged_points,'10');
+ await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,'later',String(S/10n)));
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,'later',{cost_units:'0',fingerprint:digest('later')}));
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.charged_points,'10');
+}));

@@ -1,6 +1,11 @@
 import { assertExecutionEvidenceLease } from '@bondbuddy/api/execution-evidence-lease';
 import type { DirectDocxBudgetHistory } from '@bondbuddy/contracts';
 import type { Pool, QueryConfig } from 'pg';
+import {USAGE_BILLING_POLICY,type UsageBillingSnapshot} from '@bondbuddy/contracts';
+import {reserveUsageRequest,settleUsageRequest,frozenUsageCost} from '@bondbuddy/api/usage-billing';
+import {usageRequestUpperBound} from './usage-billing.js';
+import {digest} from '@bondbuddy/api/data';
+import type {GatewayUsagePolicy} from './codex-adapter.js';
 import {randomUUID} from 'node:crypto';
 import { recordPotentialCall, type Lease } from '@bondbuddy/api/queue';
 import { latestProviderAttempt, persistProviderResultObject, readCheckpointedProviderResult, recordModelAttemptRuntime, recordProviderCallObservation, type ModelAttemptRuntime, type ProviderCallIntent, type ProviderCallObservation, type ProviderResultReference, type ProviderResultValidator } from '@bondbuddy/api/provider-results';
@@ -27,6 +32,7 @@ export class DurableProbeJournal implements ProbeJournal {
     blobs: PrivateBlobs;
     lease: Lease;
     validateResult: ProviderResultValidator;
+    modelProvider?:string;
     fileAuthoringRecoveryCapture?: boolean;
     fileAuthoringDeadlineAt?:()=>string|undefined;
   }) {}
@@ -79,6 +85,29 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
     }
   }
 
+  private async usageSnapshot(){
+    const {pool,lease}=this.codexInput;
+    return (await pool.query('SELECT usage_snapshot FROM bb_credit_reservations WHERE owner_user_id=$1 AND run_id=$2 AND billing_policy=$3',[lease.owner,lease.runId,USAGE_BILLING_POLICY])).rows[0]?.usage_snapshot as UsageBillingSnapshot|undefined;
+  }
+  async gatewayUsagePolicy(intent:ProviderCallIntent):Promise<GatewayUsagePolicy|undefined>{
+    const snapshot=await this.usageSnapshot();if(!snapshot)return;
+    if(this.codexInput.modelProvider!==snapshot.rate.provider||intent.model_id!==snapshot.rate.model_id||!snapshot.request_limits)throw Error('MODEL_USAGE_RATE_IDENTITY_MISMATCH');
+    return {maxOutputTokens:snapshot.request_limits.output_tokens,beforeDispatch:async request=>{
+      const {pool,lease}=this.codexInput;
+      const max=usageRequestUpperBound(snapshot,request.shape);
+      const result=await transaction(pool,async c=>{
+        const r=await getRun(c,lease.owner,lease.runId,true);
+        const j=(await c.query('SELECT * FROM bb_jobs WHERE id=$1 AND owner_user_id=$2 AND run_id=$3 FOR UPDATE',[lease.jobId,lease.owner,lease.runId])).rows[0];
+        if(r.project_id!==intent.project_id||!j||j.state!=='running'||j.lease_token!==lease.token||new Date(j.lease_until).getTime()<=Date.now()||j.user_pause_requested||j.credit_pause_requested)throw Error('MODEL_USAGE_LEASE_OR_PAUSE');
+        const disrupted=(await c.query('SELECT 1 FROM bb_model_call_attempts a JOIN bb_model_call_attempt_runtime t ON t.attempt_id=a.id WHERE a.job_id=$1 AND t.error_code IS NOT NULL LIMIT 1',[lease.jobId])).rowCount;
+        const admission=await reserveUsageRequest(c,lease.owner,lease.runId,intent.call_id+':'+request.seq,max,!disrupted&&intent.attempt_no===1,snapshot.request_limits!.prepay_cost_units??max);
+        if(!admission.admitted&&admission.reason==='credits')await c.query('UPDATE bb_jobs SET credit_pause_requested=true WHERE id=$1',[lease.jobId]);
+        if(!admission.admitted&&admission.reason!=='credits')await c.query('UPDATE bb_jobs SET user_pause_requested=true WHERE id=$1',[lease.jobId]);
+        return admission;
+      });
+      if(!result.admitted)throw Error('MODEL_USAGE_ADMISSION_BLOCKED');
+    }};
+  }
   async recordGatewayRequest(intent: ProviderCallIntent, record: ModelGatewayRecord): Promise<void> {
     const { pool, lease } = this.codexInput;
     if (intent.owner_user_id !== lease.owner || intent.job_id !== lease.jobId || intent.run_id !== lease.runId ||
@@ -97,6 +126,12 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
       response?.bytes ?? null,response?.parse ?? null,usage?.input_tokens ?? null,
       usage?.cached_input_tokens ?? null,usage?.output_tokens ?? null,usage?.reasoning_tokens ?? null,
       usage?.total_tokens ?? null,record.dispatched_at ?? null],query_timeout:5000} as QueryConfig);
+    const snapshot=await this.usageSnapshot();
+    if(snapshot){
+      const priced=record.upstream_attempted&&record.dispatched_at&&record.response?.parse==='ok'&&record.response.status>=200&&record.response.status<300
+        ?frozenUsageCost(snapshot,intent.model_id,record.dispatched_at,usage??null):null;
+      await transaction(pool,c=>settleUsageRequest(c,lease.owner,lease.runId,intent.call_id+':'+record.seq,{cost_units:priced?.status==='priced'?priced.cost_units:null,fingerprint:digest(JSON.stringify(record))}));
+    }
   }
 
   async recordResultFailure(intent:ProviderCallIntent,evidence:ModelResultFailureEvidence):Promise<void> {

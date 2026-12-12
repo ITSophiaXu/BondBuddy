@@ -3,6 +3,10 @@ import type {Pool,PoolClient} from 'pg';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Static} from '@sinclair/typebox';
 import {QA_HISTORY_CAPABILITY,PROJECT_QA_LIST_PRICE,LEGACY_PROJECT_QA_PRICE,OUTCOME_PRICE_VERSION,isOutcomePriceVersion,qaSchemas,qaProspectusIssue,type QaDraft,type QaInput,type QaResult,type QaWorkspace,type QaQuestion} from '@bondbuddy/contracts';
+import {usagePilotSnapshot,usageBillingOffer} from './usage-billing-policy.js';
+import {digest} from './data.js';
+import type {UsageBillingSnapshot} from '@bondbuddy/contracts';
+import {usageBillingSummary,createUsageReservation} from './usage-billing.js';
 import {project,transaction,uid,conflict,Problem,date,assertCanonicalBusinessRunIdle} from './data.js';
 import {inputManifestHash} from './production-rule-pin.js';
 import {creditBalanceExact,lockCreditAccount,reserveCreditLots} from './billing.js';
@@ -79,7 +83,7 @@ export async function validateIncludedQaFollowup(db:Db,owner:string,projectId:st
 export const qaAnswerScope=(input:Pick<QaInput,'source'|'preparation_id'|'questions'|'materials'|'requirements'>)=>({
  source:input.source,preparation_id:input.preparation_id,questions:input.questions,materials:input.materials,requirements:input.requirements,
 });
-export async function reserveQaCredits(c:PoolClient,owner:string,run:any,input:QaInput){
+export async function reserveQaCredits(c:PoolClient,owner:string,run:any,input:QaInput,usage?:UsageBillingSnapshot){
  const points=input.points,commercial=isOutcomePriceVersion(input.price_version);
  const scope=commercial&&!input.included_followup_of
   ?await assertScopeQuote(c,input.scope_quote_id,owner,run.project_id,'project_qa_answer',inputManifestHash(qaAnswerScope(input)),points):null;
@@ -87,6 +91,7 @@ export async function reserveQaCredits(c:PoolClient,owner:string,run:any,input:Q
  const quote=uid();
  await c.query('INSERT INTO bb_project_qa_quotes(id,owner_user_id,run_id,input_hash,question_count,unit_points,points,price_version,scope_quote_id,scope_lines,scope_work_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[quote,owner,run.id,run.input_hash,input.questions.length,commercial?0:input.price_version===PROJECT_QA_LIST_PRICE.version?PROJECT_QA_LIST_PRICE.points:LEGACY_PROJECT_QA_PRICE.points,points,input.price_version,scope?.scope_quote_id??null,JSON.stringify(scope?.scope_lines??[]),scope?inputManifestHash(qaAnswerScope(input)):null]);
  if(input.included_followup_of&&points===0)return;
+ if(usage&&(!commercial||isAutomaticPriceVersion(input.price_version))&&points>0){await createUsageReservation(c,run,quote,usage);if(scope)await bindCommerceScopeRun(c,owner,scope.scope_quote_id,run.id);return;}
  if(commercial&&points===0){await bindCommerceScopeRun(c,owner,scope!.scope_quote_id,run.id);return;}
  await lockCreditAccount(c,owner);
  const balance=await creditBalanceExact(c,owner);
@@ -100,7 +105,7 @@ export async function reserveQaCredits(c:PoolClient,owner:string,run:any,input:Q
  if(scope)await bindCommerceScopeRun(c,owner,scope.scope_quote_id,run.id);
 }
 async function existing(c:PoolClient,owner:string,key:string,hash:string){await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[owner+':'+key]);const old=(await c.query('SELECT id,request_hash FROM bb_runs WHERE owner_user_id=$1 AND execution_request_id=$2',[owner,key])).rows[0];if(old&&old.request_hash.trim()!==hash)throw conflict('IDEMPOTENCY_CONFLICT','请求已用于其他问题清单。');return old?.id as string|undefined;}
-async function createRun(c:PoolClient,owner:string,p:any,key:string,requestHash:string,manifest:QaInput){
+async function createRun(c:PoolClient,owner:string,p:any,key:string,requestHash:string,manifest:QaInput,usage?:UsageBillingSnapshot){
  await assertCanonicalBusinessRunIdle(c,owner,p);
  if(p.archived_at)throw conflict('INPUT_REVISION_CONFLICT','请先恢复已归档项目。');
  if((await c.query('SELECT 1 FROM bb_runs WHERE owner_user_id=$1 AND project_id=$2 AND NOT(state=ANY($3::text[]))',[owner,p.id,terminal])).rowCount)throw conflict('PROJECT_RUN_ACTIVE','本项目有任务正在执行，请完成后再开始。');
@@ -108,7 +113,7 @@ async function createRun(c:PoolClient,owner:string,p:any,key:string,requestHash:
  await c.query("INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids) VALUES($1,$2,$3,$4,$5,$6,'[]','[]')",[p.id,revision,owner,p.draft_revision,hash,manifest]);
  const run=(await c.query("INSERT INTO bb_runs(id,owner_user_id,project_id,input_revision,input_hash,execution_request_id,task_kind,request_hash,state) VALUES($1,$2,$3,$4,$5,$6,'generation',$7,'queued') RETURNING *",[runId,owner,p.id,revision,hash,key,requestHash])).rows[0];
  await c.query('INSERT INTO bb_project_qa_runs(run_id,owner_user_id,project_id,sequence,operation,manifest,input_hash) SELECT $1,$2,$3,coalesce(max(sequence),0)+1,$4,$5,$6 FROM bb_project_qa_runs WHERE project_id=$3',[runId,owner,p.id,manifest.operation,manifest,hash]);
- if(manifest.operation==='answer')await reserveQaCredits(c,owner,run,manifest);
+ if(manifest.operation==='answer')await reserveQaCredits(c,owner,run,manifest,usage);
  await c.query('UPDATE bb_projects SET latest_input_revision=$3 WHERE owner_user_id=$1 AND id=$2',[owner,p.id,revision]);
  await enqueue(c,run,'project_qa_v1');await notify(c,owner,p.id,'project.qa_started',{run_id:runId,operation:manifest.operation});return runId;
 }
@@ -124,14 +129,27 @@ export async function readQa(db:Pool,owner:string,id:string,requested?:string,an
  ), included AS (
  SELECT run_id FROM selected UNION SELECT run_id FROM answer_history UNION SELECT $3::text UNION SELECT $4::text
  UNION SELECT manifest->>'preparation_id' FROM bb_project_qa_runs WHERE owner_user_id=$1 AND project_id=$2 AND run_id=$3
- ) SELECT q.*,a.answer_sequence,r.state,r.stage,r.artifact_id,c.points,c.charged_points,c.state reservation_state,
+ ) SELECT q.*,a.answer_sequence,r.state,r.stage,r.artifact_id,c.billing_policy,c.points,c.charged_points,c.state reservation_state,
  COALESCE((SELECT j.error_code FROM bb_jobs j WHERE j.owner_user_id=q.owner_user_id AND j.run_id=q.run_id AND j.subtype='project_qa_v1' LIMIT 1),
   CASE WHEN r.state='failed' THEN (SELECT e.payload->>'error_code' FROM bb_run_events e WHERE e.run_id=q.run_id AND e.state='failed' AND e.payload->>'error_code' IS NOT NULL ORDER BY e.seq DESC LIMIT 1) END) AS error_code FROM bb_project_qa_runs q
  JOIN bb_runs r ON r.id=q.run_id AND r.owner_user_id=q.owner_user_id LEFT JOIN bb_credit_reservations c ON c.run_id=r.id
  LEFT JOIN answers a ON a.run_id=q.run_id
  WHERE q.owner_user_id=$1 AND q.project_id=$2 AND q.run_id IN(SELECT run_id FROM included)
  ORDER BY (q.run_id=$3) DESC NULLS LAST,q.sequence DESC`,[owner,id,requested??null,d?.draft?.preparation_id??null])).rows;
- return {draft:d?.draft??empty(),revision:d?.revision??0,materials,prospectus:await projectFileSource(db,owner,id),price:d?.draft?.preparation_id?(commercial?{points:0,version:OUTCOME_PRICE_VERSION,...outcomeMetadata(0),quote_status:'pending_scope',scope_lines:[]}:LEGACY_PROJECT_QA_PRICE):PROJECT_QA_LIST_PRICE,runs:rows.map(r=>({run_id:r.run_id,sequence:r.sequence,...(answerSequence&&r.operation==='answer'?{answer_sequence:Number(r.answer_sequence)}:{}),operation:r.operation,state:r.state,stage:r.stage??null,error_code:r.error_code??null,created_at:date(r.created_at),manifest:r.manifest,...(r.manifest.pricing_mode==='outcome_cny_v1'?{...outcomeMetadata(r.manifest.points,r.manifest.points,1,r.manifest.price_version),scope_quote_id:r.manifest.scope_quote_id,quote_status:'ready' as const,scope_lines:r.manifest.scope_lines??[]}:{}),result:r.result??null,artifact_id:r.state==='succeeded'&&r.operation==='answer'?r.artifact_id:null,reserved_points:r.reservation_state==='held'?Number(r.points):0,charged_points:r.reservation_state==='settled'?Number(r.charged_points??r.points):0}))};
+ return {...(process.env.BB_USAGE_BILLING_QA_ENABLED==='1'&&process.env.BB_USAGE_BILLING_ENABLED==='1'&&process.env.BB_USAGE_BILLING_OWNERS?.split(',').map(x=>x.trim()).includes(owner)?{usage_billing_available:true}:{}),draft:d?.draft??empty(),revision:d?.revision??0,materials,prospectus:await projectFileSource(db,owner,id),price:d?.draft?.preparation_id?(commercial?{points:0,version:OUTCOME_PRICE_VERSION,...outcomeMetadata(0),quote_status:'pending_scope',scope_lines:[]}:LEGACY_PROJECT_QA_PRICE):PROJECT_QA_LIST_PRICE,runs:await Promise.all(rows.map(async r=>({...(r.billing_policy==='llm_usage_markup_v1'?{usage:(await usageBillingSummary(db,owner,r.run_id))!}:{}),run_id:r.run_id,sequence:r.sequence,...(answerSequence&&r.operation==='answer'?{answer_sequence:Number(r.answer_sequence)}:{}),operation:r.operation,state:r.state,stage:r.stage??null,error_code:r.error_code??null,created_at:date(r.created_at),manifest:r.manifest,...(r.manifest.pricing_mode==='outcome_cny_v1'?{...outcomeMetadata(r.manifest.points,r.manifest.points,1,r.manifest.price_version),scope_quote_id:r.manifest.scope_quote_id,quote_status:'ready' as const,scope_lines:r.manifest.scope_lines??[]}:{}),result:r.result??null,artifact_id:r.state==='succeeded'&&r.operation==='answer'?r.artifact_id:null,reserved_points:r.billing_policy==='llm_usage_markup_v1'?0:r.reservation_state==='held'?Number(r.points):0,charged_points:r.reservation_state==='settled'?Number(r.charged_points??r.points):0}))) };
+}
+async function qaUsageOffer(c:PoolClient,owner:string,projectId:string,points:number){
+ if(process.env.BB_USAGE_BILLING_QA_ENABLED!=='1')return {};
+ const s=usagePilotSnapshot(owner,String(points));if(!s)return {};
+ s.version=digest(JSON.stringify(s));
+ await c.query('UPDATE bb_project_qa_drafts SET usage_snapshot=$3 WHERE owner_user_id=$1 AND project_id=$2',[owner,projectId,s]);
+ return {usage_offer:usageBillingOffer(s)};
+}
+function acceptedQaUsage(row:any,version:string|undefined,points:number){
+ if(!version)return undefined;
+ const s=row.usage_snapshot as UsageBillingSnapshot;
+ if(!s||s.version!==version||BigInt(s.cap_points)>BigInt(points))throw conflict('QUOTE_CHANGED','用量计费方案已变化，请重新核对。');
+ return s;
 }
 export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:FastifyRequest)=>Promise<string>,commercial=false){
  const base='/api/v1/projects/:project_id/qa',id=(r:FastifyRequest)=>(r.params as {project_id:string}).project_id;
@@ -150,7 +168,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
   await transaction(db(),async c=>{const p=await project(c,user,pid,true);if(p.archived_at)throw conflict('INPUT_REVISION_CONFLICT','请先恢复项目。');
    const old=(await c.query('SELECT revision FROM bb_project_qa_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,pid])).rows[0];if((old?.revision??0)!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','问题清单已在其他页面修改，请刷新后核对。');
    if(b.draft.source&&!b.draft.preparation_id)await validateDirectDraft(c,user,pid,b.draft);else await validateDraft(c,user,pid,b.draft);
-   await c.query('INSERT INTO bb_project_qa_drafts(owner_user_id,project_id,revision,draft) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET revision=EXCLUDED.revision,draft=EXCLUDED.draft',[user,pid,b.expected_revision+1,b.draft]);await notify(c,user,pid,'project.qa_draft_saved',{revision:b.expected_revision+1});
+   await c.query('INSERT INTO bb_project_qa_drafts(owner_user_id,project_id,revision,draft) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET revision=EXCLUDED.revision,draft=EXCLUDED.draft,usage_snapshot=NULL',[user,pid,b.expected_revision+1,b.draft]);await notify(c,user,pid,'project.qa_draft_saved',{revision:b.expected_revision+1});
   });return readQa(db(),user,pid,undefined,r.headers[QA_HISTORY_CAPABILITY.header]===QA_HISTORY_CAPABILITY.value,commercial);
 
  });
@@ -161,17 +179,17 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    const row=(await c.query('SELECT * FROM bb_project_qa_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,pid])).rows[0];
    if(!row||row.revision!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','问题或材料已变化，请重新确认。');
    const d=row.draft as QaDraft;
-   if(d.source&&!d.preparation_id){await validateDirectDraft(c,user,pid,d,true);return {points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version};}
+   if(d.source&&!d.preparation_id){await validateDirectDraft(c,user,pid,d,true);return {points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version,...await qaUsageOffer(c,user,pid,PROJECT_QA_LIST_PRICE.points)};}
    const {p:prepared,materials}=await validateDraft(c,user,pid,d,true);
    if(b.included_followup_of){
     if(!commercial)throw conflict('QUOTE_CHANGED','请使用原任务服务入口核实续做范围。');
     const priceVersion=await validateIncludedQaFollowup(c,user,pid,b.included_followup_of,d.questions,d.requirements,prepared.manifest.source);
     return {points:0,price_version:priceVersion,...outcomeMetadata(0,0,1,priceVersion),quote_status:'ready',scope_lines:[]};
    }
-   if(!commercial)return {points:d.questions.length*LEGACY_PROJECT_QA_PRICE.points,price_version:LEGACY_PROJECT_QA_PRICE.version};
+   if(!commercial)return {points:d.questions.length*LEGACY_PROJECT_QA_PRICE.points,price_version:LEGACY_PROJECT_QA_PRICE.version,...await qaUsageOffer(c,user,pid,d.questions.length*LEGACY_PROJECT_QA_PRICE.points)};
    const snapshot=qaAnswerScope({source:prepared.manifest.source,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements});
    const scope=await requestScope(c,user,pid,'project_qa_answer',inputManifestHash(snapshot),snapshot);
-   return {points:scope.amount_fen,price_version:scope.price_version,...scopePriceMetadata(scope)};
+   return {points:scope.amount_fen,price_version:scope.price_version,...scopePriceMetadata(scope),...(isAutomaticPriceVersion(scope.price_version)?await qaUsageOffer(c,user,pid,scope.amount_fen):{})};
   });
  });
  app.post(base+'/runs',{schema:{body:qaSchemas.QaAnswerRequest,response:{200:qaSchemas.QaRunResponse}}},async r=>{
@@ -182,7 +200,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    if(d.source&&!d.preparation_id){
     const {source,materials,prospectus}=await validateDirectDraft(c,user,pid,d,true);
     if(b.expected_points!==PROJECT_QA_LIST_PRICE.points||b.price_version!==PROJECT_QA_LIST_PRICE.version||b.included_followup_of||b.scope_quote_id)throw conflict('QUOTE_CHANGED','整份问题清单固定价格已变化，请重新确认。');
-    return createRun(c,user,p,key,hash,{version:'project-qa-v1',operation:'answer',project_name:p.name,source,prospectus:prospectus!,preparation_id:null,questions:[],materials,requirements:d.requirements,use_knowledge:d.use_knowledge,cases:[],points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version});
+    return createRun(c,user,p,key,hash,{version:'project-qa-v1',operation:'answer',project_name:p.name,source,prospectus:prospectus!,preparation_id:null,questions:[],materials,requirements:d.requirements,use_knowledge:d.use_knowledge,cases:[],points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version},acceptedQaUsage(row,b.usage_policy_version,PROJECT_QA_LIST_PRICE.points));
    }
    const {p:prepared,materials,prospectus}=await validateDraft(c,user,pid,d,true);
    if(b.included_followup_of&&!commercial)throw conflict('QUOTE_CHANGED','请使用原任务服务入口核实续做范围。');
@@ -193,7 +211,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    const priceVersion=commercial?(scope?.price_version??includedVersion):LEGACY_PROJECT_QA_PRICE.version;
    if(points!==b.expected_points||b.price_version!==priceVersion||commercial&&!isOutcomePriceVersion(priceVersion))throw conflict('QUOTE_CHANGED','实际处理范围与费用已变化，请重新确认。');
    const cases:QaInput['cases']=[];if(d.use_knowledge)for(const q of d.questions){for(const item of await qaCaseSearch(c,q.question,3))if(!cases.some(x=>x.id===item.id)&&cases.length<40)cases.push(item);}
-   return createRun(c,user,p,key,hash,{...prepared.manifest,operation:'answer',prospectus:prospectus!,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements,cases,points,price_version:priceVersion!,...(scope?scopePriceMetadata(scope):commercial?{...outcomeMetadata(0,0,1,includedVersion!),quote_status:'ready' as const,scope_lines:[]}:{}),...(b.included_followup_of?{included_followup_of:b.included_followup_of}:{})});
+   return createRun(c,user,p,key,hash,{...prepared.manifest,operation:'answer',prospectus:prospectus!,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements,cases,points,price_version:priceVersion!,...(scope?scopePriceMetadata(scope):commercial?{...outcomeMetadata(0,0,1,includedVersion!),quote_status:'ready' as const,scope_lines:[]}:{}),...(b.included_followup_of?{included_followup_of:b.included_followup_of}:{})},(!commercial||isAutomaticPriceVersion(priceVersion))&&!b.included_followup_of?acceptedQaUsage(row,b.usage_policy_version,points):undefined);
   });return {run_id};
  });
 }

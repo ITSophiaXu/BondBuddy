@@ -1,6 +1,6 @@
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
-import {int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
+import {formatPoints,int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 import {isAutomaticCharge} from './commerce';
 import {billingTaskRechargeHrefForRequest} from './billing-task-recovery';
 import {UserFacingError} from './user-facing-error.js';
@@ -469,7 +469,7 @@ export class ProjectExecution {
     this.actions.closest('.authoring-actions')?.classList.toggle('is-preparing', !this.restoring && !activeRun && (!this.run || this.nextRequested));
     const block = this.startBlock(), blocked = block.reason;
     this.button('complete-source-information').hidden = !block.sourceGap || !this.materialsEditable;
-    this.button('execute-input').disabled = Boolean(blocked) || scopePending(this.quote?.quote) || Boolean(this.quote && (!isAutomaticCharge(this.quote.quote)&&(isCnyPrice(this.quote.quote)?int64(this.quote.shortage)>0n:int64(this.quote.balance.available)===0n)));
+    this.button('execute-input').disabled = Boolean(blocked) || scopePending(this.quote?.quote) || Boolean(this.quote && (!isAutomaticCharge(this.quote.quote)&&(!this.quote.quote?.usage_offer&&isCnyPrice(this.quote.quote)?int64(this.quote.shortage)>0n:int64(this.quote.balance.available)===0n)));
     this.button('execute-input').textContent = this.busy || this.starting ? (this.restoring ? '开始更新' : '正在提交…')
       : this.materialsEditable && this.materialBlock() ? '请先处理材料状态'
       : this.awaitingCredits ? '继续更新'
@@ -477,14 +477,14 @@ export class ProjectExecution {
     let quoteHost=this.actions.querySelector<HTMLElement>('#fixed-quote');
     if(!quoteHost){quoteHost=document.createElement('div');quoteHost.id='fixed-quote';quoteHost.setAttribute('aria-live','polite');this.actions.prepend(quoteHost);}
     const q=this.quote;
-    const insufficient=!!q&&(isCnyPrice(q.quote)?int64(q.shortage)>0n:int64(q.balance.available)===0n);
+    const insufficient=!!q&&(!q.quote?.usage_offer&&isCnyPrice(q.quote)?int64(q.shortage)>0n:int64(q.balance.available)===0n);
     quoteHost.hidden=(!insufficient&&!scopePending(q?.quote))||Boolean(activeRun)||Boolean(this.run&&!this.nextRequested);
     quoteHost.innerHTML=scopePending(q?.quote)?`<div class="fixed-quote"><h3>${esc(scopeStatusLabel(q?.quote))}</h3>${scopeLifecycleHtml(q?.quote)}<button type="button" class="text-button" id="refresh-quote">刷新范围报价</button></div>`:insufficient?`<div class="fixed-quote"><h3>${isCnyPrice(q?.quote)?'服务余额不足':'积分不足'}</h3><p>${isCnyPrice(q?.quote)?'本次总价 '+displayPrice(q?.quote)+'。':''}项目材料与补充要求已保留，当前没有启动更新任务。请到账号页查看余额与支付渠道状态；余额充足后返回项目点击继续更新。</p><a class="btn primary" href="${esc(this.rechargeLink())}">查看余额与支付状态</a><button type="button" class="text-button" id="refresh-quote">刷新余额</button></div>`:'';
     quoteHost.querySelector<HTMLButtonElement>('#refresh-quote')?.addEventListener('click',()=>{void this.action(()=>this.loadQuote(),'other','read');});
     let billingHint = this.actions.querySelector<HTMLElement>('#execution-credit-hint');
     if (!billingHint) { billingHint = document.createElement('p'); billingHint.id = 'execution-credit-hint'; billingHint.className = 'muted'; this.actions.querySelector('.start-buttons')!.before(billingHint); }
     billingHint.hidden = Boolean(activeRun || this.run && !this.nextRequested || q && int64(q.balance.available)===0n);
-    billingHint.textContent = this.automaticBilling?'发起任务后自动锁价并预留积分，成功交付后扣费；平台重试不重复收费。':this.commerceEnabled?'按成果付费；开始前显示本次范围与人民币总价，确认后预留，交付结算。':this.paidEnabled === false ? '当前为试用编制，本次不扣积分。'
+    billingHint.textContent = q?.quote?.usage_offer?'按实际输入、缓存和输出用量计费，系数 '+String(Number(q.quote.usage_offer.multiplier_bps)/10000)+'；本次封顶 '+formatPoints(q.quote.usage_offer.cap_points)+' 积分。平台失败退款。':this.automaticBilling?'发起任务后自动锁价并预留积分，成功交付后扣费；平台重试不重复收费。':this.commerceEnabled?'按成果付费；开始前显示本次范围与人民币总价，确认后预留，交付结算。':this.paidEnabled === false ? '当前为试用编制，本次不扣积分。'
       : '有积分即可开始，处理时按进度扣减；积分用完暂停，充值到账后继续。';
     this.node('#start-disabled-reason').textContent = blocked;
     this.node('#execution-message').textContent = this.message;
@@ -559,7 +559,7 @@ export class ProjectExecution {
       ${this.events.length ? `<ol class="execution-events">${authoringVisibleEvents(run,this.events).map(event => `<li><time>${esc(date(event.occurred_at))}</time><span>${esc(authoringEventLabel(event) ?? stages[event.stage ?? ''] ?? states[event.state])}${event.payload.completed_items !== undefined ? ` · 已处理 ${event.payload.completed_items}${event.payload.total_items != null ? ` / ${event.payload.total_items}` : ''} 项` : ''}</span></li>`).join('')}</ol>` : ''}
       ${needsRecharge ? `<div class="execution-summary" role="status"><strong>积分已用完，${run.state === 'paused' ? '任务已暂停' : '正在保存进度后暂停'}</strong><p>请到账号页查看积分与支付渠道状态；积分充足后自动继续本次任务，已完成的步骤不会重复执行。</p><a class="button primary" href="${esc(this.rechargeLink())}">查看积分与支付状态</a></div>` : ''}
       ${directQualityFailed?'<div class="execution-summary"><strong>本轮检查未通过，未作为正式成果交付，积分已退回。</strong><p>可查看具体检查项并下载标明问题的修订工作稿。</p><button class="button secondary" type="button" id="show-direct-work-draft">查看工作稿与检查结果</button><div id="direct-work-draft-detail" role="status"></div></div>':''}
-      ${authoringCreditReceipt(run,this.charge?.progress,this.charge?.quote&&this.charge.state?{...this.charge.quote,state:this.charge.state}:undefined,this.chargeError)}
+      ${authoringCreditReceipt(run,this.charge?.progress,this.charge?.quote&&this.charge.state?{...this.charge.quote,state:this.charge.state}:undefined,this.chargeError,this.charge?.usage)}
       <p class="muted">${activeRun ? '关闭页面不会取消任务。编制开始后材料已锁定，仅可查看。' : this.nextRequested ? '补充材料或修改要求将用于下一轮编制，旧成果仍会保留。' : '本次材料已锁定。点击“继续修改”后可为下一轮补充材料或修改要求，旧成果仍会保留。'}</p>
       <div class="form-actions">${activeRun ? '<button class="button secondary" type="button" id="cancel-run">停止本次任务</button>' + (run.state === 'running' && this.charge?.progress?.pause_requested || run.stage === 'user_paused' || run.stage === 'credits_exhausted' ? '<button class="button secondary" type="button" id="resume-run">继续本次任务</button>' : '') : ''}${run.state === 'paused' && run.stage === 'capability_not_ready' && !repeatedPause
         ? this.resumeVerified ? '<button class="button secondary" type="button" id="resume-run">继续更新</button>'
@@ -687,8 +687,8 @@ export class ProjectExecution {
       if (this.preflight.status === 'blocked') return;
       if(this.preflight.billing_mode==='fixed_credits'||this.commerceEnabled){
         if(!this.quote || scopePending(this.quote.quote) || int64(this.quote.balance.available)===0n)await this.action(()=>this.loadQuote(),'other','read');
-        if(!this.quote?.enabled || !this.quote.quote || scopePending(this.quote.quote) || (!isAutomaticCharge(this.quote.quote)&&(isCnyPrice(this.quote.quote)?int64(this.quote.shortage)>0n:int64(this.quote.balance.available)===0n)))return;
-        if(isCnyPrice(this.quote.quote)){
+        if(!this.quote?.enabled || !this.quote.quote || scopePending(this.quote.quote) || (!isAutomaticCharge(this.quote.quote)&&(!this.quote.quote?.usage_offer&&isCnyPrice(this.quote.quote)?int64(this.quote.shortage)>0n:int64(this.quote.balance.available)===0n)))return;
+        if(this.quote.quote.usage_offer||isCnyPrice(this.quote.quote)){
           const input=this.input,quote=this.quote;
           if(!await confirmCnyTask('确认募集书任务费用',quote.quote!,`按已保存材料与要求执行，输入版本 ${input.input_revision}。本次仅处理所确认的目标和范围，生成工作稿。`))return;
           if(!this.active||this.input?.input_hash!==input.input_hash||this.quote!==quote){this.message='材料或报价已变化，请重新核对。';return;}
@@ -1001,7 +1001,7 @@ export class ProjectExecution {
       if (this.active && this.run?.run_id === run.run_id && readVersion === this.runReadVersion && this.run.state === run.state) {
         const balanceChanged = charge.progress?.policy === 'authoring_balance_v2' &&
           (charge.progress.charged_points !== this.charge?.progress?.charged_points || charge.progress.available_points !== this.charge?.progress?.available_points);
-        this.charge = charge; this.chargeError = run.billing_mode === 'fixed_credits' && (!charge.quote || !charge.state);
+        this.charge = charge; this.chargeError = run.billing_mode === 'fixed_credits' && (!charge.usage&&(!charge.quote || !charge.state));
         if (balanceChanged) window.dispatchEvent(new Event('bondbuddy:credits-changed'));
       } else if(this.active && this.run) this.chargeRefreshPending = true;
     } catch { if (this.active && this.run?.run_id === run.run_id && readVersion === this.runReadVersion && this.run.state === run.state) { this.charge = undefined; this.chargeError = true; } else if(this.active && this.run) this.chargeRefreshPending = true; }
