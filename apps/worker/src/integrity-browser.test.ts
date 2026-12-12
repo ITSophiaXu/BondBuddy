@@ -46,11 +46,15 @@ test('MOT search provider is scoped to that site, host, tenant assets and query 
  for(const url of ['https://api.so-gov.cn/feedback','https://api.so-gov.cn/query/other','https://chatapi.so-gov.cn/ask/v4/token','https://file.so-gov.cn/cps/pro/other/css/govSearchPc.css','http://api.so-gov.cn/query/s','https://api.so-gov.cn.evil.test/query/s'])assert.equal(integrityBrowserUrlAllowed(mot,url),false,url);
 });
 test('MOA resources share provider assets but cannot access another tenant',()=>{
- const moa=INTEGRITY_SITES.find(s=>s.id==='agriculture')!,mot=INTEGRITY_SITES.find(s=>s.id==='transport')!;
+ const moa=INTEGRITY_SITES.find(s=>s.id==='agriculture')!,mot=INTEGRITY_SITES.find(s=>s.id==='transport')!,stats=INTEGRITY_SITES.find(s=>s.id==='statistics')!;
  for(const url of ['https://p.so-gov.cn/custom/bm21000007zw/css/search.css','https://file.so-gov.cn/cps/pro/bm21000007/css/govSearchPc.css','https://file.so-gov.cn/cps/pro/bgt_moa/css/image/cover.png']){
-  assert.equal(integrityBrowserUrlAllowed(moa,url),true);assert.equal(integrityBrowserUrlAllowed({...site,id:'official-directory'},url),true);assert.equal(integrityBrowserUrlAllowed(mot,url),false);
+  assert.equal(integrityBrowserUrlAllowed(moa,url),true);assert.equal(integrityBrowserUrlAllowed({...site,id:'official-directory'},url),true);assert.equal(integrityBrowserUrlAllowed(mot,url),false);assert.equal(integrityBrowserUrlAllowed(stats,url),false);
  }
  assert.equal(integrityBrowserUrlAllowed(moa,'https://p.so-gov.cn/custom/BM19000004/css/search.css'),false);
+ for(const url of ['https://p.so-gov.cn/web/pc/enterprise/css/swiper-bundle.min.css','https://p.so-gov.cn/custom/bm36000002-ai/css/search.css','https://p.so-gov.cn//custom/bm36000002/image/email2.png','https://file.so-gov.cn/cps/pro/bm36000002/css/govSearchPc.css','https://file.so-gov.cn/cps/pro/bm36000002-ai/css/a/a.png','https://api.so-gov.cn/query/s']){
+  assert.equal(integrityBrowserUrlAllowed(stats,url),true,url);assert.equal(integrityBrowserUrlAllowed({...site,id:'official-directory'},url),true,url);
+ }
+ for(const url of ['https://p.so-gov.cn/custom/BM19000004/css/search.css','https://api.so-gov.cn/feedback','https://chatapi.so-gov.cn/ask/v4/token'])assert.equal(integrityBrowserUrlAllowed(stats,url),false,url);
 });
 test('observed MOT/MOA search initialization dependencies stay restricted to exact paths and tenants',()=>{
  const mot=INTEGRITY_SITES.find(s=>s.id==='transport')!,moa=INTEGRITY_SITES.find(s=>s.id==='agriculture')!;

@@ -7,7 +7,7 @@ import {integrityBrowserUrlAllowed} from './integrity-browser-network.js';
 export const INTEGRITY_RESULT_STABLE_MS=2000;
 export const INTEGRITY_ZERO_CONFIRM_MS=5000;
 const MAX_RESPONSE_BYTES=2_000_000;
-const telemetry=/(?:^|\/)(?:analytics|telemetry|beacon|collect|tracking|track|statistics)(?:\/|$)/i;
+const telemetry=/(?:^|\/)(?:analytics|telemetry|beacon|collect|tracking|track|statistics|visit|recommend|suggest|autocomplete|website-guess|hotword|rankword)(?:\/|$)/i;
 export function integrityRequestCarriesQuery(request:Request,site:IntegritySite,query:string):boolean{
  try{
   if(!['document','xhr','fetch'].includes(request.resourceType())||!integrityBrowserUrlAllowed(site,request.url()))return false;
@@ -17,21 +17,28 @@ export function integrityRequestCarriesQuery(request:Request,site:IntegritySite,
  }catch{return false;}
 }
 
-/** Only explicit totals/result arrays are evidence; an empty object or HTTP 200 is not zero. */
+const ZERO_MESSAGE=/未(?:检索|查询|搜索)到.{0,30}(?:结果|信息|记录|内容)|未能搜到您想要的内容|没有找到.{0,30}(?:结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|暂无(?:相关)?(?:数据|记录|信息)|no results found/i;
+const TOTAL_KEYS=['total','totalCount','total_count','totalHits','numFound','recordsTotal','totalSearch','totalRecord','totalRow','totalNum','hitCount'];
+const ARRAY_KEYS=['list','rows','records','items','results','content','dataList','resultList','lists'];
+const RESULT_CONTAINER=/(?:data|result|page|pagination|response|search|hits|documents|vos)/i;
+const NON_RESULT_CONTAINER=/(?:hot|recommend|suggest|popular|recent|param|query|request|filter|facet|setting|config|menu|nav|sidebar|related|interest|classification|qtObj)/i;
+
+/** Only explicit totals/result arrays/zero messages are evidence; an empty object or HTTP 200 is not zero. */
 export function integrityResponseCount(value:unknown):{count?:number;invalid?:boolean}{
  if(Array.isArray(value))return {count:value.length};
  if(!value||typeof value!=='object')return {};
  const root=value as Record<string,unknown>;
- if(root.success===false||root.error&&root.error!=='0'||typeof root.code==='number'&&root.code>=400)return {invalid:true};
+ if(root.success===false||root.ok===false||root.error&&root.error!=='0'||typeof root.code==='number'&&root.code>=400)return {invalid:true};
  const counts:number[]=[],lengths:number[]=[];
  const visit=(object:Record<string,unknown>,depth:number)=>{
-  for(const key of ['total','totalCount','total_count','totalHits','numFound','recordsTotal']){
+  for(const key of TOTAL_KEYS){
    const raw=object[key],n=typeof raw==='number'?raw:typeof raw==='string'&&/^\d+$/.test(raw)?Number(raw):undefined;
    if(n!==undefined&&Number.isSafeInteger(n)&&n>=0)counts.push(n);
   }
-  for(const key of ['list','rows','records','items','results','content'])if(Array.isArray(object[key]))lengths.push(object[key].length);
-  if(depth<3)for(const key of ['data','result','page','pagination','response']){
-   const child=object[key];if(child&&typeof child==='object'&&!Array.isArray(child))visit(child as Record<string,unknown>,depth+1);
+  for(const key of ARRAY_KEYS)if(Array.isArray(object[key]))lengths.push(object[key].length);
+  if(depth<4)for(const [key,child]of Object.entries(object)){
+   if(NON_RESULT_CONTAINER.test(key)||!RESULT_CONTAINER.test(key))continue;
+   if(child&&typeof child==='object'&&!Array.isArray(child))visit(child as Record<string,unknown>,depth+1);
   }
  };
  visit(root,0);
@@ -40,10 +47,12 @@ export function integrityResponseCount(value:unknown):{count?:number;invalid?:bo
   return {count:counts[0]};
  }
  if(lengths.length&&lengths.every(n=>n===lengths[0]))return {count:lengths[0]};
+ const message=typeof root.msg==='string'?root.msg:typeof root.message==='string'?root.message:'';
+ if(message&&ZERO_MESSAGE.test(message))return {count:0};
  return {};
 }
 
-type ObservedRequest={request:Request;frame?:Frame;document:string;key:string;navigation:boolean;pending:boolean;ok:boolean;finishedAt:number;count?:number;jsonUnknown?:boolean;invalid?:boolean;requiresData?:boolean;status?:number;error?:string};
+type ObservedRequest={request:Request;frame?:Frame;document:string;key:string;navigation:boolean;carries:boolean;pending:boolean;ok:boolean;finishedAt:number;count?:number;jsonUnknown?:boolean;invalid?:boolean;requiresData?:boolean;serverRenderedQuery?:boolean;status?:number;error?:string};
 /** Query-scoped network evidence, kept alive through the final screenshot check. */
 export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,query:string){
  const records=new Map<Request,ObservedRequest>(),queryDocuments=new Map<Frame,string>();
@@ -68,7 +77,7 @@ export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,
    if(redirect){records.delete(redirect.request);}
    if(navigation&&frame)queryDocuments.set(frame,request.url());
    else if(carries&&frame)queryDocuments.set(frame,frame.url());
-   records.set(request,{request,frame,document:navigation?request.url():frame!.url(),key:request.method()+' '+request.url()+' '+(request.postData()??''),navigation,pending:true,ok:false,finishedAt:0});
+   records.set(request,{request,frame,document:navigation?request.url():frame!.url(),key:request.method()+' '+request.url()+' '+(request.postData()??''),navigation,carries:carries||!!redirect?.carries,pending:true,ok:false,finishedAt:0});
    revision++;
   }catch{/* Detached frames are not visible evidence. */}
  };
@@ -90,7 +99,12 @@ export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,
      const body=await response.body();
      if(body.length<=MAX_RESPONSE_BYTES){
       const source=body.toString('utf8').replace(/<!--[^]*?-->/g,'').replace(/<script\b[^>]*type\s*=\s*["']application\/(?:ld\+)?json["'][^>]*>[^]*?<\/script\s*>/gi,'').replace(/<script\s*>\s*<\/script\s*>/gi,'');
-      record.requiresData=/<script\b|<iframe\b|\bonload\s*=/i.test(source);
+      const hasScript=/<script\b|<iframe\b|\bonload\s*=/i.test(source);
+      // A server-rendered HTML search result echoes the submitted query in its
+      // raw HTTP response body, unlike a static SPA shell whose initial zero is
+      // a placeholder before client scripts fetch results.
+      record.serverRenderedQuery=record.carries&&source.includes(query);
+      record.requiresData=hasScript&&!record.serverRenderedQuery;
      }
     }
    }else if(record.ok&&response){
@@ -115,19 +129,24 @@ export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,
    // identical request in the same document can replace its outcome. Different
    // query/body parameters may select different datasets at the same endpoint.
    const latest=new Map<string,ObservedRequest>();
-   for(const r of records.values())if(!r.frame&&r.navigation){const matches=frames.filter(f=>f.url()===r.document);if(matches.length===1){r.frame=matches[0];queryDocuments.set(r.frame,r.document);}}
+   for(const r of records.values())if(r.navigation&&(!r.frame||(!frames.includes(r.frame)&&r.frame.url()!==r.document))){const matches=frames.filter(f=>f.url()===r.document);if(matches.length===1){r.frame=matches[0];queryDocuments.set(r.frame,r.document);}}
    const active=[...records.values()].filter((r):r is ObservedRequest&{frame:Frame}=>!!r.frame&&frames.includes(r.frame)&&r.frame.url()===r.document);
    for(const r of active)latest.set(frames.indexOf(r.frame)+' '+r.key,r);
    const current=[...latest.values()],data=current.filter(r=>!r.navigation),pending=active.some(r=>r.pending);
+   const endpoint=(r:ObservedRequest)=>{try{const u=new URL(r.request.url());return u.origin+u.pathname;}catch{return '';}};
+   const queryEndpoints=new Set(data.filter(r=>r.carries).map(endpoint));
+   const serverRenderedFrames=new Set(current.filter(r=>r.navigation&&!r.pending&&r.ok&&r.serverRenderedQuery).map(r=>r.frame));
+   const evidenceData=queryEndpoints.size?data.filter(r=>r.carries||queryEndpoints.has(endpoint(r))):serverRenderedFrames.size?data.filter(r=>serverRenderedFrames.has(r.frame)):data;
    const failure=current.find(r=>!r.pending&&!r.ok),failed=!!failure;
    const success=current.some(r=>!r.pending&&r.ok);
    const finishedAt=Math.max(0,...current.map(r=>r.finishedAt));
    return {revision,pending,failed,httpStatus:failure?.status,error:failure?.error,ready:success&&!pending&&!failed,finishedAt,
     freshDocument:current.some(r=>r.navigation&&!r.pending&&r.ok),
-    explicitZero:data.length>0&&data.every(r=>r.count===0&&!r.invalid),
-    countConflict:data.some(r=>r.invalid),
-    zeroAllowed:!(current.some(r=>r.navigation&&r.requiresData)&&!data.length)&&!data.some(r=>r.invalid||r.jsonUnknown||r.count!==undefined&&r.count!==0),
-    positiveAllowed:!data.some(r=>r.invalid)&&(!data.length||!data.every(r=>r.count===0)),
+    serverRenderedQuery:serverRenderedFrames.size>0,
+    explicitZero:evidenceData.length>0&&evidenceData.every(r=>r.count===0&&!r.invalid),
+    countConflict:evidenceData.some(r=>r.invalid),
+    zeroAllowed:!(current.some(r=>r.navigation&&r.requiresData)&&!evidenceData.length&&!serverRenderedFrames.size)&&!evidenceData.some(r=>r.invalid||r.jsonUnknown||r.count!==undefined&&r.count!==0),
+    positiveAllowed:!evidenceData.some(r=>r.invalid)&&(!evidenceData.length||!evidenceData.every(r=>r.count===0)),
    };
   },
   close(){closed=true;context.off('request',started);context.off('response',response);context.off('requestfinished',finished);context.off('requestfailed',failed);},
