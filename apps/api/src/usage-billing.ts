@@ -1,11 +1,11 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {Pool,PoolClient} from 'pg';
-import {USAGE_BILLING_POLICY,USAGE_COST_SCALE,usageInteger,usagePoints,validateUsageRate,priceUsage,type UsageBillingSnapshot,type UsageBillingSummary,type UsageCounts} from '@bondbuddy/contracts';
+import {USAGE_ADMISSION_MESSAGES,USAGE_PLATFORM_FAULT_CODES,USAGE_BILLING_POLICY,USAGE_COST_SCALE,usageInteger,usagePoints,validateUsageRate,priceUsage,type UsageBillingSnapshot,type UsageBillingSummary,type UsageCounts} from '@bondbuddy/contracts';
 import {creditBalanceExact,lockCreditAccount,assertCreditIssuanceFits} from './billing.js';
 import {transaction,uid,digest,Problem,missing} from './data.js';
 const cost=(v:string):bigint=>{if(typeof v!=='string'||!/^(0|[1-9][0-9]{0,79})$/.test(v))throw new Problem(422,'VALIDATION_FAILED','Invalid exact usage cost');return BigInt(v);};
 const min=(...n:bigint[])=>n.reduce((a,b)=>a<b?a:b);
-const terminal=(s:string)=>['succeeded','failed','rejected','cancelled'].includes(s);
+const terminal=(s:string)=>['succeeded','failed','rejected','cancelled','test_completed'].includes(s);
 export function validateUsageSnapshot(s:UsageBillingSnapshot){
  validateUsageRate(s.rate);
  if(!s.version||usageInteger(s.multiplier_bps)===0n||usageInteger(s.cap_points)===0n||usageInteger(s.budget_points)===0n||usageInteger(s.budget_points)>usageInteger(s.cap_points)||cost(s.platform_budget_units)===0n)throw new Problem(422,'VALIDATION_FAILED','Explicit usage pricing, cap and budgets required');
@@ -41,7 +41,7 @@ async function hold(c:PoolClient,row:any,amount:bigint){
 }
 async function useHeld(c:PoolClient,row:any,amount:bigint,charge:boolean){
  let left=amount;
- const allocations=(await c.query(`SELECT a.*,l.remaining,l.frozen FROM bb_credit_allocations a JOIN bb_credit_lots l ON l.id=a.lot_id AND l.owner_user_id=$2 WHERE a.reservation_id=$1 ORDER BY l.id FOR UPDATE OF a,l`,[row.id,row.owner_user_id])).rows;
+ const allocations=(await c.query(`SELECT a.*,l.remaining,l.frozen FROM bb_credit_allocations a JOIN bb_credit_lots l ON l.id=a.lot_id AND l.owner_user_id=$2 WHERE a.reservation_id=$1 ORDER BY CASE WHEN l.source='purchase' THEN 1 ELSE 0 END ${charge?'ASC':'DESC'},l.expires_at ${charge?'ASC NULLS LAST':'DESC NULLS FIRST'},l.created_at ${charge?'ASC':'DESC'},l.id ${charge?'ASC':'DESC'} FOR UPDATE OF a,l`,[row.id,row.owner_user_id])).rows;
  for(const a of allocations){const take=min(left,BigInt(a.points)-BigInt(a.charged_points??0));if(take===0n)continue;
   await c.query('UPDATE bb_credit_lots SET frozen=frozen-$2,remaining=remaining-$3 WHERE id=$1',[a.lot_id,String(take),charge?String(take):'0']);
   if(charge)await c.query('UPDATE bb_credit_allocations SET charged_points=charged_points+$3 WHERE reservation_id=$1 AND lot_id=$2',[row.id,a.lot_id,String(take)]);
@@ -90,6 +90,13 @@ export function frozenUsageCost(s:UsageBillingSnapshot,modelId:string,dispatched
  const card={...s.rate,effective_from:s.rate.calendar.from+'T00:00:00+08:00',effective_until:s.rate.calendar.until+'T00:00:00+08:00'};
  return priceUsage(card,{provider:s.rate.provider,model_id:modelId,dispatched_at:dispatchedAt},usage);
 }
+export async function hasUsagePlatformFault(db:Pool|PoolClient,owner:string,runId:string):Promise<boolean>{
+ const row=await db.query(`SELECT 1 FROM bb_model_call_attempt_runtime t
+   JOIN bb_model_call_attempts a ON a.id=t.attempt_id AND a.owner_user_id=t.owner_user_id
+   JOIN bb_jobs j ON j.id=a.job_id AND j.owner_user_id=a.owner_user_id
+   WHERE j.owner_user_id=$1 AND j.run_id=$2 AND t.error_code=ANY($3::text[]) LIMIT 1`,[owner,runId,USAGE_PLATFORM_FAULT_CODES]);
+ return !!row.rowCount;
+}
 export async function finalizeUsageBilling(c:PoolClient,owner:string,runId:string){
  const {run,row}=await locked(c,owner,runId);if(!terminal(run.state)||row.state!=='held')return;
  const held=(await c.query(`SELECT COALESCE(sum(points-COALESCE(charged_points,0)),0)::text amount FROM bb_credit_allocations WHERE reservation_id=$1`,[row.id])).rows[0];
@@ -97,7 +104,7 @@ export async function finalizeUsageBilling(c:PoolClient,owner:string,runId:strin
  await c.query("UPDATE bb_usage_request_billing SET state='unknown',held_points=0,updated_at=now() WHERE reservation_id=$1 AND state='prepared'",[row.id]);
  // Conservatively refund unsuccessful/cancelled tasks; a partial deliverable may be
  // retained only through a separately verified successful task, never guessed here.
- const refund=run.state!=='succeeded',charged=BigInt(row.charged_points??0);
+ const refund=run.state!=='succeeded'||await hasUsagePlatformFault(c,owner,runId),charged=BigInt(row.charged_points??0);
  if(refund&&charged){await assertCreditIssuanceFits(c,owner,charged);
   const slices=(await c.query('SELECT a.*,l.source,l.expires_at FROM bb_credit_allocations a JOIN bb_credit_lots l ON l.id=a.lot_id WHERE a.reservation_id=$1 AND a.charged_points>0 ORDER BY l.id',[row.id])).rows;
   for(const a of slices){const points=BigInt(a.charged_points),id=uid(),source=a.source==='purchase'?'purchase':a.source==='subscription'?'subscription':'correction';
@@ -111,17 +118,32 @@ export async function finalizeUsageBilling(c:PoolClient,owner:string,runId:strin
 }
 export async function reconcileUsageBilling(pool:Pool,owner:string,runId:string){return transaction(pool,c=>finalizeUsageBilling(c,owner,runId));}
 export async function usageBillingSummary(db:Pool|PoolClient,owner:string,runId:string):Promise<UsageBillingSummary|null>{
- const row=(await db.query(`SELECT c.*,r.state run_state,q.unknown,q.pending,q.held,q.updated_at FROM bb_credit_reservations c JOIN bb_runs r ON r.id=c.run_id AND r.owner_user_id=c.owner_user_id
+ const row=(await db.query(`SELECT c.*,r.state run_state,q.unknown,q.pending,q.held,q.updated_at,(SELECT error_code FROM bb_jobs WHERE run_id=r.id AND owner_user_id=r.owner_user_id ORDER BY updated_at DESC LIMIT 1) failure_code FROM bb_credit_reservations c JOIN bb_runs r ON r.id=c.run_id AND r.owner_user_id=c.owner_user_id
  CROSS JOIN LATERAL (SELECT count(*) FILTER(WHERE state='unknown')::int unknown,count(*) FILTER(WHERE state='prepared')::int pending,COALESCE(sum(held_points),0)::text held,COALESCE(max(updated_at),c.created_at) updated_at FROM bb_usage_request_billing WHERE reservation_id=c.id) q
  WHERE c.owner_user_id=$1 AND c.run_id=$2 AND c.billing_policy=$3`,[owner,runId,USAGE_BILLING_POLICY])).rows[0];if(!row)return null;
  const request=row;
  const s=row.usage_snapshot as UsageBillingSnapshot;
- return {policy:USAGE_BILLING_POLICY,state:row.state,charged_points:String(row.charged_points??0),refunded_points:String(row.usage_refunded_points),reserved_points:request.held,cap_points:s.cap_points,budget_points:s.budget_points,rate_version:s.rate.version,multiplier_bps:s.multiplier_bps,unknown_requests:request.unknown,pending_requests:request.pending,updated_at:new Date(request.updated_at).toISOString(),finalization_pending:terminal(row.run_state)&&row.state==='held'};
+ return {...(USAGE_ADMISSION_MESSAGES[row.failure_code]?{failure_code:row.failure_code}:{}),policy:USAGE_BILLING_POLICY,state:row.state,charged_points:String(row.charged_points??0),refunded_points:String(row.usage_refunded_points),reserved_points:request.held,cap_points:s.cap_points,budget_points:s.budget_points,rate_version:s.rate.version,multiplier_bps:s.multiplier_bps,unknown_requests:request.unknown,pending_requests:request.pending,updated_at:new Date(request.updated_at).toISOString(),finalization_pending:terminal(row.run_state)&&row.state==='held'};
 }
 
-/** Called by the existing API maintenance timer, including after enrollment is disabled. */
-export async function reconcilePendingUsageBilling(pool:Pool){
- const rows=(await pool.query(`SELECT c.owner_user_id,c.run_id FROM bb_credit_reservations c JOIN bb_runs r ON r.id=c.run_id AND r.owner_user_id=c.owner_user_id WHERE c.billing_policy=$1 AND c.state='held' AND r.state IN ('succeeded','failed','rejected','cancelled') ORDER BY c.created_at LIMIT 20`,[USAGE_BILLING_POLICY])).rows;
- let pending=0;for(const row of rows){try{await reconcileUsageBilling(pool,row.owner_user_id,row.run_id);}catch{pending++;}}
+type FinalizationFailure={run_id:string;reservation_id:string;code:string;attempts:number;next_at:string};
+const failureCode=(error:unknown)=>{const code=(error as {code?:unknown})?.code;return typeof code==='string'&&/^[A-Z0-9_]{1,64}$/.test(code)?code:'USAGE_FINALIZATION_FAILED';};
+/** Existing API maintenance; due-time ordering/backoff prevents a failed head from starving later tasks. */
+export async function reconcilePendingUsageBilling(pool:Pool,onFailure:(failure:FinalizationFailure)=>void=failure=>console.error(JSON.stringify({kind:'usage_billing_finalization_failed',...failure}))){
+ const rows=await transaction(pool,async c=>{
+  const due=(await c.query(`SELECT c.id,c.owner_user_id,c.run_id FROM bb_credit_reservations c JOIN bb_runs r ON r.id=c.run_id AND r.owner_user_id=c.owner_user_id
+   WHERE c.billing_policy=$1 AND c.state='held' AND c.usage_finalize_next_at<=clock_timestamp()
+   AND r.state IN ('succeeded','failed','rejected','cancelled','test_completed')
+   ORDER BY c.usage_finalize_next_at,c.created_at,c.id LIMIT 20 FOR UPDATE OF c SKIP LOCKED`,[USAGE_BILLING_POLICY])).rows;
+  if(due.length)await c.query("UPDATE bb_credit_reservations SET usage_finalize_next_at=clock_timestamp()+interval '30 seconds' WHERE id=ANY($1::text[])",[due.map(r=>r.id)]);
+  return due;
+ });
+ let pending=0;for(const row of rows){try{await reconcileUsageBilling(pool,row.owner_user_id,row.run_id);}catch(error){
+  pending++;const code=failureCode(error);
+  const saved=(await pool.query(`UPDATE bb_credit_reservations SET usage_finalize_attempts=usage_finalize_attempts+1,
+   usage_finalize_last_error=$2,usage_finalize_next_at=clock_timestamp()+LEAST(300,5*power(2,LEAST(usage_finalize_attempts,6)))*interval '1 second'
+   WHERE id=$1 AND state='held' RETURNING usage_finalize_attempts,usage_finalize_next_at`,[row.id,code])).rows[0];
+  if(saved)onFailure({run_id:row.run_id,reservation_id:row.id,code,attempts:saved.usage_finalize_attempts,next_at:new Date(saved.usage_finalize_next_at).toISOString()});
+ }}
  return {attempted:rows.length,pending};
 }
