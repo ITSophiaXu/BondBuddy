@@ -1401,7 +1401,7 @@ export function createServer(settings: Settings = {}) {
   });
   app.post('/api/v1/runs/execute',{schema:{body:schemas.ExecuteRequest}},async (request,reply)=>{
     const user=await owner(request);
-    const b=body<{execution_request_id:string;project_id:string;input_revision:number;input_hash:string;task_kind:string;input_manifest_ref:string;storage_origin:string;workspace_id:string;quote_id?:string;test_grant_id?:string;user_prompt?:string}>(request);
+    const b=body<{execution_request_id:string;project_id:string;input_revision:number;input_hash:string;task_kind:string;input_manifest_ref:string;storage_origin:string;workspace_id:string;usage_policy_version?:string;quote_id?:string;test_grant_id?:string;user_prompt?:string}>(request);
     const traceId=uid();
     const requestHash=digest(canonical({project_id:b.project_id,input_revision:b.input_revision,input_hash:b.input_hash,task_kind:b.task_kind,input_manifest_ref:b.input_manifest_ref,storage_origin:b.storage_origin,workspace_id:b.workspace_id,...(b.quote_id?{quote_id:b.quote_id}:{}),...(b.user_prompt?{user_prompt_sha256:digest(b.user_prompt)}:{}),...(b.test_grant_id?{channel:'non_production_test',test_grant_id:b.test_grant_id}:{})}));
     const rawExecutionKey=executionKeyStorage(b.execution_request_id);
@@ -1560,7 +1560,7 @@ export function createServer(settings: Settings = {}) {
       if(paidAuthoring && !testGrantId && ['update','generation'].includes(lockedKind)) {
         if(!classifyFixedPrice(input.rows[0].manifest).task)
           throw new Problem(422,'INPUT_REQUIRED','请补齐项目信息和已上传的原稿信息，保存当前输入后重新获取报价。');
-        await reserveCredits(client,user,q.rows[0],b.quote_id,input.rows[0],currentProject,undefined,commercial);
+        await reserveCredits(client,user,q.rows[0],b.quote_id,input.rows[0],currentProject,undefined,commercial,b.usage_policy_version);
       }
       if(prepared)await prepared.register(client,{kind:'run_execute',runId,inputRevision:b.input_revision,inputHash:b.input_hash,materialVersions:input.rows[0].material_versions});
       await recordOperation(client,{owner:user,projectId:b.project_id,runId,requestId:request.id,traceId:runId,kind:'execute',status:'submitted',inputRevision:b.input_revision,inputHash:b.input_hash});

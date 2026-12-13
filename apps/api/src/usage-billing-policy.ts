@@ -1,4 +1,6 @@
 import {usageBillingOffer,type UsageBillingSnapshot} from '@bondbuddy/contracts';
+import {isDeepStrictEqual} from 'node:util';
+import {Problem} from './data.js';
 import {validateUsageSnapshot} from './usage-billing.js';
 /** Release configuration only. No tariff/K/default customer enrollment. */
 export function usagePilotSnapshot(owner:string,points:string,env:NodeJS.ProcessEnv=process.env):UsageBillingSnapshot|undefined{
@@ -15,3 +17,8 @@ export function usagePilotSnapshot(owner:string,points:string,env:NodeJS.Process
  return {...s,cap_points:String(cap),budget_points:String(BigInt(s.budget_points)<cap?BigInt(s.budget_points):cap)};
 }
 export {usageBillingOffer};
+
+export function assertUsagePolicyAcceptance(owner:string,s:UsageBillingSnapshot,version:string|undefined,env:NodeJS.ProcessEnv=process.env){
+ const current=usagePilotSnapshot(owner,s.cap_points,env);
+ if(!version||version!==s.version||!current||!isDeepStrictEqual(current,s))throw new Problem(409,'QUOTE_CHANGED','按量方案未确认、已变化或试点已暂停；本次未启动，请重新核对报价。');
+}

@@ -1,4 +1,4 @@
-import {usagePilotSnapshot,usageBillingOffer} from './usage-billing-policy.js';
+import {assertUsagePolicyAcceptance,usagePilotSnapshot,usageBillingOffer} from './usage-billing-policy.js';
 import {createUsageReservation} from './usage-billing.js';
 import {isAutomaticPriceVersion,int64,serializeInt64,safeBillingNumber,addInt64,subtractInt64,minInt64,shortageInt64,formatFen} from '@bondbuddy/contracts';
 import type { Pool, PoolClient } from 'pg';
@@ -131,7 +131,7 @@ export async function quoteCredits(pool:Pool,owner:string,projectId:string,revis
 }
 
 /** Called in the same transaction as the new run and queue insertion. No browser price is accepted. */
-export async function reserveCredits(c: PoolClient, owner: string, run: any, quoteId: string | undefined, input: any, currentProject: any, reviewIntentHash?: string, commercial=false) {
+export async function reserveCredits(c: PoolClient, owner: string, run: any, quoteId: string | undefined, input: any, currentProject: any, reviewIntentHash?: string, commercial=false,usagePolicyVersion?:string) {
   if (!quoteId) throw new Problem(409, 'QUOTE_REQUIRED', '请确认本次任务报价后开始。');
   const quote = (await c.query('SELECT * FROM bb_credit_quotes WHERE owner_user_id=$1 AND id=$2', [owner, quoteId])).rows[0];
   if (!quote || quote.project_id !== run.project_id || (reviewIntentHash ? quote.intent_hash !== reviewIntentHash : quote.intent_hash !== null || quote.input_revision !== run.input_revision || quote.input_hash.trim() !== run.input_hash.trim()))
@@ -149,9 +149,11 @@ export async function reserveCredits(c: PoolClient, owner: string, run: any, quo
   if (!outcome&&(price!.id !== quote.price_version || int64(price!.prices[quote.task_type]) !== int64(quote.points)))
     throw new Problem(409, 'QUOTE_CHANGED', '价格已更新，请查看新报价后确认。');
   if((!outcome||isAutomaticPriceVersion(quote.price_version))&&!reviewIntentHash&&quote.usage_snapshot){
+    assertUsagePolicyAcceptance(owner,quote.usage_snapshot,usagePolicyVersion);
     if((await c.query('SELECT 1 FROM bb_credit_reservations WHERE quote_id=$1 AND run_id<>$2',[quote.id,run.id])).rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Quote already used');
     await createUsageReservation(c,run,quote.id,quote.usage_snapshot);if(outcome)await bindCommerceScopeRun(c,owner,quote.scope_quote_id,run.id);return;
   }
+  if(usagePolicyVersion)throw new Problem(409,'QUOTE_CHANGED','当前报价不含已确认的按量方案。');
   await lockCreditAccount(c, owner);
   const balance = await creditBalanceExact(c, owner), points = int64(quote.points);
   const dynamic = !outcome&&((!reviewIntentHash && quote.task_type in AUTHORING_BILLING_TASKS) || (!!reviewIntentHash && quote.task_type in DYNAMIC_REVIEW_BILLING_TASKS));

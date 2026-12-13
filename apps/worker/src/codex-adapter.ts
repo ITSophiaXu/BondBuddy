@@ -1,3 +1,4 @@
+import {UsageAdmissionFailure,usageAdmissionCode,type UsageAdmissionReason} from '@bondbuddy/contracts';
 import { AUTHORING_IMAGE_BUDGET_SIGNAL } from './authoring-image-tools.js';
 // Server-side Codex adapter with durable intent, usage, cancellation and result replay.
 // Ordinary calls disable tools; legacy authoring permits only fixed read-only material tools.
@@ -477,6 +478,7 @@ export type CodexProcessResult = {
   tool_attempts: number; turn_failed: boolean; saw_error: boolean; provider_error_code?: ModelAdapterErrorCode | null;
   /** Set only after the snapshot-capable CLI and its last gateway stream agree. */
   provider_output_limit?: 'max_output_tokens';
+  usage_admission_reason?:UsageAdmissionReason;
   stop: null | 'tool' | 'timeout' | 'cancelled' | 'broken' | 'too_large' | 'spawn_failed' | 'payload_rejected' | 'gateway_failed' | 'usage_blocked' | 'context_rotation' | 'deadline_exceeded';
 };
 
@@ -548,18 +550,18 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
   let gatewayRecordWrites = Promise.resolve();
   let gatewayRecordWriteFailures = 0;
   let gatewayFailed = false, payloadRejected = false, payloadTooLarge = true;
-  let stopUsageBlocked:(()=>void)|null=null,usageBlocked=false;
+  let stopUsageBlocked:(()=>void)|null=null,usageBlocked=false,usageReason:UsageAdmissionReason='recording_unavailable';
   let stopRejectedPayload: (() => void) | null = null;
   if ((o.usageBilling || c.model_gateway === 'measure' || c.model_gateway === 'enforce') && !o.signal?.aborted) {
     try {
       gateway = await startModelGateway({ upstreamBaseUrl: c.base_url, proxyEnv: c.proxy_env, mode: c.model_gateway === 'enforce' ? 'enforce' : 'measure',
         maxOutputTokens:o.usageBilling?.maxOutputTokens,
-        onUsageRejected:o.usageBilling?()=>{usageBlocked=true;stopUsageBlocked?.();}:undefined,
+        onUsageRejected:o.usageBilling?()=>{usageReason='request_unverifiable';usageBlocked=true;stopUsageBlocked?.();}:undefined,
         beforeDispatch: o.usageBilling ? async request => {
           try{await gatewayRecordWrites;
-          if(gatewayRecordWriteFailures)throw Error('MODEL_USAGE_RECORDING_UNAVAILABLE');
+          if(gatewayRecordWriteFailures)throw new UsageAdmissionFailure('recording_unavailable');
           await o.usageBilling!.beforeDispatch(request);
-          }catch(error){usageBlocked=true;stopUsageBlocked?.();throw error;}
+          }catch(error){usageReason=error instanceof UsageAdmissionFailure?error.reason:'recording_unavailable';usageBlocked=true;stopUsageBlocked?.();throw error;}
         } : undefined,
         ...(c.model_gateway === 'enforce' ? { maxRequestBytes: c.model_max_request_bytes } : {}),
         onPayloadRejected: event => { payloadRejected = true; payloadTooLarge = event.status === 413; stopRejectedPayload?.(); },
@@ -651,7 +653,7 @@ export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string
       killGroup(hard ? 'SIGKILL' : 'SIGTERM');
       if (!hard) graceTimer = setTimeout(() => killGroup('SIGKILL'), c.kill_grace_ms);
     };
-    stopUsageBlocked=()=>stop('usage_blocked',false);
+    stopUsageBlocked=()=>{r.usage_admission_reason=usageReason;stop('usage_blocked',false);};
     if(usageBlocked)stopUsageBlocked();
     stopRejectedPayload = () => {
       if (r.turn_completed) return;
@@ -809,7 +811,7 @@ export function classifyCodexResult(r: CodexProcessResult, parse: (text: string)
   const unknown = normalizeCodexUsage(null);
   const usage = r.turn_completed ? r.usage : unknown;
   if (r.stop === 'spawn_failed') return { outcome: 'confirmed_not_sent', error_code: 'MODEL_SPAWN_FAILED', finish_reason: null, usage: unknown };
-  if(r.stop==='usage_blocked')return {outcome:'pending_reconcile',error_code:'MODEL_USAGE_ADMISSION_BLOCKED',finish_reason:'local_usage_admission',usage:unknown};
+  if(r.stop==='usage_blocked'){const reason=r.usage_admission_reason??'recording_unavailable';return {outcome:reason==='credits'||reason==='user_pause'?'pending_reconcile':'failed',error_code:usageAdmissionCode(reason) as ModelAdapterErrorCode,finish_reason:reason,usage:unknown};}
   if (r.stop === 'gateway_failed') return { outcome: 'failed', error_code: 'MODEL_ADAPTER_CONFIG_INVALID', finish_reason: 'gateway_unavailable', usage: unknown };
   if (r.stop === 'deadline_exceeded') return { outcome: 'confirmed_not_sent', error_code: 'MODEL_TIMEOUT', finish_reason: 'context_deadline_exhausted', usage: unknown };
   if (r.stop === 'context_rotation') return { outcome: 'pending_reconcile', error_code: 'MODEL_CONTEXT_ROTATION_REQUIRED', finish_reason: 'image_context_budget', usage: unknown };

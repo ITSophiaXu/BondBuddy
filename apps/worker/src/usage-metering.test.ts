@@ -26,3 +26,10 @@ test('blocking admission rejects before any upstream bytes, and allowed requests
  const post=()=>new Promise<number>((resolve,reject)=>{const req=request(gateway.baseUrl+'/responses',{method:'POST'},res=>{res.resume();res.on('end',()=>resolve(res.statusCode!));});req.on('error',reject);req.end('{"model":"synthetic","input":[]}');});
  try{assert.equal(await post(),402);assert.equal(calls,0);assert.equal(records[0].upstream_attempted,false);admit=true;assert.equal(await post(),200);assert.equal(calls,1);assert.ok(records[1].dispatched_at);assert.equal(records[1].upstream_attempted,true);}finally{await gateway.close();await new Promise<void>(resolve=>upstream.close(()=>resolve()));}
 });
+
+test('client disconnect after admission still emits a receipt before task terminal',async()=>{
+ let dispatched=0,admitted!:()=>void,release!:()=>void;const ready=new Promise<void>(r=>{admitted=r;}),wait=new Promise<void>(r=>{release=r;});
+ const upstream=createServer((req,res)=>{dispatched++;req.resume();res.end('{}');});await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));const records:ModelGatewayRecord[]=[];
+ const gateway=await startModelGateway({upstreamBaseUrl:'http://127.0.0.1:'+(upstream.address() as AddressInfo).port,beforeDispatch:async()=>{admitted();await wait;},onRecord:r=>records.push(r)});
+ try{const req=request(gateway.baseUrl+'/responses',{method:'POST'});req.on('error',()=>{});req.end('{"model":"synthetic","input":[]}');await ready;req.destroy();await new Promise(resolve=>setTimeout(resolve,50));release();await new Promise(resolve=>setTimeout(resolve,50));assert.equal(dispatched,0);assert.equal(records.length,1);assert.equal(records[0].outcome,'client_closed');assert.equal(records[0].upstream_attempted,false);}finally{release();await gateway.close();await new Promise<void>(resolve=>upstream.close(()=>resolve()));}
+});

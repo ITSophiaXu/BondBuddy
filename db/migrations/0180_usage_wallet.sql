@@ -29,5 +29,8 @@ DO $$ DECLARE definition text; marker text; BEGIN
  marker:='IF r.billing_policy=''authoring_balance_v2'' THEN';
  IF (length(definition)-length(replace(definition,marker,'')))/length(marker)<>1 THEN RAISE EXCEPTION 'Unexpected dynamic finalizer anchor'; END IF;
  definition:=replace(definition,marker,'IF r.billing_policy=''llm_usage_markup_v1'' THEN RETURN NEW; END IF; '||marker);
+ IF position('IF r.billing_policy=''llm_usage_markup_v1'' THEN RETURN NEW; END IF;' IN definition)=0 THEN RAISE EXCEPTION 'Usage finalizer branch missing before install'; END IF;
  EXECUTE definition;
+ SELECT pg_get_functiondef('bb_credit_finalize_run()'::regprocedure) INTO definition;
+ IF position('IF r.billing_policy=''llm_usage_markup_v1'' THEN RETURN NEW; END IF;' IN definition)=0 THEN RAISE EXCEPTION 'Usage finalizer branch missing after install'; END IF;
 END $$;

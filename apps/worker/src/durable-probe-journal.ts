@@ -1,8 +1,8 @@
 import { assertExecutionEvidenceLease } from '@bondbuddy/api/execution-evidence-lease';
 import type { DirectDocxBudgetHistory } from '@bondbuddy/contracts';
 import type { Pool, QueryConfig } from 'pg';
-import {USAGE_BILLING_POLICY,type UsageBillingSnapshot} from '@bondbuddy/contracts';
-import {reserveUsageRequest,settleUsageRequest,frozenUsageCost} from '@bondbuddy/api/usage-billing';
+import {UsageAdmissionFailure,usageRequestBillable,USAGE_BILLING_POLICY,type UsageBillingSnapshot} from '@bondbuddy/contracts';
+import {hasUsagePlatformFault,reserveUsageRequest,settleUsageRequest,frozenUsageCost} from '@bondbuddy/api/usage-billing';
 import {usageRequestUpperBound} from './usage-billing.js';
 import {digest} from '@bondbuddy/api/data';
 import type {GatewayUsagePolicy} from './codex-adapter.js';
@@ -97,15 +97,18 @@ export class CodexDurableJournal extends DurableProbeJournal implements CodexJou
       const max=usageRequestUpperBound(snapshot,request.shape);
       const result=await transaction(pool,async c=>{
         const r=await getRun(c,lease.owner,lease.runId,true);
-        const j=(await c.query('SELECT * FROM bb_jobs WHERE id=$1 AND owner_user_id=$2 AND run_id=$3 FOR UPDATE',[lease.jobId,lease.owner,lease.runId])).rows[0];
-        if(r.project_id!==intent.project_id||!j||j.state!=='running'||j.lease_token!==lease.token||new Date(j.lease_until).getTime()<=Date.now()||j.user_pause_requested||j.credit_pause_requested)throw Error('MODEL_USAGE_LEASE_OR_PAUSE');
-        const disrupted=(await c.query('SELECT 1 FROM bb_model_call_attempts a JOIN bb_model_call_attempt_runtime t ON t.attempt_id=a.id WHERE a.job_id=$1 AND t.error_code IS NOT NULL LIMIT 1',[lease.jobId])).rowCount;
-        const admission=await reserveUsageRequest(c,lease.owner,lease.runId,intent.call_id+':'+request.seq,max,!disrupted&&intent.attempt_no===1,snapshot.request_limits!.prepay_cost_units??max);
+        const j=(await c.query('SELECT *,lease_until>clock_timestamp() AS lease_active FROM bb_jobs WHERE id=$1 AND owner_user_id=$2 AND run_id=$3 FOR UPDATE',[lease.jobId,lease.owner,lease.runId])).rows[0];
+        if(r.project_id!==intent.project_id||!j||j.state!=='running'||j.lease_token!==lease.token||j.lease_active!==true)throw new UsageAdmissionFailure('lease_lost');
+        if(j.user_pause_requested)throw new UsageAdmissionFailure('user_pause');
+        if(j.credit_pause_requested)throw new UsageAdmissionFailure('credits');
+        const disrupted=await hasUsagePlatformFault(c,lease.owner,lease.runId);
+        const admission=await reserveUsageRequest(c,lease.owner,lease.runId,intent.call_id+':'+request.seq,max,usageRequestBillable(disrupted,intent.attempt_no,request.seq),snapshot.request_limits!.prepay_cost_units??max);
         if(!admission.admitted&&admission.reason==='credits')await c.query('UPDATE bb_jobs SET credit_pause_requested=true WHERE id=$1',[lease.jobId]);
-        if(!admission.admitted&&admission.reason!=='credits')await c.query('UPDATE bb_jobs SET user_pause_requested=true WHERE id=$1',[lease.jobId]);
+
+        if(admission.admitted){const active=await c.query('SELECT 1 FROM bb_jobs WHERE id=$1 AND owner_user_id=$2 AND lease_token=$3 AND lease_until>clock_timestamp()',[lease.jobId,lease.owner,lease.token]);if(!active.rowCount)throw new UsageAdmissionFailure('lease_lost');}
         return admission;
       });
-      if(!result.admitted)throw Error('MODEL_USAGE_ADMISSION_BLOCKED');
+      if(!result.admitted)throw new UsageAdmissionFailure(result.reason==='credits'?'credits':result.reason==='task_budget'?'task_budget':result.reason==='platform_budget'?'platform_budget':'lease_lost');
     }};
   }
   async recordGatewayRequest(intent: ProviderCallIntent, record: ModelGatewayRecord): Promise<void> {

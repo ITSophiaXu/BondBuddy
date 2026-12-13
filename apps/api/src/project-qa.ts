@@ -145,10 +145,11 @@ async function qaUsageOffer(c:PoolClient,owner:string,projectId:string,points:nu
  await c.query('UPDATE bb_project_qa_drafts SET usage_snapshot=$3 WHERE owner_user_id=$1 AND project_id=$2',[owner,projectId,s]);
  return {usage_offer:usageBillingOffer(s)};
 }
-function acceptedQaUsage(row:any,version:string|undefined,points:number){
+function acceptedQaUsage(owner:string,row:any,version:string|undefined,points:number){
  if(!version)return undefined;
  const s=row.usage_snapshot as UsageBillingSnapshot;
- if(!s||s.version!==version||BigInt(s.cap_points)>BigInt(points))throw conflict('QUOTE_CHANGED','用量计费方案已变化，请重新核对。');
+ const current=process.env.BB_USAGE_BILLING_QA_ENABLED==='1'?usagePilotSnapshot(owner,String(points)):undefined;if(current)current.version=digest(JSON.stringify(current));
+ if(!s||!current||current.version!==version||s.version!==version||BigInt(s.cap_points)>BigInt(points))throw conflict('QUOTE_CHANGED','用量计费方案已变化，请重新核对。');
  return s;
 }
 export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:FastifyRequest)=>Promise<string>,commercial=false){
@@ -200,7 +201,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    if(d.source&&!d.preparation_id){
     const {source,materials,prospectus}=await validateDirectDraft(c,user,pid,d,true);
     if(b.expected_points!==PROJECT_QA_LIST_PRICE.points||b.price_version!==PROJECT_QA_LIST_PRICE.version||b.included_followup_of||b.scope_quote_id)throw conflict('QUOTE_CHANGED','整份问题清单固定价格已变化，请重新确认。');
-    return createRun(c,user,p,key,hash,{version:'project-qa-v1',operation:'answer',project_name:p.name,source,prospectus:prospectus!,preparation_id:null,questions:[],materials,requirements:d.requirements,use_knowledge:d.use_knowledge,cases:[],points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version},acceptedQaUsage(row,b.usage_policy_version,PROJECT_QA_LIST_PRICE.points));
+    return createRun(c,user,p,key,hash,{version:'project-qa-v1',operation:'answer',project_name:p.name,source,prospectus:prospectus!,preparation_id:null,questions:[],materials,requirements:d.requirements,use_knowledge:d.use_knowledge,cases:[],points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version},acceptedQaUsage(user,row,b.usage_policy_version,PROJECT_QA_LIST_PRICE.points));
    }
    const {p:prepared,materials,prospectus}=await validateDraft(c,user,pid,d,true);
    if(b.included_followup_of&&!commercial)throw conflict('QUOTE_CHANGED','请使用原任务服务入口核实续做范围。');
@@ -211,7 +212,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    const priceVersion=commercial?(scope?.price_version??includedVersion):LEGACY_PROJECT_QA_PRICE.version;
    if(points!==b.expected_points||b.price_version!==priceVersion||commercial&&!isOutcomePriceVersion(priceVersion))throw conflict('QUOTE_CHANGED','实际处理范围与费用已变化，请重新确认。');
    const cases:QaInput['cases']=[];if(d.use_knowledge)for(const q of d.questions){for(const item of await qaCaseSearch(c,q.question,3))if(!cases.some(x=>x.id===item.id)&&cases.length<40)cases.push(item);}
-   return createRun(c,user,p,key,hash,{...prepared.manifest,operation:'answer',prospectus:prospectus!,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements,cases,points,price_version:priceVersion!,...(scope?scopePriceMetadata(scope):commercial?{...outcomeMetadata(0,0,1,includedVersion!),quote_status:'ready' as const,scope_lines:[]}:{}),...(b.included_followup_of?{included_followup_of:b.included_followup_of}:{})},(!commercial||isAutomaticPriceVersion(priceVersion))&&!b.included_followup_of?acceptedQaUsage(row,b.usage_policy_version,points):undefined);
+   return createRun(c,user,p,key,hash,{...prepared.manifest,operation:'answer',prospectus:prospectus!,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements,cases,points,price_version:priceVersion!,...(scope?scopePriceMetadata(scope):commercial?{...outcomeMetadata(0,0,1,includedVersion!),quote_status:'ready' as const,scope_lines:[]}:{}),...(b.included_followup_of?{included_followup_of:b.included_followup_of}:{})},(!commercial||isAutomaticPriceVersion(priceVersion))&&!b.included_followup_of?acceptedQaUsage(user,row,b.usage_policy_version,points):undefined);
   });return {run_id};
  });
 }

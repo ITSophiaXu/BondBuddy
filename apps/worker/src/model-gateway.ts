@@ -667,7 +667,7 @@ export async function startModelGateway(options: ModelGatewayOptions): Promise<M
           record.request = analyzeModelRequest(body, encoding);
           await options.beforeDispatch({seq:record.seq, dispatched_at:new Date().toISOString(), shape:structuredClone(record.request)});
         } catch { reject(res, 402, 'MODEL_USAGE_ADMISSION_REJECTED'); finalize('gateway_rejected','MODEL_USAGE_ADMISSION_REJECTED'); return; }
-        if (done || res.destroyed) return;
+        if (done || res.destroyed) {finalize('client_closed',null);return;}
       }
       record.dispatched_at = new Date().toISOString();
       try { options.onDispatch?.(record.seq, record.dispatched_at); }

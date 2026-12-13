@@ -1162,7 +1162,7 @@ export function validFileAuthoringRecovery(value:unknown,scope:{owner:string;pro
   return paths.has('input.json');
 }
 
-const fileAuthoringAutoRetryReasons=['file_authoring_usage_pause','file_authoring_payload_auto_retry','file_authoring_output_limit_auto_retry','file_authoring_timeout_auto_retry'];
+const fileAuthoringAutoRetryReasons=['file_authoring_payload_auto_retry','file_authoring_output_limit_auto_retry','file_authoring_timeout_auto_retry'];
 function fileAuthoringRetryLimitReached(checkpoint:any,logical:string):boolean {
   const history=Object.values(checkpoint?.operator_reconciliations??{}) as {reason_code?:string;logical_call_id?:string}[];
   const retries=history.filter(h=>fileAuthoringAutoRetryReasons.includes(h.reason_code??'')||h.reason_code==='file_authoring_manual_restart');

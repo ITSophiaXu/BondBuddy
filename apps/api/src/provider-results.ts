@@ -1,3 +1,4 @@
+import {USAGE_ADMISSION_MESSAGES} from '@bondbuddy/contracts';
 import { assertExecutionEvidenceLease } from './execution-evidence-lease.js';
 import type { DirectDocxBudgetRuntime } from '@bondbuddy/contracts';
 import { inputManifestHash } from './production-rule-pin.js';
@@ -375,7 +376,7 @@ export async function recordProviderCallObservation(
       || payloadRejected&&!payloadRecovery;
     const providerBlocked = observation.outcome === 'failed' && observation.usage.status === 'unknown' && candidateCount === 0 &&
       ['MODEL_PROVIDER_BALANCE_EXHAUSTED', 'MODEL_PROVIDER_AUTH_FAILED', 'MODEL_PROVIDER_RATE_LIMITED'].includes(observation.error_code ?? '');
-    const failed=observation.outcome==='failed' && (measuredWithoutConflict || rejected);
+    const failed=observation.outcome==='failed' && (measuredWithoutConflict || rejected || !!USAGE_ADMISSION_MESSAGES[observation.error_code??'']);
     const notSent=observation.outcome==='confirmed_not_sent';
     const nextAttemptStatus=complete?'completed':failed?'failed':notSent?'confirmed_not_sent':'pending_reconcile';
     const nextUsageStatus=measuredWithoutConflict?'measured':usageStatus==='unknown'?'unknown':'pending';
@@ -395,6 +396,11 @@ export async function recordProviderCallObservation(
         [job.id,a.id,JSON.stringify({logical_call_id:observation.logical_call_id,attempt_no:observation.attempt_no,status:nextAttemptStatus,error_code:observation.error_code,usage_status:usageStatus})]);
       await appendRunEvent(client,r,r.state,r.stage??'provider_call','provider_call_deferred','run.progress',eventErrorCode);
       await appendCallFinished(client,observation,failed?'failed':'paused');
+    } else if(observation.outcome==='failed'&&USAGE_ADMISSION_MESSAGES[observation.error_code??'']){
+      await client.query("UPDATE bb_model_call_attempts SET status='failed' WHERE id=$1",[a.id]);
+      await client.query("UPDATE bb_jobs SET state='failed',stage='usage_billing_failed',error_code=$2,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1",[job.id,observation.error_code]);
+      await appendRunEvent(client,r,'failed','usage_billing_failed','platform_usage_billing_failed','run.state_changed',eventErrorCode);
+      await appendCallFinished(client,observation,'failed');
     } else if(usageBlocked&&r.task_kind==='generation'&&(await client.query("SELECT 1 FROM bb_project_qa_runs WHERE run_id=$1 AND operation='answer'",[r.id])).rowCount){
       // All HTTP requests have ended before this local stop. Unknown costs stay
       // platform-borne; a new read-only answer attempt never claims zero usage.

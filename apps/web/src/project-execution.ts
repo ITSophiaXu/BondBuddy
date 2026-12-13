@@ -924,7 +924,7 @@ export class ProjectExecution {
         this.invalidate(); this.message = '已保存的项目补充要求有变化，请核对后重新开始，新消息不会写入旧任务。'; return;
       }
       const request = await executionRequest(input, this.taskKind);
-      if(this.quote?.quote)request.quote_id=this.quote.quote.quote_id;
+      if(this.quote?.quote){request.quote_id=this.quote.quote.quote_id;if(this.quote.quote.usage_offer)request.usage_policy_version=this.quote.quote.usage_offer.version;}
       if (!this.active || generation !== this.generation || this.materialBlock()) return;
       this.pendingExecution={...request};this.pendingExecutionConflict=false;this.render();
       await this.submitExecution(this.pendingExecution);
