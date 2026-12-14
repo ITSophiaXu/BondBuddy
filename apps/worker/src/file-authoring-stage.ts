@@ -14,6 +14,7 @@ import { codexModelStage,type RunStage,type StageContext } from './run-pipeline.
 import { loadUnifiedInput,type UnifiedInput } from './unified-input.js';
 import { AuthoringSourceUnreadable, finalizeFormat, runFormatPython, prepareFormatSource, readFormatFile as checkedFile, WORD_FILE_MAX as MAX, FORMAT_JSON_MAX, type FormatDiagnostic } from './file-authoring-format.js';
 import { FileAuthoringWorkspace } from './file-authoring-workspace.js';
+import { authoringPrefix as prefix, collectAuthoringFiles, storeAuthoringFile, type AuthoringOutput } from './authoring-task-runner.js';
 import { verifyWordQuality } from './file-authoring-quality.js';
 import { buildFileAuthoringInstructions, FILE_AUTHORING_HOST_RENDER_HANDOFF, FILE_AUTHORING_REVISION_HOST_RENDER_HANDOFF, selectFileAuthoringDeliveryInstructions, FILE_AUTHORING_BATCH_POLICY_FILE,
   FILE_AUTHORING_SMALL_BATCH_POLICY, FILE_AUTHORING_OUTPUT_LIMIT_RETRY } from './file-authoring-instructions.js';
@@ -32,7 +33,6 @@ const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
 type FileRef={key:string;sha256:string;byte_size:number};
 export type FileAuthoringResult={version:'codex-file-word-v1';input_hash:string;files:Record<string,FileRef>;summary:Record<string,unknown>;error?:string};
 type DirectRepair={kind:'financial'|'table';previous:FileAuthoringResult;feedback:FileRef};
-const fileNames=['tracked.docx','clean.docx','baseline.docx','delivery.md','table-decisions.json','operations.json','template-manifest.json','input.json','source-original.pdf','financial-plan.json'] as const;
 const requiredFiles=['tracked.docx','clean.docx'] as const;
 export function directAuthoringSummary(delivery:string):string[]{
   // The host creates the actual clean file after the model returns. Keep the
@@ -41,7 +41,6 @@ export function directAuthoringSummary(delivery:string):string[]{
     /^##\s+[^\r\n]*(?:自查|待人工确认|签发前须核实)/.test(part));
   return sections.length?[sections.join('\n\n').slice(0,12000)]:['模型的一轮自查记录已保存；清洁版及检查状态以宿主交付结果为准。'];
 }
-function prefix(ctx:StageContext){return `owners/${ctx.run.owner_user_id}/projects/${ctx.run.project_id}/runs/${ctx.run.id}/file-authoring/`;}
 function validPair(r:FileAuthoringResult,ctx:StageContext){
   return (r.summary?.delivery_policy==='generated_revision_v1'?['tracked.docx','input.json']:requiredFiles).every(name=>{
     const f=r.files?.[name];return f && f.key.startsWith(prefix(ctx)) && !f.key.includes('..') && /^[a-f0-9]{64}$/.test(f.sha256) && Number.isSafeInteger(f.byte_size) && f.byte_size>0 && f.byte_size<=MAX;
@@ -231,38 +230,25 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         frozenFinancialPlan=plan;
       }
     };
+    const expectedOutputs:AuthoringOutput[]=[
+      ...controlled?[]:[{name:'tracked.docx',required:true}],
+      ...controlled||direct||revisionOnly?[]:[{name:'clean.docx',required:true}],
+      {name:'baseline.docx',required:controlled||direct,source:source?.mediaType===DOCX?'host':undefined},
+      {name:'input.json',required:controlled||direct||revisionOnly,source:'host'},
+      {name:'delivery.md',required:false},
+      {name:'table-decisions.json',required:false},
+    ];
+    if(controlled)expectedOutputs.push({name:'operations.json',required:true},{name:'template-manifest.json',required:false,source:'host'});
+    if(source?.mediaType==='application/pdf')expectedOutputs.push({name:'source-original.pdf',required:false,source:'host'});
+    if(direct)expectedOutputs.push({name:'financial-plan.json',required:false,source:'host'});
     const collect=async(cwd:string,intent:{call_id:string},response?:{text:string;diagnostics?:unknown})=>{
       for(const [path,hash] of originals)if(digest(await checkedFile(cwd,path))!==hash)throw Error('INPUT_REVISION_CONFLICT');
-      const files:Record<string,FileRef>={};
-      // Retain only bounded, regular declared artifacts in private storage, including a
-      // rejected draft. Never rerun the provider just to recover a discarded Word file.
-      for(const name of fileNames){
-        let bytes:Buffer;
-        try{
-          if(name==='source-original.pdf'){
-            if(source?.mediaType!=='application/pdf')continue;
-            bytes=await checkedFile(cwd,JSON.parse(lockedInput!.toString('utf8')).baseline_path);
-          }
-          else if(source?.mediaType===DOCX && name==='baseline.docx')bytes=await checkedFile(cwd,JSON.parse(lockedInput!.toString('utf8')).baseline_path);
-          else if(controlled && name.endsWith('.docx'))continue;
-          else if((direct||revisionOnly) && name==='clean.docx')continue;
-          else if(name==='input.json')bytes=lockedInput!;
-          else if(name==='financial-plan.json'){
-            if(!direct||!frozenFinancialPlan)continue;
-            bytes=frozenFinancialPlan;
-          }
-          else if(controlled && name==='template-manifest.json')bytes=await checkedFile(cwd,name,FORMAT_JSON_MAX);
-          else if(!controlled && ['operations.json','template-manifest.json'].includes(name))continue;
-          else bytes=await checkedFile(join(cwd,'output'),name,name==='delivery.md'?256*1024:name.endsWith('.json')?FORMAT_JSON_MAX:MAX);
-        }catch{continue;}
-        const sha256=digest(bytes),key=`${prefix(ctx)}${intent.call_id}/${sha256}/${name}`;
-        await ctx.blobs.put(key,bytes,name.endsWith('.docx')?DOCX:name.endsWith('.pdf')?'application/pdf':name.endsWith('.json')?'application/json':'text/markdown');
-        const stored=await ctx.blobs.getIfExistsBounded(key,MAX);
-        if(!stored||digest(stored)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
-        files[name]={key,sha256,byte_size:bytes.length};
-      }
-      const required=controlled?['baseline.docx','input.json','operations.json']:direct?['tracked.docx','baseline.docx','input.json']:revisionOnly?['tracked.docx','input.json']:requiredFiles;
-      if(!required.every(name=>files[name])){
+      const hostFiles=new Map<string,Buffer|string>([['input.json',lockedInput!]]);
+      if(source)hostFiles.set(source.mediaType===DOCX?'baseline.docx':'source-original.pdf',JSON.parse(lockedInput!.toString('utf8')).baseline_path);
+      if(controlled)hostFiles.set('template-manifest.json','template-manifest.json');
+      if(frozenFinancialPlan)hostFiles.set('financial-plan.json',frozenFinancialPlan);
+      const {files,missing}=await collectAuthoringFiles(ctx,cwd,intent.call_id,expectedOutputs,hostFiles);
+      if(missing.length){
         // Preserve the explanation and bounded command tail before the ephemeral
         // workspace is removed. This is private evidence, never a Word artifact.
         let worklog:string|null=null;
@@ -271,18 +257,12 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
           call_id:intent.call_id,accepted:false,last_message:response?.text.slice(0,32768)??null};
         let diagnostic=Buffer.from(JSON.stringify({...metadata,command_tail:response?.diagnostics??null,worklog}));
         if(diagnostic.length>512*1024)diagnostic=Buffer.from(JSON.stringify({...metadata,details_omitted:'512KiB_limit'}));
-        {
-          const sha256=digest(diagnostic),key=`${prefix(ctx)}${intent.call_id}/${sha256}/diagnostic.json`;
-          await ctx.blobs.put(key,diagnostic,'application/json');
-          const saved=await ctx.blobs.getIfExistsBounded(key,512*1024);
-          if(!saved||digest(saved)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
-          files['diagnostic.json']={key,sha256,byte_size:diagnostic.length};
-        }
+        files['diagnostic.json']=await storeAuthoringFile(ctx,intent.call_id,'diagnostic.json',diagnostic,512*1024);
         // Keep the durable completion and usage even if a required output is missing.
         return {version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,
           summary:{...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),validation_error:controlled?'WORD_FORMAT_OPERATIONS_MISSING':'WORD_OUTPUT_MISSING',
             ...(controlled?{format_execution:'controlled-docx-v1'}:{}),...(direct?{format_execution:'direct-docx-v1'}:{}),
-            missing_files:required.filter(name=>!files[name])},error:'WORD_QUALITY_REJECTED'};
+            missing_files:missing},error:'WORD_QUALITY_REJECTED'};
       }
       const delivery=files['delivery.md']?(await checkedFile(join(cwd,'output'),'delivery.md',256*1024)).toString('utf8'):'';
       return {version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,summary:{
