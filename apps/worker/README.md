@@ -387,6 +387,7 @@ repository root.
 
 See the [File Authoring workspace design](../../docs/architecture/file-authoring-workspace.md) for the current lease boundary and the proposed multi-chapter layout.
 The [shared task runtime](../../docs/architecture/file-authoring-task-runtime.md) describes whole-document execution, artifact collection, recovery and the future chapter boundary.
+The [host chapter document contract](../../docs/architecture/file-authoring-chapter-docs.md) covers offline preparation, validation, merge and tracked export. It is not a Worker route.
 
 Prospectus File Authoring borrows a fresh business cwd from a lease-local
 `FileAuthoringWorkspace`. The adapter still owns each independent process

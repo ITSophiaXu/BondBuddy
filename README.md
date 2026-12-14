@@ -4,6 +4,7 @@
 
 - [File Authoring 工作区重构设计](docs/architecture/file-authoring-workspace.md)：当前整篇生成与修复的输入复用、隔离边界，以及后续分章设计。
 - [File Authoring 统一任务执行架构](docs/architecture/file-authoring-task-runtime.md)：整篇任务输入输出、调用与恢复、交付路径及后续分章接入边界。
+- [File Authoring 宿主分章文档处理](docs/architecture/file-authoring-chapter-docs.md)：离线拆章、验章、合并与修订导出的调用契约及准入限制。
 
 ## Bug 提交与修复统计
 
