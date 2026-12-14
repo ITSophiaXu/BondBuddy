@@ -26,6 +26,9 @@ import { loadPinnedApprovedGenerationIssuerBinding } from './generation-issuer-b
 import { produceTargetPeriodCandidateSnapshot } from './target-period-candidate-snapshot-producer.js';
 import type { NoHistoryStageAdapters } from './no-history-model-stage.js';
 import { loadCodexAdapterConfig, type CodexAdapterConfig } from './codex-adapter.js';
+import { runWorkspaceBase, sweepRunWorkspaces } from './run-workspace.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { assertProbeConfig, runPlatformProbeOnce } from './platform-probe-job.js';
 import { historicalWordDeliveryStage } from './historical-word-stage.js';
 import { runReviewAssistantOnce } from './review-assistant.js';
@@ -457,6 +460,10 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const { processOcrMaterial } = await import('./ocr.js');
   const options = workerRuntimeOptionsFromEnv(pool, blobs, process.env, (db, store) => input => processOcrMaterial(db, store, { ...input, purpose: 'source_preflight' }));
   if (options.stagingRoot) await sweepParseStaging(options.stagingRoot);
+  // Run workspaces of a killed worker (SIGKILL, OOM) are not removed by the exit hook; sweep stale ones.
+  await sweepRunWorkspaces(runWorkspaceBase(process.env.BB_PARSE_STAGING_DIR ?? process.env.BB_CODEX_WORK_ROOT ?? join(tmpdir(), 'bb-codex')))
+    .then(removed => { if (removed.length) process.stdout.write(`${JSON.stringify({ kind: 'run_workspace_sweep', removed: removed.length })}\n`); })
+    .catch(() => process.stderr.write('run_workspace_sweep_failed\n'));
   const runtime = new WorkerRuntime({ ...options, log: event => process.stdout.write(`${JSON.stringify(event)}\n`) }).start();
   process.stdout.write(`${JSON.stringify({ kind: 'started', kinds: options.kinds, run_kinds: options.runKinds, worker_group: process.env.BB_WORKER_GROUP ?? null, worker_instance_id:options.workerId??null,worker_host_id:options.workerHostId??null,concurrency: options.concurrency, interactive_slots: interactiveSlots, parse_slots: options.kinds?.includes('run') && options.kinds.includes('parse') ? options.parseSlots : 0, ocr_enabled: options.ocrEnabled, platform_probe: !!options.platformProbe,upload_confirmation:!!options.uploadConfirmationEnabled, upload_confirmation_slots:options.uploadConfirmationEnabled?options.uploadConfirmationConcurrency:0, upload_confirmation_small_slot:!!options.uploadConfirmationSmallSlot })}\n`);
   let shuttingDown = false;

@@ -22,18 +22,20 @@ except ImportError:
     from word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
 
 
+try:
+    from .workspace_paths import WorkspacePathError, material_index, resolve_input
+except ImportError:  # copied next to the task as a helper script
+    from workspace_paths import WorkspacePathError, material_index, resolve_input
+
+
 MAX_INDEX_BYTES = 64 * 1024 * 1024
 MAX_OPERATIONS = 5000
 MAX_SEARCH_OUTPUT = 48_000
 
 
 def _workspace_path(root: Path, relative: str) -> Path:
-    if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
-        raise ValueError('工作台相对路径无效')
-    target = (root / relative).resolve()
-    if not target.is_relative_to(root.resolve()):
-        raise ValueError('路径越出工作台')
-    return target
+    # Inputs may sit in the run's read-only shared/ directory behind host-declared links (workspace_paths.py).
+    return resolve_input(root, relative)
 
 
 def _records(root: Path):
@@ -154,7 +156,9 @@ def index(root: Path):
 def search(root: Path, terms: list[str], per_term: int):
     if not terms or len(terms) > 40 or any(not term.strip() or len(term) > 120 for term in terms):
         raise ValueError('一次提供 1–40 个检索词，每词不超过 120 字符')
-    target = root / 'scratch' / 'direct-material-index.jsonl'
+    # The task's own scratch copy (always present for worker tasks and restored snapshots), else the run's
+    # shared read-only index declared in .workspace.json.
+    target = material_index(root)
     if not target.is_file():
         raise ValueError('先运行 index 建立一次性材料索引')
     hits = {term: [] for term in terms}

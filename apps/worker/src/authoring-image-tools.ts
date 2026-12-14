@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
+import { sharedLinks } from './workspace-paths.js';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -77,12 +78,22 @@ function validateArgs(args:Record<string,unknown>) {
 async function readImage(rootPath:string,path:string) {
   const root=await realpath(rootPath),rootStat=await lstat(rootPath);
   if(!rootStat.isDirectory()||rootStat.isSymbolicLink())throw Error('IMAGE_PATH_INVALID');
-  const target=resolve(root,...path.split('/'));
-  if(!inside(root,target))throw Error('IMAGE_PATH_INVALID');
-  let current=root;
-  for(const [index,part] of path.split('/').entries()) {
+  // Inputs may live in the run's read-only shared/ directory behind a host-declared link (run-workspace.ts);
+  // the walk then starts at the link's verified real target instead of the task cwd.
+  const parts=path.split('/');
+  const declared=parts.length>1?(await sharedLinks(rootPath).catch(()=>{throw Error('IMAGE_PATH_INVALID');}))?.[parts[0]]:undefined;
+  let base=root,rest=parts;
+  if(declared){
+    const link=join(root,parts[0]),s=await lstat(link);
+    if(!s.isSymbolicLink()||await realpath(link)!==await realpath(declared))throw Error('IMAGE_PATH_INVALID');
+    base=await realpath(declared);rest=parts.slice(1);
+  }
+  const target=resolve(base,...rest);
+  if(!inside(base,target))throw Error('IMAGE_PATH_INVALID');
+  let current=base;
+  for(const [index,part] of rest.entries()) {
     current=join(current,part);const s=await lstat(current);
-    if(s.isSymbolicLink()||(index<path.split('/').length-1&&!s.isDirectory()))throw Error('IMAGE_PATH_INVALID');
+    if(s.isSymbolicLink()||(index<rest.length-1&&!s.isDirectory()))throw Error('IMAGE_PATH_INVALID');
   }
   const before=await lstat(target);
   if(!before.isFile()||before.nlink!==1||before.size<1||before.size>MAX_INPUT_BYTES)throw Error('IMAGE_INPUT_TOO_LARGE');
