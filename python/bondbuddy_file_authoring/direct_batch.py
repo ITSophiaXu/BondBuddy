@@ -69,6 +69,18 @@ def _records(root: Path):
                             if value.strip():
                                 yield {'file': material['path'], 'location': f'docx/t/{body_index}/{row_index}/{col_index}', 'text': value}
         elif suffix == '.pdf':
+            try:
+                from .pdf_financial_layout import extract_pdf_layout
+            except ImportError:
+                from pdf_financial_layout import extract_pdf_layout
+            if material.get('role') in {'audit','financial','interimFinancial','notes'}:
+                try:
+                    layout=extract_pdf_layout(path,material['path'],material.get('role'),material.get('sha256'))
+                except Exception as error:
+                    if str(error)=='INPUT_REVISION_CONFLICT':raise
+                    layout={'file':material['path'],'financial':True,'format':'pdf','blocks':[],
+                            'unresolved':['pdf_financial_parse_failed:'+material['path']]}
+                yield {'file':material['path'],'location':'financial-layout','text':'','financial_layout':layout}
             from pypdf import PdfReader
             pdf = PdfReader(str(path), strict=False)
             for page_no, page in enumerate(pdf.pages, 1):

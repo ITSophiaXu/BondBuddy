@@ -542,9 +542,23 @@ def unlocated_financial_cells(table, located, measure):
                    "action":"uncovered","reason":"financial_label_group_unresolved" if gap else "financial_column_period_or_basis_unresolved"}
 
 
+def source_locator(layout, table, row, cell):
+    if layout.get("format")=="pdf":
+        try:
+            from .pdf_financial_layout import source_location
+        except ImportError:
+            from pdf_financial_layout import source_location
+        return source_location(table,row,cell)
+    if layout.get("sheet"):
+        from openpyxl.utils import get_column_letter
+        from urllib.parse import quote
+        return f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(cell+1)}{row+1}"
+    return f"docx/t/{table['block']}/{row}/{cell}"
+
+
 def source_facts(layouts, data):
     issuer = data.get("target", {}).get("issuer_name", "")
-    facts = defaultdict(list); unresolved = []; segment_tables=[]
+    facts = defaultdict(list); unresolved = [u for layout in layouts for u in layout.get("unresolved",[])]; segment_tables=[]
     for layout in layouts:
         if not layout.get("financial"):
             continue
@@ -565,7 +579,7 @@ def source_facts(layouts, data):
         ds = scope(heading) or ("consolidated" if "合并财务报表范围" in joined[:20000] else None)
         prior_statement=None
         for table in (b for b in layout["blocks"] if b["kind"] == "t"):
-            if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
+            if table.get("inventory_only") or table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
             if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
             leading=" ".join(c["text"] for row in table["rows"][:5] for c in row)
             table=dict(table)
@@ -601,19 +615,18 @@ def source_facts(layouts, data):
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
                 key = (f["scope"], f["period"], f["account"])
-                if layout.get("sheet"):
-                    from openpyxl.utils import get_column_letter
-                    from urllib.parse import quote
-                    location=f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f['cell']+1)}{f['row']+1}"
-                else:location=f"docx/t/{table['block']}/{f['row']}/{f['cell']}"
+                location=source_locator(layout,table,f["row"],f["cell"])
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
                                    "family": table["family"],
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
-                                   "label_location": f"docx/t/{table['block']}/{f.get('label_row', f['row'])}/{f.get('label_cell', 0)}" if not layout.get("sheet") else f"xlsx/{quote(layout['sheet'],safe='')}/{get_column_letter(f.get('label_col',0)+1)}{f.get('label_row',f['row'])+1}",
+                                   "label_location": source_locator(layout,table,f.get("label_row",f["row"]),f.get("label_cell",0)),
+                                   "source_format":layout.get("format","xlsx" if layout.get("sheet") else "docx"),
+                                   "source_region":f.get("bbox"),"raw_text":f["text"],"source_unit":f["unit"],
+                                   "source_projection":table.get("projection"),
                                    "label_region": f.get("label_region"), "header_evidence": f.get("header_evidence", []),
-                                   "source_sha256": next((m.get("sha256") for m in data.get("materials", []) if m.get("path") == layout["file"]), None),
+                                   "source_sha256": next((m.get("sha256") for m in data.get("materials", []) if m.get("path") == layout["file"]), layout.get("source_sha256")),
                                    "start":(f.get("start") or (f["period"][:4]+table_start[4:] if table_start and table_period and f["period"][4:]==table_period[4:] else f["period"][:4]+"-01-01")) if f["account"] in FLOW or table["family"] in {"income","cash"} else None, "order":f["row"], "table_context":layout.get("sheet",str(table["block"])), "location": location})
         if not extracted:unresolved.append(layout["file"]+":financial_facts_unavailable")
     # Attach unscoped business notes only when both reported revenue and cost
@@ -653,9 +666,9 @@ def source_facts(layouts, data):
                 added_records.append((sc,pe,f["account"]))
                 facts[(sc,pe,f["account"])].append({"value":f["value"],"priority":50,"source":layout["file"],
                     "family":"segment","start":start or next(iter(main_starts)),
-                    "location":f"docx/t/{table['block']}/{f['row']}/{f['cell']}","scope_evidence":"main_statement_totals"})
+                    "location":source_locator(layout,table,f["row"],f["cell"]),"scope_evidence":"main_statement_totals"})
         if recovered and len(resolved_periods)>1:
-            prefix=f"docx/t/{table['block']}/"
+            prefix=f"pdf/{table['pdf_page']}/table/{table.get('pdf_table',0)}/" if layout.get("format")=="pdf" else f"docx/t/{table['block']}/"
             for key in set(added_records):
                 facts[key]=[r for r in facts[key] if not (r["source"]==layout["file"] and r["location"].startswith(prefix))]
                 if not facts[key]:facts.pop(key)
@@ -1124,6 +1137,8 @@ def build_plan(data, layouts):
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
             "retention_policy":{"target_periods":sorted(wanted),"requirements":data.get("requirements",[]),
                                 "issuer_name":data.get("target",{}).get("issuer_name","")},
+            "source_inventory":[{"file":l["file"],"format":l.get("format","native"),"sha256":l.get("source_sha256"),
+                                 "raw_amount_cells":l.get("raw_amount_cells"),"pages":l.get("pdf_coverage",[])} for l in layouts if l.get("financial")],
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
 
 def write_plan(data, layouts, path):
