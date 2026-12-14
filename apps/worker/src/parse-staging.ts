@@ -36,7 +36,7 @@ async function privateFile(path: string): Promise<void> {
 }
 
 /** The shell and flock share fd 3's open file description; closing stdin releases it. */
-async function lockFile(path: string, wait: boolean, create = false): Promise<HeldLock | null> {
+export async function lockFile(path: string, wait: boolean, create = false): Promise<HeldLock | null> {
   const handle = await open(path, constants.O_RDWR | constants.O_NOFOLLOW | (create ? constants.O_CREAT : 0), 0o600);
   try {
     await privateFile(path);
