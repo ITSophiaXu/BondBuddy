@@ -7,12 +7,29 @@ import { createHash } from 'node:crypto';
 import { callAuthoringImageTool, authoringImageToolDefinitions, authoringImageToolDefinitionsFor, createAuthoringImageBudget,
   AUTHORING_IMAGE_HISTORY_MAX_BYTES, AUTHORING_IMAGE_MAX_BYTES } from './authoring-image-tools.js';
 import { AUTHORING_IMAGE_BUDGET_SIGNAL, AUTHORING_IMAGE_SKIPPED_SIGNAL } from './authoring-image-tools.js';
+import {writeSharedBinding} from './file-authoring-workspace.js';
 
 const fakePreview={mime_type:'image/jpeg' as const,data:'/9j/',byte_size:2,source_width:200,source_height:100,
   region:[0,0,200,100] as [number,number,number,number],preview_width:200,preview_height:100,scaled:false,jpeg_quality:95,note:'synthetic'};
 async function fixture(fn:(root:string)=>Promise<void>){const root=await mkdtemp(join(tmpdir(),'bb-image-tool-'));
   try{for(const dir of ['materials','scratch','output'])await mkdir(join(root,dir));await fn(root);}
   finally{await rm(root,{recursive:true,force:true});}}
+
+test('shared image previews require the declared source and its exact locked bytes',()=>fixture(async root=>{
+  const cwd=join(root,'tasks/whole/attempt-one'),path='materials/m1.png',bytes=Buffer.from('synthetic');
+  const sha256=createHash('sha256').update(bytes).digest('hex');
+  const input=Buffer.from(JSON.stringify({materials:[{path,sha256}]}));
+  await mkdir(cwd,{recursive:true});
+  await mkdir(join(root,'shared/materials'),{recursive:true});
+  await writeFile(join(cwd,'input.json'),input);
+  await writeSharedBinding(cwd,input,new Map([[path,sha256]]));
+  await writeFile(join(root,'shared',path),bytes);
+  const render=async(data:Buffer)=>{assert.deepEqual(data,bytes);return fakePreview;};
+  await callAuthoringImageTool(cwd,'view_image',{path},render);
+  await assert.rejects(callAuthoringImageTool(cwd,'view_image',{path:'materials/m2.png'},render),/IMAGE_PATH_INVALID/);
+  await writeFile(join(root,'shared',path),'changed');
+  await assert.rejects(callAuthoringImageTool(cwd,'view_image',{path},render),/IMAGE_SOURCE_CHANGED/);
+}));
 
 test('a replaced PDF crop cannot be shown with a previous record digest',()=>fixture(async root=>{
   const path='scratch/pdf-crops/current.png',bytes=Buffer.from('synthetic cell 1'),digest=createHash('sha256').update(bytes).digest('hex');
