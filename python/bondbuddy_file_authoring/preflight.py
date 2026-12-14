@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import quality
-from .shared_inputs import shared_input
+from .workspace import shared_input
 from .check import STORY, package, resolve_revisions
 from .fixed_edit import (Editor, MAX_LOG, load_input, regular_bytes, validate_log,
                          write_json, write_package)

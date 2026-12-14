@@ -180,7 +180,7 @@ def verify(input_path):
         elif source_value is None:
             issue('WORD_QUALITY_BASELINE_REQUIRED')
         else:
-            from .shared_inputs import shared_input
+            from .workspace import shared_input
             source_path = shared_input(root, source_value) or path(source_value)
             source = package(source_path)
             source_hash = sha(source_path.read_bytes())

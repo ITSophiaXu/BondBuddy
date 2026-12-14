@@ -144,7 +144,7 @@ def check(input_path):
     revisions=[n for name,raw in tracked.items() if STORY.fullmatch(name) for n in parse_xml(raw).iter() if n.tag in REV and n.get(Q('author'))==data['revision_author']]
     kind=data['baseline_kind'];source=data.get('baseline_path')
     if source and (root/'shared-inputs.json').exists():
-        from .shared_inputs import shared_input
+        from .workspace import shared_input
         source=shared_input(root,source)
     if kind=='none':
         if revisions or stories(tracked)!=stories(baseline):fail('WORD_FALSE_BASELINE')

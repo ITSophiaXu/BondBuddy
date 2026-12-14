@@ -16,7 +16,7 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from .shared_inputs import shared_input
+from .workspace import shared_input
 
 VERSION = 'file-authoring-continuation-v1'
 STATE_PATH = 'scratch/continuation.json'

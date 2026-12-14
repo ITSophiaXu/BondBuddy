@@ -40,9 +40,9 @@ def _shared(root, name):
     if not (root / 'shared-inputs.json').exists():
         return None
     if __package__:
-        from .shared_inputs import shared_input
+        from .workspace import shared_input
     else:
-        from shared_inputs import shared_input
+        from workspace import shared_input
     return shared_input(root, name)
 
 

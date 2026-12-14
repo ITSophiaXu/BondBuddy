@@ -49,7 +49,7 @@ class DirectBatchTests(unittest.TestCase):
 
     def test_shared_inputs_are_bound_and_the_host_index_is_never_rebuilt(self):
         from bondbuddy_file_authoring import continuation, fixed_edit, pdf_pages
-        from bondbuddy_file_authoring.shared_inputs import shared_input
+        from bondbuddy_file_authoring.workspace import shared_input
         from pypdf import PdfWriter
         shared = self.root / 'shared'
         shared.mkdir()

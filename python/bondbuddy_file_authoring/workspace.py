@@ -1,4 +1,4 @@
-"""Resolve host-declared logical names without allowing caller-selected roots."""
+"""Phase 1: resolve host-declared names without allowing caller-selected roots."""
 import hashlib
 import json
 import re

@@ -21,7 +21,7 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 from lxml import etree as ET
 
 from .check import STORY, package, resolve_revisions
-from .shared_inputs import shared_input
+from .workspace import shared_input
 from .template_manifest import (build_manifest, build_nodes, editing_model, capability_limits,
                                 describe_nodes, node_text, sha)
 from .word_patch import Patcher, paragraph_run_reference, paragraph_text, q, run_with_text, serialized, xml

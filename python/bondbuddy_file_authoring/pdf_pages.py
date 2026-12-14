@@ -185,9 +185,9 @@ class PdfPages:
     def __init__(self, source, cache_dir="scratch/pdf-pages", language="chi_sim+eng"):
         if Path(source).parts[:1] == ('materials',) and Path('shared-inputs.json').exists():
             if __package__:
-                from .shared_inputs import shared_input
+                from .workspace import shared_input
             else:
-                from shared_inputs import shared_input
+                from workspace import shared_input
             source = shared_input(Path.cwd(), Path(source).as_posix())
         self.source = Path(source).absolute()
         before = regular(self.source, MAX_SOURCE_BYTES)

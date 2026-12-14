@@ -16,7 +16,7 @@ from zipfile import ZipFile
 from lxml import etree as ET
 from .fixed_edit import Editor, load_editor, regular_bytes, write_json
 from .check import resolve_revisions
-from .shared_inputs import shared_input
+from .workspace import shared_input
 from .template_manifest import node_text, sha
 from .word_patch import q, xml
 
