@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -16,6 +16,28 @@ async function setup(){
       collect:async cwd=>{collected++;return {file:await readFile(join(cwd,'output/fixture.txt'),'utf8')};}}};
   return {root,config,input,counts:()=>({prepared,collected})};
 }
+test('adapter releases borrowed business cwd but removes only its own process files on prepare failure',async()=>{
+  const s=await setup();
+  try{
+    const cwd=await mkdtemp(join(s.root,'business-'));
+    let released=0;
+    const failure=new Error('synthetic preparation failure');
+    const fileWorkspace={...s.input.fileWorkspace!,
+      openAttempt:async()=>({cwd,dispose:async()=>{released++;}}),
+      prepare:async(path:string)=>{
+        assert.equal(path,cwd);
+        assert.deepEqual(await readdir(path),[]);
+        await writeFile(join(path,'owned-by-host'),'retained');
+        throw failure;
+      }};
+    await assert.rejects(runContainedModelCall({...s.input,fileWorkspace},new MemoryCodexJournal(),s.config),e=>e===failure);
+    assert.equal(released,1);
+    assert.deepEqual(await readdir(cwd),['owned-by-host']);
+    assert.equal((await readdir(s.root)).length,1);
+    await assert.rejects(runContainedModelCall({...s.input,fileWorkspace},new MemoryCodexJournal(),s.config),/MODEL_ADAPTER_CONFIG_INVALID/);
+    assert.equal(released,2);
+  }finally{await rm(s.root,{recursive:true,force:true});}
+});
 test('direct file process records the direct limit, observes thresholds, and obeys earlier deadlines', {skip:process.platform!=='linux'}, async()=>{
   const s=await setup();
   try {

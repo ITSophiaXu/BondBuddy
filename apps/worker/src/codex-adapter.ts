@@ -5,7 +5,7 @@ import { AUTHORING_IMAGE_BUDGET_SIGNAL } from './authoring-image-tools.js';
 // scratch/output, no command network or credentials. Unapproved tool items fail closed.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -877,7 +877,14 @@ export type ContainedCallInput = {
   materialTools?: MaterialToolData;
   /** Persist host read receipts alongside the model result (never combined with live search). */
   materialToolsTrace?: true;
-  fileWorkspace?: { directDocx?: boolean; timeBudget?:DirectDocxTimeBudget; completionCheck?: boolean; recovery?: boolean; deadlineAt?:string; onFailure?: (cwd:string,intent:ProviderCallIntent)=>Promise<void>; prepare: (cwd:string)=>Promise<void>; collect: (cwd:string,intent:ProviderCallIntent,response?:{text:string;diagnostics?:CodexProcessResult['file_diagnostics']})=>Promise<unknown> };
+  fileWorkspace?: {
+    /** Borrow only the business cwd. The adapter still owns HOME, CODEX_HOME and process files. */
+    openAttempt?: () => Promise<{ cwd: string; dispose: () => Promise<void> }>;
+    directDocx?: boolean; timeBudget?:DirectDocxTimeBudget; completionCheck?: boolean; recovery?: boolean; deadlineAt?:string;
+    onFailure?: (cwd:string,intent:ProviderCallIntent)=>Promise<void>;
+    prepare: (cwd:string)=>Promise<void>;
+    collect: (cwd:string,intent:ProviderCallIntent,response?:{text:string;diagnostics?:CodexProcessResult['file_diagnostics']})=>Promise<unknown>;
+  };
   /** Immutable evidence and pinned Markdown. Receipts come only from the host MCP trace. */
   reviewTools?: ReviewToolData;
 };
@@ -1028,9 +1035,14 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
       const executionSignal = permit?.signal && input.signal ? AbortSignal.any([permit.signal, input.signal]) : permit?.signal ?? input.signal;
       if (executionSignal?.aborted) return cancelledResult();
       const attemptDir = await mkdtemp(join(c.work_root, 'attempt-'));
+      let borrowed: { cwd: string; dispose: () => Promise<void> } | undefined;
       try {
-        const cwd = join(attemptDir, 'cwd'), home = join(attemptDir, 'home');
-        await mkdir(cwd, { mode: 0o700 }); await mkdir(home, { mode: 0o700 });
+        borrowed = await input.fileWorkspace?.openAttempt?.();
+        const cwd = borrowed?.cwd ?? join(attemptDir, 'cwd'), home = join(attemptDir, 'home');
+        if (!borrowed) await mkdir(cwd, { mode: 0o700 });
+        else if (!within(c.work_root, cwd) || !(await lstat(cwd)).isDirectory() || await realpath(cwd) !== cwd)
+          throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+        await mkdir(home, { mode: 0o700 });
         const attemptHome = codexHome ?? join(attemptDir, 'codex-home');
         if (!codexHome) await mkdir(attemptHome, { mode: 0o700 });
         if (c.credential.kind === 'auth_file') await symlink(c.credential.path, join(attemptHome, 'auth.json')).catch(e => { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; });
@@ -1208,7 +1220,8 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         if(attemptResult===null)continue;
         return attemptResult;
       } finally {
-        await rm(attemptDir, { recursive: true, force: true });
+        try { await borrowed?.dispose(); }
+        finally { await rm(attemptDir, { recursive: true, force: true }); }
       }
     }
     return { status: 'failed', value: null, error_code: 'MODEL_OUTPUT_SCHEMA_INVALID', attempts, thread_id: threadId, codex_home: persistent ? codexHome : null };
