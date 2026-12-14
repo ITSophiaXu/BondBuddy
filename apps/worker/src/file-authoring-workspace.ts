@@ -1,10 +1,20 @@
-import { constants } from 'node:fs';
+import { constants, rmSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { digest, readBlobToFile } from '@bondbuddy/api/data';
 import { readFormatFile, WORD_FILE_MAX } from './file-authoring-format.js';
 import { prepareDirectFinancialWorkspace } from './direct-financial-workspace.js';
 import type { StageContext } from './run-pipeline.js';
+
+// runtime.stop() has a bounded drain before process.exit(). Only retain the
+// exact temporary roots allocated by this process, never discover old leases.
+const pendingCleanup = new Set<string>();
+function cleanupOnExit() {
+  for (const root of pendingCleanup) {
+    try { rmSync(root, { recursive: true, force: true }); }
+    catch (error) { console.error(JSON.stringify({ event: 'authoring_workspace_cleanup_failed', code: (error as NodeJS.ErrnoException).code })); }
+  }
+}
 
 /** One live pipeline lease, never a cache looked up by run ID or a checkpoint path. */
 export class FileAuthoringWorkspace {
@@ -32,7 +42,12 @@ export class FileAuthoringWorkspace {
     this.active = 'opening';
     await mkdir(base, { recursive: true, mode: 0o700 });
     if (await realpath(base) !== base) throw Error('WORD_OUTPUT_UNSAFE');
-    const root = this.root ??= await mkdtemp(join(base, 'run-'));
+    if (!this.root) {
+      this.root = await mkdtemp(join(base, 'run-'));
+      if (!pendingCleanup.size) process.once('exit', cleanupOnExit);
+      pendingCleanup.add(this.root);
+    }
+    const root = this.root;
     const cwd = await mkdtemp(join(root, 'task-'));
     this.active = cwd;
     return { cwd, dispose: async () => {
@@ -137,6 +152,11 @@ export class FileAuthoringWorkspace {
 
   async dispose() {
     this.inventory = undefined;
-    if (this.root) await rm(this.root, { recursive: true, force: true });
+    if (!this.root) return;
+    await rm(this.root, { recursive: true, force: true });
+    pendingCleanup.delete(this.root);
+    if (!pendingCleanup.size) process.off('exit', cleanupOnExit);
+    this.root = undefined;
+    this.active = 'disposed';
   }
 }

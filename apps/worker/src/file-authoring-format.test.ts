@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { chmod, mkdtemp, readFile, readdir, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -122,6 +124,22 @@ test('a cancelled or modified file attempt cannot lend unverified inputs to anot
     await assert.rejects(workspace.openAttempt(base,f.ctx),{name:'AbortError'});
   }finally{await workspace.dispose();}
   assert.deepEqual(await readdir(base),[]);
+});
+
+test('worker exit during a bounded shutdown removes only its own live run directory',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-exit-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const other=await mkdtemp(join(base,'run-'));
+  const script=`
+    const {FileAuthoringWorkspace}=await import(process.argv[1]);
+    const {cwd}=await new FileAuthoringWorkspace().openAttempt(process.argv[2],{
+      run:{id:'synthetic',input_hash:'a'.repeat(64)},lease:{token:'test'},signal:new AbortController().signal
+    });
+    if(!cwd)throw Error('missing task');
+    process.exit(0);`;
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',script,
+    new URL('./file-authoring-workspace.js',import.meta.url).href,base]);
+  assert.deepEqual((await readdir(base)).map(name=>join(base,name)),[other]);
 });
 
 test('direct generation and word_delivery table repair share one real inventory, never model scratch', {skip:!python},async t=>{

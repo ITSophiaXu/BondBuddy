@@ -385,6 +385,25 @@ repository root.
 
 ## #16 contained Codex adapter
 
+Prospectus File Authoring borrows a fresh business cwd from a lease-local
+`FileAuthoringWorkspace`. The adapter still owns each independent process
+directory, HOME and CODEX_HOME. Only the task cwd is readable by native file
+commands; only its `scratch/` and `output/` are writable. The host never grants
+access to the Run root. Other callers retain the adapter-created cwd.
+
+For the current sequential generation and Word repair turns the host transfers
+the same verified materials and knowledge by rename, not links: the Python
+tools require real single-link paths under cwd. New equal-hash material pins
+keep their metadata but share one file. Only old frozen manifests requiring
+distinct file names need local duplicates. A concurrent checkout is rejected.
+The direct index is built once and cloned from a private copy into each writable
+`scratch/direct-material-index.jsonl` (regular copy where reflinks are unavailable);
+the trusted plan stays in host memory. Authorized recovery restores the original
+scratch snapshot instead. No scratch or output from a previous attempt is reused
+without explicit recovery or repair input. Lease exit removes the Run directory;
+an orderly process exit also cleans up if the shutdown drain expired. After a hard
+kill, a new lease never adopts a leftover directory.
+
 `src/codex-adapter.ts` runs `codex exec --json` per attempt with an isolated `CODEX_HOME`, an empty cwd, a read-only sandbox and tool features disabled. It fails closed on any tool item (see `docs/M1-TECH-ARCHITECTURE.md`). It is not installed in `runOnce`. Unit tests replay the synthetic JSONL fixtures in `test-fixtures/codex/` through a fake `codex`. The durable test `codex-durable.test.ts` claims jobs globally, so it needs its own fresh, migrated database: `BB_TEST_CODEX_DATABASE_URL=... BB_TEST_AZURITE_CONNECTION_STRING=... npm test -w @bondbuddy/worker`.
 
 Operator probe for the authorized host (in-memory journal, synthetic prompts only; prints the redacted attempt record):
