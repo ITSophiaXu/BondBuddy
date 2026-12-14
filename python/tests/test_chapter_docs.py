@@ -93,6 +93,89 @@ class ChapterDocuments(unittest.TestCase):
     def prepare(self, **kwargs):
         return docs.prepare(self.root, self.run_id, self.input_hash, **kwargs)
 
+    def output(self, task_id):
+        return self.root / 'results' / task_id / 'output'
+
+    def submit(self, task_id):
+        path = self.area / task_id
+        card = load(path / 'input.json')
+        lines = (path / 'chapter.md').read_text(encoding='utf-8').splitlines()
+        changed = False
+        for i, block in enumerate(card['blocks'], 1):
+            if 'replacement' in block:
+                changed = True
+                lines[i] = lines[i].partition(' --> ')[0] + ' --> ' + json.dumps(block['replacement'], ensure_ascii=False)
+        output = self.output(task_id)
+        output.mkdir(parents=True)
+        (output / 'chapter.md').write_bytes('\r\n'.join(lines).encode())
+        docs.write_json(output / 'report.json', {
+            'task_id': task_id, 'result': 'changed' if changed else 'no_change',
+            'summary': '更新财务数据' if changed else '保留条款', 'pending': ['请复核披露范围'] if changed else [],
+            'no_change_reason': None if changed else '本章无本期财务数字'})
+        return lines
+
+    def validate(self, task_id):
+        return docs.validate(self.root, self.run_id, self.input_hash, task_id)
+
+    def test_blocks_identity_order_scope_and_financial_values(self):
+        self.prepare()
+        lines = self.submit('c001')
+        output = self.output('c001') / 'chapter.md'
+        self.assertEqual(self.validate('c001')['operations'][0]['location'], 'docx/p/6')
+        for code, candidate in [
+            ('IDENTITY', [lines[0] + 'x', *lines[1:]]),
+            ('BLOCK_COUNT', lines[:-1]),
+            ('BLOCK_COUNT', lines + lines[-1:]),
+            ('BLOCK_ORDER', [lines[0], lines[2], lines[1], lines[3]]),
+            ('BLOCK_ORDER', [*lines[:-1], lines[2]]),
+            ('BLOCK_ORDER', [*lines[:-1], lines[3].replace('/7', '/11')]),
+            ('LOCKED_BLOCK', [*lines[:-1], lines[-1] + '改写']),
+            ('FACT_MISMATCH', [s.replace('100.00', '99.99') for s in lines]),
+            ('FACT_MISMATCH', [s.replace('万元', '亿元') for s in lines]),
+            ('FACT_MISMATCH', [s.replace('2025年', '2024年') for s in lines]),
+        ]:
+            with self.subTest(code=code, candidate=candidate):
+                output.write_bytes('\n'.join(candidate).encode())
+                with self.assertRaisesRegex(ValueError, code):
+                    self.validate('c001')
+
+    def test_report_must_match_actual_edits_and_trusted_identity(self):
+        self.prepare()
+        self.submit('c003')
+        path = self.output('c003') / 'report.json'
+        report = load(path)
+        for bad in [{'task_id': 'c002'}, {'result': 'changed'}, {'no_change_reason': ''}, {'pending': '无'},
+                    {'summary': ''}, {'pending': [{}]}, {'passed': True}]:
+            with self.subTest(bad=bad):
+                docs.write_json(path, report | bad)
+                with self.assertRaisesRegex(ValueError, 'REPORT'):
+                    self.validate('c003')
+        path.write_text('{"task_id":"c002","task_id":"c003"}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'DUPLICATE_FIELD'):
+            self.validate('c003')
+        with self.assertRaisesRegex(ValueError, 'UNKNOWN_TASK'):
+            self.validate('..')
+        with self.assertRaisesRegex(ValueError, 'INPUT_REVISION_CONFLICT'):
+            docs.validate(self.root, 'another-run', self.input_hash, 'c003')
+        (self.area / 'c003' / 'input.json').write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'INPUT_REVISION_CONFLICT'):
+            self.validate('c003')
+
+    def test_merge_revalidates_every_result_in_source_order(self):
+        self.prepare()
+        for task in ('c003', 'c002'):
+            self.submit(task)
+        with self.assertRaisesRegex(ValueError, 'INCOMPLETE_SET'):
+            docs.merge(self.root, self.run_id, self.input_hash)
+        self.submit('c001')
+        result = docs.merge(self.root, self.run_id, self.input_hash)
+        self.assertEqual([r['task_id'] for r in result['reports']], ['c001', 'c002', 'c003'])
+        self.assertEqual([op['location'] for op in result['operations'][:2]], ['docx/p/6', 'docx/t/10/0/1'])
+        (self.output('c002') / 'chapter.md').unlink()
+        with self.assertRaisesRegex(ValueError, 'INVALID_FILE:c002'):
+            docs.merge(self.root, self.run_id, self.input_hash)
+        self.assertFalse((self.root / 'output').exists())
+
     def test_outline_and_bound_physical_evidence(self):
         tasks = self.prepare()['tasks']
         self.assertEqual([t['title'] for t in tasks], ['第一章 概况', '第二章 财务信息', '第三章 保留条款'])

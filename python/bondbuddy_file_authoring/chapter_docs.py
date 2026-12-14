@@ -13,7 +13,7 @@ from . import financial_occurrences as finance
 from .check import REV, STORY, package
 from .direct_batch import MAX_OPERATIONS, _workspace_path, material_records
 from .source_outline import paragraph_roles, style_map
-from .word_patch import paragraph_text, q, xml
+from .word_patch import paragraph_text, paragraphs, q, xml
 
 VERSION = 'chapter-docs-v1'
 DOCUMENT = 'word/document.xml'
@@ -257,3 +257,101 @@ def prepare(root: Path, run_id: str, input_hash: str, plan_sha256: str | None = 
             manifest['tasks'].append({'task_id': chapter['task_id'], 'title': chapter['title'], 'sha256': card_hash})
         write_json(area / 'manifest.json', manifest)
     return manifest
+
+
+def read_manifest(root, run_id, input_hash):
+    manifest = json.loads((root / 'chapters' / 'manifest.json').read_bytes())
+    tasks = manifest['tasks']
+    if (manifest['version'] != VERSION or manifest['run_id'] != run_id or manifest['input_hash'] != input_hash
+            or digest(root / 'input.json') != manifest['input_sha256'] or not tasks
+            or any(t['task_id'] != f'c{i:03}' for i, t in enumerate(tasks, 1))):
+        raise ValueError('INPUT_REVISION_CONFLICT')
+    return manifest
+
+
+def result_bytes(root, task_id, name):
+    path = root / 'results' / task_id / 'output' / name
+    if (path.resolve() != root.resolve() / 'results' / task_id / 'output' / name or not path.is_file()
+            or path.stat().st_nlink != 1 or not 0 < path.stat().st_size <= MARKDOWN_LIMIT):
+        raise ValueError(f'CHAPTER_INVALID_FILE:{task_id}:{name}')
+    return path.read_bytes().decode('utf-8')
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('CHAPTER_DUPLICATE_FIELD')
+    return fields
+
+
+def check_report(raw, task_id, changed):
+    report = json.loads(raw, object_pairs_hook=unique_fields)
+    required = {'task_id', 'result', 'summary', 'pending'}
+    if not isinstance(report, dict) or not required <= report.keys() <= required | {'no_change_reason'}:
+        raise ValueError(f'CHAPTER_INVALID_REPORT:{task_id}')
+    if report['task_id'] != task_id or report['result'] != ('changed' if changed else 'no_change'):
+        raise ValueError(f'CHAPTER_REPORT_MISMATCH:{task_id}')
+
+    def line(text):
+        return (isinstance(text, str) and 0 < len(text) <= 1000 and text.strip()
+                and text.isprintable())
+
+    reason = report.get('no_change_reason')
+    if (not line(report['summary']) or not isinstance(report['pending'], list)
+            or not all(line(item) for item in report['pending'])
+            or (reason not in (None, '') if changed else not line(reason))):
+        raise ValueError(f'CHAPTER_INVALID_REPORT:{task_id}')
+    return report
+
+
+def check_task(root, manifest, task):
+    task_id = task['task_id']
+    path = root / 'chapters' / task_id / 'input.json'
+    if digest(path) != task['sha256']:
+        raise ValueError('INPUT_REVISION_CONFLICT')
+    card = json.loads(path.read_bytes())
+    if card['task_id'] != task_id or any(card[k] != manifest[k] for k in ('version', 'run_id', 'input_hash')):
+        raise ValueError('INPUT_REVISION_CONFLICT')
+    # The only legal edits are literals precomputed by the host. Do not parse
+    # replacement locations, citations or a new operation list from task output.
+    actual = result_bytes(root, task_id, 'chapter.md').replace('\r\n', '\n').removesuffix('\n').split('\n')
+    expected = markdown(card, task['sha256'], updated=True).removesuffix('\n').split('\n')
+    if actual[0] != expected[0]:
+        raise ValueError(f'CHAPTER_IDENTITY_MISMATCH:{task_id}')
+    if len(actual) != len(expected):
+        raise ValueError(f'CHAPTER_BLOCK_COUNT:{task_id}')
+    operations = []
+    for i, block in enumerate(card['blocks'], 1):
+        location = block['id']
+        if actual[i] != expected[i]:
+            if actual[i].partition(' --> ')[0] != expected[i].partition(' --> ')[0]:
+                raise ValueError(f'CHAPTER_BLOCK_ORDER:{task_id}:{location}')
+            code = 'FACT_MISMATCH' if 'replacement' in block else 'LOCKED_BLOCK'
+            raise ValueError(f'CHAPTER_{code}:{task_id}:{location}')
+        if 'replacement' in block:
+            operations.append({'location': location, 'old': block['text'], 'new': block['replacement']})
+    report = check_report(result_bytes(root, task_id, 'report.json'), task_id, bool(operations))
+    return {'report': report, 'operations': operations}
+
+
+def validate(root: Path, run_id: str, input_hash: str, task_id: str):
+    manifest = read_manifest(root, run_id, input_hash)
+    task = next((t for t in manifest['tasks'] if t['task_id'] == task_id), None)
+    if not task:
+        raise ValueError('CHAPTER_UNKNOWN_TASK')
+    return check_task(root, manifest, task)
+
+
+def merge(root: Path, run_id: str, input_hash: str):
+    manifest = read_manifest(root, run_id, input_hash)
+    results = root / 'results'
+    if not results.is_dir() or {d.name for d in results.iterdir()} != {t['task_id'] for t in manifest['tasks']}:
+        raise ValueError('CHAPTER_INCOMPLETE_SET')
+    reports, operations = [], []
+    for task in manifest['tasks']:
+        result = check_task(root, manifest, task)
+        reports.append(result['report'])
+        operations.extend(result['operations'])
+    if not operations or len({op['location'] for op in operations}) != len(operations):
+        raise ValueError('CHAPTER_INVALID_MERGE')
+    return {'manifest': manifest, 'reports': reports, 'operations': operations}
