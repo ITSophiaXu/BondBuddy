@@ -335,10 +335,11 @@ export function fileAuthoringTimeoutMs(config: CodexAdapterConfig, direct: boole
 }
 
 // -c overrides, applied with --ignore-user-config so no host or user config can widen them.
-export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recovery = false, direct = false, profile: CodexTaskProfile = files ? 'file' : 'text', documentAuthoring = files): string[] {
+export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recovery = false, direct = false, profile: CodexTaskProfile = files ? 'file' : 'text', documentAuthoring = files, shared = false): string[] {
   const q = (v: string) => JSON.stringify(v);
   const p = `model_providers.${c.model_provider}`;
-  const continuation = documentAuthoring ? DIRECT_CONTINUATION_INSTRUCTIONS : FILE_WORKSPACE_CONTINUATION_INSTRUCTIONS;
+  const continuation = (documentAuthoring ? DIRECT_CONTINUATION_INSTRUCTIONS : FILE_WORKSPACE_CONTINUATION_INSTRUCTIONS)
+    + (shared ? '\n本轮目录映射（也适用于旧提示和续跑）：input.json 与 shared-inputs.json 只读。materials/、knowledge/ 是逻辑路径，直接打开时加 ../../../shared/ 前缀；bb_images、bb_continuation 及读取工具仍用逻辑路径。脚本在 ../../../shared/tools/（如 python ../../../shared/tools/read_material.py），模板清单在 ../../../shared/data/template-manifest.json，直编索引在 ../../../shared/data/direct-material-index.jsonl，已生成、只读，不在 scratch 中重建。仅使用已声明的文件；scratch/、output/ 仍在本轮当前目录。' : '');
   const fileCompactionLimit = documentAuthoring && c.model_provider === 'deepseek' ? 256000 : 128000;
   const kv: string[] = [
     `model=${q(c.model_id)}`, `model_provider=${q(c.model_provider)}`,
@@ -376,12 +377,12 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; shared?:
   if (c.web_search==='live' && (o.materialDataFile || o.reviewDataFile)) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if (o.materialTraceFile && (!o.materialDataFile || resolve(o.materialTraceFile)!==resolve(o.cwd,'..','materials-trace.json') || c.web_search==='live')) throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const args = ['exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', ...(o.fileAuthoring||c.protected_runtime_files?[]:['--sandbox', 'read-only']), '--cd', o.cwd,
-    ...codexConfigOverrides(c,o.fileAuthoring,o.fileRecovery,o.directDocx,profile,o.fileCompletion === true), ...c.disabled_features.filter(f=>(!o.fileAuthoring || !['shell_tool','unified_exec'].includes(f)) && !(o.fileCompletion && f==='hooks')).flatMap(f => ['--disable', f])];
+    ...codexConfigOverrides(c,o.fileAuthoring,o.fileRecovery,o.directDocx,profile,o.fileCompletion === true,!!o.shared), ...c.disabled_features.filter(f=>(!o.fileAuthoring || !['shell_tool','unified_exec'].includes(f)) && !(o.fileCompletion && f==='hooks')).flatMap(f => ['--disable', f])];
   if(c.protected_runtime_files&&!o.fileAuthoring)args.push(...filePermissionArgs(o.cwd));
   if(o.fileAuthoring){
     if(o.schemaFile || o.materialDataFile || o.reviewDataFile || o.reviewTraceFile || !o.ephemeral)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
     args.push(...filePermissionArgs(o.cwd,o.shared),'--enable','shell_tool','--enable','unified_exec',
-      '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH="/app/python",PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`);
+      '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH=${JSON.stringify(o.shared?`/app/python:${join(o.shared,'tools')}`:'/app/python')},PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`);
     // Native view_image can put multi-megabyte PNGs directly into history. Only
     // this host-controlled reader may supply images; originals remain on disk.
     args.push('--disable','view_image');

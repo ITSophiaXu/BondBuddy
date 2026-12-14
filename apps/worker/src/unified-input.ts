@@ -23,7 +23,7 @@ export type UnifiedManifest = Record<string, unknown> & { issuer_name: string; m
   update_details: UpdateDetails; authoring: UnifiedAuthoringInput;
   materials: { material_id: string; material_version: number; role: string; sha256: string }[] };
 export type UnifiedRecord = Omit<DocumentParseRecord, 'extraction_method'> & { extraction_method: 'native_text' | 'ocr' };
-export type UnifiedMaterial = { pin: UnifiedManifest['materials'][number]; filename: string; mediaType: string; objectKey: string; records: UnifiedRecord[]; pending?: string[] };
+export type UnifiedMaterial = { pin: UnifiedManifest['materials'][number]; filename: string; mediaType: string; objectKey: string; byteSize?:number; records: UnifiedRecord[]; pending?: string[] };
 export type UnifiedInput = { manifest: UnifiedManifest; materials: UnifiedMaterial[]; requirements: string[] };
 export class UnifiedInputPending extends Error {}
 
@@ -183,7 +183,7 @@ async function previousArtifact(pool: Pool, run: RunRow, pin: NonNullable<Unifie
   return row && String(row.sha256).trim() === pin.sha256 ? row : null;
 }
 
-export async function loadUnifiedInput(ctx: StageContext, options: { originalFiles?: boolean } = {}): Promise<UnifiedInput> {
+export async function loadUnifiedInput(ctx: StageContext, options: { originalFiles?: boolean; stageOriginals?:boolean } = {}): Promise<UnifiedInput> {
   const row = (await ctx.pool.query('SELECT input_hash,manifest FROM bb_input_revisions WHERE owner_user_id=$1 AND project_id=$2 AND revision=$3', [ctx.run.owner_user_id, ctx.run.project_id, ctx.run.input_revision])).rows[0];
   if (!row || !isUnifiedInput(row.manifest) || inputManifestHash(row.manifest) !== ctx.run.input_hash.trim()) throw new Error('INPUT_REVISION_CONFLICT');
   const manifest = row.manifest as UnifiedManifest;
@@ -194,14 +194,15 @@ export async function loadUnifiedInput(ctx: StageContext, options: { originalFil
   const materials: UnifiedMaterial[] = [];
   for (const pin of manifest.materials) {
     const scope = { ownerUserId: ctx.run.owner_user_id, projectId: ctx.run.project_id, materialId: pin.material_id, materialVersion: pin.material_version };
-    const result = (await ctx.pool.query(`SELECT m.filename,m.media_type,m.object_key,j.state,j.checkpoint,j.error_code
+    const result = (await ctx.pool.query(`SELECT m.filename,m.media_type,m.object_key,j.state,j.checkpoint,j.error_code,m.byte_size
       FROM bb_material_versions m LEFT JOIN bb_jobs j ON j.owner_user_id=m.owner_user_id AND j.project_id=m.project_id
         AND j.material_id=m.id AND j.material_version=m.version AND j.subtype='material_parse' AND j.parser_version=$5
       WHERE m.owner_user_id=$1 AND m.project_id=$2 AND m.id=$3 AND m.version=$4 AND m.deleted_at IS NULL`,
     [scope.ownerUserId, scope.projectId, scope.materialId, scope.materialVersion, documentParserVersion()])).rows[0];
     if (!result) throw new Error('INPUT_REVISION_CONFLICT');
     if (options.originalFiles) {
-      materials.push({pin,filename:result.filename,mediaType:result.media_type,objectKey:result.object_key,records:[]});
+      materials.push({pin,filename:result.filename,mediaType:result.media_type,objectKey:result.object_key,records:[],
+        ...(options.stageOriginals?{byteSize:Number(result.byte_size)}:{})});
       continue;
     }
     const pinnedRefs = revisionRefs.filter(ref => ref.material_id === pin.material_id && ref.material_version === pin.material_version);
@@ -244,11 +245,14 @@ export async function loadUnifiedInput(ctx: StageContext, options: { originalFil
   if (prior) {
     const stored = await previousArtifact(ctx.pool,ctx.run,prior);
     if (!stored) throw new Error('INPUT_REVISION_CONFLICT');
-    const bytes = await ctx.blobs.getIfExistsBounded(stored.object_key,100 * 1024 * 1024);
-    if (!bytes || digest(bytes) !== prior.sha256) throw new Error('INPUT_REVISION_CONFLICT');
+    // The run workspace streams and verifies this same pinned Blob before any model intent.
+    const bytes = options.originalFiles && options.stageOriginals ? undefined :
+      await ctx.blobs.getIfExistsBounded(stored.object_key,100 * 1024 * 1024);
+    if (bytes!==undefined && (!bytes || digest(bytes) !== prior.sha256)) throw new Error('INPUT_REVISION_CONFLICT');
     if (options.originalFiles) {
       materials.push({pin:{material_id:prior.artifact_id,material_version:prior.version,sha256:prior.sha256,role:'project_output'},filename:'本项目上一版清洁稿.docx',mediaType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',objectKey:stored.object_key,records:[]});
     } else {
+    if(!bytes)throw new Error('INPUT_REVISION_CONFLICT');
     const directory = await mkdtemp(resolve(tmpdir(),'bb-prior-output-'));
     try {
       const path = resolve(directory,'baseline.docx');
