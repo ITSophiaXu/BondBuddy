@@ -21,6 +21,8 @@ DO $$ DECLARE definition text; marker text; BEGIN
  SELECT replace(pg_get_functiondef('bb_credit_reservation_quote_guard()'::regprocedure),chr(13),'') INTO definition;
  marker:='AND q.points>=NEW.points
    AND NEW.usage_snapshot->>''cap_points''=NEW.points::text';
+ -- The saved function and this multiline literal must use the same newline form.
+ marker:=replace(marker,chr(13),'');
  IF (length(definition)-length(replace(definition,marker,'')))/length(marker)<>1
  THEN RAISE EXCEPTION 'Unexpected usage QA guard anchor'; END IF;
  definition:=replace(definition,marker,

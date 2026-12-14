@@ -43,8 +43,16 @@ jobs:
             node node_modules/typescript/bin/tsc -p "$package/tsconfig.json"
           done
           node node_modules/typescript/bin/tsc -p apps/web/tsconfig.test.json
-      - name: Fresh migrations, including finalizer branch assertions
-        run: node db/migrate.mjs
+      - name: Fresh migrations, including Windows newline and finalizer assertions
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          for (const name of ['0182_usage_finalization_retry.sql','0183_usage_uncapped_pricing.sql']) {
+            const path='db/migrations/'+name;
+            writeFileSync(path,readFileSync(path,'utf8').replace(/\r\n/g,'\n').replace(/\n/g,'\r\n'));
+          }
+          JS
+          node db/migrate.mjs
       - name: Local synthetic wallet, safety and proxy TLS tests
         run: |
           openssl version
