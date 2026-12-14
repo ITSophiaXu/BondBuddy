@@ -109,6 +109,7 @@ def material_records(root: Path, sources, *, literal_xlsx=False):
                         context=' '.join(preamble)
                         yield {'file':material['path'],'location':'financial-layout','text':'',
                                'financial_layout':{'file':material['path'],'sheet':sheet.title,
+                                   **({'header_cells':preamble} if literal_xlsx else {}),
                                    'financial':material.get('role') in {'audit','financial','interimFinancial','notes'},
                                    'headers':context,'blocks':[{'kind':'t','block':0,'title':sheet.title,'context':context,
                                    'family':family(sheet.title),'scope':scope(sheet.title+' '+context),'external':False,

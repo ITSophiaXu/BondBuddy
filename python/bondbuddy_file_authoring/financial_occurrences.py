@@ -131,10 +131,12 @@ def scope(text):
         return "consolidated"
     return None
 
+def declared_units(text):
+    return re.findall(r"(?:金额单位(?:为)?|单位)[:：]?(?:为)?(?:人民币)?(亿元|万元|元)", compact(text))
+
 def unit(text):
-    c = compact(text)
-    matches = list(re.finditer(r"(?:金额单位(?:为)?|单位)[:：]?(?:为)?(?:人民币)?(亿元|万元|元)", c))
-    return matches[-1][1] if matches else None
+    matches = declared_units(text)
+    return matches[-1] if matches else None
 
 @lru_cache(maxsize=4096)
 def family(text):

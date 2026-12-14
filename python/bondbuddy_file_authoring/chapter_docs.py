@@ -11,6 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 
+from openpyxl.utils import column_index_from_string
+
 from . import financial_occurrences as finance
 from .check import REV, STORY, package, resolve_revisions, stories
 from .direct_batch import MAX_OPERATIONS, _edit_target, _workspace_path, material_records, write_tracked
@@ -100,7 +102,8 @@ def split_document(document, styles):
         if role and role.get('level') == 0:
             text = paragraph_text(node).strip()
             # A pasted TOC may have neither a field nor a TOC style.
-            if not re.search(r'(?:\t|[.．·…]{2,}|\s{2,})\s*(?:\d+|[ivxlcdm]+)$', text, re.I):
+            if (finance.compact(text) != '目录'
+                    and not re.search(r'(?:\t|[.．·…]{2,}|\s{2,})\s*(?:\d+|[ivxlcdm]+)$', text, re.I)):
                 chapters.append({'task_id': f'c{len(chapters)+1:03}', 'title': text, 'blocks': []})
         if not chapters:
             continue  # Front matter stays in the baseline, outside every edit scope.
@@ -135,15 +138,43 @@ def financial_plan(root, data, sheets, parts, document, plan_sha256):
     headers = ' '.join(a['text'] for a in auxiliary if a['part'].startswith('word/header'))
     layouts = [{'file': data['baseline_path'], 'financial': False, 'auxiliary': auxiliary,
                 'blocks': finance.layout_document(document.find(q('body')), headers)}]
-    layouts.extend(r['financial_layout'] for r in material_records(root, sheets, literal_xlsx=True)
-                   if 'financial_layout' in r)
+    for record in material_records(root, sheets, literal_xlsx=True):
+        layout = record.get('financial_layout')
+        if layout is None:
+            continue
+        labels = {re.sub(r'^(?:编制单位|公司名称|单位名称)[:：]?', '', finance.compact(s))
+                  for s in layout['header_cells']}
+        if finance.compact(data['target']['issuer_name']) not in labels:
+            raise ValueError('CHAPTER_XLSX_ISSUER_UNCONFIRMED')
+        if len(set(finance.declared_units(layout['headers']))) != 1:
+            raise ValueError('CHAPTER_XLSX_UNIT_UNCONFIRMED')
+        layouts.append(layout)
     return finance.build_plan(data, layouts)
+
+
+def check_column(source, position):
+    match = re.fullmatch(r'xlsx/[^/]+/([A-Z]+)[1-9]\d*', source['location'])
+    if not match:
+        raise ValueError('CHAPTER_UNSUPPORTED_FACT')
+    col = column_index_from_string(match[1]) - 1
+    dates = [d for cell in source['header_evidence'] if cell['col'] == col
+             for d in finance.periods(cell['text'])]
+    if len(dates) != 1 or dates[0]['end'] != position['period']:
+        raise ValueError('CHAPTER_XLSX_PERIOD_UNCONFIRMED')
+    start = dates[0]['start'] or (position['period'][:4] + '-01-01' if '年度' in dates[0]['raw'] else None)
+    if start != position['start']:
+        raise ValueError('CHAPTER_XLSX_PERIOD_UNCONFIRMED')
 
 
 def preview(document, data, plan):
     """Use the existing Direct roll-forward in memory, never a task's proposed evidence."""
     if any(p['action'] == 'insert' for p in plan['positions']):
         raise ValueError('CHAPTER_STRUCTURAL_EDIT')
+    old = {p['end'] for p in data['source_reporting_periods']}
+    for table in plan['tables']:
+        if (not old.issuperset(table['baseline_periods']) or max(table['baseline_periods']) != max(old)
+                or len(table['periods']) != len(table['baseline_periods'])):
+            raise ValueError('CHAPTER_TABLE_PERIOD_UNCONFIRMED')
     report = finance.repair_document(document, plan, data['revision_author'])
     if any(n.tag in REV and n.getparent().tag != q('p') for n in document.iter()):
         raise ValueError('CHAPTER_STRUCTURAL_EDIT')
@@ -163,6 +194,7 @@ def preview(document, data, plan):
                 or not any(p['end'] == position['period'] and p.get('scope') in (None, position['scope'])
                            for p in periods)):
             raise ValueError('CHAPTER_UNSUPPORTED_FACT')
+        check_column(source, position)
         index = target['block']
         if position['kind'] == 'cell':
             if plan['tables'][position['table']]['baseline_block'] != index:

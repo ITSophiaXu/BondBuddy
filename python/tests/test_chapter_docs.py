@@ -306,6 +306,23 @@ class ChapterDocuments(unittest.TestCase):
         self.assertEqual(manifest['evidence'], 'direct_cached')
         self.assertEqual(manifest['plan_sha256'], docs.digest(frozen))
 
+    def test_rejects_ambiguous_issuer_unit_and_period_evidence(self):
+        sheet = self.book.active
+        for key, value, code in [('A1', '其他' + self.issuer, 'ISSUER_UNCONFIRMED'),
+                                 ('B1', '单位：元 单位：万元', 'UNIT_UNCONFIRMED'),
+                                 ('B2', '2025年3—12月', 'XLSX_PERIOD_UNCONFIRMED')]:
+            with self.subTest(key=key):
+                previous = sheet[key].value
+                sheet[key] = value
+                self.save()
+                with self.assertRaisesRegex(ValueError, code):
+                    self.prepare()
+                sheet[key] = previous
+        self.doc.tables[0].cell(0, 1).text = '2026年末'
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'TABLE_PERIOD_UNCONFIRMED'):
+            self.prepare()
+
     def test_refuses_formula_unresolved_and_oversized_chapter_before_dispatch(self):
         self.book.active['B3'] = '=10*100000'
         self.save()
