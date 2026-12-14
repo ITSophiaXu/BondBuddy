@@ -1763,12 +1763,23 @@ def repair_document(root, plan, author, baseline_root=None):
 
 
 def summary(report):
-    return {"version":"direct-financial-v1","status":"mismatch" if report["missing"]+report["wrong"] else
-            "not_checked" if not report["total"] or report["uncovered"]+report["unresolved"] or report["unresolved_sources"] else "passed",
-            "compared":report["covered"],"coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},
-            "issues":[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],
-                       "scope":p["scope"],"period":p["period"]} for p in report["positions"] if p["verdict"] in {"missing","wrong"}][:100],
-            "unchecked":(["financial_scope_source_conflict"] if any(p.get("reason")=="financial_scope_source_conflict" for p in report["positions"]) else [])+\
-                (["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
-                (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:97],
-            "corrected":len(report.get("corrected",[]))}
+    consistency=report.get("consistency")
+    status="mismatch" if report["missing"]+report["wrong"] or consistency and consistency["status"]=="mismatch" else (
+        "not_checked" if not report["total"] or report["uncovered"]+report["unresolved"] or report["unresolved_sources"] or report.get("restored") or report.get("rolled_back") or consistency and consistency["status"]=="not_checked" else "passed")
+    issues=[{"code":"FINANCIAL_"+p["verdict"].upper(),"position_id":p["id"],"metric":p["account"],
+             "scope":p.get("scope"),"period":p.get("period")} for p in report["positions"] if p["verdict"] in {"missing","wrong"}]
+    if consistency:
+        issues+=[{k:i[k] for k in ("code","scope","period","metric") if k in i} for i in consistency["issues"]]
+    unchecked=(["financial_scope_source_conflict"] if any(p.get("reason")=="financial_scope_source_conflict" for p in report["positions"]) else [])
+    unchecked+=(["financial_occurrences_uncovered"] if report["uncovered"] else [])
+    unchecked+=(["financial_occurrences_unresolved"] if report["unresolved"] else [])
+    unchecked+=(["baseline_content_restored_unverified"] if report.get("restored") else [])
+    unchecked+=(["financial_corrections_rolled_back"] if report.get("rolled_back") else [])
+    unchecked+=report.get("unresolved_sources",[])
+    result={"version":"direct-financial-v1","status":status,"compared":report["covered"],
+        "coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},
+        "issues":issues[:100],"unchecked":list(dict.fromkeys(unchecked))[:100],
+        "corrected":len(report.get("corrected",[])),"restored":len(report.get("restored",[])),"rolled_back":len(report.get("rolled_back",[]))}
+    if consistency:
+        result["consistency"]={k:consistency[k] for k in ["version","status","compared","source_conflicts","document_conflicts","balance_errors"]}
+    return result

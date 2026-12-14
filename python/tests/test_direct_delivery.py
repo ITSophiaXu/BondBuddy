@@ -179,6 +179,24 @@ class DirectDeliveryTests(unittest.TestCase):
             self.checked(10,financial_plan=plan_path)
         self.assertEqual(self.tracked.read_bytes(),original)
 
+    def test_restoration_only_can_deliver_original_as_explicitly_unverified(self):
+        import copy,json
+        from bondbuddy_file_authoring.word_patch import Patcher,serialized,xml,q,paragraph_text
+        from bondbuddy_file_authoring.financial_occurrences import build_plan,layout_document
+        from zipfile import ZipFile
+        parts=package(self.baseline);root=xml(parts['word/document.xml']);base=copy.deepcopy(root)
+        paragraph=next(p for p in root.iter(q('p')) if paragraph_text(p).strip())
+        Patcher(root,True,self.author).patch(paragraph,paragraph_text(paragraph),'')
+        with ZipFile(self.tracked,'w') as archive:
+            for name,raw in parts.items():archive.writestr(name,serialized(root) if name=='word/document.xml' else raw)
+        import hashlib
+        plan=build_plan({'baseline_path':'old','baseline_sha256':hashlib.sha256(self.baseline.read_bytes()).hexdigest(),'target':{}},
+                        [{'file':'old','blocks':layout_document(base.find(q('body')))}])
+        plan_path=self.root/'retention-plan.json';plan_path.write_text(json.dumps(plan),encoding='utf8')
+        result=self.checked(10,financial_plan=plan_path)
+        self.assertGreater(result['financial_check']['restored'],0)
+        self.assertEqual(result['financial_check']['status'],'not_checked')
+
     def test_invalid_writeback_switch_fails_closed(self):
         with patch.dict(os.environ,{},clear=True):self.assertTrue(financial_writeback_enabled())
         with patch.dict(os.environ,{'BB_DIRECT_FINANCIAL_WRITEBACK':'false'}):

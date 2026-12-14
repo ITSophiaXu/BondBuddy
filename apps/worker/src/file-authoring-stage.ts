@@ -483,7 +483,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const financeSummary=coverage
         ? '宿主财务核对：固定 '+coverage.total+' 个位置，已核 '+coverage.covered+' 个，正确 '+coverage.correct+
           ' 个；漏填 '+coverage.missing+' 个、错填 '+coverage.wrong+' 个、未覆盖 '+coverage.uncovered+' 个、待核 '+coverage.unresolved+
-          ' 个；自动补改 '+(finance.corrected??0)+' 处。未解决项目需人工复核。'
+          ' 个；按来源补改 '+(finance.corrected??0)+' 处，原稿恢复 '+(finance.restored??0)+' 项，补改回滚 '+(finance.rolled_back??0)+' 处。未解决差异已记录，本次自动检查已完成。'
         : '宿主财务核对：已比较 '+finance.compared+' 项，状态 '+finance.status+'。';
       const authoringSummary=[financeSummary,...(Array.isArray(candidate.summary.authoring_summary)?candidate.summary.authoring_summary:[])];
       const result={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
@@ -494,7 +494,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         wordSummary:{...candidate.summary,writer_version:'bondbuddy-direct-docx-v1',delivery_policy:revisionOnly?'generated_revision_v1':'generated_pair_v1',
           content_review:'not_performed',direct_checks:result,format_diagnostic:result.format_diagnostic,
           authoring_summary:authoringSummary,effective_baseline_sha256:digest(baseline),replacements:null,columns:null,
-          pending:tables.issues.length+(finance.status==='passed'?0:1),pending_review:[...(finance.status==='passed'?[]:[{record_id:'financial-coverage',message:financeSummary}]),...tables.issues.map((issue,i)=>({record_id:'table-coverage-'+(i+1),message:'历史稿表格 '+issue.source_table_id+' 的删除需人工核对：'+issue.reason}))]}};
+          pending:tables.issues.length+(finance.status==='passed'?0:1),pending_review:[...(finance.status==='passed'?[]:[{record_id:'financial-coverage',message:financeSummary}]),...tables.issues.map((issue,i)=>({record_id:'table-coverage-'+(i+1),message:'历史稿表格 '+issue.source_table_id+' 的删除待核：'+issue.reason}))]}};
     }
     if(validControlledInputs(value,ctx)){
       const lockedInput=await read('input.json'), baselineBytes=await read('baseline.docx'), operations=await read('operations.json');

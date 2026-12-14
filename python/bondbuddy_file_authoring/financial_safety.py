@@ -39,11 +39,12 @@ def correction_evidence(plan, position):
     # Main statement literals are the initial automatic correction boundary.
     if fact.get("family") not in {"balance","income","cash"} or fact.get("priority")!=100:
         return False,"financial_source_basis_unverified"
+    from .financial_consistency import agrees
     peers=[f for f in plan.get("source_facts",[]) if
         f.get("account")==position.get("account") and f.get("scope")==position.get("scope") and
         f.get("period")==position.get("period") and f.get("start")==fact.get("start")]
     try:
-        if any(f.get("blocked") or Decimal(str(f.get("value")))!=Decimal(str(fact["value"])) for f in peers):
+        if any(f.get("blocked") or not agrees(f,fact) for f in peers):
             return False,"financial_source_conflict_or_uncertain"
     except (InvalidOperation,TypeError,ValueError):
         return False,"financial_source_value_invalid"
@@ -156,13 +157,40 @@ def repair_with_evidence(root, plan, author, baseline, implementation):
     for p in safe.get("positions",[]):
         if not permissions[p["id"]][0]:
             p.update(expected=None,action="unresolved")
-    candidate=copy.deepcopy(root)
-    raw=implementation(candidate,safe,author)
-    # A legacy helper may only change explicitly authorized positions.
+    from .financial_consistency import inspect_output,regressions,coupled
+    independent_before=inspect_output(root,plan)
+    rolled_back=[];vetoed=set();rollback_events=[]
+    for attempt in range(3):
+        candidate=copy.deepcopy(root)
+        raw=implementation(candidate,safe,author)
+        independent_after=inspect_output(candidate,plan)
+        worse=regressions(independent_before,independent_after)
+        if not worse:break
+        related=[p for p in safe.get("positions",[]) if p.get("expected") is not None and any(coupled(p,i) for i in worse)]
+        blocked={p["id"] for p in related}
+        rollback_events.append({"attempt":attempt+1,"issues":worse,"blocked_positions":sorted(blocked),
+                                "candidate_corrections":raw.get("corrected",[])})
+        vetoed.update(blocked)
+        if not related or attempt==2:
+            rolled_back.extend(raw.get("corrected",[]))
+            vetoed.update(raw.get("corrected",[]))
+            candidate=copy.deepcopy(root);raw={"corrected":[]}
+            independent_after=independent_before
+            break
+        rolled_back.extend(identity for identity in raw.get("corrected",[]) if identity in blocked)
+        for p in related:
+            p.update(expected=None,action="unresolved")
     root.clear();root.attrib.update(candidate.attrib)
     for child in list(candidate):root.append(child)
     final=f.audit(plan,f.layout_document(root.find(q("body"))))
     final["corrected"]=raw.get("corrected",[])
+    final["rolled_back"]=sorted(set(rolled_back))
+    final["rollback_events"]=rollback_events
+    for p in final["positions"]:
+        if p["id"] in vetoed:
+            p["writeback_eligible"]=False;p["writeback_reason"]="independent_consistency_regression"
+    final["independent_before"]=independent_before
+    final["consistency"]=independent_after
     final["restored"]=restored
     final["retention_unchecked"]=retention_unchecked
     final["unresolved_sources"]=list(dict.fromkeys(final.get("unresolved_sources",[])+retention_unchecked))
@@ -171,5 +199,6 @@ def repair_with_evidence(root, plan, author, baseline, implementation):
         "before":(previous.get(p["id"],{}).get("target") or {}).get("text"),
         "after":(p.get("target") or {}).get("text"),"source":p.get("source"),
         "reason":permissions.get(p["id"],(False,""))[1]} for p in final["positions"] if p["id"] in final["corrected"]]
-    final["decisions"]=[{"position_id":p["id"],"allowed":v[0],"reason":v[1]} for p in plan.get("positions",[]) for v in [permissions[p["id"]]]]
+    final["decisions"]=[{"position_id":p["id"],"allowed":v[0] and p["id"] not in vetoed,
+                           "reason":"independent_consistency_regression" if p["id"] in vetoed else v[1]} for p in plan.get("positions",[]) for v in [permissions[p["id"]]]]
     return final

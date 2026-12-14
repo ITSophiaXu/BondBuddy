@@ -61,7 +61,7 @@ test('new financial coverage preserves delivery on unresolved findings without a
       deleted_source_tables:[],inserted_tables:0,accepted_tables:0,ledger_version:null,reviewed_deletions:0,issues:[]}),
     renderDirect:async input=>{renders++;assert.deepEqual(input.financialPlan,f.plan);return {tracked:repaired,clean,
       pages:{version:'direct-docx-page-v1',status:'passed',baseline_pages:10,result_pages:10,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'},
-      financialCheck:{version:'direct-financial-v1',status:'mismatch',compared:2,coverage,issues:[],unchecked:['uncovered']},
+      financialCheck:{version:'direct-financial-v1',status:'mismatch',compared:2,coverage,corrected:1,restored:2,rolled_back:1,issues:[],unchecked:['uncovered']},
       financialAudit:Buffer.from('{"synthetic":true}')};},
     financialCheck:async()=>{legacyChecks++;throw Error('No legacy source reparse expected');}
   }).run(f.ctx);
@@ -71,6 +71,8 @@ test('new financial coverage preserves delivery on unresolved findings without a
   assert.equal(outcome.wordSummary!.content_review,'not_performed');
   assert.equal((outcome.wordSummary!.pending_review as unknown[]).length,1);
   assert.match((outcome.wordSummary!.authoring_summary as string[])[0],/固定 4 个位置/);
+  assert.match((outcome.wordSummary!.authoring_summary as string[])[0],/原稿恢复 2 项，补改回滚 1 处/);
+  assert.doesNotMatch((outcome.wordSummary!.authoring_summary as string[])[0],/需人工/);
   const publicChecks=outcome.wordSummary!.direct_checks as {page_check:unknown;financial_check:unknown};
   assert.equal(Value.Check(DirectDocxChecksSchema,{page_check:publicChecks.page_check,financial_check:publicChecks.financial_check}),true);
   assert.equal((outcome.wordSummary!.pending_review as {record_id:string}[])[0].record_id,'financial-coverage');

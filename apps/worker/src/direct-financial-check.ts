@@ -11,8 +11,7 @@ import {runDocumentParser} from './document-parser.js';
 import type {StageContext} from './run-pipeline.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
-export type DirectFinancialReport={version:'direct-financial-v1';status:'passed'|'not_checked'|'mismatch';compared:number;coverage?:{total:number;covered:number;correct:number;missing:number;wrong:number;uncovered:number;unresolved:number};corrected?:number;
-  issues:{code:string;scope?:string;period?:string;metric?:string;source?:string;document?:string}[];unchecked:string[]};
+export type DirectFinancialReport=import('@bondbuddy/contracts').DirectFinancialCheck;
 
 export async function verifyDirectFinancial(ctx:StageContext,manuscript:Buffer):Promise<DirectFinancialReport>{
   const input=await withPerformanceSpan('direct_financial.source.load',{},()=>loadUnifiedInput(ctx,{originalFiles:true}));

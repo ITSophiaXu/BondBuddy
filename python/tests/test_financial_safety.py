@@ -86,6 +86,17 @@ class FinancialSafetyTests(unittest.TestCase):
         report=f.repair_document(root,plan,"Test",base)
         self.assertEqual(report["restored"],[])
 
+    def test_whole_deleted_table_is_restored_from_exact_baseline(self):
+        root,plan=self.fixture();base=copy.deepcopy(root)
+        table=root.find(q("body")).find(q("tbl"))
+        for i,row in enumerate(table.findall(q("tr"))):
+            props=E.SubElement(row,q("trPr"));E.SubElement(props,q("del"),{q("author"):"Test",q("id"):str(i+1)})
+        report=f.repair_document(root,plan,"Test",base)
+        self.assertEqual(len(report["restored"]),4)
+        accepted=copy.deepcopy(root);resolve_revisions(accepted,True)
+        self.assertEqual(signature(accepted),signature(base))
+        self.assertNotEqual(f.summary(report)["status"],"passed")
+
     def test_do_not_delete_instruction_preserves_retention(self):
         root,plan=self.fixture();base=copy.deepcopy(root)
         plan["retention_policy"]["requirements"]=["仅更新金额，不要删除原文"]

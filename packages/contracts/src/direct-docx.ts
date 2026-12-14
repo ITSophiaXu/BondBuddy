@@ -21,10 +21,15 @@ export const DirectFinancialCheckSchema=Type.Object({version:Type.Literal('direc
   compared:Type.Integer({minimum:0}),coverage:Type.Optional(Type.Object({
     total:Type.Integer({minimum:0}),covered:Type.Integer({minimum:0}),correct:Type.Integer({minimum:0}),
     missing:Type.Integer({minimum:0}),wrong:Type.Integer({minimum:0}),uncovered:Type.Integer({minimum:0}),unresolved:Type.Integer({minimum:0})
-  },{additionalProperties:false})),corrected:Type.Optional(Type.Integer({minimum:0})),issues:Type.Array(Type.Object({code:Type.String({minLength:1}),
+  },{additionalProperties:false})),corrected:Type.Optional(Type.Integer({minimum:0})),
+  restored:Type.Optional(Type.Integer({minimum:0})),rolled_back:Type.Optional(Type.Integer({minimum:0})),
+  consistency:Type.Optional(Type.Object({version:Type.Literal('financial-consistency-v1'),status:DirectCheckStatusSchema,
+    compared:Type.Integer({minimum:0}),source_conflicts:Type.Integer({minimum:0}),document_conflicts:Type.Integer({minimum:0}),
+    balance_errors:Type.Integer({minimum:0})},{additionalProperties:false})),issues:Type.Array(Type.Object({code:Type.String({minLength:1}),
     position_id:Type.Optional(Type.String({minLength:1,maxLength:1024})),scope:Type.Optional(Type.String()),period:Type.Optional(Type.String()),metric:Type.Optional(Type.String()),
     source:Type.Optional(Type.String()),document:Type.Optional(Type.String()),table:Type.Optional(Type.String()),body:Type.Optional(Type.String())},
     {additionalProperties:false}),{maxItems:100}),unchecked:Type.Array(Type.String(),{maxItems:100})},{additionalProperties:false});
+export type DirectFinancialCheck=Static<typeof DirectFinancialCheckSchema>;
 export const DirectDocxChecksSchema=Type.Object({page_check:DirectPageCheckSchema,financial_check:DirectFinancialCheckSchema},
   {additionalProperties:false});
 export type DirectDocxChecks=Static<typeof DirectDocxChecksSchema>;

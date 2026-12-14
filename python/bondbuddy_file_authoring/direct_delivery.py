@@ -50,6 +50,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
     if not revisions:
         raise ValueError('WORD_NO_REVISIONS')
     finance=None
+    restored_content=False
     rejection_checked=False
     if financial_plan is not None:
         from .financial_occurrences import audit,layout_document,repair_document,summary,VERSION
@@ -65,6 +66,8 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
             else:
                 report=audit(plan,layout_document(root.find(Q('body'))))
                 report['corrected']=[]
+                from .financial_consistency import inspect_output
+                report['consistency']=inspect_output(root,plan)
                 revised=tracked['word/document.xml']
             candidate={**tracked,'word/document.xml':revised}
             if stories(candidate,False,author)!=stories(baseline,True):
@@ -78,6 +81,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
                     "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
                     "unresolved_sources":["financial_repair_rolled_back" if writeback else "financial_read_only_check_failed"]}
             candidate=tracked;revised=tracked['word/document.xml']
+        restored_content=bool(report.get('restored'))
         report['writeback_enabled']=writeback
         if financial_audit is not None:
             Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
@@ -98,7 +102,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
         accepted = package(clean_path)
         if stories(tracked, True) != stories(accepted):
             raise ValueError('WORD_ACCEPT_MISMATCH')
-    if stories(tracked, True) == stories(baseline, True):
+    if stories(tracked, True) == stories(baseline, True) and not restored_content:
         raise ValueError('WORD_ACCEPT_MISMATCH')
     executable = shutil.which('libreoffice') or shutil.which('soffice')
     if not executable:
