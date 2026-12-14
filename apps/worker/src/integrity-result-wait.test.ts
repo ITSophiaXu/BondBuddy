@@ -29,6 +29,7 @@ test('JSON zero evidence rejects error envelopes, conflicting totals and unknown
   [{id:1}],
   {ok:true,code:0,data:{search:{totalHits:1,searchResult:{totalHits:1,resultList:[{title:'synthetic'}]}}}},
  ])assert.equal(integrityResponseCount(data).count,1,JSON.stringify(data));
+ assert.equal(integrityResponseCount({totalSearch:10,searchResultAll:{total:189}}).count,189);
  for(const data of [
   {success:false,total:0},
   {ok:false,msg:'未能搜到您想要的内容'},
@@ -177,6 +178,36 @@ test('result capture waits for complete query evidence',{skip:!process.env.BB_TE
      else {assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}
     }finally{await context.close();}
    }
+  });
+  await t.test('Rule A+C: auxiliary /image error ignored when primary count succeeds, and dynamic zero settles on unknown JSON while blank area fails closed',async()=>{
+   for(const mode of ['aux-image-error','dynamic-zero-unknown-json','blank-area-unknown-json'] as const){
+    const context=await browser.newContext();
+    await context.route('**/*',route=>{
+     const p=new URL(route.request().url()).pathname;
+     if(p==='/api/search/image')return route.fulfill({contentType:'application/json',body:'{"success":false,"message":"分类id不可为空"}'});
+     if(p==='/api/search/info')return route.fulfill({contentType:'application/json',body:mode==='aux-image-error'?'{"success":true,"data":{"total":0}}':'{"stock":[],"data":[],"changed":true}'});
+     if(p==='/search'){
+      const rendered=mode==='blank-area-unknown-json'?'':'无匹配的搜索结果！';
+      const calls=mode==='aux-image-error'?"Promise.all([fetch('/api/search/image?q='+q),fetch('/api/search/info?q='+q)])":"fetch('/api/search/info?q='+q)";
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<main>加载中</main>',`const q=encodeURIComponent(new URL(location.href).searchParams.get('q'));${calls}.then(()=>{document.querySelector('main').textContent=${JSON.stringify(rendered)};});`)});
+     }
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:html(form,navigation)});
+    });
+    try{
+     const r=await run(context,{waitMs:3500});
+     if(mode==='blank-area-unknown-json'){assert.equal(r.outcome,'unverified');assert.ok(r.captures.every(c=>c.kind!=='result'));}
+     else {assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}
+    }finally{await context.close();}
+   }
+  });
+  await t.test('hash-route SPA and rotating header banner do not break settled zero verification',async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const p=new URL(route.request().url()).pathname;
+    if(p==='/api/search')return route.fulfill({contentType:'application/json',body:'{"data":{"total":0}}'});
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<header><span id="banner">标语A</span></header><div>'+form.replace('<main>请输入查询词</main>','<section id="res">请输入查询词</section>')+'</div>',"let b=0;setInterval(()=>{document.querySelector('#banner').textContent=++b%2?'标语B':'标语A';},120);document.querySelector('button').onclick=async()=>{const q=document.querySelector('input').value;await fetch('/api/search?q='+encodeURIComponent(q));location.hash='#/results?q='+encodeURIComponent(q)+'#1';document.querySelector('#res').textContent='无匹配的搜索结果！';};")});
+   });
+   try{const r=await run(context);assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}finally{await context.close();}
   });
   await t.test('unknown scripted zero and a deadline shorter than confirmation remain unverified',async()=>{
    for(const scripted of [false,true]){

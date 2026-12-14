@@ -21,7 +21,7 @@ export function integrityBrowserEnvironment(cacheDirectory:string){
  for(const key of ['PATH','SystemRoot','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL'])if(process.env[key])env[key]=process.env[key]!;
  return env;
 }
-const zero=/未(?:检索|查询|搜索)到.{0,30}(结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
+const zero=/未(?:检索|查询|搜索)到.{0,30}(结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
 const count=/(?:共|找到|检索到|查询到|搜索到|相关结果|符合条件的有)[\s\S]{0,12}?[1-9][\d,]*\s*(?:条|个|项|篇)|[1-9][\d,]*\s*条结果|(?:搜索|全部)结果\s*[（(]\s*[1-9][\d,]*\s*[）)]/;
 const clean=(s:string)=>s.replace(/\s+/g,' ').trim();
 // Official search pages load their form, configuration and results sequentially.
@@ -43,7 +43,7 @@ export function integritySearchQuery(site:IntegritySite,subject:Pick<IntegritySu
  const exactName=['credit-china','execution-dishonest','execution-debtor','execution-restriction'].includes(site.id);
  return [subject.name,...(!exactName?site.queryTerms?.slice(0,1)??[]:[]),...(site.id==='local-csrc'?[subject.province]:[])].filter(Boolean).join(' ');
 }
-async function capture(page:Page,kind:BrowserCapture['kind'],pageNo:number,screenCapture?:(page:Page)=>Promise<Buffer>,query?:string,site?:IntegritySite,verify?:()=>Promise<boolean>,serverRenderedQuery=false):Promise<BrowserCapture>{
+async function capture(page:Page,kind:BrowserCapture['kind'],pageNo:number,screenCapture?:(page:Page)=>Promise<Buffer>,query?:string,site?:IntegritySite,verify?:()=>Promise<boolean>,serverRenderedQuery=false,subjectName?:string):Promise<BrowserCapture>{
  if(verify&&!await verify())throw Error('OFFICIAL_QUERY_CHANGED_DURING_CAPTURE');
  let text=await visibleText(page);
  if(loadingOnly(text))throw Error('EMPTY_OFFICIAL_PAGE');
@@ -55,7 +55,7 @@ async function capture(page:Page,kind:BrowserCapture['kind'],pageNo:number,scree
  if(height>20000)throw Error('BROWSER_PAGE_TOO_LONG');
  const screenshot=screenCapture?await screenCapture(page):await page.screenshot({type:'png',fullPage:true,timeout:10000});
  text=await visibleText(page);
- if(query&&(await blocker(page,text)||!(serverRenderedQuery||await queryReflected(page,query,text))||await resultsLoading(page)||outcome(text,query,await structuredResultSignature(page,site))==='unverified')||verify&&!await verify())throw Error('OFFICIAL_QUERY_CHANGED_DURING_CAPTURE');
+ if(query&&(await blocker(page,text)||!(serverRenderedQuery||await queryReflected(page,query,text,subjectName))||await resultsLoading(page)||outcome(text,query,await structuredResultSignature(page,site))==='unverified')||verify&&!await verify())throw Error('OFFICIAL_QUERY_CHANGED_DURING_CAPTURE');
  return {kind,url:page.url(),title:(await page.title()).slice(0,200),captured_at:new Date().toISOString(),page:pageNo,text,screenshot};
 }
 async function structuredResultSignature(page:Page,site?:IntegritySite){
@@ -139,7 +139,8 @@ export async function collectInContext(context:BrowserContext,site:IntegritySite
  return result;
 }
 async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:Pick<IntegritySubject,'name'|'kind'|'province'|'city'>,signal:AbortSignal,limits:CollectionLimits,entry:string,captchaSession:IntegrityCaptchaSession):Promise<BrowserCollection>{
- const capturePage=(page:Page,kind:BrowserCapture['kind'],n:number,verify?:()=>Promise<boolean>,serverRenderedQuery=false)=>capture(page,kind,n,limits.screenCapture,kind==='result'?query:undefined,site,verify,serverRenderedQuery);
+ const scopedSubject=site.queryTerms?.length?subject.name:undefined;
+ const capturePage=(page:Page,kind:BrowserCapture['kind'],n:number,verify?:()=>Promise<boolean>,serverRenderedQuery=false)=>capture(page,kind,n,limits.screenCapture,kind==='result'?query:undefined,site,verify,serverRenderedQuery,scopedSubject);
  const query=integritySearchQuery(site,subject);
  const result:BrowserCollection={query,search_performed:false,outcome:'unverified',scope:`${site.name}官网站内查询；查询词：${query}。${site.topic}。`,limitation:(limits.screenCapture?'截图保留采集时的完整屏幕内容；仅覆盖屏幕可见区域。':'')+'仅覆盖实际截图的查询页面及已打开正文；不含登录后信息、未展示页或附件。全文搜索不等同于专项数据库核查，不能据此认定不存在违法失信。',reason:'未取得可核对的查询结果，无需上传补充证据。',captures:[]};
  let page=await context.newPage();page.setDefaultTimeout(Math.min(limits.waitMs,15000));page.setDefaultNavigationTimeout(limits.waitMs);
@@ -160,7 +161,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
   }catch{/* Detached resource. */}
  };
  const scriptFinished=(request:Request)=>{pendingScripts.delete(request);pendingData.delete(request);};
- const resourceFailed=(request:Request)=>{scriptFinished(request);const style=failedStyles.get(request)??styleRequests.get(request);if(style)failedStyles.set(request,{...style,error:request.failure()?.errorText.match(/net::[A-Z_]+/)?.[0]});};
+ const resourceFailed=(request:Request)=>{scriptFinished(request);const error=request.failure()?.errorText.match(/net::[A-Z_]+/)?.[0];if(error==='net::ERR_ABORTED')return;const style=failedStyles.get(request)??styleRequests.get(request);if(style)failedStyles.set(request,{...style,error});};
  const resourceResponse=(response:Response)=>{const request=response.request(),style=styleRequests.get(request);if(style){
   if(response.ok())failedStyles.delete(request);
   else if(response.status()>=400)failedStyles.set(request,{...style,status:response.status()});
@@ -212,13 +213,23 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
    // exception to that exact resource/template, intact main CSS and result DOM;
    // normal response/query/stability checks still decide whether results are valid.
    const resourceUrl=new URL(f.url),documentUrl=new URL(f.document);
-   if(site.id==='pbc'&&phase==='results'&&f.status===404&&f.frame===page.mainFrame()&&documentUrl.origin==='https://wzdig.pbc.gov.cn'&&documentUrl.pathname==='/search/pcRender'&&documentUrl.searchParams.get('pageId')==='c177a85bd02b4114bebebd210809f691'&&resourceUrl.origin===documentUrl.origin&&resourceUrl.pathname==='/search/fileDir/template/system/pageTemp/pc/commonresult/96e3f317e7f8427aa584841e0a84b8ed/fuwuxiang/fuwuxiang.css'){
+   const isPbcWidget=site.id==='pbc'&&f.status===404&&resourceUrl.pathname==='/search/fileDir/template/system/pageTemp/pc/commonresult/96e3f317e7f8427aa584841e0a84b8ed/fuwuxiang/fuwuxiang.css';
+   if(isPbcWidget&&phase==='results'&&f.frame===page.mainFrame()&&documentUrl.origin==='https://wzdig.pbc.gov.cn'&&documentUrl.pathname==='/search/pcRender'&&documentUrl.searchParams.get('pageId')==='c177a85bd02b4114bebebd210809f691'&&resourceUrl.origin===documentUrl.origin){
     const intact=await f.frame.evaluate(()=>!document.querySelector('[class*=fuwu],[id*=fuwu],[class*=service],[id*=service]')&&[...document.styleSheets].some(sheet=>{
      if(!sheet.href||sheet.disabled||sheet.media.mediaText&&!matchMedia(sheet.media.mediaText).matches)return false;
      const url=new URL(sheet.href);if(url.origin!==location.origin||url.pathname!=='/search/fileDir/sites/main/rmyh/rmyh.css')return false;
      try{return sheet.cssRules.length>0;}catch{return false;}
     })).catch(()=>false);
     if(intact&&await page.locator('.result-count').isVisible()&&await page.locator('.default-result-list').isVisible()){optionalPbcStyleFailed=true;continue;}
+   }
+   // Secondary/optional official stylesheets returning 400/404 (such as modal/widget CSS)
+   // must not abort an official page whose primary external official stylesheets loaded intact.
+   if(!isPbcWidget&&(f.status===400||f.status===404)&&integrityBrowserUrlAllowed(site,f.document)){
+    const loadedExternal=await f.frame.evaluate(()=>[...document.styleSheets].flatMap(sheet=>{
+     if(!sheet.href||sheet.disabled||sheet.media.mediaText&&!matchMedia(sheet.media.mediaText).matches)return [];
+     try{return sheet.cssRules.length>0?[sheet.href]:[];}catch{return [];}
+    })).catch(()=>[] as string[]);
+    if(loadedExternal.some(href=>integrityBrowserUrlAllowed(site,href)))continue;
    }
    const url=new URL(f.url);const resource=(url.origin+url.pathname).slice(0,320);
    mark({code:'network_error',phase,detail:['OFFICIAL_STYLESHEET_LOAD_FAILED',f.error,resource].filter(Boolean).join(' '),...(f.status&&f.status>=400?{http_status:f.status}:{})},'failed','官网样式资源未能加载，页面及查询状态无法确认。');
@@ -278,7 +289,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
   onRequestFinished=request=>{pendingRequests.delete(request);};context.on('requestfinished',onRequestFinished);context.on('requestfailed',onRequestFinished);
   onResponse=(response:Response)=>{if(carriesQuery(response.request())){queryStatus=response.status();queryNetworkError='';queryFailureAt=response.ok()?0:Date.now();}};context.on('response',onResponse);
   onRequestFailed=(request:Request)=>{if(carriesQuery(request)){queryNetworkError=request.failure()?.errorText.match(/net::[A-Z_]+/)?.[0]??'查询请求未完成';queryFailureAt=Date.now();}};context.on('requestfailed',onRequestFailed);
-  const submit=async()=>{submitCount++;submittedAt=Date.now();const current=await searchInput(page);if(!current)return;await current.input.fill(query);const button=await searchButton(current.frame,current.input);if(button)await button.click({noWaitAfter:true});else await current.input.press('Enter',{noWaitAfter:true});};
+  const submit=async()=>{submitCount++;submittedAt=Date.now();const current=await searchInput(page);if(!current)return;await current.input.fill(query);const button=submitCount>2?undefined:await searchButton(current.frame,current.input);if(button)await button.click({noWaitAfter:true});else await current.input.press('Enter',{noWaitAfter:true});};
    queryObserver=observeIntegrityQuery(context,site,query);
    await submit();
   phase='results';
@@ -310,7 +321,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
     break;
    }
     const current=await snapshot(),{network,candidate}=current;
-    const reflected=await queryReflected(page,query,text)||network.serverRenderedQuery;
+    const reflected=await queryReflected(page,query,text,scopedSubject)||network.serverRenderedQuery;
     const compact=resultSignature(text,query,await structuredResultSignature(page,site));
    // Some portals render enabled controls before attaching their delayed scripts.
    // Retry that inert click once; never resubmit a request already in flight.
@@ -328,7 +339,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
     if(Date.now()-stableSince<stableMs+(candidate==='no_results'?zeroMs:0))continue;
     const verify=async()=>{
      const after=await snapshot();
-     return after.signature===current.signature&&after.network.ready&&Date.now()<deadline+captchaWaitMs&&(after.network.serverRenderedQuery||await queryReflected(page,query,after.body))&&!await resultsLoading(page)&&!await blocker(page,after.body)&&await domReady(page);
+     return after.signature===current.signature&&after.network.ready&&Date.now()<deadline+captchaWaitMs&&(after.network.serverRenderedQuery||await queryReflected(page,query,after.body,scopedSubject))&&!await resultsLoading(page)&&!await blocker(page,after.body)&&await domReady(page);
     };
     try{
      const captured=await capturePage(page,'result',1,verify,network.serverRenderedQuery);

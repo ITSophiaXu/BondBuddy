@@ -106,6 +106,21 @@ test('connection failures and resource lifetime in real Chromium',{skip:!process
     assert.equal(r.captures[0].kind,variant==='intact'?'result':'blocker');
    }finally{await context.close();}
   });
+  for(const [status,hasPrimary] of [[400,true],[404,true],[400,false],[404,false]] as const)await t.test(`secondary official stylesheet HTTP ${status} tolerated only when primary official CSS loaded (primary=${hasPrimary})`,async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const p=new URL(route.request().url()).pathname;
+    if(p==='/modal.css')return route.fulfill({status,body:''});
+    if(p==='/main.css')return route.fulfill({contentType:'text/css',body:'body{color:#111}'});
+    const links=(hasPrimary?'<link rel="stylesheet" href="/main.css">':'')+'<link rel="stylesheet" href="/modal.css">';
+    return route.fulfill({contentType:'text/html',body:p==='/query'?html(links+'共0条'):html(form,navigate(false))});
+   });
+   try{
+    const r=await collectInContext(context,site,subject,new AbortController().signal,{...options,attempts:1});
+    if(hasPrimary){assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}
+    else {assert.equal(r.outcome,'failed');assert.match(r.diagnostic?.detail??'',/^OFFICIAL_STYLESHEET_LOAD_FAILED/);assert.ok(r.captures.every(c=>c.kind!=='result'));}
+   }finally{await context.close();}
+  });
   await t.test('query-bearing analytics image failure cannot erase a successful query response',async()=>{
    const context=await browser.newContext();
    await context.route('**/*',route=>{const path=new URL(route.request().url()).pathname;

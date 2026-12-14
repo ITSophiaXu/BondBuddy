@@ -2,7 +2,7 @@ import type {Page, Frame, Locator} from 'playwright';
 import {inferIntegrityRegion, type IntegrityDiagnostic,type IntegritySubject} from '@bondbuddy/contracts';
 
 // Do not assume a DOMContentLoaded event means a portal's JavaScript form is ready.
-const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="姓名"],input[placeholder*="关键"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i]';
+const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="姓名"],input[placeholder*="关键"],input[aria-label*="搜索"],input[aria-label*="查询"],input[aria-label*="检索"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i],[role=searchbox]';
 const SEARCH_ACTION=/^(搜索|搜一搜|搜\s*索|查\s*询|查询信息|Search|检索)$/i;
 export const pageErrors=/\b50[234]\s+(bad gateway|service unavailable|gateway timeout)\b|网页无法访问|系统维护|服务不可用|访问过于频繁|访问受限|拒绝访问|已被拦截|请求已被阻断|access denied|403\s*Forbidden|^\s*Forbidden\b|GeoBL|^\s*50[234]\s*$/im;
 export function pageFailure(text:string,status:number,phase:IntegrityDiagnostic['phase']):IntegrityDiagnostic{
@@ -74,7 +74,9 @@ export async function challenge(page:Page,text:string){
 export async function searchInput(page:Page){
  for(const frame of await visibleFrames(page)){
   if(!await frame.locator('body').evaluate(()=>document.readyState!=='loading').catch(()=>false))continue;
-  const input=await firstVisible(frame.locator(SEARCH_INPUT));if(input)return {frame,input};
+  const input=await firstVisible(frame.locator(SEARCH_INPUT))
+   ??await firstVisible(frame.getByRole('searchbox').or(frame.getByRole('textbox',{name:/搜索|查询|检索|关键词|名称|企业|search|query/i})));
+  if(input)return {frame,input};
  }
  return undefined;
 }
@@ -82,25 +84,44 @@ export async function resultsLoading(page:Page){
  for(const frame of await visibleFrames(page))if(await frame.locator('[aria-busy=true]:visible,.loading:visible,.el-loading-mask:visible,.ant-spin-spinning:visible,[role=progressbar]:visible').count())return true;
  return false;
 }
-/** Observe result content, including same-count replacements, without portal clocks/footers. */
+/** Observe result content, including same-count replacements, without portal clocks/footers/banners. */
 export async function resultAreaText(page:Page,fallback:string){
  const parts:string[]=[];
  for(const frame of await visibleFrames(page)){
-  const text=await frame.locator('#results:visible,#result:visible,#companylists:visible,.search-results:visible,.search-result-list:visible,.default-result-list:visible,.result-list:visible,main:visible').evaluateAll(nodes=>nodes.filter(n=>!nodes.some(parent=>parent!==n&&parent.contains(n))).map(n=>(n as HTMLElement).innerText).join('\n'));
+  const text=await frame.locator('#results:visible,#result:visible,#companylists:visible,.search-results:visible,.search-result-list:visible,.default-result-list:visible,.result-list:visible,[class*="search-result"]:visible,[class*="result-box"]:visible,[class*="result-wrap"]:visible,main:visible').evaluateAll(nodes=>nodes.filter(n=>!nodes.some(parent=>parent!==n&&parent.contains(n))).map(n=>(n as HTMLElement).innerText).join('\n'));
   if(text.trim())parts.push(text);
  }
- return parts.length?parts.join('\n'):fallback;
+ if(parts.length)return parts.join('\n');
+ const bodyWithoutChrome:string[]=[];
+ for(const frame of await visibleFrames(page)){
+  const text=await frame.evaluate(()=>{
+   const skip=(el:Element)=>el.matches('header,nav,footer,[class*="header"],[class*="banner"],[class*="carousel"],[class*="swiper"],[class*="marquee"]');
+   const lines:string[]=[];
+   const walk=(el:Element)=>{
+    if(skip(el))return;
+    const style=getComputedStyle(el);if(style.display==='none'||style.visibility==='hidden')return;
+    for(const child of el.childNodes){
+     if(child.nodeType===3){const t=child.textContent?.trim();if(t)lines.push(t);}
+     else if(child.nodeType===1)walk(child as Element);
+    }
+   };
+   if(document.body)walk(document.body);
+   return lines.join('\n');
+  }).catch(()=>'');
+  if(text.trim())bodyWithoutChrome.push(text);
+ }
+ return bodyWithoutChrome.length?bodyWithoutChrome.join('\n'):fallback;
 }
 export async function searchButton(frame:Frame,input?:Locator){
  // Portals often use an unlabelled image beside the field as their submit control.
  // Limit these attribute matches to the field's local container, never a global icon.
  if(input){let container=input;for(let depth=0;depth<3;depth++){
   container=container.locator('xpath=..');
-  const action=await firstVisible(container.locator('button[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=submit],input[type=button][onclick*=search i],img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search'));
+  const action=await firstVisible(container.locator('button[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=submit],input[type=button][onclick*=search i],img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search,[role=button][aria-label*="搜索"],[role=button][aria-label*="查询"],[role=button][aria-label*="检索"]'));
   if(action)return action;
  }}
  return await firstVisible(frame.getByRole('button',{name:SEARCH_ACTION}).or(frame.getByRole('link',{name:SEARCH_ACTION})).or(frame.getByRole('img',{name:SEARCH_ACTION})))
-  ??await firstVisible(frame.locator('a,span,div').filter({hasText:SEARCH_ACTION}));
+  ??await firstVisible(frame.locator('a,span,div,[role=button]').filter({hasText:SEARCH_ACTION}));
 }
 export async function companyNameCondition(frame:Frame){
  const selects=frame.locator('select');
@@ -110,12 +131,16 @@ export async function companyNameCondition(frame:Frame){
   if(await option.count()===1)await select.selectOption({label:'企业名称'});
  }
 }
-export async function queryReflected(page:Page,query:string,text:string){
+export async function queryReflected(page:Page,query:string,text:string,subjectName?:string){
+ const targets=subjectName&&subjectName!==query?[query,subjectName]:[query];
  for(const frame of await visibleFrames(page)){
-  if(await frame.locator('input:visible').evaluateAll((nodes,q)=>nodes.some(n=>(n as HTMLInputElement).value.trim()===q),query).catch(()=>false))return true;
-  try{if([...new URL(frame.url()).searchParams.values()].some(v=>v===query))return true;}catch{/* about:blank */}
+  if(await frame.locator('input:visible,[role=searchbox]:visible').evaluateAll((nodes,qs)=>nodes.some(n=>{
+   const v=((n as HTMLInputElement).value??n.textContent??'').replace(/\s+/g,' ').trim();
+   return qs.some(q=>v===q||v.includes(q));
+  }),targets).catch(()=>false))return true;
+  try{if([...new URL(frame.url()).searchParams.values()].some(v=>{const nv=v.replace(/\s+/g,' ').trim();return targets.some(q=>nv===q||nv.includes(q));}))return true;}catch{/* about:blank */}
  }
- return text.includes(query);
+ return targets.some(q=>text.includes(q));
 }
 export async function courtRegion(page:Page,subject:Pick<IntegritySubject,'name'|'kind'|'province'|'city'>){
  const region=inferIntegrityRegion(subject);

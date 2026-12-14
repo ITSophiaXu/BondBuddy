@@ -115,6 +115,25 @@ test('page readiness, query conditions, retries and honest results in real Chrom
     assert.equal(r.outcome,'no_results');
    }
   });
+  await t.test('Rule D: ARIA semantic searchbox and role=button submit work without CSS-specific selectors',async()=>{
+   const r=await run(url=>url.pathname==='/query'?'ok':html('<div class="custom-search"><input type="text" aria-label="信用信息检索"><div role="button" id="submit">检索</div></div><main>请输入</main>',submit));
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Rule B: queryTerms scoped site accepts core subject name reflection after scoped submission',async()=>{
+   const scopedSite={...site,id:'tax-dishonest',queryTerms:['重大税收违法']};
+   const r=await run(url=>url.pathname==='/query'?html('<main>本次查询 '+subject.name+' 无匹配的搜索结果！</main>'):html(form,`document.querySelector('#submit').onclick=()=>location.href='/query?q='+encodeURIComponent(document.querySelector('input').value);`),options,scopedSite);
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Rule A: navigation-aborted stylesheet (net::ERR_ABORTED) does not fail an official page',async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const p=new URL(route.request().url()).pathname;
+    if(p==='/nav-aborted.css')return route.abort('aborted');
+    if(p==='/query')return route.fulfill({contentType:'application/json',body:'{"total":0}'});
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<link rel="stylesheet" href="/nav-aborted.css">'+form,submit)});
+   });
+   try{const r=await collectInContext(context,site,subject,new AbortController().signal,options);assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);}finally{await context.close();}
+  });
   await t.test('an inert form does not claim that a search was submitted',async()=>{
    const r=await run(()=>html(form),{...options,waitMs:4000});
    assert.equal(r.search_performed,false);assert.equal(r.outcome,'unverified');assert.equal(r.diagnostic?.code,'operation_failed');

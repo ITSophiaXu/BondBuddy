@@ -8,12 +8,15 @@ export const INTEGRITY_RESULT_STABLE_MS=2000;
 export const INTEGRITY_ZERO_CONFIRM_MS=5000;
 const MAX_RESPONSE_BYTES=2_000_000;
 const telemetry=/(?:^|\/)(?:analytics|telemetry|beacon|collect|tracking|track|statistics|visit|recommend|suggest|autocomplete|website-guess|hotword|rankword)(?:\/|$)/i;
+const auxiliaryMedia=/(?:^|\/)(?:image|img|photo|video|media)(?:\/|$)/i;
+const SHELL_ZERO_HINT=/未(?:检索|查询|搜索)到.{0,30}(?:结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(?:结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
 export function integrityRequestCarriesQuery(request:Request,site:IntegritySite,query:string):boolean{
  try{
   if(!['document','xhr','fetch'].includes(request.resourceType())||!integrityBrowserUrlAllowed(site,request.url()))return false;
   if(telemetry.test(new URL(request.url()).pathname))return false;
   let body=request.postData()??'';try{body=JSON.stringify(JSON.parse(body));}catch{/* Form data. */}
-  return decodeURIComponent((request.url()+' '+body).replace(/\+/g,' ')).includes(query);
+  const normalized=decodeURIComponent((request.url()+' '+body).replace(/\+/g,' ')).replace(/\s+/g,' ');
+  return normalized.includes(query.replace(/\s+/g,' ').trim());
  }catch{return false;}
 }
 
@@ -43,8 +46,9 @@ export function integrityResponseCount(value:unknown):{count?:number;invalid?:bo
  };
  visit(root,0);
  if(counts.length){
-  if(counts.some(n=>n!==counts[0])||counts[0]===0&&lengths.some(n=>n>0))return {invalid:true};
-  return {count:counts[0]};
+  const hasZero=counts.includes(0),hasPos=counts.some(n=>n>0);
+  if(hasZero&&(hasPos||lengths.some(n=>n>0)))return {invalid:true};
+  return {count:hasZero?0:Math.max(...counts)};
  }
  if(lengths.length&&lengths.every(n=>n===lengths[0]))return {count:lengths[0]};
  const message=typeof root.msg==='string'?root.msg:typeof root.message==='string'?root.message:'';
@@ -52,7 +56,7 @@ export function integrityResponseCount(value:unknown):{count?:number;invalid?:bo
  return {};
 }
 
-type ObservedRequest={request:Request;frame?:Frame;document:string;key:string;navigation:boolean;carries:boolean;pending:boolean;ok:boolean;finishedAt:number;count?:number;jsonUnknown?:boolean;invalid?:boolean;requiresData?:boolean;serverRenderedQuery?:boolean;status?:number;error?:string};
+type ObservedRequest={request:Request;frame?:Frame;document:string;key:string;navigation:boolean;carries:boolean;pending:boolean;ok:boolean;finishedAt:number;count?:number;jsonUnknown?:boolean;invalid?:boolean;requiresData?:boolean;serverRenderedQuery?:boolean;htmlHasZero?:boolean;status?:number;error?:string};
 /** Query-scoped network evidence, kept alive through the final screenshot check. */
 export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,query:string){
  const records=new Map<Request,ObservedRequest>(),queryDocuments=new Map<Frame,string>();
@@ -104,6 +108,8 @@ export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,
       // raw HTTP response body, unlike a static SPA shell whose initial zero is
       // a placeholder before client scripts fetch results.
       record.serverRenderedQuery=record.carries&&source.includes(query);
+      const markupOnly=source.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,'');
+      record.htmlHasZero=SHELL_ZERO_HINT.test(markupOnly);
       record.requiresData=hasScript&&!record.serverRenderedQuery;
      }
     }
@@ -128,24 +134,32 @@ export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,
    // A later response cannot hide another result API's failure. Only a new
    // identical request in the same document can replace its outcome. Different
    // query/body parameters may select different datasets at the same endpoint.
+   const stripHash=(u:string)=>{const i=u.indexOf('#');return i===-1?u:u.slice(0,i);};
    const latest=new Map<string,ObservedRequest>();
-   for(const r of records.values())if(r.navigation&&(!r.frame||(!frames.includes(r.frame)&&r.frame.url()!==r.document))){const matches=frames.filter(f=>f.url()===r.document);if(matches.length===1){r.frame=matches[0];queryDocuments.set(r.frame,r.document);}}
-   const active=[...records.values()].filter((r):r is ObservedRequest&{frame:Frame}=>!!r.frame&&frames.includes(r.frame)&&r.frame.url()===r.document);
+   for(const r of records.values())if(r.navigation&&(!r.frame||(!frames.includes(r.frame)&&stripHash(r.frame.url())!==stripHash(r.document)))){const matches=frames.filter(f=>stripHash(f.url())===stripHash(r.document));if(matches.length===1){r.frame=matches[0];queryDocuments.set(r.frame,r.document);}}
+   const active=[...records.values()].filter((r):r is ObservedRequest&{frame:Frame}=>!!r.frame&&frames.includes(r.frame)&&stripHash(r.frame.url())===stripHash(r.document));
    for(const r of active)latest.set(frames.indexOf(r.frame)+' '+r.key,r);
    const current=[...latest.values()],data=current.filter(r=>!r.navigation),pending=active.some(r=>r.pending);
    const endpoint=(r:ObservedRequest)=>{try{const u=new URL(r.request.url());return u.origin+u.pathname;}catch{return '';}};
+   const isAuxMedia=(r:ObservedRequest)=>{try{return auxiliaryMedia.test(new URL(r.request.url()).pathname);}catch{return false;}};
    const queryEndpoints=new Set(data.filter(r=>r.carries).map(endpoint));
    const serverRenderedFrames=new Set(current.filter(r=>r.navigation&&!r.pending&&r.ok&&r.serverRenderedQuery).map(r=>r.frame));
-   const evidenceData=queryEndpoints.size?data.filter(r=>r.carries||queryEndpoints.has(endpoint(r))):serverRenderedFrames.size?data.filter(r=>serverRenderedFrames.has(r.frame)):data;
-   const failure=current.find(r=>!r.pending&&!r.ok),failed=!!failure;
+   let evidenceData=queryEndpoints.size?data.filter(r=>r.carries||queryEndpoints.has(endpoint(r))):serverRenderedFrames.size?data.filter(r=>serverRenderedFrames.has(r.frame)):data;
+   // Secondary media-tab endpoints (such as /api/search/image) must never override
+   // or poison primary document search endpoints when any non-media query ran.
+   if(evidenceData.some(r=>!isAuxMedia(r)))evidenceData=evidenceData.filter(r=>!isAuxMedia(r));
+   const failure=current.find(r=>!r.pending&&!r.ok&&!(isAuxMedia(r)&&evidenceData.some(e=>!e.pending&&e.ok&&!e.invalid)));
+   const failed=!!failure;
    const success=current.some(r=>!r.pending&&r.ok);
    const finishedAt=Math.max(0,...current.map(r=>r.finishedAt));
+   const navHasPlaceholderZero=current.some(r=>r.navigation&&r.htmlHasZero);
+   const dynamicZeroAllowed=evidenceData.length>0&&!navHasPlaceholderZero&&evidenceData.some(r=>!r.pending&&r.ok)&&!evidenceData.some(r=>r.invalid||r.count!==undefined&&r.count!==0);
    return {revision,pending,failed,httpStatus:failure?.status,error:failure?.error,ready:success&&!pending&&!failed,finishedAt,
     freshDocument:current.some(r=>r.navigation&&!r.pending&&r.ok),
     serverRenderedQuery:serverRenderedFrames.size>0,
     explicitZero:evidenceData.length>0&&evidenceData.every(r=>r.count===0&&!r.invalid),
     countConflict:evidenceData.some(r=>r.invalid),
-    zeroAllowed:!(current.some(r=>r.navigation&&r.requiresData)&&!evidenceData.length&&!serverRenderedFrames.size)&&!evidenceData.some(r=>r.invalid||r.jsonUnknown||r.count!==undefined&&r.count!==0),
+    zeroAllowed:dynamicZeroAllowed||!(current.some(r=>r.navigation&&r.requiresData)&&!evidenceData.length&&!serverRenderedFrames.size)&&!evidenceData.some(r=>r.invalid||r.jsonUnknown||r.count!==undefined&&r.count!==0),
     positiveAllowed:!evidenceData.some(r=>r.invalid)&&(!evidenceData.length||!evidenceData.every(r=>r.count===0)),
    };
   },
