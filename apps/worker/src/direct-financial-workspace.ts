@@ -6,14 +6,16 @@ import {promisify} from 'node:util';
 import {withPerformanceSpan} from '@bondbuddy/api/performance-trace';
 
 /** Replace the existing first model index call, rather than parse twice. */
-export async function prepareDirectFinancialWorkspace(cwd:string,python:string,signal?:AbortSignal):Promise<void>{
+export async function prepareDirectFinancialWorkspace(cwd:string,python:string,signal?:AbortSignal,host?:string):Promise<void>{
   const data=JSON.parse((await readFile(join(cwd,'input.json'))).toString('utf8'));
   try{
     await withPerformanceSpan('direct_financial.inventory',{},()=>promisify(execFile)(
-      python,[join(cwd,'direct_batch.py'),'index','--root',cwd],
+      python,['-B',join(cwd,host?'tools/direct_batch.py':'direct_batch.py'),'index','--root',cwd,
+        ...(host?['--host-plan',join(host,'financial-plan.json')]:[])],
       {cwd,env:{...process.env,PYTHONIOENCODING:'utf-8'},timeout:300000,maxBuffer:128*1024,signal}));
   }catch(error){
     if(signal?.aborted)throw error;
+    if(host)throw Error('AUTHORING_SHARED_INDEX_UNAVAILABLE',{cause:error});
     console.warn(JSON.stringify({event:'direct_financial_inventory_unavailable',
       error_class:error instanceof Error?error.name:'unknown'}));
     await writeFile(join(cwd,'scratch','.host-financial-occurrences.json'),JSON.stringify({
