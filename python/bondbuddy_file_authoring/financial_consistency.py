@@ -38,7 +38,17 @@ def conflicts(records, code):
 
 
 def source_conflicts(plan):
-    return conflicts(plan.get("source_facts",[]),"FINANCIAL_SOURCE_CONFLICT")
+    # Note subtotals/gross balances are not proven equivalent to a main total.
+    comparable=[f for f in plan.get("source_facts",[]) if
+        f.get("priority")==100 and f.get("family") in {"balance","income","cash"}
+        or f.get("source_projection")=="equity_closing"]
+    return conflicts(comparable,"FINANCIAL_SOURCE_CONFLICT")
+
+
+def source_ambiguities(plan, confirmed):
+    resolved={(i["scope"],i["period"],i.get("start"),i["metric"]) for i in confirmed}
+    return [i for i in conflicts(plan.get("source_facts",[]),"FINANCIAL_SOURCE_BASIS_UNRESOLVED")
+            if (i["scope"],i["period"],i.get("start"),i["metric"]) not in resolved]
 
 
 def inspect_output(root, plan):
@@ -88,15 +98,16 @@ def inspect_output(root, plan):
                 "location":f"docx/p/{paragraph['block']}/{ref['span'][0]}"})
     document=conflicts(records,"FINANCIAL_DOCUMENT_CONFLICT")
     sources=source_conflicts(plan)
-    issues=sources+document+balances
+    ambiguous=source_ambiguities(plan,sources)
+    issues=sources+document+balances+ambiguous
     return {"version":VERSION,"compared":len(records),"source_conflicts":len(sources),"document_conflicts":len(document),
-            "balance_errors":len(balances),"unchecked_prose":unchecked,"issues":issues,
-            "status":"mismatch" if issues else "passed" if records else "not_checked"}
+            "balance_errors":len(balances),"source_ambiguities":len(ambiguous),"unchecked_prose":unchecked,"issues":issues,
+            "status":"mismatch" if sources or document or balances else "not_checked" if ambiguous or not records else "passed"}
 
 
 def regressions(before,after):
-    old={x["identity"]:Decimal(x["gap"]) for x in before["issues"] if x["code"]!="FINANCIAL_SOURCE_CONFLICT"}
-    return [x for x in after["issues"] if x["code"]!="FINANCIAL_SOURCE_CONFLICT" and
+    old={x["identity"]:Decimal(x["gap"]) for x in before["issues"] if not x["code"].startswith("FINANCIAL_SOURCE_")}
+    return [x for x in after["issues"] if not x["code"].startswith("FINANCIAL_SOURCE_") and
             (x["identity"] not in old or Decimal(x["gap"])>old[x["identity"]])]
 
 

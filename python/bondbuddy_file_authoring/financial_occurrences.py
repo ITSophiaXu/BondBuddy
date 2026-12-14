@@ -1775,6 +1775,7 @@ def summary(report):
     unchecked+=(["financial_occurrences_unresolved"] if report["unresolved"] else [])
     unchecked+=(["baseline_content_restored_unverified"] if report.get("restored") else [])
     unchecked+=(["financial_corrections_rolled_back"] if report.get("rolled_back") else [])
+    unchecked+=(["financial_source_basis_unresolved"] if consistency and consistency.get("source_ambiguities") else [])
     unchecked+=report.get("unresolved_sources",[])
     result={"version":"direct-financial-v1","status":status,"compared":report["covered"],
         "coverage":{k:report[k] for k in ["total","covered","correct","missing","wrong","uncovered","unresolved"]},

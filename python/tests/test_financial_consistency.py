@@ -58,9 +58,17 @@ class ConsistencyTests(unittest.TestCase):
         self.assertFalse(agrees({"value":"1234567.89","quantum":"0.01"},{"value":"1234000","quantum":"100"}))
 
     def test_source_conflict_preserves_both_physical_witnesses(self):
-        item={"scope":"consolidated","period":"2025-06-30","account":"资本公积","value":"100","source":"s","location":"pdf/1","quantum":"0.01"}
+        item={"scope":"consolidated","period":"2025-06-30","account":"资本公积","priority":100,"family":"balance","value":"100","source":"s","location":"pdf/1","quantum":"0.01"}
         issues=source_conflicts({"source_facts":[item,{**item,"value":"80","location":"pdf/2"}]})
         self.assertEqual(len(issues),1);self.assertEqual(len(issues[0]["evidence"]),2)
+
+    def test_note_basis_difference_is_not_claimed_as_confirmed_source_conflict(self):
+        doc,plan=self.fixture();fact=next(p for p in plan["source_facts"] if p["account"]=="货币资金")
+        plan["source_facts"].append({**fact,"priority":50,"family":"analysis:受限资金","value":"100000","location":"note"})
+        result=inspect_output(doc._element,plan)
+        self.assertEqual(result["source_conflicts"],0)
+        self.assertEqual(result["source_ambiguities"],1)
+        self.assertEqual(result["status"],"not_checked")
 
     def test_new_balance_error_rolls_back_related_change_only(self):
         doc,plan=self.fixture();base=copy.deepcopy(doc._element)
