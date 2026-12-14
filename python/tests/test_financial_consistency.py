@@ -88,6 +88,26 @@ class ConsistencyTests(unittest.TestCase):
         self.assertEqual(report["rolled_back"],[])
         self.assertEqual(len(report["corrected"]),4)
 
+    def test_second_check_is_idempotent(self):
+        doc,plan=self.fixture();base=copy.deepcopy(doc._element)
+        f.repair_document(doc._element,plan,"Test",base)
+        from bondbuddy_file_authoring.word_patch import serialized
+        before=serialized(doc._element)
+        second=f.repair_document(doc._element,plan,"Test",base)
+        self.assertEqual(second["corrected"],[])
+        self.assertEqual(serialized(doc._element),before)
+
+    def test_metadata_only_repair_does_not_mutate_or_count_as_correction(self):
+        from bondbuddy_file_authoring.financial_safety import repair_with_evidence
+        from bondbuddy_file_authoring.word_patch import serialized
+        doc,plan=self.fixture();before=serialized(doc._element)
+        def no_op(candidate,unused,author):
+            candidate.find(q("body")).find(q("p")).set("synthetic_metadata","changed")
+            return {"corrected":[plan["positions"][0]["id"]]}
+        report=repair_with_evidence(doc._element,plan,"Test",copy.deepcopy(doc._element),no_op)
+        self.assertEqual(report["corrected"],[])
+        self.assertEqual(serialized(doc._element),before)
+
     def test_source_conflict_cannot_be_reported_as_passed(self):
         doc,plan=self.fixture();fact=next(p for p in plan["source_facts"] if p["account"]=="资产总计")
         plan["source_facts"].append({**fact,"value":"1300000","location":"other"})

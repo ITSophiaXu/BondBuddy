@@ -796,6 +796,7 @@ def replace_text(node, old, new, patcher, author):
 
 
 def try_replace(node, old, new, patcher, author):
+    if old==new:return False
     try:
         replace_text(node,old,new,patcher,author)
         return True

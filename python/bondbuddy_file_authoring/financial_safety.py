@@ -163,6 +163,9 @@ def repair_with_evidence(root, plan, author, baseline, implementation):
     for attempt in range(3):
         candidate=copy.deepcopy(root)
         raw=implementation(candidate,safe,author)
+        from .check import signature
+        if signature(_view(candidate,True))==signature(_view(root,True)):
+            candidate=copy.deepcopy(root);raw={"corrected":[]}
         independent_after=inspect_output(candidate,plan)
         worse=regressions(independent_before,independent_after)
         if not worse:break
