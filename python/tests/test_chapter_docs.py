@@ -208,6 +208,8 @@ class ChapterDocuments(unittest.TestCase):
         self.assertEqual({p.name for p in output.iterdir()}, {'tracked.docx', 'delivery.md'})
         delivery = (output / 'delivery.md').read_text(encoding='utf-8')
         self.assertIn('待人工确认：请复核披露范围', delivery)
+        self.assertRegex(delivery, r'(?m)^## 待人工确认')
+        self.assertRegex(delivery, r'(?m)^## 章节自查')
         self.assertLess(delivery.index('c001'), delivery.index('c003'))
         tracked = output / 'tracked.docx'
         parts = package(tracked)

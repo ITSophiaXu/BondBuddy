@@ -392,15 +392,18 @@ def merge(root: Path, run_id: str, input_hash: str):
 
 
 def delivery(merged):
-    lines = ['# 分章滚动更新候选', '', '仅核对清单内的期间和金额。未核实全文事实、法规适用性或排版，待人工复核。']
+    lines = ['# 分章滚动更新候选', '', '## 待人工确认', '',
+             '仅核对清单内的期间和金额。未核实全文事实、法规适用性或排版，待人工复核。']
     if merged['manifest']['evidence'] == 'direct_cached':
-        lines.append('沿用 Direct 清单，未独立核验公式缓存与工作表可见性。')
-    lines.extend(['', '## 章节自述（未经独立核实）', ''])
+        lines.append('沿用 Direct 清单，未独立核验表头主体、单位歧义、公式缓存与工作表可见性。')
+    lines.append('')
+    for report in merged['reports']:
+        lines.extend(f"    {report['task_id']} 待人工确认：{item}" for item in report['pending'])
+    lines.extend(['', '## 章节自查（未经独立核实）', ''])
     for report in merged['reports']:
         lines.append(f"    {report['task_id']} [{report['result']}] {report['summary']}")
         if report.get('no_change_reason'):
             lines.append('    未改原因：' + report['no_change_reason'])
-        lines.extend('    待人工确认：' + item for item in report['pending'])
     raw = ('\n'.join(lines) + '\n').encode('utf-8')
     if len(raw) > MARKDOWN_LIMIT:
         raise ValueError('CHAPTER_DELIVERY_TOO_LARGE')
