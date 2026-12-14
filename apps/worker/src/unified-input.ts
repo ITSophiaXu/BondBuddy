@@ -244,11 +244,12 @@ export async function loadUnifiedInput(ctx: StageContext, options: { originalFil
   if (prior) {
     const stored = await previousArtifact(ctx.pool,ctx.run,prior);
     if (!stored) throw new Error('INPUT_REVISION_CONFLICT');
-    const bytes = await ctx.blobs.getIfExistsBounded(stored.object_key,100 * 1024 * 1024);
-    if (!bytes || digest(bytes) !== prior.sha256) throw new Error('INPUT_REVISION_CONFLICT');
     if (options.originalFiles) {
+      // File authoring streams and verifies this pin when it materializes the workspace.
       materials.push({pin:{material_id:prior.artifact_id,material_version:prior.version,sha256:prior.sha256,role:'project_output'},filename:'本项目上一版清洁稿.docx',mediaType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',objectKey:stored.object_key,records:[]});
     } else {
+    const bytes = await ctx.blobs.getIfExistsBounded(stored.object_key,100 * 1024 * 1024);
+    if (!bytes || digest(bytes) !== prior.sha256) throw new Error('INPUT_REVISION_CONFLICT');
     const directory = await mkdtemp(resolve(tmpdir(),'bb-prior-output-'));
     try {
       const path = resolve(directory,'baseline.docx');

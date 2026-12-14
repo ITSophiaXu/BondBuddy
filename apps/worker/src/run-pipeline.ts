@@ -1,5 +1,6 @@
 import {withPerformanceTrace,withPerformanceSpan,recordPerformanceInterval} from '@bondbuddy/api/performance-trace';
 import {performanceBlobs,withArtifactPromotionPerformance} from './performance-io.js';
+import { FileAuthoringWorkspace } from './file-authoring-workspace.js';
 import {startLeaseHeartbeat,type LeaseHeartbeatEvent} from './lease-heartbeat.js';
 import {isWorkpaperChange,workpaperChangeGate} from './workpaper-change-stage.js';
 import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,workpaperAssessmentDelivery} from './workpaper-assessment-stage.js';
@@ -65,6 +66,7 @@ export type StageContext = {
   pool: Pool; blobs: PrivateBlobs; lease: Lease; run: RunRow; signal: AbortSignal;
   /** Checkpoint of completed stages, then values produced by stages in this attempt. */
   checkpoint: Record<string, Record<string, unknown>>; values: Map<string, unknown>;
+  fileAuthoringWorkspace?: FileAuthoringWorkspace;
   /** Revalidate update issuer identity immediately before constructing a prompt and before each provider intent. */
   validateBeforeModelCall?: () => Promise<InputBindingGate | null>;
   reviewedContextLoader?: ReviewedContextLoader;
@@ -625,6 +627,7 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
     onEvent: event => deps.onLeaseHeartbeat?.({ ...event, run_id: lease.runId, job_id: lease.jobId }),
   });
   let currentStage: string | undefined;
+  const fileAuthoringWorkspace = new FileAuthoringWorkspace();
   try {
     const run = (await pool.query(`SELECT r.id,r.owner_user_id,r.project_id,r.input_revision,r.input_hash,r.task_kind,r.channel,r.test_grant_id,r.billing_mode,r.created_at,
       EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage JOIN bb_scope_quotations scope ON scope.owner_user_id=coverage.owner_user_id AND scope.id=coverage.scope_quote_id
@@ -632,7 +635,7 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
       FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2`, [lease.runId, lease.owner])).rows[0] as RunRow;
     const execute=async():Promise<RunPipelineOutcome>=>{
     const checkpoint = { ...((lease.checkpoint.stages ?? {}) as Record<string, Record<string, unknown>>) };
-    const ctx: StageContext = { pool, blobs, lease, run, signal: abort.signal, checkpoint, values: new Map(), reviewedContextLoader: deps.reviewedContextLoader, testRuleCapabilityLoader: deps.testRuleCapabilityLoader,
+    const ctx: StageContext = { pool, blobs, lease, run, signal: abort.signal, checkpoint, values: new Map(), fileAuthoringWorkspace, reviewedContextLoader: deps.reviewedContextLoader, testRuleCapabilityLoader: deps.testRuleCapabilityLoader,
       loadGenerationIssuerBinding: deps.loadGenerationIssuerBinding, produceTargetPeriodCandidates: deps.produceTargetPeriodCandidates,
       validateBeforeModelCall: async () => {
       // Synthetic mechanics tests install their own input-lock stage. The production stage
@@ -842,5 +845,6 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
     heartbeat.stop();
     deps.signal?.removeEventListener('abort', onOuterAbort);
     deps.onLease?.(null);
+    await fileAuthoringWorkspace.dispose();
   }
 }

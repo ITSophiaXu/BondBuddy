@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { loadCodexAdapterConfig } from './codex-adapter.js';
+import { FileAuthoringWorkspace } from './file-authoring-workspace.js';
 import { digest, type PrivateBlobs } from '@bondbuddy/api/data';
 import { inputManifestHash } from '@bondbuddy/api/production-rule-pin';
 import { emptyUpdateDetails } from '@bondbuddy/contracts';
@@ -47,6 +49,73 @@ function fixture(controlled = true, sourceText = '截至2024年净资产100万�
   const delivery=(options:Parameters<typeof fileAuthoringDeliveryStage>[0]={})=>fileAuthoringDeliveryStage({...options,checkpoint});
   return { source, input, objects, ctx, blobs, persisted, delivery };
 }
+
+test('file retries reuse single-link pins, not mutable work, and a new lease starts cold', async t=>{
+  const f=fixture(false),base=await mkdtemp(join(tmpdir(),'bb-run-workspace-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const markdown='synthetic knowledge';
+  f.input.manifest.authoring.knowledge=[{path:'test.md',markdown,sha256:digest(markdown)}];
+  let reads=0;
+  f.blobs.readToFile=async(key,path)=>{
+    assert.equal(key,'source');assert.ok(path);reads++;
+    await writeFile(path,f.source,{flag:'wx'});
+    return {sha256:digest(f.source),byteSize:f.source.length};
+  };
+  const roots=new Set<string>();
+  const config={...loadCodexAdapterConfig({}),work_root:base};
+  const stage=fileAuthoringStage({config,load:async()=>f.input,model:options=>({name:options.name,run:async()=>{
+    const workspace=options.fileWorkspace!;
+    let first:bigint[]|undefined;
+    for(let i=0;i<2;i++){
+      const {cwd,dispose}=await workspace.openAttempt!();
+      try{
+        assert.ok(!roots.has(cwd));roots.add(cwd);
+        await workspace.prepare(cwd);
+        const identities=[];
+        for(const path of ['materials/m0.docx','knowledge/k0.md']){
+          const info=await stat(join(cwd,path),{bigint:true});
+          assert.equal(info.nlink,1n);identities.push(info.ino);
+        }
+        if(first)assert.deepEqual(identities,first);else first=identities;
+        for(const dir of ['output','scratch']){
+          assert.deepEqual(await readdir(join(cwd,dir)),[]);
+          await writeFile(join(cwd,dir,'stale'),'not input');
+        }
+      }finally{await dispose();}
+      await assert.rejects(stat(cwd),{code:'ENOENT'});
+    }
+    return {kind:'done'};
+  }})});
+  for(const lease of ['one','two']){
+    f.ctx.lease.token=lease;
+    await stage.run(f.ctx);
+    for(const cwd of roots)await assert.rejects(stat(dirname(cwd)),{code:'ENOENT'});
+  }
+  assert.equal(reads,2);
+  assert.equal(new Set([...roots].map(cwd=>dirname(cwd))).size,2);
+});
+
+test('a cancelled or modified file attempt cannot lend unverified inputs to another attempt', async t=>{
+  const f=fixture(false),base=await mkdtemp(join(tmpdir(),'bb-attempt-input-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const workspace=new FileAuthoringWorkspace(),controller=new AbortController();
+  f.ctx.signal=controller.signal;
+  const material={path:'materials/m0.docx',objectKey:'source',sha256:digest(f.source)};
+  try{
+    const first=await workspace.openAttempt(base,f.ctx);
+    await workspace.prepareInputs(f.ctx,first.cwd,[material],[]);
+    await assert.rejects(workspace.openAttempt(base,f.ctx),/AUTHORING_WORKSPACE_BUSY/);
+    const path=join(first.cwd,material.path);
+    await chmod(path,0o600);await writeFile(path,'tampered');await first.dispose();
+    await assert.rejects(workspace.openAttempt(base,{...f.ctx,run:{...f.ctx.run,input_revision:2}}),/INPUT_REVISION_CONFLICT/);
+    const retry=await workspace.openAttempt(base,f.ctx);
+    await assert.rejects(workspace.prepareInputs(f.ctx,retry.cwd,[material],[]),/INPUT_REVISION_CONFLICT/);
+    await retry.dispose();
+    controller.abort();
+    await assert.rejects(workspace.openAttempt(base,f.ctx),{name:'AbortError'});
+  }finally{await workspace.dispose();}
+  assert.deepEqual(await readdir(base),[]);
+});
 
 test('direct Word delivery keeps a low page ratio as a warning when financial checks pass',async()=>{
   const f=fixture();
