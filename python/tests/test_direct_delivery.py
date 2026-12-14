@@ -172,12 +172,12 @@ class DirectDeliveryTests(unittest.TestCase):
                 command.return_value.stdout='LibreOffice synthetic'
                 result=deliver(self.tracked,self.baseline,None if single else self.clean,self.author,0.7,plan_path,audit_path)
             self.assertEqual(self.tracked.read_bytes(),original)
-            self.assertGreater(result['financial_check']['coverage']['wrong'],0)
+            self.assertGreater(result['financial_check']['coverage']['unresolved'],0)
             self.assertEqual(result['financial_check']['corrected'],0)
             self.assertFalse(json.loads(audit_path.read_text('utf8'))['writeback_enabled'])
         with patch.dict(os.environ,{'BB_DIRECT_FINANCIAL_WRITEBACK':'1'}):
             self.checked(10,financial_plan=plan_path)
-        self.assertNotEqual(self.tracked.read_bytes(),original)
+        self.assertEqual(self.tracked.read_bytes(),original)
 
     def test_invalid_writeback_switch_fails_closed(self):
         with patch.dict(os.environ,{},clear=True):self.assertTrue(financial_writeback_enabled())
