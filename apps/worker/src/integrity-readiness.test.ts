@@ -119,6 +119,22 @@ test('page readiness, query conditions, retries and honest results in real Chrom
    const r=await run(url=>url.pathname==='/query'?'ok':html('<div class="custom-search"><input type="text" aria-label="信用信息检索"><div role="button" id="submit">检索</div></div><main>请输入</main>',submit));
    assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
   });
+  await t.test('Layer 2: candidate search input scoring prefers top site-wide search over footer or service-list inputs',async()=>{
+   const r=await run(url=>url.pathname==='/query'?'ok':html(
+    '<section style="margin-top:400px"><form><span>政务服务事项清单</span><input id="service-kw" placeholder="请输入事项清单关键词"></form></section>'
+    +'<header style="position:fixed;top:10px;left:10px"><input id="site-search" type="search" placeholder="全站搜索"><button id="submit">搜索</button></header>'
+    +'<footer><input id="footer-search" placeholder="搜索"></footer><main>请输入</main>',
+    "document.querySelector('#submit').onclick=async()=>{const q=document.querySelector('#site-search').value;if(!q)return;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};"
+   ));
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Layer 3: adjacent clickable pointer icon and compositionend/input/change events submit custom SPA search',async()=>{
+   const r=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div style="display:flex;align-items:center"><input id="spa-q" placeholder="企业名称查询"><span id="go" style="cursor:pointer;display:inline-block;width:24px;height:24px;margin-left:8px">🔍</span></div><main>请输入</main>',
+    "let model='',seenComp=false;const inp=document.querySelector('#spa-q');inp.addEventListener('compositionend',()=>{seenComp=true;});inp.addEventListener('input',()=>{model=inp.value;});document.querySelector('#go').onclick=async()=>{if(!seenComp||!model)return;await fetch('/query?q='+encodeURIComponent(model));document.querySelector('main').textContent='本次查询 '+model+' 共0条';};"
+   ));
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
   await t.test('Rule B: queryTerms scoped site accepts core subject name reflection after scoped submission',async()=>{
    const scopedSite={...site,id:'tax-dishonest',queryTerms:['重大税收违法']};
    const r=await run(url=>url.pathname==='/query'?html('<main>本次查询 '+subject.name+' 无匹配的搜索结果！</main>'):html(form,`document.querySelector('#submit').onclick=()=>location.href='/query?q='+encodeURIComponent(document.querySelector('input').value);`),options,scopedSite);

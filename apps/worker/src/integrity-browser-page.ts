@@ -72,13 +72,43 @@ export async function challenge(page:Page,text:string){
  return captcha&&login?'authentication_required':captcha?'captcha_required':login?'login_required':undefined;
 }
 export async function searchInput(page:Page){
+ let best:{frame:Frame;input:Locator;score:number}|undefined;
  for(const frame of await visibleFrames(page)){
   if(!await frame.locator('body').evaluate(()=>document.readyState!=='loading').catch(()=>false))continue;
-  const input=await firstVisible(frame.locator(SEARCH_INPUT))
-   ??await firstVisible(frame.getByRole('searchbox').or(frame.getByRole('textbox',{name:/搜索|查询|检索|关键词|名称|企业|search|query/i})));
-  if(input)return {frame,input};
+  const primary=frame.locator(SEARCH_INPUT);
+  const candidates=(await primary.count())?primary:frame.getByRole('searchbox').or(frame.getByRole('textbox',{name:/搜索|查询|检索|关键词|名称|企业|search|query/i}));
+  const limit=Math.min(await candidates.count(),40);
+  for(let i=0;i<limit;i++){
+   const item=candidates.nth(i);
+   if(!await item.isVisible().catch(()=>false)||!await item.isEnabled().catch(()=>false))continue;
+   const score=await item.evaluate(el=>{
+    const inp=el as HTMLInputElement;
+    if(['password','email','tel'].includes(inp.type))return -1000;
+    const meta=[inp.id,inp.name,inp.placeholder,inp.getAttribute('aria-label'),inp.className].filter(Boolean).join(' ');
+    const near=(inp.closest('form,[class*=search],[class*=query]')?.textContent??'').slice(0,80);
+    if(/验证码|captcha|yzm|密码|登录|手机|邮箱|账号|留言/i.test(meta))return -1000;
+    let s=0;
+    const rect=inp.getBoundingClientRect();
+    if(inp.closest('header,nav,[class*=header],[class*=top]'))s+=20;
+    if(rect.top>=0&&rect.top<260)s+=15;
+    if(inp.type==='search')s+=10;
+    if(/全站|站内/i.test(meta+' '+near))s+=15;
+    if(/搜索|检索|查询|关键|企业|信用|search|query|keyword/i.test(meta))s+=10;
+    if(inp.closest('footer'))s-=40;
+    if(/事项清单|办事指南|政务服务/i.test(meta+' '+near))s-=25;
+    return s;
+   }).catch(()=>0);
+   if(score<=-500)continue;
+   if(!best||score>best.score)best={frame,input:item,score};
+  }
  }
- return undefined;
+ return best?{frame:best.frame,input:best.input}:undefined;
+}
+export async function fillSearchInput(input:Locator,query:string){
+ await input.fill(query);
+ await input.evaluate(el=>{
+  for(const type of ['compositionend','input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
+ }).catch(()=>{});
 }
 export async function resultsLoading(page:Page){
  for(const frame of await visibleFrames(page))if(await frame.locator('[aria-busy=true]:visible,.loading:visible,.el-loading-mask:visible,.ant-spin-spinning:visible,[role=progressbar]:visible').count())return true;
@@ -113,13 +143,30 @@ export async function resultAreaText(page:Page,fallback:string){
  return bodyWithoutChrome.length?bodyWithoutChrome.join('\n'):fallback;
 }
 export async function searchButton(frame:Frame,input?:Locator){
- // Portals often use an unlabelled image beside the field as their submit control.
- // Limit these attribute matches to the field's local container, never a global icon.
+ // Portals often use an unlabelled image or framework icon beside the field as their submit control.
+ // Limit these attribute and visual-adjacency matches to the field's local container, never a global icon.
  if(input){let container=input;for(let depth=0;depth<3;depth++){
   container=container.locator('xpath=..');
-  const action=await firstVisible(container.locator('button[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=submit],input[type=button][onclick*=search i],img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search,[role=button][aria-label*="搜索"],[role=button][aria-label*="查询"],[role=button][aria-label*="检索"]'));
+  const action=await firstVisible(container.locator('button[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=submit],input[type=button][onclick*=search i],img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search,[class*=el-icon-search],[class*=anticon-search],[class*=search-icon i],[class*=icon_search i],[role=button][aria-label*="搜索"],[role=button][aria-label*="查询"],[role=button][aria-label*="检索"]'));
   if(action)return action;
- }}
+ }
+  // Adjacent visual submit fallback (within ~80px to the right of the input) for Vue/ElementUI/AntDesign triggers.
+  const box=await input.boundingBox().catch(()=>null);
+  if(box){
+   const triggers=container.locator('button,a,span,i,svg,img,[role=button]');
+   const limit=Math.min(await triggers.count(),24);
+   for(let i=0;i<limit;i++){
+    const el=triggers.nth(i);
+    if(!await el.isVisible().catch(()=>false))continue;
+    const tb=await el.boundingBox().catch(()=>null);
+    if(!tb||tb.width<8||tb.height<8)continue;
+    const dx=tb.x-(box.x+box.width),dy=Math.abs((tb.y+tb.height/2)-(box.y+box.height/2));
+    if(dx<-24||dx>80||dy>32)continue;
+    const clickable=await el.evaluate(n=>{const tag=n.tagName;return tag==='BUTTON'||tag==='A'||n.getAttribute('role')==='button'||getComputedStyle(n).cursor==='pointer';}).catch(()=>false);
+    if(clickable)return el;
+   }
+  }
+ }
  return await firstVisible(frame.getByRole('button',{name:SEARCH_ACTION}).or(frame.getByRole('link',{name:SEARCH_ACTION})).or(frame.getByRole('img',{name:SEARCH_ACTION})))
   ??await firstVisible(frame.locator('a,span,div,[role=button]').filter({hasText:SEARCH_ACTION}));
 }

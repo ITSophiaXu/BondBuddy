@@ -7,8 +7,9 @@ import {integrityBrowserUrlAllowed} from './integrity-browser-network.js';
 export const INTEGRITY_RESULT_STABLE_MS=2000;
 export const INTEGRITY_ZERO_CONFIRM_MS=5000;
 const MAX_RESPONSE_BYTES=2_000_000;
-const telemetry=/(?:^|\/)(?:analytics|telemetry|beacon|collect|tracking|track|statistics|visit|recommend|suggest|autocomplete|website-guess|hotword|rankword)(?:\/|$)/i;
+const telemetry=/(?:^|\/)(?:analytics|telemetry|beacon|collect|tracking|track|statistics|visit|recommend|suggest|autocomplete|website-guess|hotword|rankword|auxiliary|group_count|findcateguess)(?:\/|$)/i;
 const auxiliaryMedia=/(?:^|\/)(?:image|img|photo|video|media)(?:\/|$)/i;
+const EXPLICIT_ZERO_SENTENCE=/未(?:检索|查询|搜索)到.{0,30}(?:结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(?:结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|no results found/i;
 const SHELL_ZERO_HINT=/未(?:检索|查询|搜索)到.{0,30}(?:结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(?:结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
 export function integrityRequestCarriesQuery(request:Request,site:IntegritySite,query:string):boolean{
  try{
@@ -22,7 +23,7 @@ export function integrityRequestCarriesQuery(request:Request,site:IntegritySite,
 
 const ZERO_MESSAGE=/未(?:检索|查询|搜索)到.{0,30}(?:结果|信息|记录|内容)|未能搜到您想要的内容|没有找到.{0,30}(?:结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|暂无(?:相关)?(?:数据|记录|信息)|no results found/i;
 const TOTAL_KEYS=['total','totalCount','total_count','totalHits','numFound','recordsTotal','totalSearch','totalRecord','totalRow','totalNum','hitCount'];
-const ARRAY_KEYS=['list','rows','records','items','results','content','dataList','resultList','lists'];
+const ARRAY_KEYS=['list','rows','records','items','results','content','dataList','resultList','lists','dataResults','searchResult'];
 const RESULT_CONTAINER=/(?:data|result|page|pagination|response|search|hits|documents|vos)/i;
 const NON_RESULT_CONTAINER=/(?:hot|recommend|suggest|popular|recent|param|query|request|filter|facet|setting|config|menu|nav|sidebar|related|interest|classification|qtObj)/i;
 
@@ -33,12 +34,21 @@ export function integrityResponseCount(value:unknown):{count?:number;invalid?:bo
  const root=value as Record<string,unknown>;
  if(root.success===false||root.ok===false||root.error&&root.error!=='0'||typeof root.code==='number'&&root.code>=400)return {invalid:true};
  const counts:number[]=[],lengths:number[]=[];
+ let explicitEmptySearchResult=false;
  const visit=(object:Record<string,unknown>,depth:number)=>{
   for(const key of TOTAL_KEYS){
    const raw=object[key],n=typeof raw==='number'?raw:typeof raw==='string'&&/^\d+$/.test(raw)?Number(raw):undefined;
    if(n!==undefined&&Number.isSafeInteger(n)&&n>=0)counts.push(n);
   }
   for(const key of ARRAY_KEYS)if(Array.isArray(object[key]))lengths.push(object[key].length);
+  if('searchResult' in object){
+   const sr=object.searchResult;
+   if(sr===null)explicitEmptySearchResult=true;
+   else if(sr&&typeof sr==='object'&&!Array.isArray(sr)){
+    const entries=Object.entries(sr as Record<string,unknown>);
+    if(!entries.length||entries.every(([k,v])=>k==='result'&&(v===''||v===null)))explicitEmptySearchResult=true;
+   }
+  }
   if(depth<4)for(const [key,child]of Object.entries(object)){
    if(NON_RESULT_CONTAINER.test(key)||!RESULT_CONTAINER.test(key))continue;
    if(child&&typeof child==='object'&&!Array.isArray(child))visit(child as Record<string,unknown>,depth+1);
@@ -51,6 +61,7 @@ export function integrityResponseCount(value:unknown):{count?:number;invalid?:bo
   return {count:hasZero?0:Math.max(...counts)};
  }
  if(lengths.length&&lengths.every(n=>n===lengths[0]))return {count:lengths[0]};
+ if(explicitEmptySearchResult)return {count:0};
  const message=typeof root.msg==='string'?root.msg:typeof root.message==='string'?root.message:'';
  if(message&&ZERO_MESSAGE.test(message))return {count:0};
  return {};
@@ -104,11 +115,16 @@ export function observeIntegrityQuery(context:BrowserContext,site:IntegritySite,
      if(body.length<=MAX_RESPONSE_BYTES){
       const source=body.toString('utf8').replace(/<!--[^]*?-->/g,'').replace(/<script\b[^>]*type\s*=\s*["']application\/(?:ld\+)?json["'][^>]*>[^]*?<\/script\s*>/gi,'').replace(/<script\s*>\s*<\/script\s*>/gi,'');
       const hasScript=/<script\b|<iframe\b|\bonload\s*=/i.test(source);
-      // A server-rendered HTML search result echoes the submitted query in its
-      // raw HTTP response body, unlike a static SPA shell whose initial zero is
-      // a placeholder before client scripts fetch results.
-      record.serverRenderedQuery=record.carries&&source.includes(query);
-      const markupOnly=source.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,'');
+      const hasAsyncSearchScript=/<script\b[^>]*>[^]*?\b(?:fetch|XMLHttpRequest|axios|\$\.ajax|\$\.get|\$\.post|setTimeout)\b[^]*?<\/script\s*>/i.test(source)||/<iframe\b/i.test(source);
+      const markupOnly=source
+       .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'')
+       .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,'')
+       .replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi,'')
+       .replace(/<([a-z0-9]+)\b[^>]*(?:\bhidden\b|style\s*=\s*["'][^"']*display\s*:\s*none)[^>]*>[\s\S]*?<\/\1\s*>/gi,'');
+      // A server-rendered HTML search result either echoes the submitted query in
+      // its raw HTTP response body, or carries the query in the navigation request
+      // and renders an explicit zero-result sentence without inline async fetch/timer scripts.
+      record.serverRenderedQuery=record.carries&&(source.includes(query)||(!hasAsyncSearchScript&&EXPLICIT_ZERO_SENTENCE.test(markupOnly)));
       record.htmlHasZero=SHELL_ZERO_HINT.test(markupOnly);
       record.requiresData=hasScript&&!record.serverRenderedQuery;
      }

@@ -22,6 +22,9 @@ test('JSON zero evidence rejects error envelopes, conflicting totals and unknown
   {code:200,data:{errcode:0,data:{wcmDocuments:{dataList:[],total:0}}}},
   {code:200,data:{errcode:0,data:{searchListVos:{dataList:[],total:0}}}},
   {ok:true,code:0,msg:'<p>很抱歉！未能搜到您想要的内容</p>',data:{param:{qt:'synthetic'}}},
+  {success:true,code:'200',data:{searchResult:{}}},
+  {success:true,code:'200',data:{searchResult:{result:''}}},
+  {success:true,code:'200',data:{searchResult:[]}},
  ])assert.equal(integrityResponseCount(data).count,0,JSON.stringify(data));
  for(const data of [
   {total:1},
@@ -37,6 +40,7 @@ test('JSON zero evidence rejects error envelopes, conflicting totals and unknown
   {total:0,items:[{}]},
   {total:0,data:{total:1}},
   {totalSearch:0,searchResultAll:{total:2}},
+  {success:false,data:{searchResult:{}}},
  ])assert.equal(integrityResponseCount(data).invalid,true,JSON.stringify(data));
  for(const data of [{},{status:'ok'},{ok:true,msg:'查询成功'},{data:{}},{total:-1},{total:'unknown'}])assert.equal(integrityResponseCount(data).count,undefined,JSON.stringify(data));
 });
@@ -208,6 +212,27 @@ test('result capture waits for complete query evidence',{skip:!process.env.BB_TE
     return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<header><span id="banner">标语A</span></header><div>'+form.replace('<main>请输入查询词</main>','<section id="res">请输入查询词</section>')+'</div>',"let b=0;setInterval(()=>{document.querySelector('#banner').textContent=++b%2?'标语B':'标语A';},120);document.querySelector('button').onclick=async()=>{const q=document.querySelector('input').value;await fetch('/api/search?q='+encodeURIComponent(q));location.hash='#/results?q='+encodeURIComponent(q)+'#1';document.querySelector('#res').textContent='无匹配的搜索结果！';};")});
    });
    try{const r=await run(context);assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}finally{await context.close();}
+  });
+  await t.test('Category 3: hidden zero template div, server-rendered zero without HTML echo, and explicit-empty-API blank container settle cleanly while unbacked blank fails closed',async()=>{
+   for(const mode of ['hidden-template-div','server-zero-no-echo','explicit-empty-api-blank','unbacked-blank-unknown-json'] as const){
+    const context=await browser.newContext();
+    await context.route('**/*',route=>{
+     const p=new URL(route.request().url()).pathname;
+     if(p==='/nav.js')return route.fulfill({contentType:'application/javascript',body:'window._nav=1;'});
+     if(p==='/api/search/info')return route.fulfill({contentType:'application/json',body:mode==='unbacked-blank-unknown-json'?'{"ok":true}':mode==='explicit-empty-api-blank'?'{"success":true,"code":"200","data":{"searchResult":{"result":""}}}':'{"custom":true}'});
+     if(p==='/search'){
+      if(mode==='server-zero-no-echo')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><meta charset="utf-8"><body><script src="/nav.js"></script><main>搜索结果：您搜索的内容不存在！</main></body>'});
+      if(mode==='hidden-template-div')return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<div id="empty" style="display:none">抱歉，在当前分类下均未找到与相关的信息。</div><main>全部</main>',"fetch('/api/search/info?q='+encodeURIComponent(new URL(location.href).searchParams.get('q'))).then(()=>{document.querySelector('#empty').style.display='block';});")});
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<header>全部 新闻 动态</header><main></main>',"fetch('/api/search/info?q='+encodeURIComponent(new URL(location.href).searchParams.get('q')));")});
+     }
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:html(form,navigation)});
+    });
+    try{
+     const r=await run(context,{waitMs:3500});
+     if(mode==='unbacked-blank-unknown-json'){assert.equal(r.outcome,'unverified');assert.ok(r.captures.every(c=>c.kind!=='result'));}
+     else {assert.equal(r.outcome,'no_results');assert.equal(r.captures[0].kind,'result');}
+    }finally{await context.close();}
+   }
   });
   await t.test('unknown scripted zero and a deadline shorter than confirmation remain unverified',async()=>{
    for(const scripted of [false,true]){
