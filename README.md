@@ -1,5 +1,9 @@
 # BondBuddy
 
+## 募集书编制架构
+
+- [File Authoring 工作区重构设计](docs/architecture/file-authoring-workspace.md)：当前整篇生成与修复的输入复用、隔离边界，以及后续分章设计。
+
 ## Bug 提交与修复统计
 
 - [仓库](https://github.com/ITSophiaXu/BondBuddy) · [提交问题](https://github.com/ITSophiaXu/BondBuddy/issues/new/choose) · [全部 Bug](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid)

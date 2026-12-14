@@ -385,6 +385,8 @@ repository root.
 
 ## #16 contained Codex adapter
 
+See the [File Authoring workspace design](../../docs/architecture/file-authoring-workspace.md) for the current lease boundary and the proposed multi-chapter layout.
+
 Prospectus File Authoring borrows a fresh business cwd from a lease-local
 `FileAuthoringWorkspace`. The adapter still owns each independent process
 directory, HOME and CODEX_HOME. Only the task cwd is readable by native file
