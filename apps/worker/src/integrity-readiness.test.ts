@@ -146,6 +146,11 @@ test('page readiness, query conditions, retries and honest results in real Chrom
     "document.querySelector('#q').addEventListener('keydown',async e=>{if(e.key==='Enter'){const q=e.target.value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';}});"
    ),{...options,waitMs:9000});
    assert.equal(r2.outcome,'no_results');assert.equal(r2.search_performed,true);
+   const r3=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div class="search_input1"><input type="text" placeholder="请输入企业信息" id="cInfo"><button type="button" class="btn btn-primary" id="spaced">搜 索</button></div><main>请输入</main>',
+    "document.querySelector('#spaced').onclick=async()=>{const q=document.querySelector('#cInfo').value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};"
+   ));
+   assert.equal(r3.outcome,'no_results');assert.equal(r3.search_performed,true);
   });
   await t.test('Rule B: queryTerms scoped site accepts core subject name reflection after scoped submission',async()=>{
    const scopedSite={...site,id:'tax-dishonest',queryTerms:['重大税收违法']};

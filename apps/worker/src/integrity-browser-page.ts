@@ -3,7 +3,7 @@ import {inferIntegrityRegion, type IntegrityDiagnostic,type IntegritySubject} fr
 
 // Do not assume a DOMContentLoaded event means a portal's JavaScript form is ready.
 const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="企业"],input[placeholder*="姓名"],input[placeholder*="关键"],input[aria-label*="搜索"],input[aria-label*="查询"],input[aria-label*="检索"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i],[role=searchbox]';
-const SEARCH_ACTION=/^(搜索|搜一搜|搜\s*索|查\s*询|查询信息|Search|检索)$/i;
+const SEARCH_ACTION=/^(搜\s*索|搜\s*一\s*搜|查\s*询|查\s*询\s*信\s*息|Search|检\s*索)$/i;
 export const pageErrors=/\b50[234]\s+(bad gateway|service unavailable|gateway timeout)\b|网页无法访问|系统维护|服务不可用|访问过于频繁|访问受限|拒绝访问|已被拦截|请求已被阻断|access denied|403\s*Forbidden|^\s*Forbidden\b|GeoBL|^\s*50[234]\s*$/im;
 export function pageFailure(text:string,status:number,phase:IntegrityDiagnostic['phase']):IntegrityDiagnostic{
  const denied=status===403||/Forbidden|access denied|GeoBL|访问受限|拒绝访问|已被拦截|请求已被阻断/i.test(text);
@@ -165,8 +165,9 @@ export async function searchSubmitTargets(frame:Frame,input?:Locator){
    let container=input;
    for(let depth=0;depth<3;depth++){
     container=container.locator('xpath=..');
-    // Prefer real button/submit controls before generic class/icon triggers.
-    await collectFirst(container.locator('button[type=submit],input[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=button][onclick*=search i]').or(container.getByRole('button',{name:SEARCH_ACTION})));
+    // Prefer real button/submit controls before generic class/icon triggers, including
+    // immediate sibling <button> controls inside the same search input wrapper.
+    await collectFirst(container.locator('button[type=submit],input[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=button][onclick*=search i]').or(container.getByRole('button',{name:SEARCH_ACTION})).or(depth===0?container.locator(':scope > button'):container.locator('button[type=submit]')));
     await collectFirst(container.locator('img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search,[class*=el-icon-search],[class*=anticon-search],[class*=search-icon i],[class*=icon_search i],[role=button][aria-label*="搜索"],[role=button][aria-label*="查询"],[role=button][aria-label*="检索"]'));
     if(targets.length>=2)break;
    }
