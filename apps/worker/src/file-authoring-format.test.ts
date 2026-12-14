@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { loadCodexAdapterConfig } from './codex-adapter.js';
 import { FileAuthoringWorkspace } from './file-authoring-workspace.js';
 import { digest, type PrivateBlobs } from '@bondbuddy/api/data';
+import { PerformanceTraceRuntime } from '@bondbuddy/api/performance-trace';
 import { inputManifestHash } from '@bondbuddy/api/production-rule-pin';
 import { emptyUpdateDetails } from '@bondbuddy/contracts';
 import { directAuthoringSummary, editingSource, fileAuthoringStage, fileAuthoringDeliveryStage, type FileAuthoringResult } from './file-authoring-stage.js';
@@ -121,6 +122,75 @@ test('a cancelled or modified file attempt cannot lend unverified inputs to anot
     await assert.rejects(workspace.openAttempt(base,f.ctx),{name:'AbortError'});
   }finally{await workspace.dispose();}
   assert.deepEqual(await readdir(base),[]);
+});
+
+test('direct generation and word_delivery table repair share one real inventory, never model scratch', {skip:!python},async t=>{
+  const f=fixture(),workspace=new FileAuthoringWorkspace();
+  f.ctx.fileAuthoringWorkspace=workspace;
+  t.after(()=>workspace.dispose());
+  const authoring=f.input.manifest.authoring;
+  authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:'explicit',
+    template:{kind:'material',material_id:'source',material_version:1,sha256:digest(f.source)}};
+  authoring.direct_rule_list_version=DIRECT_DOCX_RULE_LIST_VERSION;
+  const markdown='synthetic knowledge';
+  authoring.knowledge=[{path:'test.md',markdown,sha256:digest(markdown)}];
+  let sourceReads=0;
+  const read=f.blobs.getIfExistsBounded.bind(f.blobs);
+  f.blobs.getIfExistsBounded=async(key,max)=>{if(key==='source')sourceReads++;return read(key,max);};
+  const inventories=new Set<string>();
+  const runtime=new PerformanceTraceRuntime(async(_scope,spans)=>{
+    for(const span of spans)if(span.step_key==='direct_financial.inventory')inventories.add(span.span_id);
+  });
+  const calls:string[]=[],tasks:string[]=[];
+  let firstPlan:Buffer|undefined,firstIndex:Buffer|undefined;
+  const model:typeof import('./run-pipeline.js').codexModelStage=options=>({name:options.name,run:async()=>{
+    const files=options.fileWorkspace!,{cwd,dispose}=await files.openAttempt!();
+    try{
+      await files.prepare(cwd);calls.push(options.logicalCallId);tasks.push(cwd);
+      const index=join(cwd,'scratch','direct-material-index.jsonl'),plan=join(cwd,'scratch','.host-financial-occurrences.json');
+      if(calls.length===1){
+        firstIndex=await readFile(index);firstPlan=await readFile(plan);
+        assert.match(firstIndex.toString(),/synthetic knowledge/);
+        assert.match(firstIndex.toString(),/materials\/m0.docx/);
+        assert.deepEqual(await readdir(join(cwd,'output')),[]);
+        await writeFile(index,'model index');await writeFile(plan,'model plan');
+        await writeFile(join(cwd,'output','stale.txt'),'not declared');
+      }else{
+        assert.deepEqual(await readFile(index),firstIndex);
+        assert.deepEqual(await readFile(plan),firstPlan);
+        assert.deepEqual(await readdir(join(cwd,'output')),['tracked.docx']);
+        assert.deepEqual(await readFile(join(cwd,'output','tracked.docx')),f.source);
+        assert.match(await readFile(join(cwd,'quality-feedback.json'),'utf8'),/synthetic-table/);
+      }
+      await writeFile(join(cwd,'output','tracked.docx'),f.source);
+      return {kind:'done',value:await files.collect(cwd,{call_id:options.logicalCallId} as Parameters<typeof files.collect>[1])};
+    }finally{await dispose();}
+  }});
+  await runtime.trace({ownerUserId:'owner',projectId:'project',runId:'run'},async()=>{
+    const load=async()=>f.input;
+    const generated=await fileAuthoringStage({load,model}).run(f.ctx);
+    assert.equal(generated.kind,'done');if(generated.kind!=='done')throw Error('missing draft');
+    f.ctx.values.set('model_generation',generated.value);
+    const result=await fileAuthoringDeliveryStage({model,load,
+      checkpoint:async(_pool,_lease,stage)=>{assert.equal(stage,'direct_table_repair_v1');},
+      renderDirect:async input=>{
+        assert.deepEqual(input.financialPlan,firstPlan);
+        return {clean:f.source,pages:{version:'direct-docx-page-v1',status:'passed',baseline_pages:1,result_pages:1,
+          ratio:1,minimum_ratio:.7,libreoffice_version:'synthetic'},
+          financialCheck:{version:'direct-financial-v1',status:'passed',compared:1,issues:[],unchecked:[]}};
+      },
+      auditTables:async()=>({version:'direct-table-audit-v1',source_tables:1,retained_source_tables:1,inserted_tables:0,
+        deleted_source_tables:[],accepted_tables:1,ledger_version:null,reviewed_deletions:0,
+        issues:calls.length===1?[{source_table_id:'synthetic-table',reason:'synthetic'}]:[]})
+    }).run(f.ctx);
+    assert.equal(result.kind,'deliver');
+  });
+  await runtime.drain();
+  assert.deepEqual(calls,['file-authoring-v1','file-authoring-direct-table-repair-v1']);
+  assert.equal(sourceReads,1);assert.equal(inventories.size,1);
+  assert.notEqual(tasks[0],tasks[1]);assert.equal(dirname(tasks[0]!),dirname(tasks[1]!));
+  await workspace.dispose();
+  await assert.rejects(stat(dirname(tasks[0]!)),{code:'ENOENT'});
 });
 
 test('direct Word delivery keeps a low page ratio as a warning when financial checks pass',async()=>{

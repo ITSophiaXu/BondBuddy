@@ -24,7 +24,7 @@ import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE
 import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-docx-delivery.js';
 import {verifyDirectFinancial} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
-import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
+import {freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -222,18 +222,13 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
           await readAuthoringFile(ctx,priorLedger,FORMAT_JSON_MAX),{mode:0o600});
       }
       if(savedRecovery)await restoreFileAuthoringWork(ctx,cwd,savedRecovery);
-      if(direct){
-        if(!savedRecovery)await prepareDirectFinancialWorkspace(cwd,
-          process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',ctx.signal);
-        try{
-          const plan=await checkedFile(cwd,'scratch/.host-financial-occurrences.json',64*1024*1024);
-          const parsed=JSON.parse(plan.toString('utf8'));
-          if(parsed.version!=='financial-occurrences-v1'||parsed.input_hash!==ctx.run.input_hash.trim()
-              ||parsed.baseline_sha256!==source?.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
-          frozenFinancialPlan=plan;
-        }catch(error){
-          if(!savedRecovery||error instanceof Error&&error.message==='INPUT_REVISION_CONFLICT')throw error;
-        }
+      if(direct&&(!savedRecovery||savedRecovery.files.some(f=>f.path==='scratch/.host-financial-occurrences.json'))){
+        const plan=savedRecovery?await checkedFile(cwd,'scratch/.host-financial-occurrences.json',64*1024*1024)
+          :await workspace.prepareDirect(cwd,ctx.signal);
+        const parsed=JSON.parse(plan.toString('utf8'));
+        if(parsed.version!=='financial-occurrences-v1'||parsed.input_hash!==ctx.run.input_hash.trim()
+            ||parsed.baseline_sha256!==source?.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');
+        frozenFinancialPlan=plan;
       }
     };
     const collect=async(cwd:string,intent:{call_id:string},response?:{text:string;diagnostics?:unknown})=>{
@@ -343,14 +338,14 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
   }};
 }
 
-type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnifiedInput;checkpoint?:typeof checkpointStage;
+type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnifiedInput;checkpoint?:typeof checkpointStage;model?:typeof codexModelStage;
   renderDirect?:typeof acceptAndRenderDirectDocx;renderDirectRevision?:typeof checkAndRenderDirectRevision;financialCheck?:typeof verifyDirectFinancial;auditTables?:typeof auditDirectTables;
   repair?:Parameters<typeof deliverWithSizeRepair>[1]['repair'];pause?:Parameters<typeof deliverWithSizeRepair>[1]['pause']};
 
 export function fileAuthoringDeliveryStage(options:DeliveryOptions={}):RunStage{
   return {name:'word_delivery',replay:true,run:ctx=>deliverWithSizeRepair(ctx,{
     attempt:(context,round)=>fileAuthoringDeliveryAttempt(options,round).run(context),
-    repair:options.repair??((context,repair)=>fileAuthoringStage({load:options.load,repair}).run(context)),
+    repair:options.repair??((context,repair)=>fileAuthoringStage({load:options.load,model:options.model,repair}).run(context)),
     checkpoint:options.checkpoint,pause:options.pause})};
 }
 
@@ -443,7 +438,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         await ctx.blobs.put(key,feedback,'application/json');
         const saved=await ctx.blobs.getIfExistsBounded(key,FORMAT_JSON_MAX);
         if(!saved||digest(saved)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
-        const repair=await fileAuthoringStage({load:options.load,directRepair:{kind:'financial',previous:value,feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
+        const repair=await fileAuthoringStage({load:options.load,model:options.model,directRepair:{kind:'financial',previous:value,feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
         if(repair.kind==='fail')return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',
           checkpoint:{...draft,repair_error:repair.code}};
         if(repair.kind!=='done')return repair;
@@ -458,7 +453,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         const feedback=Buffer.from(JSON.stringify(assessed.tables));
         const sha256=digest(feedback),key=`${prefix(ctx)}quality/${sha256}/table-feedback.json`;
         await ctx.blobs.put(key,feedback,'application/json');
-        const repair=await fileAuthoringStage({load:options.load,directRepair:{kind:'table',previous:candidate,
+        const repair=await fileAuthoringStage({load:options.load,model:options.model,directRepair:{kind:'table',previous:candidate,
           feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
         if(repair.kind==='done'&&validFileResult(repair.value,ctx)&&validDirectInputs(repair.value,ctx)){
           candidate=repair.value;

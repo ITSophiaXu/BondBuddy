@@ -226,7 +226,9 @@ test('identical prepared files are reused, while changed files and links cannot 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-for (const direct of [false, true]) test(direct
+for (const direct of [false, true, 'legacy'] as const) test(direct==='legacy'
+  ? 'legacy direct stage restores the old scratch index without inventing a financial plan'
+  : direct
   ? 'phase one direct stage locks 150 minutes on preparation and restores the original workspace deadline'
   : 'authoring failure checkpoints work and the next authorized stage prepares a fresh context with the saved edits', async () => {
   const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-file-recovery-stage-'));
@@ -271,6 +273,7 @@ for (const direct of [false, true]) test(direct
         assert.equal(options.name, 'file_authoring_v1');
         assert.equal(options.fileWorkspace!.recovery, false);
         await writeFile(join(cwd, 'scratch/工作记录.md'), 'already extracted data');
+        if(direct==='legacy')await writeFile(join(cwd,'scratch/direct-material-index.jsonl'),'legacy index');
         await writeFile(join(cwd, 'output/operations.json'), '{"saved":true}');
         await options.fileWorkspace!.onFailure!(cwd, intent as Parameters<NonNullable<NonNullable<typeof options.fileWorkspace>['onFailure']>>[1]);
       } else {
@@ -279,6 +282,11 @@ for (const direct of [false, true]) test(direct
         assert.equal(options.fileWorkspace!.deadlineAt,(f.ctx.lease.checkpoint.stages as Record<string,FileAuthoringRecovery>)[FILE_AUTHORING_RECOVERY_STAGE].deadline_at);
         if (direct) {
           assert.ok('directDocx' in options.fileWorkspace! && options.fileWorkspace.directDocx);
+          if(direct==='legacy'){
+            assert.equal(await readFile(join(cwd,'scratch/direct-material-index.jsonl'),'utf8'),'legacy index');
+            await assert.rejects(readFile(join(cwd,'scratch/.host-financial-occurrences.json')),{code:'ENOENT'});
+            assert.match(await readFile(join(cwd,'task.md'),'utf8'),/旧任务恢复/);
+          }else assert.equal(JSON.parse(await readFile(join(cwd,'scratch/.host-financial-occurrences.json'),'utf8')).baseline_sha256,pin.sha256);
           assert.deepEqual('timeBudget' in options.fileWorkspace! && options.fileWorkspace.timeBudget,
             {limitMs:90*60_000,source:'legacy_capture'});
         }
@@ -306,6 +314,7 @@ for (const direct of [false, true]) test(direct
     assert.ok(snapshot.deadline_at);
     if (direct) {
       // The original job used a 90-minute cap. Its capture predates storage of the cap itself.
+      if(direct==='legacy')snapshot.files=snapshot.files.filter(file=>file.path!=='scratch/.host-financial-occurrences.json');
       const firstIntent = Date.now() - 50 * 60_000;
       snapshot.deadline_at = new Date(firstIntent + 90 * 60_000).toISOString();
       f.ctx.lease.checkpoint.file_authoring_recovery_captures = {first:{
