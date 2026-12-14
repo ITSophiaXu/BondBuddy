@@ -118,3 +118,12 @@ node --test dist/codex-file-authoring.test.js dist/file-authoring-workspace.test
 ```
 
 上述命令包含已列明的两个基线失败。真实案例须另行授权，记录固定 SHA、材料范围、实际 Run、模型与用量、API/数据库/存储、下载与渲染、修订还原、财务核验、重试覆盖和磁盘峰值。未完成这些步骤前，不开启后续阶段，不将离线结果标为真实验收通过。
+
+## 目录链接版本复验（2026-12-14，`72da5db9`）
+
+| 项目 | 结果 |
+| --- | --- |
+| Windows 全量 Worker | 1314 项：1061 通过、40 失败、213 跳过；同机对照 `cec1bfae` 1312 项、40 失败，失败清单逐条相同，新增 2 项为平台无关用例（容量配置、授权范围）。 |
+| WSL（AlmaLinux 10，Node 22.23.4，Python 3.12.12） | 工作区专项全部通过：容量配置、只授权本 Run 的 `shared/`、单次准备与链接发放、释放不影响 `shared/`、`shared/` 白名单、运行数上限、过期根清理、准备失败或取消；图像工具、恢复相关用例通过。`codex-file-authoring` 6 项因裸 WSL 无实际沙箱报 `AUTHORING_FILE_SANDBOX_UNAVAILABLE`，与上表旧版现象一致。 |
+| Python `test_direct_batch` | Windows（junction）与 WSL（符号链接）均 7/7 通过，含链接被改指他处时拒绝读取。 |
+| 未覆盖 | 真实 Codex 沙箱下的两轮并发读取与启动前探针（需 `BONDBUDDY_TEST_CODEX_SANDBOX`）、Docker 等价 Worker 镜像、真实案例 E2E。 |
