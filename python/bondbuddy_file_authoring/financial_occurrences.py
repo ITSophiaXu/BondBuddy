@@ -1122,6 +1122,8 @@ def build_plan(data, layouts):
                     "expected":None,"action":"uncovered","reason":"auxiliary_financial_reference_unlocated"})
     return {"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
+            "retention_policy":{"target_periods":sorted(wanted),"requirements":data.get("requirements",[]),
+                                "issuer_name":data.get("target",{}).get("issuer_name","")},
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
 
 def write_plan(data, layouts, path):
@@ -1344,6 +1346,8 @@ def audit(plan, blocks, selection=None):
                         correct=m["unit"]==p["unit"] and m["value"]==decimal(display(p["expected"],p["unit"],p["precision"])) and period==p["period"]
                         result["verdict"]="uncovered" if period is None else "correct" if correct else "missing" if p["action"]=="update" and period==p["old_period"] else "wrong"
         items.append(result)
+    from .financial_safety import classify_evidence
+    items=classify_evidence(plan,items)
     counts={k:sum(i["verdict"]==k for i in items) for k in ["correct","missing","wrong","uncovered","unresolved"]}
     return {"version":VERSION,"total":len(items),"covered":sum(counts[k] for k in ["correct","missing","wrong"]),
             **counts,"positions":items,"unresolved_sources":plan.get("unresolved",[])}
@@ -1607,7 +1611,7 @@ def repair_prose_clauses(root,plan,report,patcher,author):
     return corrected
 
 
-def repair_document(root, plan, author):
+def _repair_document(root, plan, author):
     patcher=Patcher(root,True,author)
     body=root.find(q("body"));blocks=layout_document(body);selection=select_tables(plan,blocks)
     row_cache={body[b["block"]]:b["rows"] for b in blocks if b["kind"]=="t"}
@@ -1736,6 +1740,12 @@ def repair_document(root, plan, author):
         corrected.extend(p["id"] for p in items)
     final=audit(plan,layout_document(body,table_rows=row_cache)) if corrected else result;final["corrected"]=corrected
     return final
+
+def repair_document(root, plan, author, baseline_root=None):
+    """Apply separately authorized source corrections and baseline retention."""
+    from .financial_safety import repair_with_evidence
+    return repair_with_evidence(root, plan, author, baseline_root, _repair_document)
+
 
 def summary(report):
     return {"version":"direct-financial-v1","status":"mismatch" if report["missing"]+report["wrong"] else

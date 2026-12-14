@@ -190,7 +190,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
         locked=f.build_plan(data,[{"file":"old","financial":False,"blocks":f.layout_document(doc._element.body)}])
         p=locked["positions"][0]
         self.assertEqual(p["action"],"retain");self.assertEqual(p["period"],"2023-12-31")
-        self.assertEqual(f.audit(locked,f.layout_document(doc._element.body))["correct"],1)
+        self.assertEqual(f.audit(locked,f.layout_document(doc._element.body))["unresolved"],1)
 
     def test_missing_period_or_unit_is_uncovered(self):
         doc=Document();doc.add_paragraph("第五节 财务信息")
@@ -436,7 +436,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
         cell=root.find(q("body")).find(q("tbl")).findall(q("tr"))[2].findall(q("tc"))[1]
         Patcher(root,False).patch(cell.find(q("p")),paragraph_text(cell.find(q("p"))),"—")
         report=f.audit(plan,f.layout_document(root.find(q("body"))))
-        self.assertEqual(next(x for x in report["positions"] if x["id"]==p["id"])["verdict"],"wrong")
+        self.assertEqual(next(x for x in report["positions"] if x["id"]==p["id"])["comparison_verdict"],"wrong")
 
 
     def test_metrics_do_not_inherit_preceding_parent_statement_scope(self):
@@ -470,7 +470,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
         p["expected"]="900000"
         report=f.repair_document(root,plan,"BondBuddy-test")
         self.assertTrue(all(p["verdict"]=="correct" for p in report["positions"] if p["kind"]=="prose"))
-        self.assertTrue(any(p["verdict"]=="wrong" for p in report["positions"] if p["account"]=="货币资金"))
+        self.assertTrue(any(p["verdict"]=="unresolved" and p["writeback_reason"]=="financial_source_binding_unverified" for p in report["positions"] if p["account"]=="货币资金"))
 
 
     def test_industry_investment_is_not_issuer_fixed_assets(self):
@@ -480,7 +480,7 @@ class FinancialOccurrenceTests(unittest.TestCase):
                          [{"file":"old","blocks":f.layout_document(d._element.body)}])
         self.assertEqual(plan["positions"][0]["action"],"retain")
         self.assertEqual(plan["positions"][0]["period"],"2024-12-31")
-        self.assertEqual(f.audit(plan,f.layout_document(d._element.body))["correct"],1)
+        self.assertEqual(f.audit(plan,f.layout_document(d._element.body))["unresolved"],1)
 
     def test_unknown_narrative_subaccount_is_not_replaced_with_total(self):
         d=Document();d.add_paragraph("第五节 财务信息")

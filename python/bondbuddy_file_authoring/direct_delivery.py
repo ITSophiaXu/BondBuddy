@@ -60,7 +60,7 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
         root=parse_xml(tracked['word/document.xml'])
         try:
             if writeback:
-                report=repair_document(root,plan,author)
+                report=repair_document(root,plan,author,parse_xml(baseline['word/document.xml']))
                 revised=serialized(root)
             else:
                 report=audit(plan,layout_document(root.find(Q('body'))))

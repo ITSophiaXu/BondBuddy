@@ -950,3 +950,10 @@ The material row displays affected page numbers and recommends electronic origin
 输入锁定、报价、新执行在项目事务锁内查询当前未删除审计PDF的精确owner/project/version/hash和最新v2/v3有效检查回执；页面同样阻止待检查、低清和未完成检查，显示更换电子版或重试。现有run幂等重放提前返回。没有模型调用、账务写入、数据库迁移或新增运行依赖。完整产品行为见同日audit-pdf-quality-gate决定。
 
 审计 PDF 快速抽查（#1606）：公共契约定义代表页策略与 v3 sampled_pages，Python 对前部/中尾部最多8页测量，首个低清页即结束。complete 只表示所声明检查范围完成，前后端共同校验实际页序与完成条件；无有效依据的提前结束不能放行。只读取图片尺寸/位置，不执行OCR或图像解码。旧v2结果复用避免重复检查；详见2026-11-18-audit-pdf-quality-sampling决定。
+
+
+## 2026-12-14 Direct financial evidence permissions
+
+Direct DOCX financial correction and baseline retention have separate permissions. A source correction must bind the exact amount, concept, scope, period/start and physical locator to an unambiguous main-statement fact. Conflicting source values and unverified formula/notes mappings remain unresolved; baseline `retain` is not a source of current-period truth. Missing source evidence never authorizes overwriting a nonempty model amount.
+
+When the rejected model revisions still match the immutable baseline, isolated tracked deletions of required paragraphs/cells/rows may be restored from that baseline. Authorized deletions, exited periods, moved/replaced content, foreign revisions and possible row reclassifications are excluded or reported unresolved. Restored financial content stays unverified. The read-only switch bypasses both write paths. Source-correction evidence, original/restored content and skipped reasons are retained in the private financial audit. No model call or approval interaction is added. PDF indexing and independent final checks are subsequent integration slices; this entry alone does not claim their completion or production deployment.
