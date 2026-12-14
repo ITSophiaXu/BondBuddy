@@ -180,7 +180,8 @@ def verify(input_path):
         elif source_value is None:
             issue('WORD_QUALITY_BASELINE_REQUIRED')
         else:
-            source_path = path(source_value)
+            from .shared_inputs import shared_input
+            source_path = shared_input(root, source_value) or path(source_value)
             source = package(source_path)
             source_hash = sha(source_path.read_bytes())
             report['baseline_sha256'] = source_hash
@@ -287,7 +288,7 @@ def verify(input_path):
                     issue('WORD_PDF_SOURCE_REQUIRED')
                 else:
                     from pypdf import PdfReader
-                    original_path = path(original_pdf)
+                    original_path = shared_input(root, original_pdf) or path(original_pdf)
                     if original_path.stat().st_size > 100 * 1024 * 1024:
                         raise ValueError('WORD_PDF_SOURCE_TOO_LARGE')
                     reader = PdfReader(original_path)

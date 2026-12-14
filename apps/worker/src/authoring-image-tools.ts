@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -74,6 +74,25 @@ function validateArgs(args:Record<string,unknown>) {
   if((expected!==undefined||path==='scratch/pdf-crops/current.png')&&(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)))throw Error('IMAGE_SOURCE_HASH_REQUIRED_OR_INVALID');
   return {path,crop:crop as [number,number,number,number]|undefined,expected};
 }
+async function sharedImage(root:string,path:string) {
+  if(!path.startsWith('materials/'))return;
+  const manifest=join(root,'shared-inputs.json');
+  const info=await lstat(manifest).catch((error:NodeJS.ErrnoException)=>{
+    if(error.code==='ENOENT')return null;
+    throw error;
+  });
+  if(!info)return;
+  if(!info.isFile()||info.nlink!==1||info.size>2*1024*1024||await realpath(manifest)!==manifest
+    || !/^materials\/m\d+\.[a-z0-9]+$/.test(path)||!/[\\/]tasks[\\/][\w-]+[\\/]attempt-[\w-]+$/.test(root))
+    throw Error('IMAGE_PATH_INVALID');
+  const map=JSON.parse(await readFile(manifest,'utf8'));
+  const input=await readFile(join(root,'input.json'));
+  if(map.version!=='authoring-shared-v1'||map.input_sha256!==createHash('sha256').update(input).digest('hex')
+    || !/^[a-f0-9]{64}$/.test(map.files?.[path])
+    || !JSON.parse(input.toString('utf8')).materials.some((m:{path:string;sha256:string})=>m.path===path&&m.sha256===map.files[path]))
+    throw Error('IMAGE_PATH_INVALID');
+  return {root:resolve(root,'../../../shared'),hash:map.files[path]};
+}
 async function readImage(rootPath:string,path:string) {
   const root=await realpath(rootPath),rootStat=await lstat(rootPath);
   if(!rootStat.isDirectory()||rootStat.isSymbolicLink())throw Error('IMAGE_PATH_INVALID');
@@ -133,7 +152,9 @@ export async function callAuthoringImageTool(root:string,name:string,args:Record
   if(name!=='view_image')throw Error('IMAGE_TOOL_UNSUPPORTED');
   const {path,crop,expected}=validateArgs(args);
   if(budget.exhausted())return imageBudgetNotice(path);
-  const bytes=await readImage(root,path),sourceHash=createHash('sha256').update(bytes).digest('hex');
+  const shared=await sharedImage(root,path);
+  const bytes=await readImage(shared?.root??root,path),sourceHash=createHash('sha256').update(bytes).digest('hex');
+  if(shared&&sourceHash!==shared.hash)throw Error('IMAGE_SOURCE_CHANGED_REGENERATE_CROP');
   if(expected!==undefined&&expected!==sourceHash)throw Error('IMAGE_SOURCE_CHANGED_REGENERATE_CROP');
   const preview=await render(bytes,crop);
   const {data,mime_type,...metadata}=preview;

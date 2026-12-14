@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import quality
+from .shared_inputs import shared_input
 from .check import STORY, package, resolve_revisions
 from .fixed_edit import (Editor, MAX_LOG, load_input, regular_bytes, validate_log,
                          write_json, write_package)
@@ -173,7 +174,8 @@ def preflight(input_path, operations_path, report_path):
             protect_report_path(report_path, [root / declared[key] for key in ('baseline_path', 'original_pdf_path')
                                              if isinstance(declared.get(key), str) and declared[key]])
         data, source, baseline_raw = load_input(input_path)
-        source = checked_path(root, source)
+        source_root = source.parent if shared_input(root, data['baseline_path']) else root
+        source = checked_path(source_root, source)
         if regular_bytes(input_path) != input_raw:
             raise ValueError('WORD_PREFLIGHT_INPUT_CHANGED')
         if data.get('baseline_kind') not in {'uploaded_source', 'project_output', 'reconstructed_pdf'}:
@@ -223,7 +225,7 @@ def preflight(input_path, operations_path, report_path):
             result.update(status=report['status'], quality_report=report, issues=report['issues'],
                           diagnostics=diagnostics(baseline, editor, clean, report, log['operations']))
         for path in [input_path, operations_path, source, *([original] if original else [])]:
-            checked_path(root, path)
+            checked_path(source_root if path == source else root, path)
         if regular_bytes(input_path) != input_raw or regular_bytes(operations_path) != operations_raw or regular_bytes(source, 100 * 1024 * 1024) != baseline_raw or (
                 original is not None and regular_bytes(original, 100 * 1024 * 1024) != pdf_raw):
             raise ValueError('WORD_PREFLIGHT_INPUT_CHANGED')

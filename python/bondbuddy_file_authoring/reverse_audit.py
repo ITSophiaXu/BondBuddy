@@ -16,6 +16,7 @@ from zipfile import ZipFile
 from lxml import etree as ET
 from .fixed_edit import Editor, load_editor, regular_bytes, write_json
 from .check import resolve_revisions
+from .shared_inputs import shared_input
 from .template_manifest import node_text, sha
 from .word_patch import q, xml
 
@@ -223,8 +224,9 @@ def inventory(input_path, operations_path=None):
         value = material.get('path')
         if not isinstance(value, str):
             raise ValueError('REVERSE_AUDIT_MATERIAL_PATH')
-        path = root / value
-        if not path.resolve().is_relative_to(root) or path.is_symlink():
+        shared = shared_input(root, value)
+        path = shared or root / value
+        if (not shared and not path.resolve().is_relative_to(root)) or path.is_symlink():
             raise ValueError('REVERSE_AUDIT_MATERIAL_UNSAFE')
         if path.suffix.lower() != '.xlsx':
             unsupported.append({'material_id': material.get('material_id'), 'path': value, 'reason': 'not_a_literal_xlsx_row_source'})

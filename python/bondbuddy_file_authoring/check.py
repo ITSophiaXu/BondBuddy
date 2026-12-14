@@ -143,6 +143,9 @@ def check(input_path):
     if not any(t.strip() for t in stories(clean_parts)['word/document.xml'][0]):fail('WORD_EMPTY_MANUSCRIPT')
     revisions=[n for name,raw in tracked.items() if STORY.fullmatch(name) for n in parse_xml(raw).iter() if n.tag in REV and n.get(Q('author'))==data['revision_author']]
     kind=data['baseline_kind'];source=data.get('baseline_path')
+    if source and (root/'shared-inputs.json').exists():
+        from .shared_inputs import shared_input
+        source=shared_input(root,source)
     if kind=='none':
         if revisions or stories(tracked)!=stories(baseline):fail('WORD_FALSE_BASELINE')
     else:

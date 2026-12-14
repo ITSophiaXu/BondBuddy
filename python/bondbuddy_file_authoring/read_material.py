@@ -85,6 +85,12 @@ class MaterialReader:
 
     def document(self, path):
         path = Path(path)
+        if path.parts[:1] in {('materials',), ('knowledge',)} and Path('shared-inputs.json').exists():
+            if __package__:
+                from .shared_inputs import shared_input
+            else:
+                from shared_inputs import shared_input
+            path = shared_input(Path.cwd(), path.as_posix())
         key = str(path.resolve())
         if key not in self.cache:
             ext = path.suffix.lower()
