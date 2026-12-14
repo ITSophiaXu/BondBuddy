@@ -175,7 +175,8 @@ class DirectDeliveryTests(unittest.TestCase):
             self.assertGreater(result['financial_check']['coverage']['unresolved'],0)
             self.assertEqual(result['financial_check']['corrected'],0)
             self.assertFalse(json.loads(audit_path.read_text('utf8'))['writeback_enabled'])
-        with patch.dict(os.environ,{'BB_DIRECT_FINANCIAL_WRITEBACK':'1'}):
+        with patch.dict(os.environ,{'BB_DIRECT_FINANCIAL_WRITEBACK':'1'}), \
+             patch('bondbuddy_file_authoring.word_patch.serialized',side_effect=AssertionError('No audited change must preserve the exact input XML')):
             self.checked(10,financial_plan=plan_path)
         self.assertEqual(self.tracked.read_bytes(),original)
 

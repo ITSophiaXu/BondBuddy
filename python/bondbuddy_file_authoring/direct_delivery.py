@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 from zipfile import ZipFile
 import json
@@ -12,7 +13,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .check import REV, STORY, clean, package, parse_xml, stories
+from .check import REV, STORY, clean, package, parse_xml, stories, signature, resolve_revisions
 from bondbuddy_word_delivery.writer import Q
 
 
@@ -62,7 +63,13 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
         try:
             if writeback:
                 report=repair_document(root,plan,author,parse_xml(baseline['word/document.xml']))
-                revised=serialized(root)
+                if report.get('corrected') or report.get('restored'):
+                    revised=serialized(root)
+                else:
+                    observed=resolve_revisions(copy.deepcopy(root),True)
+                    original=resolve_revisions(parse_xml(tracked['word/document.xml']),True)
+                    if signature(observed)!=signature(original):raise ValueError('financial_repair_unlogged_change')
+                    revised=tracked['word/document.xml']
             else:
                 report=audit(plan,layout_document(root.find(Q('body'))))
                 report['corrected']=[]
