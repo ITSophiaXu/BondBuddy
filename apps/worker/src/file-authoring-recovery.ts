@@ -218,7 +218,7 @@ async function readFileRef(ctx: StageContext, ref: FileAuthoringRecovery['files'
 
 /** The original host timestamp binds existing operations; every other input field
  * must equal the newly rebuilt immutable input before any work is restored. */
-export async function recoverFileAuthoringInput(ctx: StageContext, snapshot: FileAuthoringRecovery, currentInput: Buffer): Promise<Buffer> {
+export async function recoverFileAuthoringInput(ctx: StageContext, snapshot: FileAuthoringRecovery, currentInput: Buffer, legacyInput?: Buffer): Promise<Buffer> {
   validate(ctx, snapshot, snapshot.logical_call_id);
   const bytes = await readFileRef(ctx, snapshot.files.find(f => f.path === 'input.json')!);
   let prior: Record<string, unknown>, current: Record<string, unknown>;
@@ -229,7 +229,12 @@ export async function recoverFileAuthoringInput(ctx: StageContext, snapshot: Fil
     if (typeof prior.revision_date !== 'string' || !Number.isFinite(Date.parse(prior.revision_date))) throw Error('INPUT_REVISION_CONFLICT');
     current.revision_date = prior.revision_date;
   }
-  if (!isDeepStrictEqual(current, prior)) throw Error('INPUT_REVISION_CONFLICT');
+  if (!isDeepStrictEqual(current, prior)) {
+    if (!legacyInput) throw Error('INPUT_REVISION_CONFLICT');
+    const legacy = JSON.parse(legacyInput.toString('utf8'));
+    if (current.format_tools) legacy.revision_date = current.revision_date;
+    if (!isDeepStrictEqual(legacy, prior)) throw Error('INPUT_REVISION_CONFLICT');
+  }
   return bytes;
 }
 

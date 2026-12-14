@@ -236,6 +236,11 @@ for (const direct of [false, true]) test(direct
     const input: UnifiedInput = { requirements: [], materials: [{ pin, filename: 'source.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', objectKey: 'source', records: [], pending: [] }],
       manifest: { issuer_name: 'Synthetic issuer', market: 'sse', offering: 'private', materials: [pin], update_details: { ...emptyUpdateDetails(), authoring_mode: 'unified_v1' },
         authoring: { version: 'unified_v1', requirements: [], source_prospectuses: [], knowledge: [], knowledge_status: 'authoring_reference_not_compliance_approval' } } };
+    if(!direct){
+      const duplicate={...pin,material_id:'second',role:'audit'};
+      input.materials.push({...input.materials[0]!,pin:duplicate,objectKey:'duplicate'});
+      input.manifest.materials.push(duplicate);
+    }
     if (direct) {
       input.manifest.authoring.direct_rule_list_version = 'direct-docx-rules-v2';
       input.manifest.authoring.format_policy = {version:'direct-docx-v1',mode:'preserve_docx',selection:'explicit',
@@ -280,6 +285,7 @@ for (const direct of [false, true]) test(direct
         assert.equal(await readFile(join(cwd, 'output/operations.json'), 'utf8'), '{"saved":true}');
         assert.equal(await readFile(join(cwd, 'scratch/工作记录.md'), 'utf8'), 'already extracted data');
         assert.deepEqual(await readFile(join(cwd, 'materials/m0.docx')), source);
+        if(!direct)assert.deepEqual(await readFile(join(cwd,'materials/m1.docx')),source);
         assert.match(await options.buildPrompt(f.ctx), /已授权续跑/);
         assert.match(await readFile(join(cwd, 'task.md'), 'utf8'), /募集说明书/);
       }
@@ -288,6 +294,15 @@ for (const direct of [false, true]) test(direct
     assert.equal((await stage().run(f.ctx)).kind, 'stopped');
     assert.deepEqual(progressStages,['recovery_finalize'],'a stage update outage does not block the durable snapshot');
     const snapshot = (f.ctx.lease.checkpoint.stages as Record<string, unknown>)[FILE_AUTHORING_RECOVERY_STAGE] as FileAuthoringRecovery;
+    if(!direct){
+      // Simulate a pre-deduplication host checkpoint, including its original Blob binding.
+      const ref=snapshot.files.find(file=>file.path==='input.json')!;
+      const data=JSON.parse(f.objects.get(ref.key)!.toString());
+      data.materials[1].path='materials/m1.docx';
+      const bytes=Buffer.from(JSON.stringify(data,null,2));
+      ref.key=ref.key.replace(ref.sha256,digest(bytes));ref.sha256=digest(bytes);ref.byte_size=bytes.length;
+      f.objects.set(ref.key,bytes);
+    }
     assert.ok(snapshot.deadline_at);
     if (direct) {
       // The original job used a 90-minute cap. Its capture predates storage of the cap itself.

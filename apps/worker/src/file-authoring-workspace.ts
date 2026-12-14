@@ -1,4 +1,5 @@
-import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { digest, readBlobToFile } from '@bondbuddy/api/data';
 import { readFormatFile, WORD_FILE_MAX } from './file-authoring-format.js';
@@ -56,6 +57,7 @@ export class FileAuthoringWorkspace {
     const root = this.root;
     if (root && this.active !== cwd) throw Error('AUTHORING_WORKSPACE_BUSY');
     const files = new Map<string, string>();
+    const byHash = new Map<string, string>();
     for (const dir of ['materials', 'knowledge']) {
       await mkdir(join(cwd, dir), { mode: 0o700 });
       if (root) await mkdir(join(root, dir), { recursive: true, mode: 0o700 });
@@ -65,10 +67,7 @@ export class FileAuthoringWorkspace {
       const { path, sha256 } = file;
       if (!/^(?:materials\/m\d+\.[a-z0-9]+|knowledge\/k\d+\.md)$/.test(path)) throw Error('WORD_OUTPUT_UNSAFE');
       if ('markdown' in file && digest(file.markdown) !== sha256) throw Error('INPUT_REVISION_CONFLICT');
-      if (files.has(path)) {
-        if (files.get(path) !== sha256) throw Error('INPUT_REVISION_CONFLICT');
-        continue;
-      }
+      if (files.has(path)) throw Error('INPUT_REVISION_CONFLICT');
       const target = join(cwd, path);
       if (root && this.inputs.has(path)) {
         if (this.inputs.get(path) !== sha256 || digest(await readFormatFile(root, path)) !== sha256)
@@ -76,14 +75,21 @@ export class FileAuthoringWorkspace {
         await rename(join(root, path), target);
       } else {
         if ('objectKey' in file) {
-          const received = await readBlobToFile(ctx.blobs, file.objectKey, target, WORD_FILE_MAX);
-          if (!received || received.sha256 !== sha256 || !received.byteSize || received.byteSize > WORD_FILE_MAX)
-            throw Error('INPUT_REVISION_CONFLICT');
+          const previous = byHash.get(sha256);
+          if (previous) {
+            // Only pre-deduplication snapshots pin two distinct single-link names for the same bytes.
+            await copyFile(previous, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+          } else {
+            const received = await readBlobToFile(ctx.blobs, file.objectKey, target, WORD_FILE_MAX);
+            if (!received || received.sha256 !== sha256 || !received.byteSize || received.byteSize > WORD_FILE_MAX)
+              throw Error('INPUT_REVISION_CONFLICT');
+          }
           await chmod(target, 0o400);
         } else await writeFile(target, file.markdown, { flag: 'wx', mode: 0o400 });
         if (root) this.inputs.set(path, sha256);
       }
       if (root) this.mounted.add(path);
+      if ('objectKey' in file) byHash.set(sha256, target);
       files.set(path, sha256);
     }
     return files;

@@ -133,36 +133,52 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       if(deadlineAt===undefined&&!savedRecovery)deadlineAt=new Date(Date.now()+fileAuthoringTimeoutMs(config,direct)).toISOString();
       if(deadlineAt!==undefined&&Date.parse(deadlineAt)<=Date.now())throw Error('AUTHORING_CONTEXT_DEADLINE_EXCEEDED');
       for(const dir of ['scratch','output'])await mkdir(join(cwd,dir),{mode:0o700});
-      const materials=input.materials.map((m,i)=>{
+      const legacyMaterials=input.materials.map((m,i)=>{
         const suffix=m.mediaType===DOCX?'.docx':/\.(pdf|xlsx|txt|csv|png|jpg|jpeg)$/i.test(m.filename)?extname(m.filename).toLowerCase():'.bin';
         const path=`materials/m${i}${suffix}`;
         return {...m.pin,filename:m.filename,path,source_information:input.manifest.authoring.source_prospectuses.find(s=>s.material_id===m.pin.material_id)??null,editing_baseline:m===source};
       });
+      const byHash=new Map<string,string>();
+      const baseline=legacyMaterials.find(m=>m.editing_baseline);
+      if(baseline)byHash.set(baseline.sha256,baseline.path);
+      const materials=legacyMaterials.map(m=>{
+        if(!byHash.has(m.sha256))byHash.set(m.sha256,m.path);
+        return {...m,path:byHash.get(m.sha256)!};
+      });
+      // The financial inventory resolves baseline source information by the first matching path.
+      const ordered=[...materials];
+      if(baseline){
+        const first=ordered.findIndex(m=>m.path===baseline.path),selected=ordered.findIndex(m=>m.editing_baseline);
+        if(first!==selected)ordered.splice(first,0,...ordered.splice(selected,1));
+      }
       const knowledge=input.manifest.authoring.knowledge.map((k,i)=>({...k,markdown:undefined,local_path:`knowledge/k${i}.md`}));
-      originals=await workspace.prepareInputs(ctx,cwd,
-        materials.map(({path,sha256},i)=>({path,sha256,objectKey:input.materials[i]!.objectKey})),
-        knowledge.map(({local_path:path,sha256},i)=>({path,sha256,markdown:input.manifest.authoring.knowledge[i]!.markdown})));
       const data={version:'codex-file-input-v1',...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),revision_author:`BondBuddy-${ctx.run.input_hash.trim().slice(0,12)}`,input_hash:ctx.run.input_hash.trim(),...qualityContext(input,source),
-        requirements:input.requirements,materials,knowledge,source_review:input.manifest.authoring.review_result??null,previous_output:input.manifest.authoring.previous_output??null,
-        baseline_path:materials.find(m=>m.editing_baseline)?.path??null,baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
+        requirements:input.requirements,materials:ordered,knowledge,source_review:input.manifest.authoring.review_result??null,previous_output:input.manifest.authoring.previous_output??null,
+        baseline_path:baseline?.path??null,baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
         ...(source?.mediaType===DOCX?{baseline_sha256:source.pin.sha256}:{}),
         ...(source?.mediaType==='application/pdf'?{original_pdf_sha256:source.pin.sha256}:{}),
         ...(controlled?{revision_date:revisionDate,format_policy:input.manifest.authoring.format_policy,
           format_tools:{version:'controlled-docx-v1',manifest:'template-manifest.json',operations:'output/operations.json'}}:{}),
         output:{tracked:'output/tracked.docx',...(direct||revisionOnly?{}:{clean:'output/clean.docx'}),baseline:'output/baseline.docx',delivery:'output/delivery.md'}};
       lockedInput=Buffer.from(JSON.stringify(data,null,2));
-      if(options.repair?.previous.files['input.json']){
-        const priorInput=await readAuthoringFile(ctx,options.repair.previous.files['input.json']);
+      const legacyInput=byHash.size===materials.length?undefined:Buffer.from(JSON.stringify({...data,materials:legacyMaterials},null,2));
+      const priorRef=(options.repair??options.directRepair)?.previous.files['input.json'];
+      if(priorRef){
+        const priorInput=await readAuthoringFile(ctx,priorRef);
         const priorData=JSON.parse(priorInput.toString('utf8'));
         // Keep the original revision timestamp and operation-log binding. All
         // other fields must still match this run's immutable input.
-        const current=JSON.parse(lockedInput.toString('utf8'));
+        const current=JSON.parse((legacyInput&&isDeepStrictEqual(priorData.materials,legacyMaterials)?legacyInput:lockedInput).toString('utf8'));
         if(controlled)current.revision_date=priorData.revision_date;
         if(!isDeepStrictEqual(current,priorData))throw Error('INPUT_REVISION_CONFLICT');
         lockedInput=priorInput;
       }
-      if(savedRecovery)lockedInput=await recoverFileAuthoringInput(ctx,savedRecovery,lockedInput);
+      if(savedRecovery)lockedInput=await recoverFileAuthoringInput(ctx,savedRecovery,lockedInput,priorRef?undefined:legacyInput);
       workspace.lockInput(lockedInput);
+      const layout=legacyInput&&isDeepStrictEqual(JSON.parse(lockedInput.toString('utf8')).materials,legacyMaterials)?legacyMaterials:materials;
+      originals=await workspace.prepareInputs(ctx,cwd,
+        layout.flatMap(({path,sha256},i)=>path===legacyMaterials[i]!.path?[{path,sha256,objectKey:input.materials[i]!.objectKey}]:[]),
+        knowledge.map(({local_path:path,sha256},i)=>({path,sha256,markdown:input.manifest.authoring.knowledge[i]!.markdown})));
       await writeFile(join(cwd,'input.json'),lockedInput,{mode:0o400});
       originals.set('input.json',digest(await readFile(join(cwd,'input.json'))));
       await writeFile(join(cwd,'task.md'),taskInstructions,{mode:0o400});

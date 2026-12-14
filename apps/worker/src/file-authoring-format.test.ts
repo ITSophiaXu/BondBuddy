@@ -54,6 +54,8 @@ test('file retries reuse single-link pins, not mutable work, and a new lease sta
   const f=fixture(false),base=await mkdtemp(join(tmpdir(),'bb-run-workspace-'));
   t.after(()=>rm(base,{recursive:true,force:true}));
   const markdown='synthetic knowledge';
+  const duplicate={...f.input.materials[0]!,objectKey:'duplicate',pin:{...f.input.materials[0]!.pin,material_id:'other',role:'audit'}};
+  f.input.materials.push(duplicate);f.input.manifest.materials.push(duplicate.pin);
   f.input.manifest.authoring.knowledge=[{path:'test.md',markdown,sha256:digest(markdown)}];
   let reads=0;
   f.blobs.readToFile=async(key,path)=>{
@@ -71,6 +73,10 @@ test('file retries reuse single-link pins, not mutable work, and a new lease sta
       try{
         assert.ok(!roots.has(cwd));roots.add(cwd);
         await workspace.prepare(cwd);
+        const data=JSON.parse(await readFile(join(cwd,'input.json'),'utf8'));
+        assert.deepEqual(data.materials.map((m:{material_id:string;path:string})=>[m.material_id,m.path]),
+          [['source','materials/m0.docx'],['other','materials/m0.docx']]);
+        assert.deepEqual(await readdir(join(cwd,'materials')),['m0.docx']);
         const identities=[];
         for(const path of ['materials/m0.docx','knowledge/k0.md']){
           const info=await stat(join(cwd,path),{bigint:true});
