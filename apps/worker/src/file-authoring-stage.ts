@@ -20,7 +20,7 @@ import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, recoverF
   recordFileAuthoringCaptureFailure, fileAuthoringUsesSmallBatches, FILE_AUTHORING_RECOVERY_PROMPT } from './file-authoring-recovery.js';
 import { deliverWithSizeRepair, readAuthoringFile, type SizeRepair } from './file-authoring-repair.js';
 import {directDocxRuleList,DIRECT_DOCX_RULE_LIST_VERSION,DIRECT_DOCX_LEGACY_RULE_LIST_VERSION} from './direct-docx-rules.js';
-import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-docx-delivery.js';
+import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision,directFinancialWritebackEnabled} from './direct-docx-delivery.js';
 import {verifyDirectFinancial} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
 import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
@@ -341,7 +341,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
 }
 
 type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnifiedInput;checkpoint?:typeof checkpointStage;
-  renderDirect?:typeof acceptAndRenderDirectDocx;renderDirectRevision?:typeof checkAndRenderDirectRevision;financialCheck?:typeof verifyDirectFinancial;auditTables?:typeof auditDirectTables;
+  renderDirect?:typeof acceptAndRenderDirectDocx;renderDirectRevision?:typeof checkAndRenderDirectRevision;financialCheck?:typeof verifyDirectFinancial;auditTables?:typeof auditDirectTables;financialWriteback?:boolean;
   repair?:Parameters<typeof deliverWithSizeRepair>[1]['repair'];pause?:Parameters<typeof deliverWithSizeRepair>[1]['pause']};
 
 export function fileAuthoringDeliveryStage(options:DeliveryOptions={}):RunStage{
@@ -380,6 +380,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       return {report,ref:{key,sha256,byte_size:bytes.length}};
     };
     if(validDirectInputs(value,ctx)){
+      const financialWriteback=options.financialWriteback??directFinancialWritebackEnabled();
       const lockedInput=JSON.parse((await read('input.json')).toString('utf8')) as Record<string,unknown>;
       const baseline=await read('baseline.docx');
       if(lockedInput.input_hash!==ctx.run.input_hash.trim()||lockedInput.baseline_sha256!==digest(baseline)||
@@ -387,7 +388,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
       let candidate=value;
       const prior=ctx.checkpoint.direct_financial_repair_v1 as FileAuthoringResult|undefined;
-      if(prior){
+      if(prior&&financialWriteback){
         if(!validDirectInputs(prior,ctx)||prior.summary.financial_repair_round!==1)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
         candidate=prior;
       }
@@ -407,8 +408,9 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       }
       const evaluate=async(result:FileAuthoringResult)=>{
         const original=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
-        const rendered=revisionOnly?await (options.renderDirectRevision??checkAndRenderDirectRevision)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan}):await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan});
+        const rendered=revisionOnly?await (options.renderDirectRevision??checkAndRenderDirectRevision)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan,financialWriteback}):await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan,financialWriteback});
         const tracked=rendered.tracked??original;
+        if(!financialWriteback&&!tracked.equals(original))throw Error('WORD_READ_ONLY_CHECK_MUTATED');
         const finance=rendered.financialCheck??await (options.financialCheck??verifyDirectFinancial)(ctx,revisionOnly?tracked:rendered.clean!);
         const ledger=result.files['table-decisions.json']?await readAuthoringFile(ctx,result.files['table-decisions.json'],FORMAT_JSON_MAX):undefined;
         let tables;
@@ -425,11 +427,11 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       try{assessed=await evaluate(candidate);}
       catch(error){
         if(ctx.signal.aborted)throw error;
-        if(error instanceof Error && /WORD_(NO_REVISIONS|REJECT_MISMATCH|ACCEPT_MISMATCH|BASELINE_REVISION_UNSUPPORTED|REVISION_UNSUPPORTED|REVISION_INVALID|FILE_INVALID|PACKAGE_INVALID|XML_UNSAFE)/.test(error.message))
+        if(error instanceof Error && /WORD_(NO_REVISIONS|REJECT_MISMATCH|ACCEPT_MISMATCH|BASELINE_REVISION_UNSUPPORTED|REVISION_UNSUPPORTED|REVISION_INVALID|FILE_INVALID|PACKAGE_INVALID|XML_UNSAFE|READ_ONLY_CHECK_MUTATED)/.test(error.message))
           return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
         throw error;
       }
-      if(assessed.finance.status==='mismatch'&&!prior&&!priorTable&&!financialPlan){
+      if(financialWriteback&&assessed.finance.status==='mismatch'&&!prior&&!priorTable&&!financialPlan){
         const draft={version:'direct-docx-result-v1',input_hash:ctx.run.input_hash.trim(),
           tracked:candidate.files['tracked.docx'],page_check:assessed.rendered.pages,financial_check:assessed.finance,
           format_diagnostic:{status:'not_run',reason:'direct_docx_has_no_operation_log'}};

@@ -28,6 +28,30 @@ function fixture(){
   return {ctx,value,objects,file,plan,tracked};
 }
 
+test('read-only financial delivery preserves exact model bytes and coverage without another model round',async()=>{
+  const f=fixture();f.value.summary.delivery_policy='generated_revision_v1';let renders=0;
+  const outcome=await fileAuthoringDeliveryStage({financialWriteback:false,
+    renderDirectRevision:async input=>{
+      renders++;assert.equal(input.financialWriteback,false);assert.deepEqual(input.financialPlan,f.plan);
+      return {tracked:f.tracked,pages:{version:'direct-docx-page-v1',status:'passed',baseline_pages:10,result_pages:10,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'},
+        financialCheck:{version:'direct-financial-v1',status:'mismatch',compared:1,corrected:0,
+          coverage:{total:1,covered:1,correct:0,wrong:1,missing:0,uncovered:0,unresolved:0},issues:[],unchecked:[]},
+        financialAudit:Buffer.from('{"writeback_enabled":false}')};
+    },auditTables:async()=>({version:'direct-table-audit-v1',source_tables:0,retained_source_tables:0,deleted_source_tables:[],inserted_tables:0,accepted_tables:0,ledger_version:null,reviewed_deletions:0,issues:[]})
+  }).run(f.ctx);
+  assert.equal(outcome.kind,'deliver');if(outcome.kind!=='deliver')throw Error('expected delivery');
+  assert.deepEqual(outcome.bytes,f.tracked);assert.equal(renders,1);assert.equal(outcome.wordSummary!.pending,1);
+});
+
+test('read-only financial delivery rejects a renderer that changes model bytes',async()=>{
+  const f=fixture();f.value.summary.delivery_policy='generated_revision_v1';
+  const outcome=await fileAuthoringDeliveryStage({financialWriteback:false,
+    renderDirectRevision:async()=>({tracked:Buffer.from('unexpected mutation'),pages:{version:'direct-docx-page-v1',status:'passed',baseline_pages:10,result_pages:10,ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'}})
+  }).run(f.ctx);
+  assert.equal(outcome.kind,'fail');if(outcome.kind!=='fail')throw Error('expected fail');
+  assert.equal(outcome.code,'WORD_QUALITY_REJECTED');
+});
+
 test('new financial coverage preserves delivery on unresolved findings without another render or financial model round',async()=>{
   const f=fixture();let renders=0,legacyChecks=0;
   const repaired=Buffer.from('synthetic corrected tracked'),clean=Buffer.from('synthetic accepted corrected');

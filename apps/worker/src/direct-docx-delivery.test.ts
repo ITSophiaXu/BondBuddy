@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Value} from '@sinclair/typebox/value';
 import {DirectDocxChecksSchema,DirectPageCheckSchema} from '@bondbuddy/contracts';
-import {parseDirectRenderReport} from './direct-docx-delivery.js';
+import {parseDirectRenderReport,directFinancialWritebackEnabled} from './direct-docx-delivery.js';
 
 const pages={version:'direct-docx-page-v1',status:'passed',baseline_pages:3,result_pages:3,
   ratio:1,minimum_ratio:0.7,libreoffice_version:'synthetic'};
+
+test('financial writeback is explicitly disabled with 0; invalid settings cannot silently enable writes',()=>{
+  assert.equal(directFinancialWritebackEnabled({}),true);
+  assert.equal(directFinancialWritebackEnabled({BB_DIRECT_FINANCIAL_WRITEBACK:'0'}),false);
+  assert.equal(directFinancialWritebackEnabled({BB_DIRECT_FINANCIAL_WRITEBACK:'1'}),true);
+  assert.throws(()=>directFinancialWritebackEnabled({BB_DIRECT_FINANCIAL_WRITEBACK:'false'}),/DIRECT_FINANCIAL_WRITEBACK_INVALID/);
+});
 test('real combined Python output stays valid in the public page and financial contract',()=>{
   const financial={version:'direct-financial-v1',status:'not_checked',compared:1,
     coverage:{total:3,covered:1,correct:1,missing:0,wrong:0,uncovered:1,unresolved:1},

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 from zipfile import ZipFile
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -31,7 +32,18 @@ def render_pages(source: Path, area: Path, executable: str) -> int:
     return count
 
 
-def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None):
+def financial_writeback_enabled():
+    value = os.environ.get('BB_DIRECT_FINANCIAL_WRITEBACK', '1')
+    if value not in {'0', '1'}:
+        raise ValueError('DIRECT_FINANCIAL_WRITEBACK_INVALID')
+    return value == '1'
+
+
+def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, author: str, minimum: float, financial_plan=None, financial_audit=None, financial_writeback=None):
+    writeback = financial_writeback_enabled() if financial_writeback is None else financial_writeback
+    if not isinstance(writeback, bool):
+        raise ValueError('DIRECT_FINANCIAL_WRITEBACK_INVALID')
+    original_tracked = tracked_path.read_bytes() if not writeback else None
     tracked, baseline = package(tracked_path), package(baseline_path)
     revisions = [node for name, raw in tracked.items() if STORY.fullmatch(name)
                  for node in parse_xml(raw).iter() if node.tag in REV and node.get(Q('author')) == author]
@@ -40,15 +52,20 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
     finance=None
     rejection_checked=False
     if financial_plan is not None:
-        from .financial_occurrences import repair_document,summary,VERSION
+        from .financial_occurrences import audit,layout_document,repair_document,summary,VERSION
         from .word_patch import serialized
         plan=json.loads(Path(financial_plan).read_text(encoding='utf-8'))
         if plan.get('version')!=VERSION or plan.get('baseline_sha256')!=hashlib.sha256(baseline_path.read_bytes()).hexdigest():
             raise ValueError('INPUT_REVISION_CONFLICT')
         root=parse_xml(tracked['word/document.xml'])
         try:
-            report=repair_document(root,plan,author)
-            revised=serialized(root)
+            if writeback:
+                report=repair_document(root,plan,author)
+                revised=serialized(root)
+            else:
+                report=audit(plan,layout_document(root.find(Q('body'))))
+                report['corrected']=[]
+                revised=tracked['word/document.xml']
             candidate={**tracked,'word/document.xml':revised}
             if stories(candidate,False,author)!=stories(baseline,True):
                 raise ValueError("financial_repair_rejection_mismatch")
@@ -59,8 +76,9 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
             report={"version":VERSION,"total":len(plan.get("positions",[])),"covered":0,
                     "correct":0,"missing":0,"wrong":0,"uncovered":len(plan.get("positions",[])),
                     "unresolved":0,"positions":[{**p,"verdict":"uncovered","target":None,"reason":"financial_repair_rolled_back"} for p in plan.get("positions",[])],"corrected":[],
-                    "unresolved_sources":["financial_repair_rolled_back"]}
+                    "unresolved_sources":["financial_repair_rolled_back" if writeback else "financial_read_only_check_failed"]}
             candidate=tracked;revised=tracked['word/document.xml']
+        report['writeback_enabled']=writeback
         if financial_audit is not None:
             Path(financial_audit).write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
         finance=summary(report)
@@ -98,6 +116,8 @@ def deliver(tracked_path: Path, baseline_path: Path, clean_path: Path | None, au
             result = executor.submit(render_pages, render_source, root / 'result', executable)
             before, after = original.result(), result.result()
     ratio = after / before
+    if not writeback and tracked_path.read_bytes() != original_tracked:
+        raise ValueError('WORD_READ_ONLY_CHECK_MUTATED')
     return {'version': 'direct-docx-page-v1', 'status': 'passed' if ratio >= minimum else 'mismatch',
             'baseline_pages': before, 'result_pages': after, 'ratio': round(ratio, 6),
             'minimum_ratio': minimum, 'libreoffice_version': version, **({'financial_check':finance} if finance else {})}
@@ -112,12 +132,14 @@ def main():
     parser.add_argument('--minimum-ratio', type=float, required=True)
     parser.add_argument('--financial-plan')
     parser.add_argument('--financial-audit')
+    parser.add_argument('--financial-writeback', choices=('0', '1'))
     args = parser.parse_args()
     if not 0 < args.minimum_ratio <= 1:
         raise ValueError('WORD_PAGE_THRESHOLD_INVALID')
     if args.revision_only == bool(args.clean):
         raise ValueError('WORD_DELIVERY_POLICY_INVALID')
-    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit)
+    report = deliver(Path(args.tracked), Path(args.baseline), Path(args.clean) if args.clean else None, args.author, args.minimum_ratio,args.financial_plan,args.financial_audit,
+                     None if args.financial_writeback is None else args.financial_writeback == '1')
     print(json.dumps(report, ensure_ascii=False))
 
 
