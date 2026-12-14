@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, readFile, readdir, stat, writeFile, rm } from 'node:fs/promises';
-import {execFile} from 'node:child_process';
+import {ChildProcess,execFile} from 'node:child_process';
+import {channel} from 'node:diagnostics_channel';
 import {promisify} from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,7 +68,17 @@ for(const direct of [true,false])test(`one leased source across generation and $
       template:{kind:'material',material_id:pin.material_id,material_version:1,sha256:pin.sha256}};
     f.input.manifest.authoring.direct_rule_list_version=DIRECT_DOCX_RULE_LIST_VERSION;
   }
-  let downloads=0,loads=0,checks=0;
+  let downloads=0,loads=0,checks=0,builds=0;
+  const children=channel('child_process');
+  const countBuilds=(entry:unknown)=>{
+    if(!entry||typeof entry!=='object'||!('process' in entry)||!(entry.process instanceof ChildProcess))return;
+    const child=entry.process;
+    child.once('spawn',()=>{
+      if(child.spawnargs.includes(direct?'index':'prepare')&&child.spawnargs.some(arg=>arg.includes('/shared')))builds++;
+    });
+  };
+  children.subscribe(countBuilds);
+  t.after(()=>{children.unsubscribe(countBuilds);});
   const get=f.blobs.getIfExistsBounded.bind(f.blobs);
   f.blobs.getIfExistsBounded=async(key,max)=>{if(key==='source')downloads++;return get(key,max);};
   const load=async()=>{loads++;return f.input;};
@@ -124,7 +135,7 @@ for(const direct of [true,false])test(`one leased source across generation and $
       inserted_tables:0,accepted_tables:1,ledger_version:null,reviewed_deletions:0,issues:++checks===1?[{source_table_id:'test',reason:'synthetic'}]:[]})
   }).run(f.ctx);
   assert.equal(result.kind,'deliver',JSON.stringify(result.kind==='fail'?result:{}));
-  assert.equal(downloads,1);assert.equal(loads,1);assert.equal(checks,2);
+  assert.equal(downloads,1);assert.equal(loads,1);assert.equal(builds,1);assert.equal(checks,2);
   assert.equal(attempts.length,2);assert.notEqual(attempts[0],attempts[1]);
   assert.deepEqual(identities.slice(0,2),identities.slice(2));
   const ready=await workspace.prepared(f.ctx);

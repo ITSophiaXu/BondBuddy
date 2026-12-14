@@ -37,6 +37,12 @@ async function privateDirectory(path:string) {
     throw Error('AUTHORING_WORKSPACE_UNSAFE');
 }
 
+async function identity(path:string){
+  const info=await lstat(path,{bigint:true});
+  if(!info.isFile()||info.nlink!==1n||await realpath(path)!==path)throw Error('INPUT_REVISION_CONFLICT');
+  return `${info.dev}:${info.ino}:${info.size}:${info.ctimeNs}`;
+}
+
 // Serialize admission and orphan collection only. A live root holds a separate
 // kernel lock even during a long pause in the host process.
 async function admit(base:string,reserve:number) {
@@ -85,6 +91,7 @@ export class FileAuthoringWorkspace {
   private readonly signal:AbortSignal;
   private allocation?:ReturnType<typeof admit>;
   private preparation?:Promise<PreparedInputs>;
+  private readonly identities=new Map<string,string>();
   private input?:Promise<UnifiedInput>;
   private financialSources?:Promise<LegacySources>;
   private readonly pending=new Set<Promise<void>>();
@@ -134,9 +141,17 @@ export class FileAuthoringWorkspace {
       const inputs=await (this.preparation??=(async()=>{
         for(const dir of ['shared','tasks','host','output',...directories.map(d=>`shared/${d}`),'shared/docir',
           'host/validation','host/committed','host/merge'])await mkdir(join(root,dir),{mode:0o700});
-        return prepare(shared,host);
+        const inputs=await prepare(shared,host);
+        for(const name of inputs.hashes.keys()){
+          const path=join(shared,name);
+          this.identities.set(path,await identity(path));
+        }
+        return inputs;
       })());
       this.check(ctx);
+      for(const [path,expected] of this.identities){
+        if(await identity(path)!==expected)throw Error('INPUT_REVISION_CONFLICT');
+      }
       const parent=join(root,'tasks',task);
       await mkdir(parent,{recursive:true,mode:0o700});
       await privateDirectory(parent);

@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,readdir,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdir} from 'node:fs/promises';
 import {FileAuthoringWorkspace} from './file-authoring-workspace.js';
 import {filePermissionArgs} from './codex-file-permissions.js';
 import type {StageContext} from './run-pipeline.js';
@@ -49,6 +48,27 @@ test('single-flight inputs, independent live attempts, stale sweep and draining 
     await closing;
     assert.deepEqual(await readdir(join(base,'runs')),['.admission.lock']);
   }finally{await other.workspace.close();await rm(base,{recursive:true,force:true});}
+});
+
+test('admission removes an abandoned root but a changed original cannot be lent to a retry',{skip:process.platform!=='linux'},async()=>{
+  const {ctx,workspace}=lease();
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+  const orphan=join(base,'runs/run-old123');
+  try{
+    await mkdir(orphan,{mode:0o700,recursive:true});
+    const marker=join(orphan,'.owner.lock');
+    await writeFile(marker,JSON.stringify({name:'run-old123',reserve:1024}),{mode:0o600});
+    await utimes(marker,0,0);
+    const prepare=async(shared:string)=>{
+      await writeFile(join(shared,'materials/m0.txt'),'synthetic');
+      return {lockedInput:Buffer.from('{}'),hashes:new Map([['materials/m0.txt','synthetic']])};
+    };
+    const task=await workspace.open(ctx,base,'test',1024,prepare);
+    await task.release();
+    await assert.rejects(stat(orphan),{code:'ENOENT'});
+    await writeFile(join(task.shared,'materials/m0.txt'),'changed');
+    await assert.rejects(workspace.open(ctx,base,'test',1024,prepare),/INPUT_REVISION_CONFLICT/);
+  }finally{await workspace.close();await rm(base,{recursive:true,force:true});}
 });
 
 test('failed or cancelled preparation never publishes a partial attempt',{skip:process.platform!=='linux'},async()=>{

@@ -246,9 +246,11 @@ export async function loadUnifiedInput(ctx: StageContext, options: { originalFil
     const stored = await previousArtifact(ctx.pool,ctx.run,prior);
     if (!stored) throw new Error('INPUT_REVISION_CONFLICT');
     // The run workspace streams and verifies this same pinned Blob before any model intent.
-    const bytes = options.originalFiles && options.stageOriginals ? undefined :
-      await ctx.blobs.getIfExistsBounded(stored.object_key,100 * 1024 * 1024);
-    if (bytes!==undefined && (!bytes || digest(bytes) !== prior.sha256)) throw new Error('INPUT_REVISION_CONFLICT');
+    let bytes:Buffer|null=null;
+    if(!options.originalFiles||!options.stageOriginals){
+      bytes=await ctx.blobs.getIfExistsBounded(stored.object_key,100 * 1024 * 1024);
+      if(!bytes||digest(bytes)!==prior.sha256)throw new Error('INPUT_REVISION_CONFLICT');
+    }
     if (options.originalFiles) {
       materials.push({pin:{material_id:prior.artifact_id,material_version:prior.version,sha256:prior.sha256,role:'project_output'},filename:'本项目上一版清洁稿.docx',mediaType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',objectKey:stored.object_key,records:[]});
     } else {

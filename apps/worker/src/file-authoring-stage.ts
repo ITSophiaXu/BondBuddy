@@ -229,7 +229,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     const attempts=new Map<string,AttemptState>();
     const openAttempt=workspace?async()=>{
       checkDeadline();
-      const reserve=input.materials.reduce((sum,m)=>sum+(Number.isSafeInteger(m.byteSize)&&m.byteSize!>0?m.byteSize!:MAX),384*1024*1024);
+      const reserve=input.materials.reduce((sum,{byteSize})=>sum+(byteSize&&Number.isSafeInteger(byteSize)&&byteSize>0?byteSize:MAX),384*1024*1024);
       const attempt=await workspace.open(ctx,workRoot,logicalCallId,reserve,prepareInputs);
       attempts.set(attempt.cwd,{shared:attempt.shared,inputs:attempt.inputs,originals:new Map(),plan:attempt.inputs.financialPlan});
       return {cwd:attempt.cwd,shared:attempt.shared,release:async()=>{
@@ -335,7 +335,11 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
           else if(controlled && name==='template-manifest.json')bytes=await checkedFile(shared,workspace?`data/${name}`:name,FORMAT_JSON_MAX);
           else if(!controlled && ['operations.json','template-manifest.json'].includes(name))continue;
           else bytes=await checkedFile(join(cwd,'output'),name,name==='delivery.md'?256*1024:name.endsWith('.json')?FORMAT_JSON_MAX:MAX);
-        }catch{continue;}
+        }catch(error){
+          if(workspace&&(name==='source-original.pdf'||name==='baseline.docx'&&source?.mediaType===DOCX||
+              name==='template-manifest.json'&&controlled))throw error;
+          continue;
+        }
         const sha256=digest(bytes),key=`${prefix(ctx)}${intent.call_id}/${sha256}/${name}`;
         await ctx.blobs.put(key,bytes,name.endsWith('.docx')?DOCX:name.endsWith('.pdf')?'application/pdf':name.endsWith('.json')?'application/json':'text/markdown');
         const stored=await ctx.blobs.getIfExistsBounded(key,MAX);
