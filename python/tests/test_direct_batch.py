@@ -202,6 +202,21 @@ class DirectBatchTests(unittest.TestCase):
                                    cwd=self.root, capture_output=True, text=True, encoding='utf-8', check=True)
         self.assertEqual(json.loads(completed.stdout)['results']['资产总额'][0]['location'], 'docx/p/0')
 
+    def test_financial_pdf_page_gap_is_preserved_in_host_plan(self):
+        from pypdf import PdfWriter
+        pdf=self.root/'materials/m2.pdf'
+        writer=PdfWriter();writer.add_blank_page(width=400,height=500)
+        with pdf.open('wb') as stream:writer.write(stream)
+        data=json.loads((self.root/'input.json').read_text(encoding='utf-8'))
+        data['materials'].append({'path':'materials/m2.pdf','role':'audit'})
+        (self.root/'input.json').write_text(json.dumps(data),encoding='utf-8')
+        with redirect_stdout(io.StringIO()):index(self.root)
+        plan=json.loads((self.root/'scratch/.host-financial-occurrences.json').read_text(encoding='utf-8'))
+        inventory=next(x for x in plan['source_inventory'] if x['file']=='materials/m2.pdf')
+        self.assertEqual(inventory['pages'][0]['status'],'ocr_required')
+        self.assertIn('pdf_page_ocr_required:materials/m2.pdf:1',plan['unresolved'])
+        self.assertFalse(any(x=='financial_source_unindexed:materials/m2.pdf' for x in plan['unresolved']))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -173,11 +173,22 @@ class MaterialReader:
             text = '\n'.join('\t'.join('' if cell.value is None else str(cell.value) for cell in row) for row in rows)
             label = f'{sheet} · {address}'
         elif ext == '.pdf':
-            m = re.fullmatch(r'pdf/([1-9]\d*)', location)
+            m = re.fullmatch(r'pdf/([1-9]\d*)(?:/table/(\d+)/row/(\d+)/cell/(\d+))?', location)
             if not m or int(m[1]) > len(d.pages):
                 raise ValueError('PDF 页码不存在。')
             page = int(m[1])
-            text = d.pages[page - 1].extract_text(x_tolerance=2, y_tolerance=3) or ''
+            if m[2] is not None:
+                tables=d.pages[page-1].find_tables()
+                ti,ri,ci=map(int,(m[2],m[3],m[4]))
+                if ti>=len(tables):raise ValueError('PDF 表格位置不存在。')
+                table=tables[ti];rows=table.extract(x_tolerance=2,y_tolerance=2)
+                if ri>=len(rows) or ci>=len(rows[ri]) or table.rows[ri].cells[ci] is None:
+                    raise ValueError('PDF 单元格位置不存在。')
+                text=rows[ri][ci] or ''
+                extra.update(table=ti,row=ri,cell=ci,bbox=list(table.rows[ri].cells[ci]),
+                    source_context=' | '.join(str(v or '') for v in rows[ri]))
+            else:
+                text = d.pages[page - 1].extract_text(x_tolerance=2, y_tolerance=3) or ''
             extra.update(page=page, page_count=len(d.pages))
             label = f'PDF 第 {page} 页'
             if not text.strip():
