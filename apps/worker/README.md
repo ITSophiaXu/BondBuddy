@@ -386,6 +386,7 @@ repository root.
 ## #16 contained Codex adapter
 
 See the [File Authoring workspace design](../../docs/architecture/file-authoring-workspace.md) for the current lease boundary and the proposed multi-chapter layout.
+The [shared task runtime](../../docs/architecture/file-authoring-task-runtime.md) describes whole-document execution, artifact collection, recovery and the future chapter boundary.
 
 Prospectus File Authoring borrows a fresh business cwd from a lease-local
 `FileAuthoringWorkspace`. The adapter still owns each independent process
