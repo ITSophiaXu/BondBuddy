@@ -45,9 +45,11 @@ def inspect_output(root, plan):
     from . import financial_occurrences as f
     from .word_patch import q
     blocks=f.layout_document(root.find(q("body")));records=[];balances=[];unchecked=0
+    issuer=f.compact((plan.get("retention_policy") or {}).get("issuer_name",""))
     for table in (b for b in blocks if b["kind"]=="t"):
         if table.get("external") or table["family"] not in {"balance","income","cash"}:continue
-        if re.search(r"受限|有息|抵押|质押|其中|备考|假设",table["title"]):continue
+        if re.search(r"受限|有息|抵押|质押|其中|备考|假设|子公司|参股|担保人",table["title"]):continue
+        if re.search(r"[\u4e00-\u9fff]{2,}(?:有限公司|有限责任公司|股份公司)",table["title"]) and (not issuer or issuer not in f.compact(table["title"])):continue
         fs=f.fields(table,default_scope=table.get("scope"),default_unit=table.get("unit"))
         local=[]
         for item in fs:
@@ -72,6 +74,7 @@ def inspect_output(root, plan):
     for paragraph in (b for b in blocks if b["kind"]=="p" and not b.get("external")):
         text=paragraph["text"]
         if re.search(r"子公司|参股|担保人|分别|增加|减少|增长|较上|受限|有息|扣除",text):continue
+        if re.search(r"[\u4e00-\u9fff]{2,}(?:有限公司|有限责任公司|股份公司)",text) and (not issuer or issuer not in f.compact(text)):continue
         sc=f.scope(text) or paragraph.get("scope")
         if not sc:continue
         for ref in f.narrative_references(text,f.PRIMARY_ACCOUNTS):

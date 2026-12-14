@@ -41,6 +41,14 @@ class ConsistencyTests(unittest.TestCase):
         doc.add_paragraph("截至2025年6月末，发行人合并有息负债合计为30.00万元。")
         self.assertEqual(inspect_output(doc._element,plan)["document_conflicts"],0)
 
+    def test_foreign_company_statements_are_not_issuer_disclosure_conflicts(self):
+        doc,plan=self.fixture();doc.add_paragraph("其他制造有限公司合并资产负债表 单位：万元")
+        t=doc.add_table(rows=2,cols=2)
+        for row,vs in zip(t.rows,[["项目","2025年6月末"],["资产总计","900.00"]]):
+            for cell,text in zip(row.cells,vs):cell.text=text
+        doc.add_paragraph("截至2025年6月末，其他制造有限公司合并资产总计为900.00万元。")
+        self.assertEqual(inspect_output(doc._element,plan)["document_conflicts"],0)
+
     def test_balance_is_checked_from_actual_cells(self):
         doc,plan=self.fixture();doc.tables[0].cell(3,1).text="50.00"
         self.assertEqual(inspect_output(doc._element,plan)["balance_errors"],1)
