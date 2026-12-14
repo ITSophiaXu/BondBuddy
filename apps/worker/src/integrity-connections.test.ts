@@ -106,7 +106,7 @@ test('connection failures and resource lifetime in real Chromium',{skip:!process
     assert.equal(r.captures[0].kind,variant==='intact'?'result':'blocker');
    }finally{await context.close();}
   });
-  for(const [status,hasPrimary] of [[400,true],[404,true],[400,false],[404,false]] as const)await t.test(`secondary official stylesheet HTTP ${status} tolerated only when primary official CSS loaded (primary=${hasPrimary})`,async()=>{
+  for(const [status,hasPrimary] of [[400,true],[403,true],[404,true],[400,false],[403,false],[404,false]] as const)await t.test(`secondary official stylesheet HTTP ${status} tolerated only when primary official CSS loaded (primary=${hasPrimary})`,async()=>{
    const context=await browser.newContext();
    await context.route('**/*',route=>{
     const p=new URL(route.request().url()).pathname;

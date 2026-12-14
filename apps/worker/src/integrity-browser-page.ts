@@ -2,7 +2,7 @@ import type {Page, Frame, Locator} from 'playwright';
 import {inferIntegrityRegion, type IntegrityDiagnostic,type IntegritySubject} from '@bondbuddy/contracts';
 
 // Do not assume a DOMContentLoaded event means a portal's JavaScript form is ready.
-const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="姓名"],input[placeholder*="关键"],input[aria-label*="搜索"],input[aria-label*="查询"],input[aria-label*="检索"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i],[role=searchbox]';
+const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="企业"],input[placeholder*="姓名"],input[placeholder*="关键"],input[aria-label*="搜索"],input[aria-label*="查询"],input[aria-label*="检索"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i],[role=searchbox]';
 const SEARCH_ACTION=/^(搜索|搜一搜|搜\s*索|查\s*询|查询信息|Search|检索)$/i;
 export const pageErrors=/\b50[234]\s+(bad gateway|service unavailable|gateway timeout)\b|网页无法访问|系统维护|服务不可用|访问过于频繁|访问受限|拒绝访问|已被拦截|请求已被阻断|access denied|403\s*Forbidden|^\s*Forbidden\b|GeoBL|^\s*50[234]\s*$/im;
 export function pageFailure(text:string,status:number,phase:IntegrityDiagnostic['phase']):IntegrityDiagnostic{
@@ -71,8 +71,9 @@ export async function challenge(page:Page,text:string){
  }
  return captcha&&login?'authentication_required':captcha?'captcha_required':login?'login_required':undefined;
 }
-export async function searchInput(page:Page){
- let best:{frame:Frame;input:Locator;score:number}|undefined;
+export async function searchInputs(page:Page){
+ const ranked:{frame:Frame;input:Locator;score:number;order:number}[]=[];
+ let order=0;
  for(const frame of await visibleFrames(page)){
   if(!await frame.locator('body').evaluate(()=>document.readyState!=='loading').catch(()=>false))continue;
   const primary=frame.locator(SEARCH_INPUT);
@@ -99,10 +100,14 @@ export async function searchInput(page:Page){
     return s;
    }).catch(()=>0);
    if(score<=-500)continue;
-   if(!best||score>best.score)best={frame,input:item,score};
+   ranked.push({frame,input:item,score,order:order++});
   }
  }
- return best?{frame:best.frame,input:best.input}:undefined;
+ ranked.sort((a,b)=>b.score-a.score||a.order-b.order);
+ return ranked.map(({frame,input})=>({frame,input}));
+}
+export async function searchInput(page:Page):Promise<{frame:Frame;input:Locator}|undefined>{
+ return (await searchInputs(page))[0];
 }
 export async function fillSearchInput(input:Locator,query:string){
  await input.fill(query);
@@ -142,33 +147,55 @@ export async function resultAreaText(page:Page,fallback:string){
  }
  return bodyWithoutChrome.length?bodyWithoutChrome.join('\n'):fallback;
 }
-export async function searchButton(frame:Frame,input?:Locator){
- // Portals often use an unlabelled image or framework icon beside the field as their submit control.
- // Limit these attribute and visual-adjacency matches to the field's local container, never a global icon.
- if(input){let container=input;for(let depth=0;depth<3;depth++){
-  container=container.locator('xpath=..');
-  const action=await firstVisible(container.locator('button[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=submit],input[type=button][onclick*=search i],img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search,[class*=el-icon-search],[class*=anticon-search],[class*=search-icon i],[class*=icon_search i],[role=button][aria-label*="搜索"],[role=button][aria-label*="查询"],[role=button][aria-label*="检索"]'));
-  if(action)return action;
- }
-  // Adjacent visual submit fallback (within ~80px to the right of the input) for Vue/ElementUI/AntDesign triggers.
-  const box=await input.boundingBox().catch(()=>null);
-  if(box){
-   const triggers=container.locator('button,a,span,i,svg,img,[role=button]');
-   const limit=Math.min(await triggers.count(),24);
-   for(let i=0;i<limit;i++){
-    const el=triggers.nth(i);
-    if(!await el.isVisible().catch(()=>false))continue;
-    const tb=await el.boundingBox().catch(()=>null);
-    if(!tb||tb.width<8||tb.height<8)continue;
-    const dx=tb.x-(box.x+box.width),dy=Math.abs((tb.y+tb.height/2)-(box.y+box.height/2));
-    if(dx<-24||dx>80||dy>32)continue;
-    const clickable=await el.evaluate(n=>{const tag=n.tagName;return tag==='BUTTON'||tag==='A'||n.getAttribute('role')==='button'||getComputedStyle(n).cursor==='pointer';}).catch(()=>false);
-    if(clickable)return el;
+export async function searchSubmitTargets(frame:Frame,input?:Locator){
+ const targets:Locator[]=[];
+ const inputHandle=input?await input.elementHandle({timeout:500}).catch(()=>null):null;
+ const isDistinct=async(candidate:Locator)=>{
+  if(!await candidate.isVisible().catch(()=>false)||!await candidate.isEnabled().catch(()=>false))return false;
+  if(!inputHandle)return true;
+  // Never pick a wrapper element that contains the input itself (e.g. ElementUI .search-btn.el-input).
+  return candidate.evaluate((el,inp)=>el!==inp&&!el.contains(inp as Node),inputHandle).catch(()=>false);
+ };
+ const collectFirst=async(locator:Locator)=>{
+  const limit=Math.min(await locator.count(),24);
+  for(let i=0;i<limit;i++){const item=locator.nth(i);if(await isDistinct(item)){targets.push(item);return;}}
+ };
+ try{
+  if(input){
+   let container=input;
+   for(let depth=0;depth<3;depth++){
+    container=container.locator('xpath=..');
+    // Prefer real button/submit controls before generic class/icon triggers.
+    await collectFirst(container.locator('button[type=submit],input[type=submit],button[id*=search i],button[onclick*=search i],button[onclick*=jiansuo i],input[type=button][onclick*=search i]').or(container.getByRole('button',{name:SEARCH_ACTION})));
+    await collectFirst(container.locator('img[onclick*="search" i],img[onclick*="query" i],[class*=search-btn i],[class*=search_btn i],[class*=searchBtn],[id=query_btn],.icon-search,[class*=el-icon-search],[class*=anticon-search],[class*=search-icon i],[class*=icon_search i],[role=button][aria-label*="搜索"],[role=button][aria-label*="查询"],[role=button][aria-label*="检索"]'));
+    if(targets.length>=2)break;
+   }
+   // Adjacent visual submit fallback (within ~80px to the right of the input) for Vue/ElementUI/AntDesign triggers.
+   const box=await input.boundingBox().catch(()=>null);
+   if(box){
+    const triggers=container.locator('button,a,span,i,svg,img,[role=button]');
+    const limit=Math.min(await triggers.count(),24);
+    for(let i=0;i<limit;i++){
+     const el=triggers.nth(i);
+     if(!await isDistinct(el))continue;
+     const tb=await el.boundingBox().catch(()=>null);
+     if(!tb||tb.width<8||tb.height<8)continue;
+     const dx=tb.x-(box.x+box.width),dy=Math.abs((tb.y+tb.height/2)-(box.y+box.height/2));
+     if(dx<-24||dx>80||dy>32)continue;
+     const clickable=await el.evaluate(n=>{const tag=n.tagName;return tag==='BUTTON'||tag==='A'||n.getAttribute('role')==='button'||getComputedStyle(n).cursor==='pointer';}).catch(()=>false);
+     if(clickable){targets.push(el);break;}
+    }
    }
   }
+  await collectFirst(frame.getByRole('button',{name:SEARCH_ACTION}).or(frame.getByRole('link',{name:SEARCH_ACTION})).or(frame.getByRole('img',{name:SEARCH_ACTION})));
+  await collectFirst(frame.locator('a,span,div,[role=button]').filter({hasText:SEARCH_ACTION}));
+  return targets;
+ }finally{
+  await inputHandle?.dispose().catch(()=>{});
  }
- return await firstVisible(frame.getByRole('button',{name:SEARCH_ACTION}).or(frame.getByRole('link',{name:SEARCH_ACTION})).or(frame.getByRole('img',{name:SEARCH_ACTION})))
-  ??await firstVisible(frame.locator('a,span,div,[role=button]').filter({hasText:SEARCH_ACTION}));
+}
+export async function searchButton(frame:Frame,input?:Locator){
+ return (await searchSubmitTargets(frame,input))[0];
 }
 export async function companyNameCondition(frame:Frame){
  const selects=frame.locator('select');

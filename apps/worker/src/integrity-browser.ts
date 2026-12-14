@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {integrityDiagnosticLabel,type IntegrityDiagnostic,type IntegrityBrowser,type IntegritySite,type IntegritySubject} from '@bondbuddy/contracts';
 import {integrityProxy,integrityBrowserUrlAllowed} from './integrity-browser-network.js';
 import {startIntegrityDesktop,type IntegrityDesktop} from './integrity-desktop.js';
-import {visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,fillSearchInput,searchButton,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,creditChinaVerification,domReady} from './integrity-browser-page.js';
+import {visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,creditChinaVerification,domReady} from './integrity-browser-page.js';
 import {observeIntegrityQuery,integrityRequestCarriesQuery,INTEGRITY_RESULT_STABLE_MS,INTEGRITY_ZERO_CONFIRM_MS} from './integrity-query-readiness.js';
 
 export type BrowserCapture={kind:'result'|'detail'|'blocker';url:string;title:string;captured_at:string;page:number;text:string;screenshot:Buffer};
@@ -223,9 +223,9 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
     })).catch(()=>false);
     if(intact&&await page.locator('.result-count').isVisible()&&await page.locator('.default-result-list').isVisible()){optionalPbcStyleFailed=true;continue;}
    }
-   // Secondary/optional official stylesheets returning 400/404 (such as modal/widget CSS)
+   // Secondary/optional official stylesheets returning 4xx (such as modal/widget CSS)
    // must not abort an official page whose primary external official stylesheets loaded intact.
-   if(!isPbcWidget&&(f.status===400||f.status===404)&&integrityBrowserUrlAllowed(site,f.document)){
+   if(!isPbcWidget&&f.status&&f.status>=400&&f.status<500&&integrityBrowserUrlAllowed(site,f.document)){
     const loadedExternal=await f.frame.evaluate(()=>[...document.styleSheets].flatMap(sheet=>{
      if(!sheet.href||sheet.disabled||sheet.media.mediaText&&!matchMedia(sheet.media.mediaText).matches)return [];
      try{return sheet.cssRules.length>0?[sheet.href]:[];}catch{return [];}
@@ -290,7 +290,33 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
   onRequestFinished=request=>{pendingRequests.delete(request);};context.on('requestfinished',onRequestFinished);context.on('requestfailed',onRequestFinished);
   onResponse=(response:Response)=>{if(carriesQuery(response.request())){queryStatus=response.status();queryNetworkError='';queryFailureAt=response.ok()?0:Date.now();}};context.on('response',onResponse);
   onRequestFailed=(request:Request)=>{if(carriesQuery(request)){queryNetworkError=request.failure()?.errorText.match(/net::[A-Z_]+/)?.[0]??'查询请求未完成';queryFailureAt=Date.now();}};context.on('requestfailed',onRequestFailed);
-  const submit=async()=>{submitCount++;submittedAt=Date.now();const current=await searchInput(page);if(!current)return;await fillSearchInput(current.input,query);const button=submitCount>2?undefined:await searchButton(current.frame,current.input);if(button)await button.click({noWaitAfter:true});else if(!await current.input.evaluate(el=>{const f=(el as HTMLInputElement).form;if(f){f.requestSubmit();return true;}return false;}).catch(()=>false))await current.input.press('Enter',{noWaitAfter:true});};
+  const submit=async()=>{
+   submitCount++;submittedAt=Date.now();
+   const candidates=await searchInputs(page);
+   const current=submitCount>=5&&candidates.length>1?candidates[1]:candidates[0];
+   if(!current)return;
+   await fillSearchInput(current.input,query);
+   if(submitCount===1){
+    const targets=await searchSubmitTargets(current.frame,current.input);
+    if(targets[0])await targets[0].click({noWaitAfter:true});
+    else await current.input.press('Enter',{noWaitAfter:true});
+   }else if(submitCount===2){
+    const targets=await searchSubmitTargets(current.frame,current.input);
+    const target=targets[1]??targets[0];
+    if(target)await target.click({noWaitAfter:true});
+    else await current.input.press('Enter',{noWaitAfter:true});
+   }else if(submitCount===3){
+    await current.input.focus().catch(()=>{});
+    await current.input.press('Enter',{noWaitAfter:true});
+   }else if(submitCount===4){
+    const submitted=await current.input.evaluate(el=>{const f=(el as HTMLInputElement).form;if(f){f.requestSubmit();return true;}return false;}).catch(()=>false);
+    if(!submitted)await current.input.press('Enter',{noWaitAfter:true});
+   }else{
+    const targets=await searchSubmitTargets(current.frame,current.input);
+    if(targets[0])await targets[0].click({noWaitAfter:true});
+    else await current.input.press('Enter',{noWaitAfter:true});
+   }
+  };
    queryObserver=observeIntegrityQuery(context,site,query);
    await submit();
   phase='results';
@@ -325,9 +351,10 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
     const current=await snapshot(),{network,candidate}=current;
     const reflected=await queryReflected(page,query,text,scopedSubject)||network.serverRenderedQuery;
     const compact=resultSignature(text,query,await structuredResultSignature(page,site));
-   // Some portals render enabled controls before attaching their delayed scripts.
-   // Retry that inert click once; never resubmit a request already in flight.
-   if(!result.search_performed&&!pendingRequests.size&&!pendingScripts.size&&submitCount<3&&Date.now()-submittedAt>=1500&&Date.now()+1800<deadline&&page.url()===beforeUrl&&context.pages().length===beforePages.length&&compact===baseline&&!await resultsLoading(page))await submit();
+   // Multi-strategy search fallback: retry inert submissions across button click,
+   // adjacent icon click, Enter key, form.requestSubmit(), and next-ranked input.
+   // Never resubmit a request already in flight.
+   if(!result.search_performed&&!pendingRequests.size&&!pendingScripts.size&&submitCount<5&&Date.now()-submittedAt>=1500&&Date.now()+1800<deadline&&page.url()===beforeUrl&&context.pages().length===beforePages.length&&compact===baseline&&!await resultsLoading(page))await submit();
    // A completed new document or explicit API zero can legitimately repeat the
    // empty-search zero. An unchanged old label alone remains unverified.
     if(network.failed&&!network.pending){

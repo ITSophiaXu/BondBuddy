@@ -135,6 +135,18 @@ test('page readiness, query conditions, retries and honest results in real Chrom
    ));
    assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
   });
+  await t.test('Multi-strategy: ignores outer wrapper div.search-btn containing input and falls back to Enter/next-input when inert',async()=>{
+   const r1=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div class="search-btn el-input"><input id="q" placeholder="请输入关键词，例如企业名称"><div class="el-input-group__append"><button class="el-button">搜索</button></div></div><main>请输入</main>',
+    "document.querySelector('button.el-button').onclick=async()=>{const q=document.querySelector('#q').value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};"
+   ));
+   assert.equal(r1.outcome,'no_results');assert.equal(r1.search_performed,true);
+   const r2=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div><input id="q" placeholder="请输入企业信息"><button id="dead">搜索</button></div><main>请输入</main>',
+    "document.querySelector('#q').addEventListener('keydown',async e=>{if(e.key==='Enter'){const q=e.target.value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';}});"
+   ),{...options,waitMs:9000});
+   assert.equal(r2.outcome,'no_results');assert.equal(r2.search_performed,true);
+  });
   await t.test('Rule B: queryTerms scoped site accepts core subject name reflection after scoped submission',async()=>{
    const scopedSite={...site,id:'tax-dishonest',queryTerms:['重大税收违法']};
    const r=await run(url=>url.pathname==='/query'?html('<main>本次查询 '+subject.name+' 无匹配的搜索结果！</main>'):html(form,`document.querySelector('#submit').onclick=()=>location.href='/query?q='+encodeURIComponent(document.querySelector('input').value);`),options,scopedSite);
