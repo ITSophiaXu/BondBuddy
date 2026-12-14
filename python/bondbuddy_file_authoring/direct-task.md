@@ -1,6 +1,6 @@
 # 历史 DOCX 直接更新
 
-先阅读 `input.json`。优先复用宿主已建立的 `scratch/direct-material-index.jsonl`；仅旧任务恢复且索引不存在时运行一次 `/opt/venv/bin/python direct_batch.py index`，把本次全部材料和锁定知识提取到本地 `scratch/direct-material-index.jsonl`；该命令只返回条数和必须检查原页的提示，不把全文塞进模型上下文。用 `/opt/venv/bin/python direct_batch.py search --terms '["报告期","发行金额",...]'` 一次查询一组相关事项，按命中位置继续读取原件和完整相关表格。索引检索是定位手段，不能以短摘录代替原件核对；扫描页、图片、脚注和提取失败的内容仍按原件检查。不要逐文件、逐词或逐单元格发起零散命令。知识是编制参考，不代表合规已获批准。将历史稿作为版式和章节基线，按本次材料更新募集说明书；不要臆造未提供的数字、批文、履职记录或法律结论。下方规则清单由宿主按市场和品种固定选择，用户的明确要求须逐项落实。
+先阅读 `input.json`。优先复用宿主已建立的只读索引 `data/direct-material-index.jsonl`，不要在 scratch/ 中重建；仅旧任务恢复且该索引不存在时运行一次 `/opt/venv/bin/python direct_batch.py index`，把本次全部材料和锁定知识提取到本地 `scratch/direct-material-index.jsonl`；该命令只返回条数和必须检查原页的提示，不把全文塞进模型上下文。用 `/opt/venv/bin/python direct_batch.py search --terms '["报告期","发行金额",...]'` 一次查询一组相关事项，按命中位置继续读取原件和完整相关表格。索引检索是定位手段，不能以短摘录代替原件核对；扫描页、图片、脚注和提取失败的内容仍按原件检查。不要逐文件、逐词或逐单元格发起零散命令。知识是编制参考，不代表合规已获批准。将历史稿作为版式和章节基线，按本次材料更新募集说明书；不要臆造未提供的数字、批文、履职记录或法律结论。下方规则清单由宿主按市场和品种固定选择，用户的明确要求须逐项落实。
 
 读取 `materials` 中 `editing_baseline` 的 `source_information.relation`。同企业原稿的历史事实仍须按目标期间核对；母公司或子公司原稿仅提供版式与可适用的章节结构，其发行人名称、财务数据、业务、风险、担保、批准和发行条款不得直接当作目标发行人的事实。逐章改为 `target.issuer_name` 对应主体并以目标材料为依据；证据不足时按下文批注与待填规则处理，不能保留旧主体的肯定性表述。`similar_business` 原稿不应进入本直接编辑路径。
 

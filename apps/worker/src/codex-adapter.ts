@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filePermissionArgs, verifyFilePermissions } from './codex-file-permissions.js';
+import type {AuthoringAttempt} from './file-authoring-workspace.js';
 import { fileCompletionArgs } from './file-authoring-completion.js';
 import { DEFERRED_DELIVERY_CHECKPOINT } from './authoring-continuation-tools.js';
 import { FILE_AUTHORING_HOST_RENDER_HANDOFF } from './file-authoring-instructions.js';
@@ -367,7 +368,27 @@ export function codexConfigOverrides(c: CodexAdapterConfig, files = false, recov
   return kv.flatMap(v => ['-c', v]);
 }
 
-export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; contextRotation?:boolean; imageFile?: string }): string[] {
+/** Command-line choices for one Codex invocation. */
+export type CodexArgsOptions = {
+  cwd: string;
+  /** Run workspace shared/ directory, granted read-only to the file sandbox. */
+  shared?: string;
+  schemaFile: string | null;
+  ephemeral: boolean;
+  resumeThreadId: string | null;
+  materialDataFile?: string;
+  materialTraceFile?: string;
+  reviewDataFile?: string;
+  reviewTraceFile?: string;
+  fileAuthoring?: boolean;
+  fileRecovery?: boolean;
+  fileCompletion?: boolean;
+  directDocx?: boolean;
+  contextRotation?:boolean;
+  imageFile?: string;
+};
+
+export function buildCodexArgs(c: CodexAdapterConfig, o: CodexArgsOptions): string[] {
   if(o.fileCompletion && !o.fileAuthoring)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   if([o.fileAuthoring,!!o.materialDataFile,!!o.reviewDataFile,!!o.imageFile].filter(Boolean).length>1)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const profile: CodexTaskProfile = o.fileAuthoring ? 'file' : o.materialDataFile ? 'materials' : o.reviewDataFile ? 'review' : o.imageFile ? 'image' : 'text';
@@ -379,7 +400,7 @@ export function buildCodexArgs(c: CodexAdapterConfig, o: { cwd: string; schemaFi
   if(c.protected_runtime_files&&!o.fileAuthoring)args.push(...filePermissionArgs(o.cwd));
   if(o.fileAuthoring){
     if(o.schemaFile || o.materialDataFile || o.reviewDataFile || o.reviewTraceFile || !o.ephemeral)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
-    args.push(...filePermissionArgs(o.cwd),'--enable','shell_tool','--enable','unified_exec',
+    args.push(...filePermissionArgs(o.cwd,o.shared),'--enable','shell_tool','--enable','unified_exec',
       '-c',`shell_environment_policy.set={PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=${JSON.stringify(join(o.cwd,'scratch'))},TMPDIR=${JSON.stringify(join(o.cwd,'scratch'))},PYTHONPATH="/app/python",PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8"}`);
     // Native view_image can put multi-megabyte PNGs directly into history. Only
     // this host-controlled reader may supply images; originals remain on disk.
@@ -527,7 +548,27 @@ function withLoopbackNoProxy(env: Record<string, string>) {
 // requests; its startup failure must never fall back to an unguarded provider route.
 export type GatewayUsagePolicy = { beforeDispatch: (request: {seq:number;dispatched_at:string;shape:ModelGatewayRecord['request']}) => Promise<void> };
 
-export async function runCodexProcess(c: CodexAdapterConfig, o: { prompt: string; cwd: string; codexHome: string; home: string; schemaFile: string | null; ephemeral: boolean; resumeThreadId: string | null; materialDataFile?: string; materialTraceFile?: string; reviewDataFile?: string; reviewTraceFile?: string; fileAuthoring?: boolean; fileRecovery?: boolean; fileCompletion?: boolean; directDocx?: boolean; priorDirectBudget?:DirectDocxBudgetHistory; timeBudget?:DirectDocxTimeBudget; contextRotation?:boolean; deadlineAt?:string; imageFile?: string; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void; onActivity?: (event:Record<string,unknown>)=>void; captureExecLog?: boolean; onSpawn?: (pid: number) => Promise<void>; trace?: ModelGatewayTrace; gatewayLog?: (line: Record<string, unknown>) => void; onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>; usageBilling?:GatewayUsagePolicy; onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void> }): Promise<CodexProcessResult> {
+/** One Codex process: its command-line choices plus process wiring and callbacks. */
+export type CodexProcessOptions = CodexArgsOptions & {
+  prompt: string;
+  codexHome: string;
+  home: string;
+  priorDirectBudget?:DirectDocxBudgetHistory;
+  timeBudget?:DirectDocxTimeBudget;
+  deadlineAt?:string;
+  signal?: AbortSignal;
+  onEvent?: (event: Record<string, unknown>) => void;
+  onActivity?: (event:Record<string,unknown>)=>void;
+  captureExecLog?: boolean;
+  onSpawn?: (pid: number) => Promise<void>;
+  trace?: ModelGatewayTrace;
+  gatewayLog?: (line: Record<string, unknown>) => void;
+  onGatewayRecord?: (record: ModelGatewayRecord) => Promise<void>;
+  usageBilling?:GatewayUsagePolicy;
+  onBeforeSpawn?: (effectiveTimeoutMs:number,timeoutDeadlineAt:string)=>Promise<void>;
+};
+
+export async function runCodexProcess(c: CodexAdapterConfig, o: CodexProcessOptions): Promise<CodexProcessResult> {
   return withPerformanceSpan('model.exec',{adapter:'codex_exec',model_id:c.model_id,model_provider:c.model_provider},async span=>{
   if(o.deadlineAt!==undefined&&!isFileAuthoringDeadline(o.deadlineAt))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
   const env: Record<string, string> = { ...(c.proxy_env ?? {}), PATH: c.path_env, HOME: o.home, CODEX_HOME: o.codexHome, TMPDIR: o.home, LANG: 'C.UTF-8', NO_COLOR: '1' };
@@ -877,7 +918,7 @@ export type ContainedCallInput = {
   materialTools?: MaterialToolData;
   /** Persist host read receipts alongside the model result (never combined with live search). */
   materialToolsTrace?: true;
-  fileWorkspace?: { directDocx?: boolean; timeBudget?:DirectDocxTimeBudget; completionCheck?: boolean; recovery?: boolean; deadlineAt?:string; onFailure?: (cwd:string,intent:ProviderCallIntent)=>Promise<void>; prepare: (cwd:string)=>Promise<void>; collect: (cwd:string,intent:ProviderCallIntent,response?:{text:string;diagnostics?:CodexProcessResult['file_diagnostics']})=>Promise<unknown> };
+  fileWorkspace?: { openAttempt?:()=>Promise<AuthoringAttempt>; directDocx?: boolean; timeBudget?:DirectDocxTimeBudget; completionCheck?: boolean; recovery?: boolean; deadlineAt?:string; onFailure?: (cwd:string,intent:ProviderCallIntent)=>Promise<void>; prepare: (cwd:string)=>Promise<void>; collect: (cwd:string,intent:ProviderCallIntent,response?:{text:string;diagnostics?:CodexProcessResult['file_diagnostics']})=>Promise<unknown> };
   /** Immutable evidence and pinned Markdown. Receipts come only from the host MCP trace. */
   reviewTools?: ReviewToolData;
 };
@@ -1028,9 +1069,17 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
       const executionSignal = permit?.signal && input.signal ? AbortSignal.any([permit.signal, input.signal]) : permit?.signal ?? input.signal;
       if (executionSignal?.aborted) return cancelledResult();
       const attemptDir = await mkdtemp(join(c.work_root, 'attempt-'));
+      let task:AuthoringAttempt|undefined;
       try {
-        const cwd = join(attemptDir, 'cwd'), home = join(attemptDir, 'home');
-        await mkdir(cwd, { mode: 0o700 }); await mkdir(home, { mode: 0o700 });
+        // A file workspace call must return plain text (output.kind: deliverables are files in
+        // output/, not a JSON reply), run ephemerally and use no material tools. Anything else
+        // is a caller bug (MODEL_ADAPTER_CONFIG_INVALID); reject it before any workspace or
+        // original is prepared.
+        if(input.fileWorkspace && (input.output.kind!=='text' || input.materialTools || persistent))throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
+        task=await input.fileWorkspace?.openAttempt?.();
+        const cwd = task?.cwd??join(attemptDir, 'cwd'), home = join(attemptDir, 'home');
+        if(!task)await mkdir(cwd, { mode: 0o700 });
+        await mkdir(home, { mode: 0o700 });
         const attemptHome = codexHome ?? join(attemptDir, 'codex-home');
         if (!codexHome) await mkdir(attemptHome, { mode: 0o700 });
         if (c.credential.kind === 'auth_file') await symlink(c.credential.path, join(attemptHome, 'auth.json')).catch(e => { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; });
@@ -1050,9 +1099,8 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
           await writeFile(reviewTraceFile,JSON.stringify(createReviewToolTrace(input.reviewTools!)),{mode:0o600});
         }
         if(input.fileWorkspace){
-          if(input.output.kind!=='text' || input.materialTools || persistent)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
           await input.fileWorkspace.prepare(cwd);
-          await verifyFilePermissions(c,cwd,home);
+          await verifyFilePermissions(c,cwd,home,task?.shared);
         }
 
         if (executionSignal?.aborted) return cancelledResult();
@@ -1088,7 +1136,13 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         }
         const usageBilling=await journal.gatewayUsagePolicy?.(intent);
         if(usageBilling&&!journal.recordGatewayRequest)throw Error('MODEL_USAGE_RECORDING_REQUIRED');
-        const raw = await runCodexProcess(executionConfig, { prompt, cwd, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent, resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile, fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true, fileCompletion:input.fileWorkspace?.completionCheck===true, contextRotation:!!input.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(input.logical_call_id), deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
+        const processOptions: CodexProcessOptions = {
+          prompt, cwd, shared: task?.shared, codexHome: attemptHome, home, schemaFile, ephemeral: !persistent,
+          resumeThreadId: persistent ? threadId : null, imageFile, materialDataFile, materialTraceFile, reviewDataFile, reviewTraceFile,
+          fileAuthoring:!!input.fileWorkspace, directDocx, priorDirectBudget, timeBudget, fileRecovery:input.fileWorkspace?.recovery===true,
+          fileCompletion:input.fileWorkspace?.completionCheck===true,
+          contextRotation:!!input.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(input.logical_call_id),
+          deadlineAt:processDeadlineAt, signal: executionSignal, onEvent: input.onEvent, captureExecLog: true,
           trace: { run_id: intent.run_id, call_id: intent.call_id, logical_call_id: intent.logical_call_id, attempt_no: intent.attempt_no },
           usageBilling,
           onGatewayRecord:journal.recordGatewayRequest?record=>journal.recordGatewayRequest!(intent,record):undefined,
@@ -1103,7 +1157,8 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
             release_sha:/^[A-Za-z0-9._-]{1,128}$/.test(process.env.BB_RELEASE_SHA??'')?process.env.BB_RELEASE_SHA!:null,
             overlay_sha256:/^[a-f0-9]{64}$/.test(process.env.BB_EXECUTION_OVERLAY_SHA256??'')?process.env.BB_EXECUTION_OVERLAY_SHA256!:null
           }):undefined,
-          onActivity:input.onActivity?event=>input.onActivity!(event,intent):undefined });
+          onActivity:input.onActivity?event=>input.onActivity!(event,intent):undefined };
+        const raw = await runCodexProcess(executionConfig, processOptions);
         if(raw.stop==='cancelled')reportModelCancellation(modelCancellationDiagnostic(executionSignal?.reason,
           raw.duration_ms===0&&raw.exit_code===null?'before_spawn':'native',intent.call_id));
         // The execution log is private evidence only. A storage failure must never
@@ -1208,7 +1263,7 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         if(attemptResult===null)continue;
         return attemptResult;
       } finally {
-        await rm(attemptDir, { recursive: true, force: true });
+        try {await task?.release();} finally {await rm(attemptDir, { recursive: true, force: true });}
       }
     }
     return { status: 'failed', value: null, error_code: 'MODEL_OUTPUT_SCHEMA_INVALID', attempts, thread_id: threadId, codex_home: persistent ? codexHome : null };

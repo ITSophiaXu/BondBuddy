@@ -950,3 +950,7 @@ The material row displays affected page numbers and recommends electronic origin
 输入锁定、报价、新执行在项目事务锁内查询当前未删除审计PDF的精确owner/project/version/hash和最新v2/v3有效检查回执；页面同样阻止待检查、低清和未完成检查，显示更换电子版或重试。现有run幂等重放提前返回。没有模型调用、账务写入、数据库迁移或新增运行依赖。完整产品行为见同日audit-pdf-quality-gate决定。
 
 审计 PDF 快速抽查（#1606）：公共契约定义代表页策略与 v3 sampled_pages，Python 对前部/中尾部最多8页测量，首个低清页即结束。complete 只表示所声明检查范围完成，前后端共同校验实际页序与完成条件；无有效依据的提前结束不能放行。只读取图片尺寸/位置，不执行OCR或图像解码。旧v2结果复用避免重复检查；详见2026-11-18-audit-pdf-quality-sampling决定。
+
+## 2026-12-14：[Phase 1/4] File Authoring 工作区
+
+同一有效租约内复用一份只读输入，按任务、尝试隔离写入，宿主控制生成、修复和交付。仅完成离线专项验证，真实案例未验收；不启用分章。见[四阶段总纲](architecture/file-authoring-roadmap.md)和[Workspace 重构](architecture/file-authoring-workspace.md)。

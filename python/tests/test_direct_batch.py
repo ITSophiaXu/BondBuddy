@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import io
+import hashlib
+import os
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -22,6 +24,19 @@ from bondbuddy_file_authoring.check import package, stories, clean
 from bondbuddy_file_authoring import direct_batch, word_patch
 from bondbuddy_file_authoring.read_material import MaterialReader
 
+
+
+def _link(target, path):
+    """Directory link as the host creates it (a junction on Windows, which needs no privilege)."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+def _unlink(path):
+    os.rmdir(path) if os.name == 'nt' else path.unlink()
 
 class DirectBatchTests(unittest.TestCase):
     def setUp(self):
@@ -45,6 +60,75 @@ class DirectBatchTests(unittest.TestCase):
             'materials': [{'path': 'materials/m0.docx'}, {'path': 'materials/m1.xlsx'}],
             'knowledge': [{'local_path': 'knowledge/k0.md'}],
         }), encoding='utf-8')
+
+    def test_shared_inputs_are_bound_and_the_host_index_is_never_rebuilt(self):
+        from bondbuddy_file_authoring import continuation, fixed_edit, pdf_pages
+        from bondbuddy_file_authoring.workspace import shared_input
+        from pypdf import PdfWriter
+        shared = self.root / 'shared'
+        shared.mkdir()
+        for name in ('materials', 'knowledge'):
+            (self.root / name).rename(shared / name)
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        writer.write(shared / 'materials/m2.pdf')
+        files = {p.relative_to(shared).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in shared.glob('*/*')}
+        data = json.loads((self.root / 'input.json').read_bytes())
+        data.update(input_hash='a'*64, version='codex-file-input-v1', baseline_sha256=files[data['baseline_path']])
+        data['materials'].append({'path': 'materials/m2.pdf'})
+        for item in data['materials'] + data['knowledge']:
+            item['sha256'] = files[item.get('path') or item['local_path']]
+        locked = json.dumps(data).encode()
+        plan = self.root / 'host/financial-plan.json'
+        plan.parent.mkdir()
+        (self.root / 'host/input.json').write_bytes(locked)
+        with redirect_stdout(io.StringIO()):
+            index(shared, plan, self.root / 'host/input.json')
+        self.assertEqual(sorted(p.name for p in shared.iterdir()), ['data', 'knowledge', 'materials'])
+        self.assertEqual(json.loads(plan.read_bytes())['input_hash'], data['input_hash'])
+        name = 'data/direct-material-index.jsonl'
+        before = (shared / name).stat()
+        files[name] = hashlib.sha256((shared / name).read_bytes()).hexdigest()
+        task = self.root / 'tasks/test/attempt-1'
+        (task / 'scratch').mkdir(parents=True)
+        (task / 'output').mkdir()
+        for directory in ('materials', 'knowledge', 'data'):
+            _link(shared / directory, task / directory)
+        (task / 'input.json').write_bytes(locked)
+        (task / 'shared-inputs.json').write_text(json.dumps({
+            'version': 'authoring-shared-v1', 'files': files, 'input_sha256': hashlib.sha256(locked).hexdigest()}))
+        with chdir(task), redirect_stdout(io.StringIO()) as result:
+            index(task)
+            search(task, ['资产总额'], 1)
+            self.assertIn('2023年末资产总额', result.getvalue())
+            with MaterialReader() as reader:
+                self.assertIn('资产总额', reader.read('materials/m0.docx', 'docx/p/0')['text'])
+            with pdf_pages.PdfPages('materials/m2.pdf') as pdf:
+                self.assertEqual(pdf.page_count, 1)
+            self.assertEqual(fixed_edit.load_input(task / 'input.json')[1], (shared / data['baseline_path']).resolve())
+            ref = {'path': 'knowledge/k0.md', 'sha256': files['knowledge/k0.md']}
+            self.assertEqual(continuation.reference_status(task, ref, data), 'current')
+            (task / 'scratch/edit-plan.json').write_text(json.dumps({'version': 'direct-batch-v1', 'operations': [
+                {'location': 'docx/p/0', 'old': '2023年末资产总额100万元', 'new': '2025年末资产总额120万元'}]}))
+            apply(task, 'scratch/edit-plan.json')
+        self.assertTrue((task / 'output/tracked.docx').is_file())
+        self.assertFalse((task / 'scratch/direct-material-index.jsonl').exists())
+        self.assertFalse((task / 'scratch/.host-financial-occurrences.json').exists())
+        self.assertEqual((shared / name).stat().st_ino, before.st_ino)
+        for path in ('../host/financial-plan.json', 'materials/m99.docx', 'materials/../knowledge/k0.md'):
+            with self.assertRaises(ValueError):
+                shared_input(task, path)
+        # A link redirected elsewhere is refused even when the bytes are identical.
+        decoy = self.root / 'decoy'
+        shutil.copytree(shared / 'knowledge', decoy)
+        _unlink(task / 'knowledge')
+        _link(decoy, task / 'knowledge')
+        with self.assertRaises(ValueError):
+            shared_input(task, 'knowledge/k0.md')
+        (task / 'input.json').write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            shared_input(task, data['baseline_path'])
 
     def test_phase_one_physical_read(self):
         source = self.root / 'materials/m0.docx'

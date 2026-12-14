@@ -36,8 +36,18 @@ def _workspace_path(root: Path, relative: str) -> Path:
     return target
 
 
-def _records(root: Path):
-    data = json.loads((root / 'input.json').read_text(encoding='utf-8'))
+def _shared(root, name):
+    if not (root / 'shared-inputs.json').exists():
+        return None
+    if __package__:
+        from .workspace import shared_input
+    else:
+        from workspace import shared_input
+    return shared_input(root, name)
+
+
+def _records(root: Path, input_path=None):
+    data = json.loads((input_path or root / 'input.json').read_text(encoding='utf-8'))
     sources = [*data['materials'], *({'path': item['local_path']} for item in data.get('knowledge', []))]
     for material in sources:
         path = _workspace_path(root, material['path'])
@@ -117,8 +127,13 @@ def _records(root: Path):
                    'note': '此格式未建立文字索引，须直接检查原件'}
 
 
-def index(root: Path):
-    target = root / 'scratch' / 'direct-material-index.jsonl'
+def index(root: Path, host_plan=None, input_path=None):
+    """Build the material index. The host passes input_path/host_plan when root is the run's shared/ directory."""
+    existing = _shared(root, 'data/direct-material-index.jsonl')
+    if existing:
+        print(json.dumps({'index': 'data/direct-material-index.jsonl', 'bytes': existing.stat().st_size, 'reused': True}))
+        return
+    target = root / ('data' if host_plan else 'scratch') / 'direct-material-index.jsonl'
     target.parent.mkdir(exist_ok=True)
     temporary = target.with_suffix('.tmp')
     count = size = 0
@@ -127,7 +142,7 @@ def index(root: Path):
     needs_original_count = 0
     try:
         with temporary.open('w', encoding='utf-8') as out:
-            for record in _records(root):
+            for record in _records(root, input_path):
                 if record.get('financial_layout'):
                     layouts.append(record['financial_layout'])
                     continue  # Host-only inventory: never duplicate the layout in model search.
@@ -142,8 +157,8 @@ def index(root: Path):
                 out.write(line)
                 count += 1
         temporary.replace(target)
-        data=json.loads((root/'input.json').read_text(encoding='utf-8'))
-        write_plan(data,layouts,root/'scratch/.host-financial-occurrences.json')
+        data=json.loads((input_path or root/'input.json').read_text(encoding='utf-8'))
+        write_plan(data, layouts, host_plan or root/'scratch/.host-financial-occurrences.json')
     finally:
         temporary.unlink(missing_ok=True)
     print(json.dumps({'index': str(target.relative_to(root)), 'records': count, 'bytes': size,
@@ -154,7 +169,7 @@ def index(root: Path):
 def search(root: Path, terms: list[str], per_term: int):
     if not terms or len(terms) > 40 or any(not term.strip() or len(term) > 120 for term in terms):
         raise ValueError('一次提供 1–40 个检索词，每词不超过 120 字符')
-    target = root / 'scratch' / 'direct-material-index.jsonl'
+    target = _shared(root, 'data/direct-material-index.jsonl') or root / 'scratch' / 'direct-material-index.jsonl'
     if not target.is_file():
         raise ValueError('先运行 index 建立一次性材料索引')
     hits = {term: [] for term in terms}
@@ -255,7 +270,7 @@ def apply(root: Path, plan_path: str):
     operations = plan['operations']
     if not operations or len(operations) > MAX_OPERATIONS:
         raise InvalidPlan(0, [{'plan':plan_path, 'code':'BAD_PLAN', 'hint':'编辑计划须包含 1–5000 项修改。'}])
-    source = _workspace_path(root, data['baseline_path'])
+    source = _shared(root, data['baseline_path']) or _workspace_path(root, data['baseline_path'])
     if source.suffix.lower() != '.docx':
         raise ValueError('直接编辑基线必须是 DOCX')
     with ZipFile(source) as package:
@@ -283,13 +298,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['index', 'search', 'apply'])
     parser.add_argument('--root', default='.')
+    parser.add_argument('--host-plan', type=Path)
+    parser.add_argument('--input', type=Path, help='Locked input outside --root (host preparation only)')
     parser.add_argument('--terms', help='JSON array of search terms')
     parser.add_argument('--per-term', type=int, default=3)
     parser.add_argument('--plan', default='scratch/edit-plan.json')
     args = parser.parse_args()
     root = Path(args.root).resolve()
     if args.action == 'index':
-        index(root)
+        index(root, args.host_plan, args.input)
     elif args.action == 'search':
         if not 1 <= args.per_term <= 10:
             parser.error('--per-term must be 1–10')

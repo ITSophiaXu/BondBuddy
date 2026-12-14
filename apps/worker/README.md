@@ -6,6 +6,22 @@ processing time in the parse job checkpoint and one transactional
 that could not be measured after a failed subprocess remain `null`; price remains
 `unknown`, and these events never reserve or deduct user credits.
 
+## File Authoring 运行工作区
+
+`[Phase 1/4]` 只改模型尝试的文件组织：原先每次尝试各自下载原件、写知识、建索引，修复轮和续跑再重复一遍；
+现在同一租约只准备一次，各尝试只读共享，宿主专用文件不进入模型可读的目录。
+
+当前目录（`<work_root>/file-authoring/runs/run-*/`，租约内首次使用时创建，租约结束时删除）：
+
+| 路径 | 内容 | 模型权限 |
+| --- | --- | --- |
+| `shared/materials`、`shared/knowledge`、`shared/data` | 原件、知识、直编索引，每租约准备一次 | 只读 |
+| `host/` | 锁定输入、直编财务清单 | 不可见 |
+| `tasks/<任务>/attempt-*/` | 单次尝试的 cwd；其中 `materials/`、`knowledge/`、`data/` 是指向 `shared/` 的目录链接 | 仅 `scratch/`、`output/` 可写 |
+
+提示词和工具继续使用 `materials/m0.docx` 等相对路径，不需要路径映射。
+设计、安全约束和容量参数见 [File Authoring 工作区](../../docs/architecture/file-authoring-workspace.md)。
+
 ## Running the tests
 
 `npm test -w @bondbuddy/worker` builds and runs every `dist/*.test.js` with the

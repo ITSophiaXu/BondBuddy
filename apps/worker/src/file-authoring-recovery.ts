@@ -9,6 +9,14 @@ import { FILE_AUTHORING_RECOVERY_LIMITS, isFileAuthoringDeadline, isFileAuthorin
 export { FILE_AUTHORING_RECOVERY_LIMITS } from '@bondbuddy/contracts';
 
 export const FILE_AUTHORING_RECOVERY_STAGE = 'file_authoring_recovery';
+// Snapshot path of the host financial plan. It keeps the v1 name so snapshots stay
+// compatible with older workers, but in a run workspace the plan lives in host/
+// and is never written to the writable scratch/. Exported because the stage also
+// checks snapshots for it.
+export const RECOVERY_FINANCIAL_PLAN='scratch/.host-financial-occurrences.json';
+// Where older workers kept the direct index. Only this module meets it, when an
+// old snapshot is restored; the index now comes from shared/data/ instead.
+const LEGACY_INDEX='scratch/direct-material-index.jsonl';
 
 export type FileAuthoringRecovery = {
   version: 'file-authoring-recovery-v1'; input_hash: string; attempt_id: string; logical_call_id: string;
@@ -126,6 +134,7 @@ async function regularBytes(root: string, path: string, max: number, signal: Abo
  * A failed or oversized snapshot cannot silently authorize a partial continuation. */
 export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, intent: { call_id: string; logical_call_id: string }, options: {
   checkpoint?: typeof checkpointStage; limits?: Limits; capture?:CaptureWriter; deadlineAt?:string; captureTimeoutMs?:number;
+  sharedDirect?:{financialPlan?:Buffer};
 } = {}): Promise<FileAuthoringRecovery> {
   if (!id.test(intent.call_id) || !isFileAuthoringRecoveryCallId(intent.logical_call_id)) throw unsafe();
   const limits = options.limits ?? FILE_AUTHORING_RECOVERY_LIMITS;
@@ -143,6 +152,10 @@ export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, 
     if (++entries > limits.files * 4 + 8) throw capacity();
     const absolute = join(root, path), stat = await lstat(absolute);
     if (stat.isSymbolicLink() || await realpath(absolute) !== resolve(absolute)) throw unsafe();
+    if(options.sharedDirect && (path===LEGACY_INDEX||path===RECOVERY_FINANCIAL_PLAN)){
+      if(!stat.isFile()||stat.nlink!==1)throw unsafe();
+      return;
+    }
     if (stat.isDirectory()) {
       for (const name of (await readdir(absolute)).sort()) { const child = `${path}/${name}`; if (!safePath(child)) throw unsafe(); await walk(child); }
     } else {
@@ -155,6 +168,11 @@ export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, 
   // The complete metadata pass runs before the first Blob write. Per-file reads
   // below still independently verify identity, size, links and unchanged bytes.
   for (const path of ['input.json','scratch', 'output']) await walk(path);
+  const plan=options.sharedDirect?.financialPlan;
+  if(plan){
+    if(!plan.length||plan.length>limits.fileBytes||paths.length>=limits.files||totalBytes+plan.length>limits.totalBytes)throw capacity();
+    paths.push(RECOVERY_FINANCIAL_PLAN);
+  }
   const snapshot: FileAuthoringRecovery = { version: 'file-authoring-recovery-v1', input_hash: ctx.run.input_hash.trim(),
     attempt_id: intent.call_id, logical_call_id: intent.logical_call_id, ...(deadlineAt?{deadline_at:deadlineAt}:{}), files: [] };
   let total = 0;
@@ -176,7 +194,7 @@ export async function saveFileAuthoringRecovery(ctx: StageContext, cwd: string, 
       signal.throwIfAborted();
       const index = next++;
       const path = paths[index]!;
-      const bytes = await regularBytes(root, path, limits.fileBytes, signal); total += bytes.length;
+      const bytes = plan&&path===RECOVERY_FINANCIAL_PLAN?plan:await regularBytes(root, path, limits.fileBytes, signal); total += bytes.length;
       if(total>limits.totalBytes)throw capacity();
       if(path==='input.json'&&!bytes.length)throw unsafe();
       const sha256 = digest(bytes), key = keyFor(ctx, intent.call_id, sha256, path);
@@ -233,11 +251,22 @@ export async function recoverFileAuthoringInput(ctx: StageContext, snapshot: Fil
   return bytes;
 }
 
-export async function restoreFileAuthoringWork(ctx: StageContext, cwd: string, snapshot: FileAuthoringRecovery): Promise<void> {
+export async function recoverFinancialPlan(ctx:StageContext,snapshot:FileAuthoringRecovery){
+  validate(ctx,snapshot,snapshot.logical_call_id);
+  const ref=snapshot.files.find(file=>file.path===RECOVERY_FINANCIAL_PLAN);
+  return ref?readFileRef(ctx,ref):undefined;
+}
+
+export async function restoreFileAuthoringWork(ctx: StageContext, cwd: string, snapshot: FileAuthoringRecovery,sharedDirect=false): Promise<void> {
   validate(ctx, snapshot, snapshot.logical_call_id);
   const root = resolve(cwd); if (await realpath(root) !== root || !(await lstat(root)).isDirectory()) throw unsafe();
   for (const ref of snapshot.files) {
     if (ref.path === 'input.json') continue;
+    if(sharedDirect && ref.path===RECOVERY_FINANCIAL_PLAN)continue;
+    if(sharedDirect && ref.path===LEGACY_INDEX){
+      await readFileRef(ctx,ref); // Validate the old snapshot, never trust a model-writable index.
+      continue;
+    }
     const bytes = await readFileRef(ctx, ref), target = join(root, ref.path);
     let parent = root;
     for (const part of ref.path.split('/').slice(0, -1)) {

@@ -21,6 +21,7 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 from lxml import etree as ET
 
 from .check import STORY, package, resolve_revisions
+from .workspace import shared_input
 from .template_manifest import (build_manifest, build_nodes, editing_model, capability_limits,
                                 describe_nodes, node_text, sha)
 from .word_patch import Patcher, paragraph_run_reference, paragraph_text, q, run_with_text, serialized, xml
@@ -100,8 +101,9 @@ def load_input(input_path):
     if not isinstance(source_value, str):
         error('WORD_EDIT_DOCX_REQUIRED')
     root = input_path.parent.resolve()
-    source = root / source_value
-    if not source.resolve().is_relative_to(root) or source.is_symlink() or source.suffix.lower() != '.docx':
+    shared = shared_input(root, source_value)
+    source = shared or root / source_value
+    if (not shared and not source.resolve().is_relative_to(root)) or source.is_symlink() or source.suffix.lower() != '.docx':
         error('WORD_EDIT_SOURCE_UNSAFE')
     expected = data.get('baseline_sha256')
     if expected is None:

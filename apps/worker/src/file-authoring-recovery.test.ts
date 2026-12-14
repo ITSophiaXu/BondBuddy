@@ -9,7 +9,7 @@ import { emptyUpdateDetails } from '@bondbuddy/contracts';
 import type { StageContext } from './run-pipeline.js';
 import type { UnifiedInput } from './unified-input.js';
 import { fileAuthoringStage } from './file-authoring-stage.js';
-import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, recoverFileAuthoringInput, restoreFileAuthoringWork,
+import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, recoverFileAuthoringInput, recoverFinancialPlan, restoreFileAuthoringWork,
   saveFileAuthoringRecovery, FILE_AUTHORING_RECOVERY_STAGE, FILE_AUTHORING_RECOVERY_LIMITS, type FileAuthoringRecovery } from './file-authoring-recovery.js';
 
 const intent = { call_id: 'call-one', logical_call_id: 'file-authoring-v1' };
@@ -40,6 +40,24 @@ async function workspace(root: string) {
   await writeFile(join(root, 'output/operations.json'), '{"operations":[{"id":"done-1"}]}');
   return input;
 }
+
+test('shared recovery retains the host plan under the v1 key, not a writable index or a model plan',async()=>{
+  const f=fixture(),root=await mkdtemp(join(tmpdir(),'bb-private-plan-'));
+  try{
+    await workspace(root);
+    const trusted=Buffer.from('host plan');
+    await writeFile(join(root,'scratch/.host-financial-occurrences.json'),'model plan');
+    await writeFile(join(root,'scratch/direct-material-index.jsonl'),'model index');
+    const saved=await saveFileAuthoringRecovery(f.ctx,root,intent,{checkpoint:f.checkpoint,sharedDirect:{financialPlan:trusted}});
+    assert.equal(saved.files.some(file=>file.path.endsWith('.jsonl')),false);
+    assert.deepEqual(await recoverFinancialPlan(f.ctx,saved),trusted);
+    const target=join(root,'new');
+    await mkdir(target);
+    await restoreFileAuthoringWork(f.ctx,target,saved,true);
+    assert.deepEqual((await readdir(join(target,'scratch'))).sort(),['empty.txt','ocr','工作记录.md']);
+    assert.equal(await readFile(join(target,'output/operations.json'),'utf8'),'{"operations":[{"id":"done-1"}]}');
+  }finally{await rm(root,{recursive:true,force:true});}
+});
 
 test('table repair saves and restores a scoped workspace with its original deadline',async()=>{
   const f=fixture(),root=await mkdtemp(join(tmpdir(),'bb-table-recovery-'));

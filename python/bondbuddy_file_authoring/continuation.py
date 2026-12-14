@@ -16,6 +16,7 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from .workspace import shared_input
 
 VERSION = 'file-authoring-continuation-v1'
 STATE_PATH = 'scratch/continuation.json'
@@ -275,6 +276,17 @@ def resolve_view(root, cursor, selection):
     return binding
 
 
+def reference_root(root, path):
+    if path.startswith(('materials/', 'knowledge/')):
+        try:
+            shared = shared_input(root, path)
+        except ValueError:
+            fail('PATH_UNSAFE')
+        if shared:
+            return shared.parent.parent
+    return root
+
+
 def reference(root, value, *, cursor=False, bind_views=False):
     keys = {'path', 'sha256', 'offset', 'next_offset', 'complete', 'unit', 'page', 'view'} if cursor else {'path', 'sha256'}
     if not isinstance(value, dict) or set(value) - keys:
@@ -284,7 +296,7 @@ def reference(root, value, *, cursor=False, bind_views=False):
             and path.split('/')[0] not in {'materials', 'knowledge', 'scratch', 'output'}):
         fail('PATH_UNSAFE')
     if bind_views:
-        checked_path(root, path)
+        checked_path(reference_root(root, path), path)
     expected = value.get('sha256')
     if not isinstance(expected, str) or not HASH.fullmatch(expected):
         fail('PROGRESS_INVALID')
@@ -379,7 +391,7 @@ def validate_progress(root, value, *, checkpoint_input=None):
 
 
 def reference_status(root, value, data):
-    measured = fingerprint(root, value['path'])
+    measured = fingerprint(reference_root(root, value['path']), value['path'])
     pinned = [item['sha256'] for key, path_key in [('materials', 'path'), ('knowledge', 'local_path')]
               for item in (data.get(key) if isinstance(data.get(key), list) else [])
               if isinstance(item, dict) and item.get(path_key) == value['path']
