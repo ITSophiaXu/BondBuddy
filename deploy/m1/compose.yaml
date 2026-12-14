@@ -209,6 +209,7 @@ services:
       BB_DIRECT_DOCX_TIME_LIMIT_MS: ${BB_DIRECT_DOCX_TIME_LIMIT_MS:-9000000}
       BB_DIRECT_DOCX_FIX_HOOKS: ${BB_DIRECT_DOCX_FIX_HOOKS:-0}
       BB_DIRECT_DOCX_BUDGET_MODE: ${BB_DIRECT_DOCX_BUDGET_MODE:-off}
+      BB_DIRECT_FINANCIAL_WRITEBACK: ${BB_DIRECT_FINANCIAL_WRITEBACK:-1}
       # M3 public review: opt in only after the configured provider's real web search is verified.
       BB_REVIEW_WEB_SEARCH_ENABLED: ${BB_REVIEW_WEB_SEARCH_ENABLED:-0}
       # #994 request gateway: off (default), measure, or enforce. Enforcement requires an explicit
