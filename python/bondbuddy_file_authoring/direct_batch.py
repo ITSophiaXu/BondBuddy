@@ -46,8 +46,8 @@ def _shared(root, name):
     return shared_input(root, name)
 
 
-def _records(root: Path):
-    data = json.loads((root / 'input.json').read_text(encoding='utf-8'))
+def _records(root: Path, input_path=None):
+    data = json.loads((input_path or root / 'input.json').read_text(encoding='utf-8'))
     sources = [*data['materials'], *({'path': item['local_path']} for item in data.get('knowledge', []))]
     for material in sources:
         path = _workspace_path(root, material['path'])
@@ -127,7 +127,8 @@ def _records(root: Path):
                    'note': '此格式未建立文字索引，须直接检查原件'}
 
 
-def index(root: Path, host_plan=None):
+def index(root: Path, host_plan=None, input_path=None):
+    """Build the material index. The host passes input_path/host_plan when root is the run's shared/ directory."""
     existing = _shared(root, 'data/direct-material-index.jsonl')
     if existing:
         print(json.dumps({'index': 'data/direct-material-index.jsonl', 'bytes': existing.stat().st_size, 'reused': True}))
@@ -141,7 +142,7 @@ def index(root: Path, host_plan=None):
     needs_original_count = 0
     try:
         with temporary.open('w', encoding='utf-8') as out:
-            for record in _records(root):
+            for record in _records(root, input_path):
                 if record.get('financial_layout'):
                     layouts.append(record['financial_layout'])
                     continue  # Host-only inventory: never duplicate the layout in model search.
@@ -156,7 +157,7 @@ def index(root: Path, host_plan=None):
                 out.write(line)
                 count += 1
         temporary.replace(target)
-        data=json.loads((root/'input.json').read_text(encoding='utf-8'))
+        data=json.loads((input_path or root/'input.json').read_text(encoding='utf-8'))
         write_plan(data, layouts, host_plan or root/'scratch/.host-financial-occurrences.json')
     finally:
         temporary.unlink(missing_ok=True)
@@ -298,13 +299,14 @@ def main():
     parser.add_argument('action', choices=['index', 'search', 'apply'])
     parser.add_argument('--root', default='.')
     parser.add_argument('--host-plan', type=Path)
+    parser.add_argument('--input', type=Path, help='Locked input outside --root (host preparation only)')
     parser.add_argument('--terms', help='JSON array of search terms')
     parser.add_argument('--per-term', type=int, default=3)
     parser.add_argument('--plan', default='scratch/edit-plan.json')
     args = parser.parse_args()
     root = Path(args.root).resolve()
     if args.action == 'index':
-        index(root, args.host_plan)
+        index(root, args.host_plan, args.input)
     elif args.action == 'search':
         if not 1 <= args.per_term <= 10:
             parser.error('--per-term must be 1–10')

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { lstat, open, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -74,6 +74,14 @@ function validateArgs(args:Record<string,unknown>) {
   if((expected!==undefined||path==='scratch/pdf-crops/current.png')&&(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)))throw Error('IMAGE_SOURCE_HASH_REQUIRED_OR_INVALID');
   return {path,crop:crop as [number,number,number,number]|undefined,expected};
 }
+/**
+ * In a run workspace, materials/ in the attempt cwd is a host link to the run's
+ * shared/materials (see file-authoring-workspace.ts). readImage() refuses any link,
+ * so for a declared original this returns the real shared/ root to read from and
+ * the hash the bytes must match. The name must be bound in shared-inputs.json and
+ * pinned in input.json, and the link must still point at this run's shared/.
+ * Returns undefined in a flat workspace (no binding file); callers then read cwd.
+ */
 async function sharedImage(root:string,path:string) {
   if(!path.startsWith('materials/'))return;
   const manifest=join(root,'shared-inputs.json');
@@ -91,7 +99,11 @@ async function sharedImage(root:string,path:string) {
     || !/^[a-f0-9]{64}$/.test(map.files?.[path])
     || !JSON.parse(input.toString('utf8')).materials.some((m:{path:string;sha256:string})=>m.path===path&&m.sha256===map.files[path]))
     throw Error('IMAGE_PATH_INVALID');
-  return {root:resolve(root,'../../../shared'),hash:map.files[path]};
+  // The attempt is <run>/tasks/<task>/attempt-*; its link must resolve to <run>/shared/materials.
+  const link=join(root,'materials');
+  if(!(await lstat(link)).isSymbolicLink()
+    || await realpath(link)!==await realpath(resolve(root,'../../../shared/materials')))throw Error('IMAGE_PATH_INVALID');
+  return {root:dirname(await realpath(link)),hash:map.files[path]};
 }
 async function readImage(rootPath:string,path:string) {
   const root=await realpath(rootPath),rootStat=await lstat(rootPath);
@@ -152,6 +164,7 @@ export async function callAuthoringImageTool(root:string,name:string,args:Record
   if(name!=='view_image')throw Error('IMAGE_TOOL_UNSUPPORTED');
   const {path,crop,expected}=validateArgs(args);
   if(budget.exhausted())return imageBudgetNotice(path);
+  // A shared original is read from shared/ and must still match its bound hash.
   const shared=await sharedImage(root,path);
   const bytes=await readImage(shared?.root??root,path),sourceHash=createHash('sha256').update(bytes).digest('hex');
   if(shared&&sourceHash!==shared.hash)throw Error('IMAGE_SOURCE_CHANGED_REGENERATE_CROP');

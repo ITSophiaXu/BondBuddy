@@ -1,9 +1,29 @@
-"""Phase 1: resolve host-declared names without allowing caller-selected roots."""
+"""Read-side check for shared inputs linked into a File Authoring attempt.
+
+The host (apps/worker/src/file-authoring-workspace.ts) creates the run workspace,
+prepares shared/ once per lease, links materials/, knowledge/ and data/ into each
+attempt directory, and removes everything when the lease ends. This module does
+none of that: it runs inside the attempt (agent tools and helper scripts) and
+decides whether a relative name such as ``materials/m0.docx`` may be read through
+one of those links.
+
+Most tools refuse any path that leaves the attempt directory or passes through a
+link. ``shared_input`` is the single exception, and only for a name that is
+declared with its hash in ``shared-inputs.json``, pinned in ``input.json``, and
+reached through a host link that still points at the run's ``shared/`` directory.
+It returns ``None`` in a flat workspace (no binding file), where callers keep
+their existing checks.
+"""
 import hashlib
 import json
+import os
 import re
 import stat
 from pathlib import Path
+
+BINDING_FILE = 'shared-inputs.json'
+LINKS = ('materials', 'knowledge', 'data')
+NAME = re.compile(r'materials/m\d+\.[a-z0-9]+|knowledge/k\d+\.md|data/direct-material-index\.jsonl')
 
 
 def _regular(path, limit):
@@ -14,16 +34,25 @@ def _regular(path, limit):
     return path
 
 
+def _linked_directory(root, name):
+    """Resolve root/<name>, which must be a host link to <run>/shared/<name>."""
+    link = root / name
+    if name not in LINKS or not (link.is_symlink() or (hasattr(link, 'is_junction') and link.is_junction())):
+        raise ValueError('AUTHORING_SHARED_INPUT_UNSAFE')
+    # Attempts live at <run>/tasks/<task>/attempt-*, so the run root is parents[2].
+    target = Path(os.path.realpath(link))
+    if target != (root.parents[2] / 'shared' / name).resolve() or not target.is_dir():
+        raise ValueError('AUTHORING_SHARED_INPUT_UNSAFE')
+    return target
+
+
 def shared_input(root, logical):
     root = Path(root).absolute()
-    manifest = root / 'shared-inputs.json'
+    manifest = root / BINDING_FILE
     if not manifest.exists() and not manifest.is_symlink():
-        return None  # Legacy workspace, or trusted host replay in a private directory.
-    task = root.parent.parent.name == 'tasks' and root.name.startswith('attempt-')
-    validation = root.parent.parent.name == 'host' and root.parent.name == 'validation' and root.name.startswith('bb-word-quality-')
-    if (not (task or validation)
-            or root != root.resolve() or not isinstance(logical, str)
-            or not re.fullmatch(r'materials/m\d+\.[a-z0-9]+|knowledge/k\d+\.md|data/direct-material-index\.jsonl', logical)):
+        return None  # Flat workspace: the caller's own checks apply.
+    if (not (root.parent.parent.name == 'tasks' and root.name.startswith('attempt-'))
+            or root != root.resolve() or not isinstance(logical, str) or not NAME.fullmatch(logical)):
         raise ValueError('AUTHORING_SHARED_INPUT_UNSAFE')
     mapping = json.loads(_regular(manifest, 2 << 20).read_bytes())
     locked = _regular(root / 'input.json', 32 << 20).read_bytes()
@@ -37,4 +66,5 @@ def shared_input(root, logical):
         if not any(item.get(key) == logical and item.get('sha256') == mapping['files'][logical]
                    for item in data.get(group, [])):
             raise ValueError('AUTHORING_SHARED_INPUT_UNBOUND')
-    return _regular(root.parents[2] / 'shared' / logical, 100 << 20)
+    directory, name = logical.split('/', 1)
+    return _regular(_linked_directory(root, directory) / name, 100 << 20)

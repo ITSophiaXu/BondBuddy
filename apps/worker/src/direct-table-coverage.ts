@@ -12,13 +12,13 @@ export type DirectTableCoverage={version:'direct-table-audit-v1';source_tables:n
   deleted_source_tables:DeletedSourceTable[];inserted_tables:number;accepted_tables:number;ledger_version:string|null;
   reviewed_deletions:number;issues:{source_table_id:string;reason:string}[]};
 
-export async function auditDirectTables(input:{baseline:Buffer;tracked:Buffer;author:string;ledger?:Buffer;signal?:AbortSignal;validationRoot?:string;baselinePath?:string}):Promise<DirectTableCoverage>{
-  const root=await mkdtemp(join(input.validationRoot??tmpdir(),'bb-table-audit-'));
+export async function auditDirectTables(input:{baseline:Buffer;tracked:Buffer;author:string;ledger?:Buffer;signal?:AbortSignal}):Promise<DirectTableCoverage>{
+  const root=await mkdtemp(join(tmpdir(),'bb-table-audit-'));
   try{
-    const baseline=input.baselinePath??join(root,'baseline.docx'),tracked=join(root,'tracked.docx'),ledger=join(root,'ledger.json');
+    const baseline=join(root,'baseline.docx'),tracked=join(root,'tracked.docx'),ledger=join(root,'ledger.json');
     let checkedLedger:Buffer|undefined;
     try {if(input.ledger){const parsed=JSON.parse(input.ledger.toString('utf8'));if(parsed&&typeof parsed==='object')checkedLedger=input.ledger;}} catch { /* malformed assertions are treated as missing */ }
-    await Promise.all([...(input.baselinePath?[]:[writeFile(baseline,input.baseline)]),writeFile(tracked,input.tracked),...(checkedLedger?[writeFile(ledger,checkedLedger)]:[])]);
+    await Promise.all([writeFile(baseline,input.baseline),writeFile(tracked,input.tracked),...(checkedLedger?[writeFile(ledger,checkedLedger)]:[])]);
     const {stdout}=await withPerformanceSpan('document.direct.table_audit',{},()=>promisify(execFile)(
       process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',
       ['-B','-s','-m','bondbuddy_file_authoring.direct_table_audit','--baseline',baseline,'--tracked',tracked,

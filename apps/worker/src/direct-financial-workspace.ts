@@ -2,16 +2,23 @@ import {execFile} from 'node:child_process';
 import {readFile,writeFile,rename,lstat,realpath} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {withPerformanceSpan} from '@bondbuddy/api/performance-trace';
 
-/** Replace the existing first model index call, rather than parse twice. */
+const helpers=resolve(fileURLToPath(import.meta.url),'../../../../python/bondbuddy_file_authoring');
+
+/**
+ * Replace the existing first model index call, rather than parse twice.
+ * With `host` (run workspace), cwd is shared/: the index goes to shared/data/ for
+ * every attempt, while the locked input and the financial plan stay in host/.
+ */
 export async function prepareDirectFinancialWorkspace(cwd:string,python:string,signal?:AbortSignal,host?:string):Promise<void>{
-  const data=JSON.parse((await readFile(join(cwd,'input.json'))).toString('utf8'));
+  const data=JSON.parse((await readFile(join(host??cwd,'input.json'))).toString('utf8'));
   try{
     await withPerformanceSpan('direct_financial.inventory',{},()=>promisify(execFile)(
-      python,['-B',join(cwd,host?'tools/direct_batch.py':'direct_batch.py'),'index','--root',cwd,
-        ...(host?['--host-plan',join(host,'financial-plan.json')]:[])],
+      python,['-B',join(host?helpers:cwd,'direct_batch.py'),'index','--root',cwd,
+        ...(host?['--input',join(host,'input.json'),'--host-plan',join(host,'financial-plan.json')]:[])],
       {cwd,env:{...process.env,PYTHONIOENCODING:'utf-8'},timeout:300000,maxBuffer:128*1024,signal}));
   }catch(error){
     if(signal?.aborted)throw error;

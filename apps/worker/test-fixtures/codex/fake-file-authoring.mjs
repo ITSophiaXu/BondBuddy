@@ -32,13 +32,11 @@ from zipfile import ZipFile,ZIP_DEFLATED
 from docx import Document
 from bondbuddy_file_authoring.check import package,clean,parse_xml
 from bondbuddy_file_authoring.word_patch import Patcher,q,paragraph_text,serialized
-from bondbuddy_file_authoring.workspace import shared_input
 r=Path.cwd();d=json.loads((r/'input.json').read_text());o=r/'output'
 assert d['target']['issuer_name']=='合成目标发行人'
 assert d['requirements'] and d['knowledge']
-for m in d['materials']:assert (shared_input(r,m['path']) or r/m['path']).is_file()
+for m in d['materials']:assert (r/m['path']).is_file()
 source=d['baseline_path']
-if source:source=shared_input(r,source) or source
 if d.get('format_tools'):
  from bondbuddy_file_authoring.fixed_edit import load_editor,write_json
  data,base,raw,log,editor=load_editor(r/'input.json')

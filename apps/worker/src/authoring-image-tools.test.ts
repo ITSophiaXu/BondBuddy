@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, symlink, link, truncate } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, symlink, link, truncate, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -24,11 +24,19 @@ test('shared image previews require the declared source and its exact locked byt
   await writeFile(join(cwd,'input.json'),input);
   await writeSharedBinding(cwd,input,new Map([[path,sha256]]));
   await writeFile(join(root,'shared',path),bytes);
+  const attach=(target:string)=>symlink(target,join(cwd,'materials'),process.platform==='win32'?'junction':'dir');
   const render=async(data:Buffer)=>{assert.deepEqual(data,bytes);return fakePreview;};
+  await assert.rejects(callAuthoringImageTool(cwd,'view_image',{path},render),/ENOENT|IMAGE_PATH_INVALID/);
+  await attach(join(root,'shared/materials'));
   await callAuthoringImageTool(cwd,'view_image',{path},render);
   await assert.rejects(callAuthoringImageTool(cwd,'view_image',{path:'materials/m2.png'},render),/IMAGE_PATH_INVALID/);
   await writeFile(join(root,'shared',path),'changed');
   await assert.rejects(callAuthoringImageTool(cwd,'view_image',{path},render),/IMAGE_SOURCE_CHANGED/);
+  // A link redirected away from this run's shared/ is refused even with identical bytes.
+  await mkdir(join(root,'decoy'));await writeFile(join(root,'decoy/m1.png'),bytes);
+  await unlink(join(cwd,'materials'));
+  await attach(join(root,'decoy'));
+  await assert.rejects(callAuthoringImageTool(cwd,'view_image',{path},render),/IMAGE_PATH_INVALID/);
 }));
 
 test('a replaced PDF crop cannot be shown with a previous record digest',()=>fixture(async root=>{

@@ -24,12 +24,16 @@ import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-d
 import {verifyDirectFinancial} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
 import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
-import {writeSharedBinding,type PreparedInputs} from './file-authoring-workspace.js';
+import {SHARED_BINDING_FILE,writeSharedBinding,type PreparedInputs} from './file-authoring-workspace.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
 const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const MAX=100*1024*1024;
+/** Helper scripts copied into every attempt cwd; task.md and fixed-edit.md run them as `python <name>`. */
+const AUTHORING_HELPERS=['read_material.py','word_patch.py','pdf_pages.py'];
+/** Extra helpers named by direct-task.md. workspace.py lets direct_batch.py read data/ through its link. */
+const DIRECT_HELPERS=['direct_batch.py','financial_occurrences.py','workspace.py'];
 type FileRef={key:string;sha256:string;byte_size:number};
 export type FileAuthoringResult={version:'codex-file-word-v1';input_hash:string;files:Record<string,FileRef>;summary:Record<string,unknown>;error?:string};
 type DirectRepair={kind:'financial'|'table';previous:FileAuthoringResult;feedback:FileRef};
@@ -149,6 +153,9 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     const priorInputRef=options.repair?.previous.files['input.json']??options.directRepair?.previous.files['input.json'];
     let priorInput:Promise<Buffer>|undefined;
     const readPriorInput=()=>priorInput??=readAuthoringFile(ctx,priorInputRef!);
+    // Originals, knowledge and the locked input. In a leased run this runs once per
+    // lease with cwd=shared/ (agent-readable) and host=host/ (host-only). Standalone
+    // callers without a run workspace pass the attempt cwd itself.
     const prepareInputs=async(cwd:string,host?:string):Promise<PreparedInputs>=>{
       const originals=new Map<string,string>();
       if(!host)for(const dir of ['materials','knowledge'])await mkdir(join(cwd,dir),{mode:0o700});
@@ -196,21 +203,10 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         lockedInput=prior;
       }
       if(savedRecovery)lockedInput=await recoverFileAuthoringInput(ctx,savedRecovery,lockedInput);
-      await writeFile(join(cwd,'input.json'),lockedInput,{mode:0o400});
-      for(const name of ['read_material.py','word_patch.py','pdf_pages.py','workspace.py',...(direct?['direct_batch.py','financial_occurrences.py']:[])]){
-        const path=host?`tools/${name}`:name;
-        await copyFile(join(helpers,name),join(cwd,path));
-        await chmod(join(cwd,path),0o400);
-        originals.set(path,digest(await checkedFile(cwd,path)));
-      }
-      if(controlled){
-        const path=host?'data/template-manifest.json':'template-manifest.json';
-        await withPerformanceSpan('document.format.prepare',{repair_round:0},()=>prepareFormatSource(join(cwd,'input.json'),join(cwd,path),ctx.signal));
-        originals.set(path,digest(await checkedFile(cwd,path,FORMAT_JSON_MAX)));
-        await chmod(join(cwd,path),0o400);
-      }
+      await writeFile(join(host??cwd,'input.json'),lockedInput,{mode:0o400});
       let financialPlan:Buffer|undefined;
       if(direct&&host){
+        // Index the originals once per lease; attempts read it through their data/ link.
         await prepareDirectFinancialWorkspace(cwd,process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',ctx.signal,host);
         const path='data/direct-material-index.jsonl';
         originals.set(path,digest(await checkedFile(cwd,path,64*1024*1024)));
@@ -225,13 +221,13 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       }
       return {lockedInput,hashes:originals,financialPlan};
     };
-    type AttemptState={shared:string;inputs:PreparedInputs;originals:Map<string,string>;plan?:Buffer};
+    type AttemptState={shared:string;inputs:PreparedInputs;originals:Map<string,string>;plan?:Buffer;link?:()=>Promise<void>};
     const attempts=new Map<string,AttemptState>();
     const openAttempt=workspace?async()=>{
       checkDeadline();
-      const reserve=input.materials.reduce((sum,{byteSize})=>sum+(byteSize&&Number.isSafeInteger(byteSize)&&byteSize>0?byteSize:MAX),384*1024*1024);
-      const attempt=await workspace.open(ctx,workRoot,logicalCallId,reserve,prepareInputs);
-      attempts.set(attempt.cwd,{shared:attempt.shared,inputs:attempt.inputs,originals:new Map(),plan:attempt.inputs.financialPlan});
+      const attempt=await workspace.open(ctx,{base:workRoot,task:logicalCallId,
+        materialBytes:input.materials.map(m=>m.byteSize),prepare:prepareInputs});
+      attempts.set(attempt.cwd,{shared:attempt.shared,inputs:attempt.inputs,originals:new Map(),plan:attempt.inputs.financialPlan,link:attempt.link});
       return {cwd:attempt.cwd,shared:attempt.shared,release:async()=>{
         attempts.delete(attempt.cwd);
         await attempt.release();
@@ -252,15 +248,17 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       const {inputs:{lockedInput,hashes},originals}=state;
       for(const dir of ['scratch','output'])await mkdir(join(cwd,dir),{mode:0o700});
       if(workspace){
+        await state.link!();
         if(priorInputRef&&!(await readPriorInput()).equals(lockedInput))throw Error('INPUT_REVISION_CONFLICT');
         if(savedRecovery&&!(await recoverFileAuthoringInput(ctx,savedRecovery,lockedInput)).equals(lockedInput))throw Error('INPUT_REVISION_CONFLICT');
         await writeFile(join(cwd,'input.json'),lockedInput,{mode:0o400,flag:'wx'});
-        const mapping=await writeSharedBinding(cwd,lockedInput,hashes);
-        originals.set('shared-inputs.json',digest(mapping));
+        originals.set(SHARED_BINDING_FILE,digest(await writeSharedBinding(cwd,lockedInput,hashes)));
       }
       originals.set('input.json',digest(lockedInput));
       await writeFile(join(cwd,'task.md'),taskInstructions,{mode:0o400});
       originals.set('task.md',digest(taskInstructions));
+      for(const name of [...AUTHORING_HELPERS,...(direct?DIRECT_HELPERS:[])])
+        await copyFile(join(helpers,name),join(cwd,name));
       if(controlled){
         await writeFile(join(cwd,'fixed-edit.md'),fixedEditInstructions!,{mode:0o400});
         originals.set('fixed-edit.md',digest(await checkedFile(cwd,'fixed-edit.md')));
@@ -268,6 +266,8 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
           await writeFile(join(cwd,FILE_AUTHORING_BATCH_POLICY_FILE),FILE_AUTHORING_SMALL_BATCH_POLICY,{mode:0o400,flag:'wx'});
           originals.set(FILE_AUTHORING_BATCH_POLICY_FILE,digest(FILE_AUTHORING_SMALL_BATCH_POLICY));
         }
+        await withPerformanceSpan('document.format.prepare',{repair_round:0},()=>prepareFormatSource(join(cwd,'input.json'),join(cwd,'template-manifest.json'),ctx.signal));
+        originals.set('template-manifest.json',digest(await checkedFile(cwd,'template-manifest.json',FORMAT_JSON_MAX)));
       }
       if(options.repair){
         const previous=options.repair.previous;
@@ -332,12 +332,11 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
             if(!direct||!frozenFinancialPlan)continue;
             bytes=frozenFinancialPlan;
           }
-          else if(controlled && name==='template-manifest.json')bytes=await checkedFile(shared,workspace?`data/${name}`:name,FORMAT_JSON_MAX);
+          else if(controlled && name==='template-manifest.json')bytes=await checkedFile(cwd,name,FORMAT_JSON_MAX);
           else if(!controlled && ['operations.json','template-manifest.json'].includes(name))continue;
           else bytes=await checkedFile(join(cwd,'output'),name,name==='delivery.md'?256*1024:name.endsWith('.json')?FORMAT_JSON_MAX:MAX);
         }catch(error){
-          if(workspace&&(name==='source-original.pdf'||name==='baseline.docx'&&source?.mediaType===DOCX||
-              name==='template-manifest.json'&&controlled))throw error;
+          if(workspace&&(name==='source-original.pdf'||name==='baseline.docx'&&source?.mediaType===DOCX))throw error;
           continue;
         }
         const sha256=digest(bytes),key=`${prefix(ctx)}${intent.call_id}/${sha256}/${name}`;
@@ -370,11 +369,6 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
             missing_files:required.filter(name=>!files[name])},error:'WORD_QUALITY_REJECTED'};
       }
       const delivery=files['delivery.md']?(await checkedFile(join(cwd,'output'),'delivery.md',256*1024)).toString('utf8'):'';
-      if(workspace){
-        workspace.check(ctx);
-        const committed=JSON.stringify({input_hash:ctx.run.input_hash.trim(),call_id:intent.call_id,files});
-        await writeFile(join(shared,'../host/committed',digest(committed)+'.json'),committed,{mode:0o400,flag:'wx'});
-      }
       return {version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,summary:{
         ...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),
         ...(options.repair?{quality_repair_round:options.repair.round,previous_quality_report:options.repair.reportRef}:{}),
@@ -432,26 +426,10 @@ type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnified
   repair?:Parameters<typeof deliverWithSizeRepair>[1]['repair'];pause?:Parameters<typeof deliverWithSizeRepair>[1]['pause']};
 
 export function fileAuthoringDeliveryStage(options:DeliveryOptions={}):RunStage{
-  return {name:'word_delivery',replay:true,run:async ctx=>{
-    const result=await deliverWithSizeRepair(ctx,{
-      attempt:(context,round)=>fileAuthoringDeliveryAttempt(options,round).run(context),
-      repair:options.repair??((context,repair)=>fileAuthoringStage({load:options.load,model:options.model,repair}).run(context)),
-      checkpoint:options.checkpoint,pause:options.pause});
-    if(result.kind!=='deliver')return result;
-    const workspace=await ctx.authoringWorkspace?.prepared(ctx);
-    if(!workspace)return result;
-    // Only host-accepted files reach the final handoff. Never glob an old attempt.
-    const stage=async(name:string,bytes:Buffer)=>{
-      const dir=join(workspace.root,'output');
-      await writeFile(join(dir,name),bytes,{mode:0o400,flag:'wx'});
-      const stored=await checkedFile(dir,name);
-      if(!stored.equals(bytes))throw Error('AUTHORING_OUTPUT_STORE_FAILED');
-      return stored;
-    };
-    result.bytes=await stage('tracked.docx',result.bytes);
-    if(result.cleanBytes)result.cleanBytes=await stage('clean.docx',result.cleanBytes);
-    return result;
-  }};
+  return {name:'word_delivery',replay:true,run:ctx=>deliverWithSizeRepair(ctx,{
+    attempt:(context,round)=>fileAuthoringDeliveryAttempt(options,round).run(context),
+    repair:options.repair??((context,repair)=>fileAuthoringStage({load:options.load,model:options.model,repair}).run(context)),
+    checkpoint:options.checkpoint,pause:options.pause})};
 }
 
 function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunStage{
@@ -462,8 +440,6 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
     const revisionOnly=value.summary.delivery_policy==='generated_revision_v1';
     if(value.error==='WORD_QUALITY_REJECTED')return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
     const gate=await ctx.validateBeforeModelCall?.();if(gate)return gate;
-    const workspace=await ctx.authoringWorkspace?.prepared(ctx);
-    const validationRoot=workspace?join(workspace.root,'host/validation'):undefined;
     const read=async(name:string)=>{
       const f=value.files[name];
       if(!f || !f.key.startsWith(prefix(ctx)) || f.key.includes('..') || !/^[a-f0-9]{64}$/.test(f.sha256)
@@ -473,7 +449,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
     };
     const check=async(input:Parameters<typeof verifyWordQuality>[0])=>{
       const report=await withPerformanceSpan('document.quality.check',{repair_round:0},async span=>{
-        const report=await (options.quality??verifyWordQuality)({...input,signal:ctx.signal,workspace});
+        const report=await (options.quality??verifyWordQuality)({...input,signal:ctx.signal});
         span.end(report.status==='failed'?'failed':'succeeded',{result_status:report.status});
         return report;
       });
@@ -485,16 +461,8 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       return {report,ref:{key,sha256,byte_size:bytes.length}};
     };
     if(validDirectInputs(value,ctx)){
-      const lockedBytes=await read('input.json');
-      const lockedInput=JSON.parse(lockedBytes.toString('utf8')) as Record<string,unknown>;
+      const lockedInput=JSON.parse((await read('input.json')).toString('utf8')) as Record<string,unknown>;
       const baseline=await read('baseline.docx');
-      let baselinePath:string|undefined;
-      if(workspace){
-        const name=lockedInput.baseline_path;
-        if(!lockedBytes.equals(workspace.inputs.lockedInput)||typeof name!=='string'||!/^materials\/m\d+\.docx$/.test(name)
-            ||!(await checkedFile(workspace.shared,name)).equals(baseline))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
-        baselinePath=join(workspace.shared,name);
-      }
       if(lockedInput.input_hash!==ctx.run.input_hash.trim()||lockedInput.baseline_sha256!==digest(baseline)||
         value.summary.rule_list_version!==DIRECT_DOCX_RULE_LIST_VERSION||typeof lockedInput.revision_author!=='string')
         return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
@@ -520,14 +488,12 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       }
       const evaluate=async(result:FileAuthoringResult)=>{
         const original=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
-        const source={baseline,baselinePath,validationRoot,author:lockedInput.revision_author as string,signal:ctx.signal};
-        const render=revisionOnly?(options.renderDirectRevision??checkAndRenderDirectRevision):(options.renderDirect??acceptAndRenderDirectDocx);
-        const rendered=await render({...source,tracked:original,financialPlan});
+        const rendered=revisionOnly?await (options.renderDirectRevision??checkAndRenderDirectRevision)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan}):await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan});
         const tracked=rendered.tracked??original;
         const finance=rendered.financialCheck??await (options.financialCheck??verifyDirectFinancial)(ctx,revisionOnly?tracked:rendered.clean!);
         const ledger=result.files['table-decisions.json']?await readAuthoringFile(ctx,result.files['table-decisions.json'],FORMAT_JSON_MAX):undefined;
         let tables;
-        try {tables=await (options.auditTables??auditDirectTables)({...source,tracked,ledger});}
+        try {tables=await (options.auditTables??auditDirectTables)({tracked,baseline,author:lockedInput.revision_author as string,ledger,signal:ctx.signal});}
         catch(error){
           if(ctx.signal.aborted)throw error;
           tables={version:'direct-table-audit-v1' as const,source_tables:0,retained_source_tables:0,deleted_source_tables:[],
@@ -614,7 +580,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const data=JSON.parse(lockedInput.toString('utf8'));
       if(data.input_hash!==ctx.run.input_hash.trim() || data.baseline_sha256!==digest(baselineBytes))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
       let finalized:Map<string,Buffer>;
-      try { finalized=await withPerformanceSpan('document.format.finalize',{repair_round:0},()=>finalizeFormat({lockedInput,baselineBytes,operations,signal:ctx.signal,workspace})); }
+      try { finalized=await withPerformanceSpan('document.format.finalize',{repair_round:0},()=>finalizeFormat({lockedInput,baselineBytes,operations,signal:ctx.signal})); }
       catch(error){
         if(ctx.signal.aborted)throw error;
         const e=error as {code?:number|string;stderr?:string};

@@ -6,12 +6,21 @@ processing time in the parse job checkpoint and one transactional
 that could not be measured after a failed subprocess remain `null`; price remains
 `unknown`, and these events never reserve or deduct user credits.
 
-## File Authoring 专项实施约定
+## File Authoring 运行工作区
 
-募集书 File Authoring 重构按[四阶段实施与验收总纲](../../docs/architecture/file-authoring-roadmap.md)推进。
-每次实现、提交、PR 和验收交接标明 `[Phase N/4]`；PR、阶段文档与交接同时附总纲和对应专题链接。
-当前是 **[Phase 1/4] [Workspace 重构](../../docs/architecture/file-authoring-workspace.md)**。每阶段独立小步提交、独立 PR，真实案例 E2E 通过后才进入下一阶段；
-离线或合成验证不替代放行。本约定不改变其他业务的提交或 PR 模板。
+`[Phase 1/4]` 只改模型尝试的文件组织：原先每次尝试各自下载原件、写知识、建索引，修复轮和续跑再重复一遍；
+现在同一租约只准备一次，各尝试只读共享，宿主专用文件不进入模型可读的目录。
+
+当前目录（`<work_root>/file-authoring/runs/run-*/`，租约内首次使用时创建，租约结束时删除）：
+
+| 路径 | 内容 | 模型权限 |
+| --- | --- | --- |
+| `shared/materials`、`shared/knowledge`、`shared/data` | 原件、知识、直编索引，每租约准备一次 | 只读 |
+| `host/` | 锁定输入、直编财务清单 | 不可见 |
+| `tasks/<任务>/attempt-*/` | 单次尝试的 cwd；其中 `materials/`、`knowledge/`、`data/` 是指向 `shared/` 的目录链接 | 仅 `scratch/`、`output/` 可写 |
+
+提示词和工具继续使用 `materials/m0.docx` 等相对路径，不需要路径映射。
+设计、安全约束和容量参数见 [File Authoring 工作区](../../docs/architecture/file-authoring-workspace.md)。
 
 ## Running the tests
 

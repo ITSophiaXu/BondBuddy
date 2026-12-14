@@ -9,9 +9,13 @@ import { FILE_AUTHORING_RECOVERY_LIMITS, isFileAuthoringDeadline, isFileAuthorin
 export { FILE_AUTHORING_RECOVERY_LIMITS } from '@bondbuddy/contracts';
 
 export const FILE_AUTHORING_RECOVERY_STAGE = 'file_authoring_recovery';
-// Keep the v1 wire name for old workers; new attempts never expose these
-// host-owned bytes in a writable directory.
+// Snapshot path of the host financial plan. It keeps the v1 name so snapshots stay
+// compatible with older workers, but in a run workspace the plan lives in host/
+// and is never written to the writable scratch/. Exported because the stage also
+// checks snapshots for it.
 export const RECOVERY_FINANCIAL_PLAN='scratch/.host-financial-occurrences.json';
+// Where older workers kept the direct index. Only this module meets it, when an
+// old snapshot is restored; the index now comes from shared/data/ instead.
 const LEGACY_INDEX='scratch/direct-material-index.jsonl';
 
 export type FileAuthoringRecovery = {

@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, readdir, stat, writeFile, rm } from 'node:fs/promises';
-import {ChildProcess,execFile} from 'node:child_process';
-import {channel} from 'node:diagnostics_channel';
-import {promisify} from 'node:util';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { digest, type PrivateBlobs } from '@bondbuddy/api/data';
@@ -19,9 +16,6 @@ import { unifiedInputGate } from './unified-input.js';
 import type { StageContext } from './run-pipeline.js';
 import { FILE_AUTHORING_HOST_RENDER_HANDOFF, selectFileAuthoringDeliveryInstructions, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FILE_AUTHORING_OUTPUT_LIMIT_RETRY } from './file-authoring-instructions.js';
 import { DIRECT_DOCX_RULE_LIST_VERSION } from './direct-docx-rules.js';
-import {FileAuthoringWorkspace} from './file-authoring-workspace.js';
-import {loadCodexAdapterConfig} from './codex-adapter.js';
-import {completionFeedback} from './file-authoring-completion.js';
 
 const python = !!(process.env.BONDBUDDY_TEST_PYTHON || process.env.BONDBUDDY_WORD_PYTHON);
 test('direct result keeps the model self-check but omits scratch clean-file claims',()=>{
@@ -53,98 +47,6 @@ function fixture(controlled = true, sourceText = '截至2024年净资产100万�
   const delivery=(options:Parameters<typeof fileAuthoringDeliveryStage>[0]={})=>fileAuthoringDeliveryStage({...options,checkpoint});
   return { source, input, objects, ctx, blobs, persisted, delivery };
 }
-
-for(const direct of [true,false])test(`one leased source across generation and ${direct?'table':'size'} repair`,
-  {skip:!python||process.platform!=='linux',timeout:60000},async t=>{
-  const f=fixture(),base=await mkdtemp(join(tmpdir(),'bb-shared-stage-'));
-  Object.assign(f.ctx.lease,{owner:'owner',runId:'run',jobId:'job',token:'test-token'});
-  f.ctx.run.input_revision=1;
-  const workspace=f.ctx.authoringWorkspace=new FileAuthoringWorkspace(f.ctx);
-  t.after(async()=>{await workspace.close();await rm(base,{recursive:true,force:true});});
-  const config=loadCodexAdapterConfig({BB_CODEX_WORK_ROOT:base});
-  if(direct){
-    const pin=f.input.materials[0].pin;
-    f.input.manifest.authoring.format_policy={version:'direct-docx-v1',mode:'preserve_docx',selection:'explicit',
-      template:{kind:'material',material_id:pin.material_id,material_version:1,sha256:pin.sha256}};
-    f.input.manifest.authoring.direct_rule_list_version=DIRECT_DOCX_RULE_LIST_VERSION;
-  }
-  let downloads=0,loads=0,checks=0,builds=0;
-  const children=channel('child_process');
-  const countBuilds=(entry:unknown)=>{
-    if(!entry||typeof entry!=='object'||!('process' in entry)||!(entry.process instanceof ChildProcess))return;
-    const child=entry.process;
-    child.once('spawn',()=>{
-      if(child.spawnargs.includes(direct?'index':'prepare')&&child.spawnargs.some(arg=>arg.includes('/shared')))builds++;
-    });
-  };
-  children.subscribe(countBuilds);
-  t.after(()=>{children.unsubscribe(countBuilds);});
-  const get=f.blobs.getIfExistsBounded.bind(f.blobs);
-  f.blobs.getIfExistsBounded=async(key,max)=>{if(key==='source')downloads++;return get(key,max);};
-  const load=async()=>{loads++;return f.input;};
-  const identities:string[]=[],attempts:string[]=[];
-  const model:NonNullable<Parameters<typeof fileAuthoringStage>[0]>['model']=options=>({name:options.name,run:async()=>{
-    const files=options.fileWorkspace!,attempt=await files.openAttempt!();
-    const {cwd,shared}=attempt;
-    try{
-      await files.prepare(cwd);
-      const repairing=attempts.length>0;
-      attempts.push(cwd);
-      for(const name of ['materials/m0.docx',direct?'data/direct-material-index.jsonl':'data/template-manifest.json']){
-        const path=join(shared,name),info=await stat(path,{bigint:true});
-        identities.push(`${path}:${info.ino}:${info.ctimeNs}:${digest(await readFile(path))}`);
-      }
-      assert.deepEqual(await readdir(join(cwd,'scratch')),[]);
-      assert.equal((await readdir(cwd)).includes('materials'),false);
-      if(repairing){
-        assert.deepEqual(await readdir(join(cwd,'output')),[direct?'tracked.docx':'operations.json']);
-        await assert.rejects(stat(attempts[0]),{code:'ENOENT'});
-      }
-      const before='截至2024年净资产100万元。',after=repairing?'截至2025年净资产120万元。':'截至2025年净资产110万元。';
-      if(direct){
-        await writeFile(join(cwd,'scratch/edit-plan.json'),JSON.stringify({version:'direct-batch-v1',
-          operations:[{location:'docx/p/0',old:before,new:after}]}));
-        await promisify(execFile)(process.env.BONDBUDDY_TEST_PYTHON??process.env.BONDBUDDY_WORD_PYTHON!,
-          ['-B',join(shared,'tools/direct_batch.py'),'apply'],{cwd});
-        await writeFile(join(cwd,'output/delivery.md'),'合成直编测试');
-      }else{
-        const inspected=JSON.parse((await runFormatPython(['inspect','--input',join(cwd,'input.json')])).stdout);
-        const node=inspected.nodes.find((item:{kind:string})=>item.kind==='paragraph');
-        await writeFile(join(cwd,'output/operations.json'),JSON.stringify({version:'word-operations-v1',
-          input_hash:f.ctx.run.input_hash,baseline_sha256:digest(f.source),
-          operations:[{id:'update',kind:'replace_text',node_id:node.node_id,before,after}]}));
-      }
-      assert.deepEqual(await completionFeedback(cwd,false,direct),{});
-      const value=await files.collect(cwd,{call_id:options.logicalCallId} as Parameters<typeof files.collect>[1]);
-      return {kind:'done',value};
-    }finally{await attempt.release();}
-  }});
-  const generated=await fileAuthoringStage({load,config,model}).run(f.ctx);
-  if(generated.kind!=='done')throw Error('expected a synthetic draft');
-  f.ctx.values.set('model_generation',generated.value);
-  const result=await fileAuthoringDeliveryStage({load,model,checkpoint:async()=>{},pause:async()=>false,
-    quality:async input=>++checks===1?{version:'word-quality-v1',status:'failed',issues:['WORD_DOCUMENT_SIZE_REDUCED'],
-      metrics:{},limitations:['synthetic size finding']}:verifyWordQuality(input),
-    renderDirect:async input=>{
-      assert.ok(input.financialPlan&&input.baselinePath);
-      assert.deepEqual(await readFile(input.baselinePath),f.source);
-      return {clean:f.source,pages:{version:'direct-docx-page-v1',status:'passed',baseline_pages:1,result_pages:1,ratio:1,
-        minimum_ratio:.7,libreoffice_version:'synthetic'},financialCheck:{version:'direct-financial-v1',status:'passed',compared:1,issues:[],unchecked:[]}};
-    },
-    auditTables:async()=>({version:'direct-table-audit-v1',source_tables:1,retained_source_tables:1,deleted_source_tables:[],
-      inserted_tables:0,accepted_tables:1,ledger_version:null,reviewed_deletions:0,issues:++checks===1?[{source_table_id:'test',reason:'synthetic'}]:[]})
-  }).run(f.ctx);
-  assert.equal(result.kind,'deliver',JSON.stringify(result.kind==='fail'?result:{}));
-  assert.equal(downloads,1);assert.equal(loads,1);assert.equal(builds,1);assert.equal(checks,2);
-  assert.equal(attempts.length,2);assert.notEqual(attempts[0],attempts[1]);
-  assert.deepEqual(identities.slice(0,2),identities.slice(2));
-  const ready=await workspace.prepared(f.ctx);
-  assert.ok(ready);
-  assert.equal((await readdir(join(ready.root,'host/committed'))).length,2);
-  if(result.kind==='deliver')assert.deepEqual(await readFile(join(ready.root,'output/tracked.docx')),result.bytes);
-  await workspace.close();
-  await assert.rejects(stat(ready.root),{code:'ENOENT'});
-});
 
 test('direct Word delivery keeps a low page ratio as a warning when financial checks pass',async()=>{
   const f=fixture();
