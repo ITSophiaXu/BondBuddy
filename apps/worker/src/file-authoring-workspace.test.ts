@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,readdir,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdir} from 'node:fs/promises';
 import {FileAuthoringWorkspace} from './file-authoring-workspace.js';
+import {filePermissionArgs} from './codex-file-permissions.js';
 import type {StageContext} from './run-pipeline.js';
 
 function lease(){
@@ -66,4 +70,57 @@ test('failed or cancelled preparation never publishes a partial attempt',{skip:p
       assert.deepEqual(await readdir(join(base,'runs')),['.admission.lock']);
     }finally{await rm(base,{recursive:true,force:true});}
   }
+});
+
+const sandbox=process.env.BONDBUDDY_TEST_CODEX_SANDBOX;
+test('real Linux sandbox reads one inode concurrently but cannot open host or peer files',
+  {skip:process.platform!=='linux'||!sandbox},async()=>{
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+  const {ctx,workspace}=lease();
+  const prepare=async(shared:string,host:string)=>{
+    await writeFile(join(shared,'materials/m0.txt'),'synthetic');
+    await writeFile(join(host,'financial-plan.json'),'host');
+    return {lockedInput:Buffer.from('{}'),hashes:new Map<string,string>()};
+  };
+  const [a,b]=await Promise.all(['first','second'].map(task=>workspace.open(ctx,base,task,1024,prepare)));
+  try{
+    const source=join(a.shared,'materials/m0.txt');
+    for(const {cwd} of [a,b]){
+      for(const dir of ['scratch','output'])await mkdir(join(cwd,dir));
+      await writeFile(join(cwd,'input.json'),'{}');
+      await writeFile(join(cwd,'output/same.txt'),'initial');
+    }
+    const code=`import hashlib,sys,time
+from pathlib import Path
+source,peer,host=map(Path,sys.argv[1:4])
+with source.open('rb') as original:
+ start=time.monotonic_ns()
+ for path in [peer,host]:
+  for mode in ['rb','r+b']:
+   try: path.open(mode)
+   except OSError: pass
+   else: raise AssertionError(path)
+ for path in [source,Path('input.json'),Path('not-writable')]:
+  try: path.open('ab')
+  except OSError: pass
+  else: raise AssertionError(path)
+ Path('output/same.txt').write_text(sys.argv[4])
+ Path('scratch/local').write_text('local')
+ time.sleep(0.5)
+ print(source.stat().st_ino,hashlib.sha256(original.read()).hexdigest(),start,time.monotonic_ns())`;
+    const run=async(task:typeof a,peer:typeof b,label:string)=>{
+      const result=await promisify(execFile)(sandbox!,[...filePermissionArgs(task.cwd,task.shared),'sandbox','--','/usr/bin/python3','-B',
+        '-c',code,source,join(peer.cwd,'output/same.txt'),join(task.shared,'../host/financial-plan.json'),label],
+        {cwd:task.cwd,env:{PATH:'/usr/bin:/bin',HOME:base,CODEX_HOME:base},timeout:30000});
+      return result.stdout.trim().split(' ');
+    };
+    const [one,two]=await Promise.all([run(a,b,'first'),run(b,a,'second')]);
+    assert.deepEqual(one.slice(0,2),two.slice(0,2));
+    assert.equal(one[0],String((await stat(source)).ino));
+    assert.ok(BigInt(one[2])<BigInt(two[3])&&BigInt(two[2])<BigInt(one[3]));
+    assert.equal(await readFile(join(a.cwd,'output/same.txt'),'utf8'),'first');
+    await a.release();
+    assert.equal(await readFile(join(b.cwd,'output/same.txt'),'utf8'),'second');
+    assert.equal(await readFile(source,'utf8'),'synthetic');
+  }finally{await Promise.all([a.release(),b.release()]);await workspace.close();await rm(base,{recursive:true,force:true});}
 });
