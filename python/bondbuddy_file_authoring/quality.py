@@ -20,6 +20,7 @@ from .format_diff import audit, canonical, strip_added_comment_markers
 from .source_outline import compare_financial_formulas, compare_outlines, heading_role, outline, style_map
 from .period_definitions import check_definitions
 from .template_manifest import sha
+from .workspace import shared_input
 from .word_patch import paragraph_text, q, xml
 
 VERSION = 'word-quality-v1'
@@ -128,6 +129,11 @@ def verify(input_path):
                 raise ValueError('WORD_QUALITY_PATH_INVALID')
             return candidate
 
+        def original(value):
+            if isinstance(value, str) and value.startswith('materials/'):
+                return shared_input(root, value) or path(value)
+            return path(value)
+
         outputs = data['output']
         tracked_path = path(outputs['tracked'])
         tracked = package(tracked_path)
@@ -180,15 +186,14 @@ def verify(input_path):
         elif source_value is None:
             issue('WORD_QUALITY_BASELINE_REQUIRED')
         else:
-            from .workspace import shared_input
-            source_path = shared_input(root, source_value) or path(source_value)
+            source_path = original(source_value)
             source = package(source_path)
             source_hash = sha(source_path.read_bytes())
             report['baseline_sha256'] = source_hash
             expected_hash = data.get('baseline_sha256')
             if expected_hash is not None and expected_hash != source_hash:
                 issue('WORD_BASELINE_CHANGED')
-            if outputs.get('baseline') and path(outputs['baseline']).read_bytes() != source_path.read_bytes():
+            if outputs.get('baseline') and original(outputs['baseline']).read_bytes() != source_path.read_bytes():
                 issue('WORD_BASELINE_CHANGED')
             before_roots = effective(source)
             source_stats = stats(before_roots)
@@ -288,7 +293,7 @@ def verify(input_path):
                     issue('WORD_PDF_SOURCE_REQUIRED')
                 else:
                     from pypdf import PdfReader
-                    original_path = shared_input(root, original_pdf) or path(original_pdf)
+                    original_path = original(original_pdf)
                     if original_path.stat().st_size > 100 * 1024 * 1024:
                         raise ValueError('WORD_PDF_SOURCE_TOO_LARGE')
                     reader = PdfReader(original_path)

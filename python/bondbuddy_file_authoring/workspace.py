@@ -19,7 +19,9 @@ def shared_input(root, logical):
     manifest = root / 'shared-inputs.json'
     if not manifest.exists() and not manifest.is_symlink():
         return None  # Legacy workspace, or trusted host replay in a private directory.
-    if (root.parent.parent.name != 'tasks' or not root.name.startswith('attempt-')
+    task = root.parent.parent.name == 'tasks' and root.name.startswith('attempt-')
+    validation = root.parent.parent.name == 'host' and root.parent.name == 'validation' and root.name.startswith('bb-word-quality-')
+    if (not (task or validation)
             or root != root.resolve() or not isinstance(logical, str)
             or not re.fullmatch(r'materials/m\d+\.[a-z0-9]+|knowledge/k\d+\.md|data/direct-material-index\.jsonl', logical)):
         raise ValueError('AUTHORING_SHARED_INPUT_UNSAFE')

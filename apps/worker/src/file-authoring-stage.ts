@@ -24,7 +24,7 @@ import {acceptAndRenderDirectDocx,checkAndRenderDirectRevision} from './direct-d
 import {verifyDirectFinancial} from './direct-financial-check.js';
 import {auditDirectTables} from './direct-table-coverage.js';
 import {prepareDirectFinancialWorkspace,freezeFinancialPlanForRecovery} from './direct-financial-workspace.js';
-import type {PreparedInputs} from './file-authoring-workspace.js';
+import {writeSharedBinding,type PreparedInputs} from './file-authoring-workspace.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const helpers=join(repo,'python/bondbuddy_file_authoring');
@@ -255,8 +255,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         if(priorInputRef&&!(await readPriorInput()).equals(lockedInput))throw Error('INPUT_REVISION_CONFLICT');
         if(savedRecovery&&!(await recoverFileAuthoringInput(ctx,savedRecovery,lockedInput)).equals(lockedInput))throw Error('INPUT_REVISION_CONFLICT');
         await writeFile(join(cwd,'input.json'),lockedInput,{mode:0o400,flag:'wx'});
-        const mapping=JSON.stringify({version:'authoring-shared-v1',input_sha256:digest(lockedInput),files:Object.fromEntries(hashes)});
-        await writeFile(join(cwd,'shared-inputs.json'),mapping,{mode:0o400,flag:'wx'});
+        const mapping=await writeSharedBinding(cwd,lockedInput,hashes);
         originals.set('shared-inputs.json',digest(mapping));
       }
       originals.set('input.json',digest(lockedInput));
@@ -367,6 +366,11 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
             missing_files:required.filter(name=>!files[name])},error:'WORD_QUALITY_REJECTED'};
       }
       const delivery=files['delivery.md']?(await checkedFile(join(cwd,'output'),'delivery.md',256*1024)).toString('utf8'):'';
+      if(workspace){
+        workspace.check(ctx);
+        const committed=JSON.stringify({input_hash:ctx.run.input_hash.trim(),call_id:intent.call_id,files});
+        await writeFile(join(shared,'../host/committed',digest(committed)+'.json'),committed,{mode:0o400,flag:'wx'});
+      }
       return {version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,summary:{
         ...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),
         ...(options.repair?{quality_repair_round:options.repair.round,previous_quality_report:options.repair.reportRef}:{}),
@@ -419,14 +423,31 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
 }
 
 type DeliveryOptions={quality?:typeof verifyWordQuality;load?:typeof loadUnifiedInput;checkpoint?:typeof checkpointStage;
+  model?:typeof codexModelStage;
   renderDirect?:typeof acceptAndRenderDirectDocx;renderDirectRevision?:typeof checkAndRenderDirectRevision;financialCheck?:typeof verifyDirectFinancial;auditTables?:typeof auditDirectTables;
   repair?:Parameters<typeof deliverWithSizeRepair>[1]['repair'];pause?:Parameters<typeof deliverWithSizeRepair>[1]['pause']};
 
 export function fileAuthoringDeliveryStage(options:DeliveryOptions={}):RunStage{
-  return {name:'word_delivery',replay:true,run:ctx=>deliverWithSizeRepair(ctx,{
-    attempt:(context,round)=>fileAuthoringDeliveryAttempt(options,round).run(context),
-    repair:options.repair??((context,repair)=>fileAuthoringStage({load:options.load,repair}).run(context)),
-    checkpoint:options.checkpoint,pause:options.pause})};
+  return {name:'word_delivery',replay:true,run:async ctx=>{
+    const result=await deliverWithSizeRepair(ctx,{
+      attempt:(context,round)=>fileAuthoringDeliveryAttempt(options,round).run(context),
+      repair:options.repair??((context,repair)=>fileAuthoringStage({load:options.load,model:options.model,repair}).run(context)),
+      checkpoint:options.checkpoint,pause:options.pause});
+    if(result.kind!=='deliver')return result;
+    const workspace=await ctx.authoringWorkspace?.prepared(ctx);
+    if(!workspace)return result;
+    // Only host-accepted files reach the final handoff. Never glob an old attempt.
+    const stage=async(name:string,bytes:Buffer)=>{
+      const dir=join(workspace.root,'output');
+      await writeFile(join(dir,name),bytes,{mode:0o400,flag:'wx'});
+      const stored=await checkedFile(dir,name);
+      if(!stored.equals(bytes))throw Error('AUTHORING_OUTPUT_STORE_FAILED');
+      return stored;
+    };
+    result.bytes=await stage('tracked.docx',result.bytes);
+    if(result.cleanBytes)result.cleanBytes=await stage('clean.docx',result.cleanBytes);
+    return result;
+  }};
 }
 
 function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunStage{
@@ -437,6 +458,8 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
     const revisionOnly=value.summary.delivery_policy==='generated_revision_v1';
     if(value.error==='WORD_QUALITY_REJECTED')return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
     const gate=await ctx.validateBeforeModelCall?.();if(gate)return gate;
+    const workspace=await ctx.authoringWorkspace?.prepared(ctx);
+    const validationRoot=workspace?join(workspace.root,'host/validation'):undefined;
     const read=async(name:string)=>{
       const f=value.files[name];
       if(!f || !f.key.startsWith(prefix(ctx)) || f.key.includes('..') || !/^[a-f0-9]{64}$/.test(f.sha256)
@@ -446,7 +469,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
     };
     const check=async(input:Parameters<typeof verifyWordQuality>[0])=>{
       const report=await withPerformanceSpan('document.quality.check',{repair_round:0},async span=>{
-        const report=await (options.quality??verifyWordQuality)({...input,signal:ctx.signal});
+        const report=await (options.quality??verifyWordQuality)({...input,signal:ctx.signal,workspace});
         span.end(report.status==='failed'?'failed':'succeeded',{result_status:report.status});
         return report;
       });
@@ -458,8 +481,16 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       return {report,ref:{key,sha256,byte_size:bytes.length}};
     };
     if(validDirectInputs(value,ctx)){
-      const lockedInput=JSON.parse((await read('input.json')).toString('utf8')) as Record<string,unknown>;
+      const lockedBytes=await read('input.json');
+      const lockedInput=JSON.parse(lockedBytes.toString('utf8')) as Record<string,unknown>;
       const baseline=await read('baseline.docx');
+      let baselinePath:string|undefined;
+      if(workspace){
+        const name=lockedInput.baseline_path;
+        if(!lockedBytes.equals(workspace.inputs.lockedInput)||typeof name!=='string'||!/^materials\/m\d+\.docx$/.test(name)
+            ||!(await checkedFile(workspace.shared,name)).equals(baseline))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+        baselinePath=join(workspace.shared,name);
+      }
       if(lockedInput.input_hash!==ctx.run.input_hash.trim()||lockedInput.baseline_sha256!==digest(baseline)||
         value.summary.rule_list_version!==DIRECT_DOCX_RULE_LIST_VERSION||typeof lockedInput.revision_author!=='string')
         return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
@@ -485,12 +516,14 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       }
       const evaluate=async(result:FileAuthoringResult)=>{
         const original=await readAuthoringFile(ctx,result.files['tracked.docx'],MAX);
-        const rendered=revisionOnly?await (options.renderDirectRevision??checkAndRenderDirectRevision)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan}):await (options.renderDirect??acceptAndRenderDirectDocx)({tracked:original,baseline,author:lockedInput.revision_author as string,signal:ctx.signal,financialPlan});
+        const source={baseline,baselinePath,validationRoot,author:lockedInput.revision_author as string,signal:ctx.signal};
+        const render=revisionOnly?(options.renderDirectRevision??checkAndRenderDirectRevision):(options.renderDirect??acceptAndRenderDirectDocx);
+        const rendered=await render({...source,tracked:original,financialPlan});
         const tracked=rendered.tracked??original;
         const finance=rendered.financialCheck??await (options.financialCheck??verifyDirectFinancial)(ctx,revisionOnly?tracked:rendered.clean!);
         const ledger=result.files['table-decisions.json']?await readAuthoringFile(ctx,result.files['table-decisions.json'],FORMAT_JSON_MAX):undefined;
         let tables;
-        try {tables=await (options.auditTables??auditDirectTables)({tracked,baseline,author:lockedInput.revision_author as string,ledger,signal:ctx.signal});}
+        try {tables=await (options.auditTables??auditDirectTables)({...source,tracked,ledger});}
         catch(error){
           if(ctx.signal.aborted)throw error;
           tables={version:'direct-table-audit-v1' as const,source_tables:0,retained_source_tables:0,deleted_source_tables:[],
@@ -518,7 +551,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         await ctx.blobs.put(key,feedback,'application/json');
         const saved=await ctx.blobs.getIfExistsBounded(key,FORMAT_JSON_MAX);
         if(!saved||digest(saved)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
-        const repair=await fileAuthoringStage({load:options.load,directRepair:{kind:'financial',previous:value,feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
+        const repair=await fileAuthoringStage({load:options.load,model:options.model,directRepair:{kind:'financial',previous:value,feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
         if(repair.kind==='fail')return {kind:'fail',code:'DIRECT_FINANCIAL_MISMATCH',
           checkpoint:{...draft,repair_error:repair.code}};
         if(repair.kind!=='done')return repair;
@@ -533,7 +566,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
         const feedback=Buffer.from(JSON.stringify(assessed.tables));
         const sha256=digest(feedback),key=`${prefix(ctx)}quality/${sha256}/table-feedback.json`;
         await ctx.blobs.put(key,feedback,'application/json');
-        const repair=await fileAuthoringStage({load:options.load,directRepair:{kind:'table',previous:candidate,
+        const repair=await fileAuthoringStage({load:options.load,model:options.model,directRepair:{kind:'table',previous:candidate,
           feedback:{key,sha256,byte_size:feedback.length}}}).run(ctx);
         if(repair.kind==='done'&&validFileResult(repair.value,ctx)&&validDirectInputs(repair.value,ctx)){
           candidate=repair.value;
@@ -577,7 +610,7 @@ function fileAuthoringDeliveryAttempt(options:DeliveryOptions,round:number):RunS
       const data=JSON.parse(lockedInput.toString('utf8'));
       if(data.input_hash!==ctx.run.input_hash.trim() || data.baseline_sha256!==digest(baselineBytes))return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
       let finalized:Map<string,Buffer>;
-      try { finalized=await withPerformanceSpan('document.format.finalize',{repair_round:0},()=>finalizeFormat({lockedInput,baselineBytes,operations,signal:ctx.signal})); }
+      try { finalized=await withPerformanceSpan('document.format.finalize',{repair_round:0},()=>finalizeFormat({lockedInput,baselineBytes,operations,signal:ctx.signal,workspace})); }
       catch(error){
         if(ctx.signal.aborted)throw error;
         const e=error as {code?:number|string;stderr?:string};

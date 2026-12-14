@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { digest } from '@bondbuddy/api/data';
+import type {PreparedWorkspace} from './file-authoring-workspace.js';
 
 const repo = resolve(fileURLToPath(import.meta.url), '../../../..');
 export const FORMAT_JSON_MAX = 32 * 1024 * 1024;
@@ -63,22 +64,29 @@ export async function prepareFormatSource(input: string, manifest: string, signa
 
 /** Reconstruct deliverables from the pinned source and data-only operations after the CLI exits. */
 export async function finalizeFormat(input: {
-  lockedInput: Buffer; baselineBytes: Buffer; operations: Buffer; signal?: AbortSignal;
+  lockedInput: Buffer; baselineBytes: Buffer; operations: Buffer; signal?: AbortSignal; workspace?:PreparedWorkspace;
 }): Promise<Map<string, Buffer>> {
   const data = JSON.parse(input.lockedInput.toString('utf8'));
   if (digest(input.baselineBytes) !== data.baseline_sha256) throw Error('INPUT_REVISION_CONFLICT');
-  const root = await mkdtemp(join(tmpdir(), 'bb-format-finalize-'));
+  const workspace=input.workspace;
+  const root = await mkdtemp(join(workspace?join(workspace.root,'host/merge'):tmpdir(), 'bb-format-finalize-'));
   try {
-    await mkdir(join(root, 'materials'), { mode: 0o700 });
     await mkdir(join(root, 'output'), { mode: 0o700 });
-    // The model cannot choose host paths or the output directory.
-    const trusted = { ...data, baseline_path: 'materials/baseline.docx',
-      materials: [{ path: 'materials/baseline.docx', sha256: data.baseline_sha256 }],
-      output: { baseline: 'output/baseline.docx', tracked: 'output/tracked.docx', ...(data.delivery_policy==='generated_revision_v1'?{}:{clean:'output/clean.docx'}) } };
-    await writeFile(join(root, 'input.json'), JSON.stringify(trusted));
-    await writeFile(join(root, 'materials/baseline.docx'), input.baselineBytes);
+    const inputPath=join(workspace?.shared??root,'input.json');
+    if(workspace){
+      if(!workspace.inputs.lockedInput.equals(input.lockedInput)||!(await readFormatFile(workspace.shared,'input.json',FORMAT_JSON_MAX)).equals(input.lockedInput))
+        throw Error('INPUT_REVISION_CONFLICT');
+    }else{
+      // Delivery-only replay has no active preparation. Never accept persisted paths.
+      await mkdir(join(root, 'materials'), { mode: 0o700 });
+      const trusted = { ...data, baseline_path: 'materials/baseline.docx',
+        materials: [{ path: 'materials/baseline.docx', sha256: data.baseline_sha256 }],
+        output: { baseline: 'output/baseline.docx', tracked: 'output/tracked.docx', ...(data.delivery_policy==='generated_revision_v1'?{}:{clean:'output/clean.docx'}) } };
+      await writeFile(inputPath, JSON.stringify(trusted));
+      await writeFile(join(root, 'materials/baseline.docx'), input.baselineBytes);
+    }
     await writeFile(join(root, 'operations.json'), input.operations);
-    await runFormatPython(['finalize', '--input', join(root, 'input.json'), '--operations', join(root, 'operations.json'),
+    await runFormatPython(['finalize', '--input', inputPath, '--operations', join(root, 'operations.json'),
       '--output-dir', join(root, 'output'), '--skip-report'], input.signal);
     const files = new Map<string, Buffer>();
     for (const name of ['tracked.docx', ...(data.delivery_policy==='generated_revision_v1'?[]:['clean.docx']), 'baseline.docx', 'operations.json', 'format-plan.json'])

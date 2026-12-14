@@ -1,5 +1,6 @@
 import {lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, statfs, writeFile} from 'node:fs/promises';
 import {basename, join, resolve} from 'node:path';
+import {createHash} from 'node:crypto';
 import {lockFile} from './parse-staging.js';
 import type {StageContext} from './run-pipeline.js';
 import type {UnifiedInput} from './unified-input.js';
@@ -9,12 +10,21 @@ const minimumFree=384*1024*1024;
 const staleMs=30*60*1000;
 const ownerFile='.owner.lock';
 type Context=Pick<StageContext,'run'|'lease'|'signal'>;
+type LegacySources={json:string;count:number};
 export type AuthoringAttempt={cwd:string;shared:string;release:()=>Promise<void>};
 export type PreparedInputs={
   lockedInput:Buffer;
   hashes:Map<string,string>;
   financialPlan?:Buffer;
 };
+export type PreparedWorkspace={root:string;shared:string;inputs:PreparedInputs};
+
+export async function writeSharedBinding(cwd:string,lockedInput:Buffer,hashes:Map<string,string>){
+  const mapping=JSON.stringify({version:'authoring-shared-v1',
+    input_sha256:createHash('sha256').update(lockedInput).digest('hex'),files:Object.fromEntries(hashes)});
+  await writeFile(join(cwd,'shared-inputs.json'),mapping,{mode:0o400,flag:'wx'});
+  return mapping;
+}
 
 function binding({run,lease}:Context){
   return JSON.stringify([run.owner_user_id,run.project_id,run.id,run.input_revision,run.input_hash.trim(),
@@ -76,6 +86,7 @@ export class FileAuthoringWorkspace {
   private allocation?:ReturnType<typeof admit>;
   private preparation?:Promise<PreparedInputs>;
   private input?:Promise<UnifiedInput>;
+  private financialSources?:Promise<LegacySources>;
   private readonly pending=new Set<Promise<void>>();
   private closing?:Promise<void>;
 
@@ -95,6 +106,13 @@ export class FileAuthoringWorkspace {
     const input=await (this.input??=loader());
     this.check(ctx);
     return input;
+  }
+
+  async legacyFinancialSources(ctx:Context,read:()=>Promise<LegacySources>){
+    this.check(ctx);
+    const data=await (this.financialSources??=read());
+    this.check(ctx);
+    return data;
   }
 
   async open(ctx:Context,base:string,task:string,reserve:number,
@@ -128,7 +146,7 @@ export class FileAuthoringWorkspace {
     } catch(error){await release();throw error;}
   }
 
-  async prepared(ctx:Context){
+  async prepared(ctx:Context):Promise<PreparedWorkspace|undefined>{
     this.check(ctx);
     if(!this.allocation||!this.preparation)return;
     const {root}=await this.allocation,inputs=await this.preparation;
