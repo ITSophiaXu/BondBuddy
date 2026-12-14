@@ -27,3 +27,13 @@ test('legacy render output remains valid and invalid page counts still fail',()=
   assert.equal(parsed.financialCheck,undefined);
   assert.throws(()=>parseDirectRenderReport(JSON.stringify({...pages,result_pages:0}),0.7),/WORD_PAGE_REPORT_INVALID/);
 });
+
+
+test('financial summary distinguishes restored content, source corrections and unresolved consistency',()=>{
+  const financial={version:'direct-financial-v1',status:'mismatch',compared:1,corrected:1,restored:2,rolled_back:1,
+    consistency:{version:'financial-consistency-v1',status:'mismatch',compared:3,source_conflicts:1,document_conflicts:0,balance_errors:0},
+    issues:[{code:'FINANCIAL_SOURCE_CONFLICT',metric:'synthetic metric'}],unchecked:['baseline_content_restored_unverified']};
+  const parsed=parseDirectRenderReport(JSON.stringify({...pages,financial_check:financial}),0.7);
+  assert.equal(Value.Check(DirectDocxChecksSchema,{page_check:parsed.pages,financial_check:parsed.financialCheck}),true);
+  assert.equal(Value.Check(DirectDocxChecksSchema,{page_check:pages,financial_check:{...financial,restored:-1}}),false);
+});

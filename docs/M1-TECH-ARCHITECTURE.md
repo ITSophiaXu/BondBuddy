@@ -964,3 +964,13 @@ When the rejected model revisions still match the immutable baseline, isolated t
 Financial PDF materials now produce the same host-only layout inventory as native Office tables. Physical page/table/row/cell locators, bounding boxes, source SHA, original text/unit and page coverage survive normalization. Standard unqualified issuer main statements use legal-entity scope; consolidated titles remain distinct. Equity closing balances are projected with their original header/value locators solely to expose main-statement conflicts; movement rows are retained in the raw inventory and never flattened into ordinary account facts. `read_material` can reread a physical PDF cell.
 
 This slice supports native PDF table grids. Image-only pages explicitly remain `ocr_required`; text without a recoverable table remains uncovered. It does not claim complete OCR or all note/table layouts are resolved. Existing local PDF/OCR reading tools remain available to the author; these gaps never authorize baseline-value overwrite. Page coverage, raw amount inventory and semantic facts are separate counts. No model calls, migrations or new approval step are introduced.
+
+
+### Independent financial consistency and automatic rollback
+
+The direct delivery checker rereads actual output tables and explicitly scoped literal prose, checks comparable repeated facts and complete balance equations, and reports conflicts in raw source facts independently of plan `expected` assertions. Precision comes from source/display quantums. It compares pre/post correction inconsistencies; newly introduced or enlarged contradictions veto the related scope/period/account correction group and rerun the remaining independent corrections. Failed isolation rolls source corrections back while retaining separately audited baseline recovery.
+
+Private audit keeps full pre/post evidence and rollback IDs. The backward-compatible public financial summary adds optional restored/rolled-back counts and bounded consistency counters. A source conflict or unresolved restoration cannot be presented as complete financial acceptance. Existing delivery/pending fields are reused: automatic processing continues with reported unresolved findings, with no approval interaction or new model call. Native PDF, formula, prose rewriting and note coverage limitations remain explicit; this is not a claim of full semantic or professional audit. No migration or deployment is included.
+
+
+Source disagreements also distinguish explicitly comparable main/closing balances from unresolved note measurement or subset bases. The latter remain unverified and veto unsafe correction; they are not labelled as proven financial contradictions merely because their account names match.
