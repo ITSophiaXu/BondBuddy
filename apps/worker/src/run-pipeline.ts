@@ -48,6 +48,7 @@ import { markTestWord } from './test-word-marking.js';
 import { isTestUncoveredItems, type TestUncoveredItem } from '@bondbuddy/contracts';
 import type { ApprovedGenerationIssuerBinding } from './no-history-model-stage.js';
 import type { ProduceTargetPeriodCandidateSnapshotRequest } from './target-period-candidate-snapshot-producer.js';
+import { RunWorkspace } from './run-workspace.js';
 
 /**
  * Trusted #33 pinned generation issuer binding loader. The production runtime builds the
@@ -63,6 +64,8 @@ export type TargetPeriodCandidateProducer = (request: ProduceTargetPeriodCandida
 export type RunRow = { billing_mode?: (typeof import('@bondbuddy/contracts').RUN_BILLING_MODES)[number]; covered_zero_outcome?:boolean; id: string; owner_user_id: string; project_id: string; input_revision: number; input_hash: string; task_kind: string; channel?: 'production'|'non_production_test'; test_grant_id?: string|null };
 export type StageContext = {
   pool: Pool; blobs: PrivateBlobs; lease: Lease; run: RunRow; signal: AbortSignal;
+  /** One run, one workspace: immutable authoring inputs shared by every model call of this lease (run-workspace.ts). */
+  runWorkspace?: RunWorkspace;
   /** Checkpoint of completed stages, then values produced by stages in this attempt. */
   checkpoint: Record<string, Record<string, unknown>>; values: Map<string, unknown>;
   /** Revalidate update issuer identity immediately before constructing a prompt and before each provider intent. */
@@ -625,6 +628,8 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
     onEvent: event => deps.onLeaseHeartbeat?.({ ...event, run_id: lease.runId, job_id: lease.jobId }),
   });
   let currentStage: string | undefined;
+  // Released when the lease ends (success, failure, pause, lost lease or shutdown); a new lease starts cold.
+  const runWorkspace = new RunWorkspace();
   try {
     const run = (await pool.query(`SELECT r.id,r.owner_user_id,r.project_id,r.input_revision,r.input_hash,r.task_kind,r.channel,r.test_grant_id,r.billing_mode,r.created_at,
       EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage JOIN bb_scope_quotations scope ON scope.owner_user_id=coverage.owner_user_id AND scope.id=coverage.scope_quote_id
@@ -632,7 +637,7 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
       FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2`, [lease.runId, lease.owner])).rows[0] as RunRow;
     const execute=async():Promise<RunPipelineOutcome>=>{
     const checkpoint = { ...((lease.checkpoint.stages ?? {}) as Record<string, Record<string, unknown>>) };
-    const ctx: StageContext = { pool, blobs, lease, run, signal: abort.signal, checkpoint, values: new Map(), reviewedContextLoader: deps.reviewedContextLoader, testRuleCapabilityLoader: deps.testRuleCapabilityLoader,
+    const ctx: StageContext = { pool, blobs, lease, run, signal: abort.signal, checkpoint, values: new Map(), runWorkspace, reviewedContextLoader: deps.reviewedContextLoader, testRuleCapabilityLoader: deps.testRuleCapabilityLoader,
       loadGenerationIssuerBinding: deps.loadGenerationIssuerBinding, produceTargetPeriodCandidates: deps.produceTargetPeriodCandidates,
       validateBeforeModelCall: async () => {
       // Synthetic mechanics tests install their own input-lock stage. The production stage
@@ -841,6 +846,7 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
   } finally {
     heartbeat.stop();
     deps.signal?.removeEventListener('abort', onOuterAbort);
+    await runWorkspace.dispose().catch(() => process.stderr.write('run_workspace_cleanup_failed\n'));
     deps.onLease?.(null);
   }
 }

@@ -17,6 +17,10 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
+try:
+    from .workspace_paths import WorkspacePathError, resolve_input
+except ImportError:
+    from workspace_paths import WorkspacePathError, resolve_input
 
 from lxml import etree as ET
 
@@ -100,8 +104,11 @@ def load_input(input_path):
     if not isinstance(source_value, str):
         error('WORD_EDIT_DOCX_REQUIRED')
     root = input_path.parent.resolve()
-    source = root / source_value
-    if not source.resolve().is_relative_to(root) or source.is_symlink() or source.suffix.lower() != '.docx':
+    try:
+        source = resolve_input(root, source_value)       # cwd or the run's shared/ (declared link)
+    except WorkspacePathError:
+        error('WORD_EDIT_SOURCE_UNSAFE')
+    if source.suffix.lower() != '.docx':
         error('WORD_EDIT_SOURCE_UNSAFE')
     expected = data.get('baseline_sha256')
     if expected is None:

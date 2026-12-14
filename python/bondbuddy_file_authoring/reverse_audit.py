@@ -18,6 +18,7 @@ from .fixed_edit import Editor, load_editor, regular_bytes, write_json
 from .check import resolve_revisions
 from .template_manifest import node_text, sha
 from .word_patch import q, xml
+from .workspace_paths import WorkspacePathError, resolve_input
 
 NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
 REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -223,8 +224,9 @@ def inventory(input_path, operations_path=None):
         value = material.get('path')
         if not isinstance(value, str):
             raise ValueError('REVERSE_AUDIT_MATERIAL_PATH')
-        path = root / value
-        if not path.resolve().is_relative_to(root) or path.is_symlink():
+        try:
+            path = resolve_input(root, value)              # cwd or the run's shared/ (declared link)
+        except WorkspacePathError:
             raise ValueError('REVERSE_AUDIT_MATERIAL_UNSAFE')
         if path.suffix.lower() != '.xlsx':
             unsupported.append({'material_id': material.get('material_id'), 'path': value, 'reason': 'not_a_literal_xlsx_row_source'})

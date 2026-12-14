@@ -195,6 +195,9 @@ class DirectBatchTests(unittest.TestCase):
         shutil.copyfile(Path(word_patch.__file__), self.root / 'word_patch.py')
         from bondbuddy_file_authoring import financial_occurrences
         shutil.copyfile(Path(financial_occurrences.__file__), self.root / 'financial_occurrences.py')
+        # the worker copies workspace_paths.py next to direct_batch.py (file-authoring-stage helper list)
+        from bondbuddy_file_authoring import workspace_paths
+        shutil.copyfile(Path(workspace_paths.__file__), self.root / 'workspace_paths.py')
         completed = subprocess.run([sys.executable, '-X', 'utf8', 'direct_batch.py', 'index'], cwd=self.root,
                                    capture_output=True, text=True, encoding='utf-8', check=True)
         self.assertGreater(json.loads(completed.stdout)['records'], 2)

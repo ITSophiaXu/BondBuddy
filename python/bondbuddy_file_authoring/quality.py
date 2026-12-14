@@ -21,6 +21,7 @@ from .source_outline import compare_financial_formulas, compare_outlines, headin
 from .period_definitions import check_definitions
 from .template_manifest import sha
 from .word_patch import paragraph_text, q, xml
+from .workspace_paths import WorkspacePathError, resolve_input
 
 VERSION = 'word-quality-v1'
 NUMBER = re.compile(r'[0-9０-９]+(?:[.,，．][0-9０-９]+)*')
@@ -123,10 +124,10 @@ def verify(input_path):
         def path(value):
             if not isinstance(value, str) or not value:
                 raise ValueError('WORD_QUALITY_PATH_INVALID')
-            candidate = root / value
-            if candidate.is_symlink() or not candidate.resolve().is_relative_to(root):
+            try:
+                return resolve_input(root, value)          # cwd or the run's shared/ (declared link)
+            except WorkspacePathError:
                 raise ValueError('WORD_QUALITY_PATH_INVALID')
-            return candidate
 
         outputs = data['output']
         tracked_path = path(outputs['tracked'])
