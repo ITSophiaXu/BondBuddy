@@ -1,5 +1,12 @@
 # M1 worker boundaries
 
+## File Authoring 专项实施约定
+
+募集书 File Authoring 重构按[四阶段实施与验收总纲](../../docs/architecture/file-authoring-roadmap.md)推进。
+每次实现、提交、PR 和验收交接标明 `[Phase N/4]`；PR、阶段文档与交接同时附总纲和对应专题链接。
+当前是 **[Phase 1/4] Workspace 重构**。每阶段独立小步提交、独立 PR，真实案例 E2E 通过后才进入下一阶段；
+离线或合成验证不替代放行。本约定不改变其他业务的提交或 PR 模板。
+
 Free source-preflight parse/OCR attempts record measured document/page quantity and
 processing time in the parse job checkpoint and one transactional
 `platform.processing_cost` outbox event per `(job_id, stage, attempt)`. OCR pages
