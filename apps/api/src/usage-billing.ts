@@ -8,7 +8,9 @@ const min=(...n:bigint[])=>n.reduce((a,b)=>a<b?a:b);
 const terminal=(s:string)=>['succeeded','failed','rejected','cancelled','test_completed'].includes(s);
 export function validateUsageSnapshot(s:UsageBillingSnapshot){
  validateUsageRate(s.rate);
- if(!s.version||usageInteger(s.multiplier_bps)===0n||usageInteger(s.cap_points)===0n||usageInteger(s.budget_points)===0n||usageInteger(s.budget_points)>usageInteger(s.cap_points)||cost(s.platform_budget_units)===0n)throw new Problem(422,'VALIDATION_FAILED','Explicit usage pricing, cap and budgets required');
+ if(!s.version||usageInteger(s.multiplier_bps)===0n||cost(s.platform_budget_units)===0n||
+  (s.cap_points===null?s.budget_points!==null:s.budget_points===null||usageInteger(s.cap_points)===0n||usageInteger(s.budget_points)===0n||usageInteger(s.budget_points)>usageInteger(s.cap_points)))
+  throw new Problem(422,'VALIDATION_FAILED','Explicit usage pricing and valid optional legacy caps required');
 }
 async function locked(c:PoolClient,owner:string,runId:string){
  const run=(await c.query('SELECT * FROM bb_runs WHERE owner_user_id=$1 AND id=$2 FOR UPDATE',[owner,runId])).rows[0];if(!run)throw missing();
@@ -22,12 +24,12 @@ export async function createUsageReservation(c:PoolClient,run:any,quoteId:string
  const record=(await c.query('SELECT * FROM bb_runs WHERE id=$1 AND owner_user_id=$2 FOR UPDATE',[run.id,run.owner_user_id])).rows[0];if(!record||!['update','generation'].includes(record.task_kind)||record.state!=='queued')throw missing();
  const quotes=(await c.query(`SELECT points::text FROM bb_credit_quotes WHERE id=$1 AND owner_user_id=$2 AND project_id=$3 AND input_revision=$4
  UNION ALL SELECT points::text FROM bb_project_qa_quotes WHERE id=$1 AND owner_user_id=$2 AND run_id=$5`,[quoteId,run.owner_user_id,record.project_id,record.input_revision,run.id])).rows;
- if(quotes.length!==1||usageInteger(s.cap_points)>BigInt(quotes[0].points))throw new Problem(409,'QUOTE_CHANGED','Usage cap must preserve the accepted source price');
+ if(quotes.length!==1||s.cap_points!==null&&usageInteger(s.cap_points)>BigInt(quotes[0].points))throw new Problem(409,'QUOTE_CHANGED','Usage cap must preserve the accepted source price');
  await lockCreditAccount(c,run.owner_user_id);
  const previous=(await c.query('SELECT * FROM bb_credit_reservations WHERE run_id=$1',[run.id])).rows[0];
  if(previous){if(previous.quote_id!==quoteId||!isDeepStrictEqual(previous.usage_snapshot,s))throw new Problem(409,'IDEMPOTENCY_CONFLICT','Usage reservation already exists');return previous.id as string;}
  if((await creditBalanceExact(c,run.owner_user_id)).available<1n)throw new Problem(402,'CREDITS_INSUFFICIENT','请充值后从原任务继续。');
- const id=uid();await c.query(`INSERT INTO bb_credit_reservations(id,owner_user_id,run_id,quote_id,points,billing_policy,charged_points,usage_snapshot) VALUES($1,$2,$3,$4,$5,$6,0,$7)`,[id,run.owner_user_id,run.id,quoteId,s.cap_points,USAGE_BILLING_POLICY,s]);
+ const id=uid();await c.query(`INSERT INTO bb_credit_reservations(id,owner_user_id,run_id,quote_id,points,billing_policy,charged_points,usage_snapshot) VALUES($1,$2,$3,$4,$5,$6,0,$7)`,[id,run.owner_user_id,run.id,quoteId,s.cap_points??'0',USAGE_BILLING_POLICY,s]);
  await c.query("UPDATE bb_runs SET billing_mode='fixed_credits',reservation_id=$2 WHERE id=$1",[run.id,id]);run.billing_mode='fixed_credits';run.reservation_id=id;return id;
 }
 async function hold(c:PoolClient,row:any,amount:bigint){
@@ -59,12 +61,12 @@ export async function reserveUsageRequest(c:PoolClient,owner:string,runId:string
  if(row.state!=='held'||terminal(run.state))return {admitted:false,reason:'terminal'};
  const old=(await c.query('SELECT 1 FROM bb_usage_request_billing WHERE reservation_id=$1 AND request_key=$2',[row.id,key])).rowCount;
  if(old)return {admitted:false,reason:'already_admitted'};
- const maxCost=cost(maxCostUnits),sum=(await c.query(`SELECT COALESCE(sum(CASE WHEN state='priced' THEN cost_units ELSE max_cost_units END),0)::text amount,COALESCE(sum(held_points) FILTER(WHERE state='prepared'),0)::text held FROM bb_usage_request_billing WHERE reservation_id=$1`,[row.id])).rows[0];
+ const maxCost=cost(maxCostUnits),sum=(await c.query(`SELECT COALESCE(sum(CASE WHEN state='priced' THEN cost_units WHEN state='prepared' THEN max_cost_units ELSE 0 END),0)::text amount,COALESCE(sum(held_points) FILTER(WHERE state='prepared'),0)::text held FROM bb_usage_request_billing WHERE reservation_id=$1`,[row.id])).rows[0];
  if(cost(sum.amount)+maxCost>cost(s.platform_budget_units))return {admitted:false,reason:'platform_budget'};
- const ceiling=min(usageInteger(s.cap_points),usageInteger(s.budget_points)),charged=BigInt(row.charged_points??0),pending=BigInt(sum.held);
- if(charged+pending>=ceiling&&ceiling<usageInteger(s.cap_points))return {admitted:false,reason:'task_budget'};
+ const ceiling=s.cap_points===null?null:min(usageInteger(s.cap_points),usageInteger(s.budget_points!)),charged=BigInt(row.charged_points??0),pending=BigInt(sum.held);
+ if(ceiling!==null&&charged+pending>=ceiling&&ceiling<usageInteger(s.cap_points!))return {admitted:false,reason:'task_budget'};
  const wanted=eligible?usagePoints(String(min(cost(maxCostUnits),cost(prepayCostUnits))),s.multiplier_bps,s.cap_points):0n;
- const available=ceiling>charged+pending?ceiling-charged-pending:0n,points=min(wanted,available);
+ const points=ceiling===null?wanted:min(wanted,ceiling>charged+pending?ceiling-charged-pending:0n);
  if((await creditBalanceExact(c,owner)).available<points)return {admitted:false,reason:'credits'};
  await hold(c,row,points);
  await c.query(`INSERT INTO bb_usage_request_billing(reservation_id,request_key,max_cost_units,held_points,eligible,state) VALUES($1,$2,$3,$4,$5,'prepared')`,[row.id,key,maxCostUnits,String(points),eligible]);
@@ -75,8 +77,19 @@ export async function settleUsageRequest(c:PoolClient,owner:string,runId:string,
  if(!request)return; // Locally rejected before admission, no funds were reserved.
  if(!/^[a-f0-9]{64}$/.test(receipt.fingerprint))throw new Problem(422,'VALIDATION_FAILED','Receipt fingerprint required');
  if(request.receipt_hash){if(request.receipt_hash!==receipt.fingerprint)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Conflicting usage receipt');return;}
- const raw=receipt.cost_units===null?null:cost(receipt.cost_units),held=BigInt(request.held_points),prior=BigInt(row.usage_cost_units),charged=BigInt(row.charged_points??0);
- const limit=min(usageInteger(s.cap_points),usageInteger(s.budget_points),charged+held),maxTotalUnits=limit*USAGE_COST_SCALE*10000n/(usageInteger(s.multiplier_bps)*100n);
+ const raw=receipt.cost_units===null?null:cost(receipt.cost_units),initialHeld=BigInt(request.held_points),prior=BigInt(row.usage_cost_units),charged=BigInt(row.charged_points??0);
+ let held=initialHeld;
+ const billable=raw!==null&&request.eligible&&request.state==='prepared'&&row.state==='held'&&!terminal(run.state);
+ if(s.cap_points===null&&billable){
+  const wanted=usagePoints(String(prior+raw!),s.multiplier_bps,null)-charged;
+  if(wanted>held){
+   const extra=min(wanted-held,(await creditBalanceExact(c,owner)).available);
+   if(extra)await hold(c,row,extra);held+=extra;
+   await event(c,row,'usage-topup:'+row.id+':'+key,'reserve',extra);
+   if(wanted>held)await c.query("UPDATE bb_jobs SET credit_pause_requested=true WHERE owner_user_id=$1 AND run_id=$2 AND state IN ('queued','running','paused')",[owner,runId]);
+  }
+ }
+ const limit=s.cap_points===null?charged+held:min(usageInteger(s.cap_points),usageInteger(s.budget_points!),charged+held),maxTotalUnits=limit*USAGE_COST_SCALE*10000n/(usageInteger(s.multiplier_bps)*100n);
  const capacity=maxTotalUnits>prior?maxTotalUnits-prior:0n;
  const billed=raw!==null&&request.eligible&&request.state==='prepared'&&row.state==='held'&&!terminal(run.state)?min(raw,capacity):0n;
  const total=prior+billed,target=usagePoints(String(total),s.multiplier_bps,String(limit)),delta=target>charged?target-charged:0n;

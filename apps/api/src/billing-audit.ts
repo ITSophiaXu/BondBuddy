@@ -49,13 +49,14 @@ export async function auditCreditClient(c:PoolClient,owner?:string){
         COALESCE(sum(points) FILTER(WHERE kind='correction'),0) refunded FROM bb_credit_events WHERE reservation_id=r.id) e
       WHERE r.billing_policy='llm_usage_markup_v1' AND ($1::text IS NULL OR r.owner_user_id=$1) AND (
         num_nonnulls(q.id,qa.id)<>1 OR r.owner_user_id IS DISTINCT FROM run.owner_user_id OR run.reservation_id IS DISTINCT FROM r.id
-        OR r.points::text IS DISTINCT FROM r.usage_snapshot->>'cap_points' OR r.points>COALESCE(q.points,qa.points)
+        OR CASE WHEN r.usage_snapshot->'cap_points'='null'::jsonb THEN r.points<>0 OR r.usage_snapshot->'budget_points' IS DISTINCT FROM 'null'::jsonb
+          ELSE r.points::text IS DISTINCT FROM r.usage_snapshot->>'cap_points' OR r.points>COALESCE(q.points,qa.points) END
         OR q.id IS NOT NULL AND (q.owner_user_id<>r.owner_user_id OR q.project_id<>run.project_id OR q.input_revision<>run.input_revision OR q.input_hash<>run.input_hash)
         OR qa.id IS NOT NULL AND (qa.owner_user_id<>r.owner_user_id OR qa.run_id<>r.run_id OR qa.input_hash<>run.input_hash)
         OR COALESCE(r.charged_points,0)<>a.charged OR COALESCE(r.charged_points,0)<>e.charged
         OR r.usage_cost_units<>requests.billed OR r.usage_refunded_points<>e.refunded
         OR a.held<>requests.held OR e.reserved<>e.charged+e.released+requests.held
-        OR COALESCE(r.charged_points,0)>r.points OR r.usage_refunded_points>COALESCE(r.charged_points,0)
+        OR (r.usage_snapshot->'cap_points'<>'null'::jsonb AND COALESCE(r.charged_points,0)>r.points) OR r.usage_refunded_points>COALESCE(r.charged_points,0)
         OR r.state<>'held' AND (requests.held<>0 OR a.held<>0)
         OR r.state='held' AND r.usage_refunded_points<>0
         OR r.state='settled' AND r.usage_refunded_points<>0

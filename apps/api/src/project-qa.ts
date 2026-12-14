@@ -149,7 +149,7 @@ function acceptedQaUsage(owner:string,row:any,version:string|undefined,points:nu
  if(!version)return undefined;
  const s=row.usage_snapshot as UsageBillingSnapshot;
  const current=process.env.BB_USAGE_BILLING_QA_ENABLED==='1'?usagePilotSnapshot(owner,String(points)):undefined;if(current)current.version=digest(JSON.stringify(current));
- if(!s||!current||current.version!==version||s.version!==version||BigInt(s.cap_points)>BigInt(points))throw conflict('QUOTE_CHANGED','用量计费方案已变化，请重新核对。');
+ if(!s||!current||current.version!==version||s.version!==version||s.cap_points!==null&&BigInt(s.cap_points)>BigInt(points))throw conflict('QUOTE_CHANGED','用量计费方案已变化，请重新核对。');
  return s;
 }
 export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:FastifyRequest)=>Promise<string>,commercial=false){

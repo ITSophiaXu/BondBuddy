@@ -8,6 +8,7 @@ on:
       - 'apps/api/src/usage-billing*.ts'
       - 'apps/worker/src/model-gateway*.ts'
       - 'packages/contracts/src/usage-*.ts'
+      - 'apps/web/src/usage-billing*.ts'
       - 'db/migrations/*usage*.sql'
 permissions:
   contents: read
@@ -41,12 +42,13 @@ jobs:
           for package in packages/contracts packages/domain packages/rule-pack-registry packages/rule-applicability-context apps/api apps/worker apps/web; do
             node node_modules/typescript/bin/tsc -p "$package/tsconfig.json"
           done
+          node node_modules/typescript/bin/tsc -p apps/web/tsconfig.test.json
       - name: Fresh migrations, including finalizer branch assertions
         run: node db/migrate.mjs
       - name: Local synthetic wallet, safety and proxy TLS tests
         run: |
           openssl version
-          suites=(packages/contracts/dist/usage-billing.test.js apps/api/dist/usage-billing.pg.test.js apps/api/dist/billing-safety.pg.test.js apps/api/dist/billing-safety-integration.pg.test.js apps/api/dist/authoring-progress.pg.test.js apps/worker/dist/model-gateway.test.js)
+          suites=(packages/contracts/dist/usage-pricing.test.js apps/web/dist-test/usage-billing.test.js packages/contracts/dist/usage-billing.test.js apps/api/dist/usage-billing.pg.test.js apps/api/dist/billing-safety.pg.test.js apps/api/dist/billing-safety-integration.pg.test.js apps/api/dist/authoring-progress.pg.test.js apps/worker/dist/model-gateway.test.js)
           for suite in apps/worker/dist/usage-billing.pg.test.js apps/worker/dist/usage-billing.test.js apps/api/dist/usage-billing-policy.test.js; do
             if [ -f "$suite" ]; then suites+=("$suite"); fi
           done

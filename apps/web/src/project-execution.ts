@@ -1,3 +1,4 @@
+import {usageLimitText} from './usage-billing.js';
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
 import {formatPoints,int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
@@ -484,7 +485,7 @@ export class ProjectExecution {
     let billingHint = this.actions.querySelector<HTMLElement>('#execution-credit-hint');
     if (!billingHint) { billingHint = document.createElement('p'); billingHint.id = 'execution-credit-hint'; billingHint.className = 'muted'; this.actions.querySelector('.start-buttons')!.before(billingHint); }
     billingHint.hidden = Boolean(activeRun || this.run && !this.nextRequested || q && int64(q.balance.available)===0n);
-    billingHint.textContent = q?.quote?.usage_offer?'按实际输入、缓存和输出用量计费，系数 '+String(Number(q.quote.usage_offer.multiplier_bps)/10000)+'；本次封顶 '+formatPoints(q.quote.usage_offer.cap_points)+' 积分。平台失败退款。':this.automaticBilling?'发起任务后自动锁价并预留积分，成功交付后扣费；平台重试不重复收费。':this.commerceEnabled?'按成果付费；开始前显示本次范围与人民币总价，确认后预留，交付结算。':this.paidEnabled === false ? '当前为试用编制，本次不扣积分。'
+    billingHint.textContent = q?.quote?.usage_offer?'按实际输入、缓存和输出用量计费，系数 '+String(Number(q.quote.usage_offer.multiplier_bps)/10000)+'；'+usageLimitText(q.quote.usage_offer.cap_points)+'。平台失败退款。':this.automaticBilling?'发起任务后自动锁价并预留积分，成功交付后扣费；平台重试不重复收费。':this.commerceEnabled?'按成果付费；开始前显示本次范围与人民币总价，确认后预留，交付结算。':this.paidEnabled === false ? '当前为试用编制，本次不扣积分。'
       : '有积分即可开始，处理时按进度扣减；积分用完暂停，充值到账后继续。';
     this.node('#start-disabled-reason').textContent = blocked;
     this.node('#execution-message').textContent = this.message;
