@@ -266,14 +266,19 @@ def apply(root: Path, plan_path: str):
     source = _workspace_path(root, data['baseline_path'])
     if source.suffix.lower() != '.docx':
         raise ValueError('直接编辑基线必须是 DOCX')
+    output = root / 'output' / 'tracked.docx'
+    write_tracked(source, output, data['revision_author'], operations, plan_path)
+    print(json.dumps({'tracked': str(output.relative_to(root)), 'operations': len(operations)}, ensure_ascii=False))
+
+
+def write_tracked(source, output, author, operations, plan_path):
     with ZipFile(source) as package:
         document = xml(package.read('word/document.xml'))
         body = document.find(q('body'))
         if body is None:
             raise ValueError('原稿缺少 Word 正文')
-        patcher = Patcher(document, revision=True, author=data['revision_author'])
+        patcher = Patcher(document, revision=True, author=author)
         _apply_operations(body, patcher, operations, plan_path)
-        output = root / 'output' / 'tracked.docx'
         output.parent.mkdir(exist_ok=True)
         with NamedTemporaryFile(dir=output.parent, suffix='.tmp', delete=False) as temp:
             temporary = Path(temp.name)
@@ -284,7 +289,6 @@ def apply(root: Path, plan_path: str):
             temporary.replace(output)
         finally:
             temporary.unlink(missing_ok=True)
-    print(json.dumps({'tracked': str(output.relative_to(root)), 'operations': len(operations)}, ensure_ascii=False))
 
 
 def main():

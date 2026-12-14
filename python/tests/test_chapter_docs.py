@@ -2,6 +2,9 @@
 import hashlib
 import io
 import json
+import os
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -13,7 +16,8 @@ from docx.oxml import OxmlElement
 from openpyxl import Workbook
 
 from bondbuddy_file_authoring import chapter_docs as docs
-from bondbuddy_file_authoring import direct_batch
+from bondbuddy_file_authoring import direct_batch, direct_delivery
+from bondbuddy_file_authoring.check import package, stories
 from bondbuddy_file_authoring.word_patch import q
 
 
@@ -175,6 +179,88 @@ class ChapterDocuments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'INVALID_FILE:c002'):
             docs.merge(self.root, self.run_id, self.input_hash)
         self.assertFalse((self.root / 'output').exists())
+
+    def cli(self, action, *args, success=True):
+        process = subprocess.run([sys.executable, '-m', 'bondbuddy_file_authoring.chapter_docs', action,
+                                  '--root', str(self.root), '--run-id', self.run_id, '--input-hash', self.input_hash,
+                                  *args], capture_output=True, encoding='utf-8')
+        self.assertEqual(process.returncode, 0 if success else 1, process.stderr + process.stdout)
+        result = json.loads(process.stdout)
+        self.assertIs(result['ok'], success)
+        return result
+
+    def test_cli_round_trip_and_direct_acceptance(self):
+        original = package(self.baseline)
+        manifest = self.cli('prepare')
+        self.assertEqual(len(manifest['tasks']), 3)
+        self.submit('c003')
+        self.assertEqual(self.cli('validate', '--task-id', 'c003')['result'], 'no_change')
+        self.assertEqual(self.cli('export', success=False)['error'], 'CHAPTER_INCOMPLETE_SET')
+        output = self.root / 'output'
+        self.assertFalse(output.exists())
+        self.submit('c002')
+        self.submit('c001')
+        self.assertEqual(self.cli('validate', '--task-id', 'c001')['result'], 'changed')
+        self.assertEqual(self.cli('merge')['operations'], 7)
+        self.assertFalse(output.exists())
+        result = self.cli('export')
+        self.assertEqual((result['compared_positions'], result['pending'], result['render']), (5, 2, 'not_run'))
+        self.assertEqual({p.name for p in output.iterdir()}, {'tracked.docx', 'delivery.md'})
+        delivery = (output / 'delivery.md').read_text(encoding='utf-8')
+        self.assertIn('待人工确认：请复核披露范围', delivery)
+        self.assertLess(delivery.index('c001'), delivery.index('c003'))
+        tracked = output / 'tracked.docx'
+        parts = package(tracked)
+        self.assertEqual(stories(parts, False, self.author), stories(original, True))
+        self.assertEqual({raw for key, raw in parts.items() if key != docs.DOCUMENT},
+                         {raw for key, raw in original.items() if key != docs.DOCUMENT})
+        revisions = [n for n in docs.xml(parts[docs.DOCUMENT]).iter() if n.tag in docs.REV]
+        self.assertEqual({n.get(q('author')) for n in revisions}, {self.author})
+        self.assertEqual(len({n.get(q('id')) for n in revisions}), len(revisions))
+        clean = self.root / 'accepted.docx'
+        with patch.object(direct_delivery.shutil, 'which', return_value='soffice'), \
+                patch.object(direct_delivery.subprocess, 'run') as command, \
+                patch.object(direct_delivery, 'render_pages', return_value=3):
+            command.return_value.stdout = 'synthetic'
+            check = direct_delivery.deliver(tracked, self.baseline, clean, self.author, 0.7,
+                                            self.area / 'financial-plan.json')
+        self.assertEqual(check['financial_check']['status'], 'passed')
+        self.assertEqual(check['financial_check']['corrected'], 0)
+        self.assertEqual(stories(parts, True), stories(package(clean)))
+        doc = Document(clean)
+        self.assertEqual(doc.paragraphs[6].text, '截至2025年末，发行人合并资产总计为100.00万元。')
+        self.assertTrue(doc.paragraphs[7].runs[0].bold)
+        self.assertEqual([[c.text for c in r.cells] for r in doc.tables[0].rows],
+                         [['项目', '2025年末', '2024年末'], ['资产总计', '100.00', '50.00'], ['负债合计', '60.00', '30.00']])
+        self.assertEqual(package(self.baseline), original)
+        self.assertEqual(self.cli('export', success=False)['error'], 'CHAPTER_DESTINATION_EXISTS')
+
+    def test_export_never_publishes_failed_or_untrusted_inputs(self):
+        self.prepare()
+        for task in ('c001', 'c002', 'c003'):
+            self.submit(task)
+        output = self.root / 'output'
+        with patch.object(docs, 'delivery', side_effect=ValueError('late failure')), \
+                patch('openpyxl.load_workbook', side_effect=AssertionError('second extraction')):
+            with self.assertRaisesRegex(ValueError, 'late failure'):
+                docs.export(self.root, self.run_id, self.input_hash)
+        self.assertFalse(output.exists())
+        report = self.output('c002') / 'report.json'
+        linked = self.root / 'linked.json'
+        os.link(report, linked)
+        with self.assertRaisesRegex(ValueError, 'INVALID_FILE'):
+            docs.export(self.root, self.run_id, self.input_hash)
+        linked.unlink()
+        plan = self.area / 'financial-plan.json'
+        previous = plan.read_bytes()
+        plan.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'INPUT_REVISION_CONFLICT'):
+            docs.export(self.root, self.run_id, self.input_hash)
+        plan.write_bytes(previous)
+        self.baseline.write_bytes(b'stale')
+        with self.assertRaisesRegex(ValueError, 'INPUT_REVISION_CONFLICT'):
+            docs.export(self.root, self.run_id, self.input_hash)
+        self.assertFalse(output.exists())
 
     def test_outline_and_bound_physical_evidence(self):
         tasks = self.prepare()['tasks']

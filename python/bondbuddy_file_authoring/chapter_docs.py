@@ -1,6 +1,7 @@
 """Host-only chapter documents for a locked, same-issuer Direct DOCX update."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -8,10 +9,11 @@ from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
 
 from . import financial_occurrences as finance
-from .check import REV, STORY, package
-from .direct_batch import MAX_OPERATIONS, _workspace_path, material_records
+from .check import REV, STORY, package, resolve_revisions, stories
+from .direct_batch import MAX_OPERATIONS, _edit_target, _workspace_path, material_records, write_tracked
 from .source_outline import paragraph_roles, style_map
 from .word_patch import paragraph_text, paragraphs, q, xml
 
@@ -355,3 +357,89 @@ def merge(root: Path, run_id: str, input_hash: str):
     if not operations or len({op['location'] for op in operations}) != len(operations):
         raise ValueError('CHAPTER_INVALID_MERGE')
     return {'manifest': manifest, 'reports': reports, 'operations': operations}
+
+
+def delivery(merged):
+    lines = ['# 分章滚动更新候选', '', '仅核对清单内的期间和金额。未核实全文事实、法规适用性或排版，待人工复核。']
+    if merged['manifest']['evidence'] == 'direct_cached':
+        lines.append('沿用 Direct 清单，未独立核验公式缓存与工作表可见性。')
+    lines.extend(['', '## 章节自述（未经独立核实）', ''])
+    for report in merged['reports']:
+        lines.append(f"    {report['task_id']} [{report['result']}] {report['summary']}")
+        if report.get('no_change_reason'):
+            lines.append('    未改原因：' + report['no_change_reason'])
+        lines.extend('    待人工确认：' + item for item in report['pending'])
+    raw = ('\n'.join(lines) + '\n').encode('utf-8')
+    if len(raw) > MARKDOWN_LIMIT:
+        raise ValueError('CHAPTER_DELIVERY_TOO_LARGE')
+    return raw
+
+
+def export(root: Path, run_id: str, input_hash: str):
+    merged = merge(root, run_id, input_hash)
+    manifest = merged['manifest']
+    plan_path = root / 'chapters' / 'financial-plan.json'
+    if digest(plan_path) != manifest['plan_sha256']:
+        raise ValueError('INPUT_REVISION_CONFLICT')
+    plan = json.loads(plan_path.read_bytes())
+    data = json.loads((root / 'input.json').read_bytes())
+    source = _workspace_path(root, data['baseline_path'])
+    if digest(source) != data['baseline_sha256']:
+        raise ValueError('INPUT_REVISION_CONFLICT')
+    author = data['revision_author']
+    operations = merged['operations']
+    with fresh_directory(root / 'output') as stage:
+        tracked = stage / 'tracked.docx'
+        write_tracked(source, tracked, author, operations, 'chapter-docs')
+        parts = package(tracked)
+        if stories(parts, False, author) != stories(package(source), True):
+            raise ValueError('WORD_REJECT_MISMATCH')
+        body = resolve_revisions(xml(parts[DOCUMENT]), True).find(q('body'))
+        used = set()
+        for op in operations:
+            target = _edit_target(body, op['location'], used)
+            if '\n'.join(paragraph_text(p) for p in paragraphs(target)) != op['new']:
+                raise ValueError('WORD_ACCEPT_MISMATCH')
+        audit = finance.audit(plan, finance.layout_document(body))
+        if finance.summary(audit)['status'] != 'passed':
+            raise ValueError('CHAPTER_FINANCIAL_MISMATCH')
+        (stage / 'delivery.md').write_bytes(delivery(merged))
+    return {'chapters': len(merged['reports']), 'operations': len(operations),
+            'compared_positions': audit['covered'], 'evidence': manifest['evidence'],
+            'pending': sum(len(r['pending']) for r in merged['reports']),
+            'content_review': 'not_performed', 'render': 'not_run'}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('prepare', 'validate', 'merge', 'export'))
+    parser.add_argument('--root', required=True, type=Path)
+    parser.add_argument('--run-id', required=True)
+    parser.add_argument('--input-hash', required=True)
+    parser.add_argument('--task-id')
+    parser.add_argument('--plan-sha256')
+    args = parser.parse_args()
+    if (args.action == 'validate') != bool(args.task_id) or (args.plan_sha256 and args.action != 'prepare'):
+        parser.error('--task-id is required only for validate; --plan-sha256 is only for prepare')
+    binding = args.root.resolve(), args.run_id, args.input_hash
+    try:
+        if args.action == 'prepare':
+            result = prepare(*binding, args.plan_sha256)
+        elif args.action == 'validate':
+            checked = validate(*binding, args.task_id)
+            result = {'task_id': args.task_id, 'result': checked['report']['result'],
+                      'operations': len(checked['operations']), 'pending': len(checked['report']['pending'])}
+        elif args.action == 'merge':
+            merged = merge(*binding)
+            result = {'chapters': len(merged['reports']), 'operations': len(merged['operations'])}
+        else:
+            result = export(*binding)
+    except (ValueError, OSError, BadZipFile, KeyError, TypeError, ArithmeticError) as exc:
+        error = str(exc) if re.fullmatch(r'(?:INPUT_|WORD_|CHAPTER_)[A-Z_]+(?::[a-z0-9./]+)*', str(exc)) else 'CHAPTER_INVALID_INPUT'
+        print(json.dumps({'version': VERSION, 'ok': False, 'error': error}))
+        raise SystemExit(1) from exc
+    print(json.dumps({'version': VERSION, 'ok': True, **result}))
+
+
+if __name__ == '__main__':
+    main()
