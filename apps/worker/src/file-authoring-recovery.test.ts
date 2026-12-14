@@ -9,6 +9,9 @@ import { emptyUpdateDetails } from '@bondbuddy/contracts';
 import type { StageContext } from './run-pipeline.js';
 import type { UnifiedInput } from './unified-input.js';
 import { fileAuthoringStage } from './file-authoring-stage.js';
+import { loadCodexAdapterConfig } from './codex-adapter.js';
+import { runAuthoringTasks, type AuthoringTask, type AuthoringRuntime } from './authoring-task-runner.js';
+import type { ProviderCallIntent } from '@bondbuddy/api/provider-results';
 import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, recoverFileAuthoringInput, restoreFileAuthoringWork,
   saveFileAuthoringRecovery, FILE_AUTHORING_RECOVERY_STAGE, FILE_AUTHORING_RECOVERY_LIMITS, type FileAuthoringRecovery } from './file-authoring-recovery.js';
 
@@ -30,6 +33,111 @@ function fixture() {
   };
   return { ctx, objects, checkpoint, authorize, writes: () => writes };
 }
+
+function syntheticTask(ctx: StageContext, id: string): AuthoringTask {
+  return {
+    taskId: id, scope: { type: 'chapter', chapterId: id }, runId: ctx.run.id, inputHash: ctx.run.input_hash,
+    name: `synthetic_${id}`, logicalCallId: `synthetic-${id}`, resultSchemaVersion: 'synthetic-v1', recovery: false,
+    instructions: { controlled: false, taskInstructions: `instructions for ${id}` }, tools: ['read_material.py'],
+    input: { prepareFiles: async cwd => {
+      const bytes = Buffer.from(JSON.stringify({ id }));
+      await writeFile(join(cwd, 'input.json'), bytes);
+      return { originals: new Map([['input.json', digest(bytes)]]), hostFiles: new Map([['input.json', bytes]]) };
+    } },
+    expectedOutputs: [{ name: 'result.md', required: true }, { name: 'input.json', required: true, source: 'host' }],
+    finish: async ({ files, missing }) => ({ version: 'synthetic-v1', input_hash: ctx.run.input_hash, files, summary: { missing },
+      ...(missing.length ? { error: 'MISSING_OUTPUT' } : {}) }),
+    validate: (value): value is Awaited<ReturnType<AuthoringTask['finish']>> =>
+      !!value && typeof value === 'object' && 'version' in value && value.version === 'synthetic-v1',
+  };
+}
+
+function syntheticIntent(logicalCallId: string): ProviderCallIntent {
+  return { ...intent, logical_call_id: logicalCallId, call_id: `call-${logicalCallId}`, attempt_no: 1,
+    owner_user_id: 'owner', project_id: 'project', job_id: 'job', run_id: 'run', trace_id: 'run',
+    model_id: 'synthetic', model_config_version: 'test', prompt_snapshot_ref: `prompt-${logicalCallId}` };
+}
+
+test('task runner isolates small inputs and collects only declared files, stopping on missing output', async t => {
+  const { ctx, objects } = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-task-list-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const calls: string[] = [];
+  let active = false;
+  const model: AuthoringRuntime['model'] = options => ({ name: options.name, run: async () => {
+    assert.equal(active, false);
+    active = true;
+    const id = options.logicalCallId.slice('synthetic-'.length), cwd = await mkdtemp(join(root, 'attempt-'));
+    const files = options.fileWorkspace!;
+    assert.equal(files.openAttempt, undefined);
+    assert.equal(files.onFailure, undefined);
+    await files.prepare(cwd);
+    calls.push(id);
+    assert.equal(await readFile(join(cwd, 'task.md'), 'utf8'), `instructions for ${id}`);
+    assert.ok((await options.buildPrompt(ctx)).includes(`instructions for ${id}`));
+    assert.deepEqual((await readdir(cwd)).sort(), ['input.json', 'output', 'read_material.py', 'scratch', 'task.md']);
+    await writeFile(join(cwd, 'output', 'input.json'), 'untrusted');
+    await writeFile(join(cwd, 'output', 'extra.md'), 'not declared');
+    if (id !== 'c') await writeFile(join(cwd, 'output', 'result.md'), id);
+    const value = await files.collect(cwd, syntheticIntent(options.logicalCallId));
+    active = false;
+    return { kind: 'done', value, checkpoint: { logical_call_id: options.logicalCallId } };
+  } });
+  const results = await runAuthoringTasks(ctx, ['a','b','c','d'].map(id => syntheticTask(ctx, id)), { model, config: loadCodexAdapterConfig({}) });
+  assert.deepEqual(calls, ['a','b','c']);
+  assert.deepEqual(results.map(r => r.taskId), calls);
+  for (const { taskId, logicalCallId, candidate, outcome } of results) {
+    assert.ok(candidate && outcome.kind === 'done');
+    assert.equal(candidate, outcome.value);
+    assert.deepEqual(outcome.checkpoint, { logical_call_id: logicalCallId });
+    assert.equal(objects.get(candidate.files['input.json'].key)?.toString(), JSON.stringify({ id: taskId }));
+    if (taskId !== 'c') assert.equal(objects.get(candidate.files['result.md'].key)?.toString(), taskId);
+    else assert.deepEqual(candidate.summary.missing, ['result.md']);
+  }
+  assert.equal(objects.size, 5);
+});
+
+test('task runner rejects aliased checkpoints and foreign bindings, and never resends a pending call', async () => {
+  const { ctx } = fixture(), first = syntheticTask(ctx, 'a'), second = syntheticTask(ctx, 'b');
+  const pending = { kind: 'pause', stage: 'provider_reconcile', reason: 'provider_result_pending' } as const;
+  let calls = 0;
+  const runtime: AuthoringRuntime = { config: loadCodexAdapterConfig({}), model: options => ({ name: options.name,
+    run: async () => { calls++; return pending; } }) };
+  for (const key of ['taskId','name','logicalCallId'] as const)
+    await assert.rejects(runAuthoringTasks(ctx, [first, { ...second, [key]: first[key] }], runtime), /INPUT_REVISION_CONFLICT/);
+  await assert.rejects(runAuthoringTasks(ctx, [{ ...first, inputHash: 'b'.repeat(64) }], runtime), /INPUT_REVISION_CONFLICT/);
+  assert.equal(calls, 0);
+  const results = await runAuthoringTasks(ctx, [first, second], runtime);
+  assert.equal(calls, 1);
+  assert.equal(results[0].outcome, pending);
+});
+
+test('task runner refuses to collect or capture another attempt or modified input', async t => {
+  const f = fixture(), root = await mkdtemp(join(tmpdir(), 'bb-task-failure-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const task: AuthoringTask = { ...syntheticTask(f.ctx, 'whole'), scope: { type: 'whole' }, logicalCallId: intent.logical_call_id };
+  const call = syntheticIntent(task.logicalCallId);
+  f.ctx.lease.checkpoint.file_authoring_recovery_captures = { [call.call_id]: {} };
+  const captures: unknown[] = [];
+  await runAuthoringTasks(f.ctx, [task], { config: loadCodexAdapterConfig({}), checkpoint: f.checkpoint,
+    beginStage: async () => {}, capture: async (_pool, _lease, _id, _logical, outcome) => { captures.push(outcome); },
+    model: options => ({ name: options.name, run: async () => {
+      const files = options.fileWorkspace!;
+      const first = await mkdtemp(join(root, 'first-')), retry = await mkdtemp(join(root, 'retry-'));
+      await files.prepare(first);
+      const deadline = files.deadlineAt;
+      await files.prepare(retry);
+      assert.equal(files.deadlineAt, deadline);
+      await assert.rejects(files.collect(first, call), /INPUT_REVISION_CONFLICT/);
+      await writeFile(join(retry, 'input.json'), 'modified');
+      await assert.rejects(files.collect(retry, call), /INPUT_REVISION_CONFLICT/);
+      await assert.rejects(files.onFailure!(retry, call), /INPUT_REVISION_CONFLICT/);
+      return { kind: 'stopped' };
+    } }) });
+  assert.deepEqual(captures, [{ state: 'failed', failure_code: 'input_conflict' }]);
+  assert.equal(f.writes(), 0);
+  assert.equal(f.objects.size, 0);
+});
+
 async function workspace(root: string) {
   await mkdir(join(root, 'scratch/ocr'), { recursive: true }); await mkdir(join(root, 'output'));
   const input = Buffer.from(JSON.stringify({ version: 'test', input_hash: 'a'.repeat(64), format_tools: {}, revision_date: '2026-11-13T01:00:00.000Z' }));
