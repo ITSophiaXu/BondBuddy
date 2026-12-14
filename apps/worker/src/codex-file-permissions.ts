@@ -12,6 +12,7 @@ export function filePermissionArgs(cwd: string, readRoots: readonly string[] = [
   const filesystem: Record<string, string> = { ':minimal': 'read', [cwd]: 'read', [join(cwd,'scratch')]: 'write',
     [join(cwd,'output')]: 'write', '/opt/venv': 'read', '/opt/codex': 'read', '/app/python': 'read', '/proc': 'deny' };
   for (const root of readRoots) {
+    // A read root inside (or equal to) cwd would shadow the cwd/scratch/output rules; refuse to run instead.
     if (root === cwd || root.startsWith(join(cwd, '/')) || filesystem[root]) throw Error('AUTHORING_FILE_SANDBOX_UNAVAILABLE');
     filesystem[root] = 'read';
   }

@@ -1,5 +1,5 @@
 import { chmodSync, readdirSync, rmSync, lstatSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { digest, readBlobToFile } from '@bondbuddy/api/data';
 import type { StageContext } from './run-pipeline.js';
@@ -25,10 +25,19 @@ export const WORKSPACE_MANIFEST = '.workspace.json';
 export const SHARED_LINKS = ['materials', 'knowledge'] as const;
 const READ_PROBE = '.read-probe';
 
-/** Roots created by this process; removed on exit and never swept while alive. */
+/**
+ * Run roots created by THIS process. The exit hook removes them (normal exit, uncaught error, drained stop),
+ * and `sweepRunWorkspaces` never touches them even when they look old. Roots of a killed process are not in
+ * this set any more after a restart, which is exactly what the start-up sweep is for.
+ */
 const live = new Set<string>();
 let exitHook = false;
 
+/**
+ * shared/ directories are sealed to 0500 so nothing can add, remove or rename inputs while tasks run. A
+ * directory without the write bit cannot have entries unlinked, so removal first reopens every directory
+ * (links are not followed: a link inside a task cwd must never make us chmod its target).
+ */
 function makeWritable(path: string) {
   try {
     const s = lstatSync(path);
@@ -45,18 +54,30 @@ export function removeTreeSync(path: string) {
   rmSync(path, { recursive: true, force: true });
 }
 
+/**
+ * cwd/.workspace.json, written by the host (0400; the cwd itself is read-only to the agent in the bb_file
+ * profile). It is the only source of truth for which links in a cwd lead to shared inputs.
+ */
 export type SharedLinkManifest = {
   version: 'run-workspace-v1';
+  /** link name in cwd -> absolute target inside a read root, e.g. materials -> <run>/shared/materials */
   links: Record<string, string>;
+  /** directories the task may read outside its cwd (the run's shared/) */
   read_roots: string[];
+  /** shared direct-material index, present once the first task has built it */
   material_index?: string;
 };
 
 export class RunWorkspace {
+  /** <base>/run-<random>; created lazily by the first stage that needs it. */
   private root?: string;
+  /** Lease + run + locked input this workspace belongs to (see open). */
   private binding?: string;
-  private readonly files = new Map<string, string>();      // shared-relative path -> sha256
-  private writes: Promise<unknown> = Promise.resolve();      // serialises writes into shared/
+  /** shared-relative path -> sha256 of what was placed there; a path is written at most once per run. */
+  private readonly files = new Map<string, string>();
+  /** Promise chain that serialises every write into shared/ (reads never wait on it). */
+  private writes: Promise<unknown> = Promise.resolve();
+  /** Memoised financial build: concurrent first tasks await the same build instead of running Python twice. */
   private financial?: Promise<{ plan: Buffer; index?: string }>;
   private disposed = false;
 
@@ -67,7 +88,15 @@ export class RunWorkspace {
   get shared() { return this.root ? join(this.root, 'shared') : undefined; }
   get host() { return this.root ? join(this.root, 'host') : undefined; }
 
-  /** Create (once) and bind to this lease and locked input; a different run or input never reuses it. */
+  /**
+   * Create the run root once and bind it to this lease and locked input.
+   *
+   * Binding: lease token + run + owner + project + input revision + input hash. Inputs in shared/ were
+   * verified for exactly that input; another lease (retry on another worker, restart) or a revised input
+   * must start cold instead of trusting bytes it did not verify, so any mismatch is INPUT_REVISION_CONFLICT.
+   * Layout: shared/ (sealed), host/ (private), tasks/ (adapter attempts); a random name avoids collisions
+   * between leases on the same host. `.read-probe` gives the sandbox self-test a known file to read.
+   */
   async open(ctx: StageContext, base?: string): Promise<string> {
     if (this.disposed) throw Error('AUTHORING_WORKSPACE_CLOSED');
     if (base) {
@@ -96,18 +125,31 @@ export class RunWorkspace {
     return root;
   }
 
-  /** Directory under which the model adapter creates its per-attempt cwd/home. */
+  /**
+   * Directory under which the model adapter creates its per-attempt cwd/home (run-<id>/tasks/attempt-<id>).
+   * Keeping attempts inside the run root puts the whole lease under one directory: one removal at the end,
+   * one directory for the sweep. The adapter still deletes each attempt directory when the call ends.
+   */
   async tasksDir(ctx: StageContext, base?: string) { return join(await this.open(ctx, base), 'tasks'); }
 
-  /** shared/ is the only extra path granted to the sandbox, read-only. */
+  /**
+   * Paths granted to the bb_file sandbox in addition to cwd: shared/ only, read-only. host/ (frozen plan,
+   * staging) and tasks/ (other attempts, Codex homes) stay invisible to the agent.
+   */
   readRoots(): string[] { return this.shared ? [this.shared] : []; }
 
+  /** Close shared/ for writes: directories 0500, files are already 0400. Readers are unaffected. */
   private async seal() {
     const shared = this.shared!;
     for (const dir of [...SHARED_LINKS, 'financial']) await chmod(join(shared, dir), 0o500);
     await chmod(shared, 0o500);
   }
 
+  /**
+   * Run one write into shared/ exclusively: wait for earlier writes, reopen the directories, write, and seal
+   * again even when the write fails. Tasks that are reading meanwhile keep reading: placing a file is an
+   * atomic rename and existing files never change.
+   */
   private async unsealed<T>(work: () => Promise<T>): Promise<T> {
     const run = this.writes.then(async () => {
       const shared = this.shared!;
@@ -119,6 +161,11 @@ export class RunWorkspace {
     return run;
   }
 
+  /**
+   * Absolute destination for a shared-relative path. Only materials/, knowledge/ and financial/ are allowed,
+   * with plain names (no '.', '..', empty segments or separators), so a caller can never write outside
+   * shared/ or overwrite the probe.
+   */
   private target(path: string) {
     const [top] = path.split('/');
     if (!/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/.test(path) || path.split('/').some(p => p === '.' || p === '..')
@@ -135,6 +182,10 @@ export class RunWorkspace {
     return known === sha256;
   }
 
+  /**
+   * Move a fully written and verified staging file into shared/. staging lives in host/ on the same
+   * filesystem, so rename is atomic: a reader sees either no file or the complete read-only file.
+   */
   private async place(path: string, staged: string) {
     const target = this.target(path);
     await mkdir(dirname(target), { recursive: true, mode: 0o700 });
@@ -142,7 +193,14 @@ export class RunWorkspace {
     await rename(staged, target);
   }
 
-  /** Download a private blob into shared/ once per run; later calls with the same path and hash are free. */
+  /**
+   * Download a private Blob into shared/ once per run; later calls with the same path and hash return false
+   * without any I/O (retries, repair rounds and other tasks of the lease). Flow: validate the path, fast
+   * check, then inside the write lock check again (another task may have placed it while we waited), stream
+   * the Blob to host/staging, compare its SHA-256 with the pinned hash, and publish it atomically.
+   * Cancellation is checked right before the download, the only expensive step.
+   * Returns true when this call downloaded the file.
+   */
   async putBlob(ctx: StageContext, path: string, objectKey: string, sha256: string, max: number): Promise<boolean> {
     await this.open(ctx);
     this.target(path);
@@ -161,7 +219,10 @@ export class RunWorkspace {
     });
   }
 
-  /** Small host-generated inputs (knowledge text) go through the same once-per-run rule. */
+  /**
+   * Host-generated inputs (knowledge markdown) follow the same once-per-run rule; the hash is computed
+   * from the bytes, so the same text under the same name is a no-op and a different text is a conflict.
+   */
   async putBytes(ctx: StageContext, path: string, bytes: Buffer): Promise<boolean> {
     await this.open(ctx);
     this.target(path);
@@ -178,9 +239,11 @@ export class RunWorkspace {
   }
 
   /**
-   * Build the direct financial index once per run. `build` runs in the first task's cwd; its material index is
-   * published read-only to shared/financial and its frozen plan is kept in host/. Later tasks receive the plan
-   * (their own scratch copy) and search the shared index.
+   * Build the direct financial index once per run. `build` runs `direct_batch.py index` in the first task's
+   * cwd (the slow step: it reads every material); its material index is published read-only to
+   * shared/financial and its frozen plan is kept in host/. Later tasks get `built: false` and copy plan and
+   * index into their own scratch, so the agent sees the same files as before and recovery snapshots are
+   * unchanged. A failed build is forgotten, so the next attempt tries again instead of reusing the failure.
    */
   async financialOnce(build: () => Promise<{ plan: Buffer; index?: string }>): Promise<{ plan: Buffer; index?: string; built: boolean }> {
     let built = false;
@@ -191,7 +254,6 @@ export class RunWorkspace {
       if (result.index) {
         index = await this.unsealed(async () => {
           const staged = join(this.host!, 'staging', `material-index-${process.pid}`);
-          const { copyFile } = await import('node:fs/promises');
           await copyFile(result.index!, staged);
           await this.place('financial/direct-material-index.jsonl', staged);
           return join(this.shared!, 'financial', 'direct-material-index.jsonl');
@@ -204,7 +266,13 @@ export class RunWorkspace {
     catch (error) { this.financial = undefined; throw error; }
   }
 
-  /** Link cwd/materials and cwd/knowledge to shared/ and declare the links for the path checks. */
+  /**
+   * Give a task cwd its inputs without copying: cwd/materials and cwd/knowledge become links into shared/
+   * (junctions on Windows, which need no privilege), and cwd/.workspace.json declares them. Path checks in
+   * TypeScript (workspace-paths.ts) and Python (workspace_paths.py) accept a shared file only through such a
+   * declared link that still resolves to its declared target, so an undeclared or redirected link is refused.
+   * input.json deliberately contains no shared path: repair rounds compare it field by field across leases.
+   */
   async attach(cwd: string): Promise<SharedLinkManifest> {
     const shared = this.shared;
     if (!shared) throw Error('AUTHORING_WORKSPACE_CLOSED');
@@ -222,6 +290,7 @@ export class RunWorkspace {
     return manifest;
   }
 
+  /** End of the lease: wait for a pending write, then remove the whole run tree (reopening sealed dirs). */
   async dispose() {
     this.disposed = true;
     await this.writes;

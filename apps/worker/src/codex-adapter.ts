@@ -1053,6 +1053,8 @@ async function containedModelCall(input: ContainedCallInput, journal: CodexJourn
         if(input.fileWorkspace){
           if(input.output.kind!=='text' || input.materialTools || persistent)throw new CodexAdapterError('MODEL_ADAPTER_CONFIG_INVALID');
           await input.fileWorkspace.prepare(cwd);
+          // Read after prepare: the stage creates the run's shared/ while preparing. The same list feeds the
+          // permission profile and the boundary self-test, so the agent is granted exactly what was tested.
           readRoots=input.fileWorkspace.readRoots?.()??[];
           await verifyFilePermissions(c,cwd,home,readRoots);
         }

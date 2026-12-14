@@ -21,6 +21,7 @@ class WorkspacePathError(ValueError):
 
 
 def _manifest(root: Path) -> dict | None:
+    """cwd/.workspace.json (host-written, read-only), or None for a legacy cwd without shared inputs."""
     path = root / MANIFEST
     if not path.exists() and not path.is_symlink():
         return None
@@ -35,6 +36,7 @@ def _manifest(root: Path) -> dict | None:
 
 
 def shared_links(root: Path) -> dict[str, Path]:
+    """Declared link name -> real target; every target must lie inside a declared read root."""
     data = _manifest(root)
     if not data:
         return {}
@@ -59,6 +61,8 @@ def resolve_input(root: Path, relative: str) -> Path:
     if any(p in ('', '.', '..') for p in parts):
         raise WorkspacePathError('工作台相对路径无效')
     root = root.resolve()
+    # A declared link (materials/, knowledge/) must still resolve to its declared shared target; the walk then
+    # continues from that target. Anything else keeps the old rule and starts at the task cwd.
     declared = shared_links(root).get(parts[0]) if len(parts) > 1 else None
     if declared is not None:
         link = root / parts[0]
@@ -67,6 +71,7 @@ def resolve_input(root: Path, relative: str) -> Path:
         base, rest = declared, parts[1:]
     else:
         base, rest = root, parts
+    # No further component may be a link, and the final path must resolve to itself inside its base.
     current = base
     for part in rest:
         current = current / part

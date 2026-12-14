@@ -156,6 +156,8 @@ def index(root: Path):
 def search(root: Path, terms: list[str], per_term: int):
     if not terms or len(terms) > 40 or any(not term.strip() or len(term) > 120 for term in terms):
         raise ValueError('一次提供 1–40 个检索词，每词不超过 120 字符')
+    # The task's own scratch copy (always present for worker tasks and restored snapshots), else the run's
+    # shared read-only index declared in .workspace.json.
     target = material_index(root)
     if not target.is_file():
         raise ValueError('先运行 index 建立一次性材料索引')
