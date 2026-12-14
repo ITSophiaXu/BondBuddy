@@ -39,6 +39,10 @@ def _workspace_path(root: Path, relative: str) -> Path:
 def _records(root: Path):
     data = json.loads((root / 'input.json').read_text(encoding='utf-8'))
     sources = [*data['materials'], *({'path': item['local_path']} for item in data.get('knowledge', []))]
+    yield from material_records(root, sources)
+
+
+def material_records(root: Path, sources, *, literal_xlsx=False):
     for material in sources:
         path = _workspace_path(root, material['path'])
         suffix = path.suffix.lower()
@@ -78,11 +82,15 @@ def _records(root: Path):
         elif suffix == '.xlsx':
             from openpyxl import load_workbook
             from urllib.parse import quote
-            workbook = load_workbook(path, read_only=True, data_only=True)
+            workbook = load_workbook(path, read_only=True, data_only=not literal_xlsx)
             try:
                 for sheet in workbook:
+                    if literal_xlsx and sheet.sheet_state != 'visible':
+                        raise ValueError('CHAPTER_HIDDEN_SHEET')
                     financial_rows=[]; preamble=[]; start=None
                     for row_no, row in enumerate(sheet, 1):
+                        if literal_xlsx and any(c.data_type in {'f', 'e'} for c in row):
+                            raise ValueError('CHAPTER_NON_LITERAL_XLSX')
                         cells = [f'{cell.coordinate}={cell.value}' for cell in row if cell.value is not None]
                         if start is None:
                             preamble.extend(str(c.value) for c in row if c.value is not None)

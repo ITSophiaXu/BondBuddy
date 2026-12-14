@@ -162,12 +162,8 @@ def heading_role(paragraph, styles):
     return None
 
 
-def _outline(parts):
-    if 'word/document.xml' not in parts:
-        return {'headings': [], 'toc': [], 'formulas': []}
-    root = resolve_revisions(xml(parts['word/document.xml']), True)
-    styles = style_map(parts)
-    result = {'headings': [], 'toc': [], 'formulas': []}
+def paragraph_roles(root, styles):
+    """Yield roles on the caller's tree so physical body offsets stay intact."""
     field_stack = []
     for index, p in enumerate(root.iter(q('p'))):
         # TOC fields often span multiple paragraphs without a TOC style.
@@ -190,7 +186,16 @@ def _outline(parts):
         if not text:
             continue
         role = heading_role(p, styles)
-        if in_toc or (role and role['kind'] == 'toc'):
+        yield index, p, text, {'kind': 'toc'} if in_toc else role
+
+
+def _outline(parts):
+    if 'word/document.xml' not in parts:
+        return {'headings': [], 'toc': [], 'formulas': []}
+    root = resolve_revisions(xml(parts['word/document.xml']), True)
+    result = {'headings': [], 'toc': [], 'formulas': []}
+    for index, p, text, role in paragraph_roles(root, style_map(parts)):
+        if role and role['kind'] == 'toc':
             # Page-number changes are pagination, not outline changes.
             text = re.sub(r'(?:\t+|[.．·…]{2,}|\s{2,})\s*(?:\d+|[ivxlcdm]+)\s*$', '', text, flags=re.I).strip()
             if text:
