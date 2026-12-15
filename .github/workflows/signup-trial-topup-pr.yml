@@ -1,0 +1,68 @@
+name: Signup trial and direct topup
+on:
+  pull_request:
+    branches: [development/v1.0.3]
+    paths:
+      - 'apps/api/src/**'
+      - 'apps/web/**'
+      - 'packages/contracts/**'
+      - '.github/workflows/signup-trial-topup-pr.yml'
+permissions:
+  contents: read
+concurrency:
+  group: signup-trial-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  signup-topup-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BB_TEST_DATABASE_URL: postgresql://bondbuddy:synthetic-ci-only@127.0.0.1:5432/bb_signup_trial
+    services:
+      postgres:
+        image: postgres:16.10
+        env:
+          POSTGRES_USER: bondbuddy
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: bb_signup_trial
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd 'pg_isready -U bondbuddy -d bb_signup_trial'
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Build candidate
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -w @bondbuddy/contracts
+          npm run build -w @bondbuddy/domain
+          npm run build -w @bondbuddy/rule-pack-registry
+          npm run build -w @bondbuddy/rule-applicability-context
+          npm run build -w @bondbuddy/api
+          npm run build -w @bondbuddy/web
+          npm run check:contracts
+      - name: Migrate isolated synthetic database
+        run: DATABASE_URL="$BB_TEST_DATABASE_URL" node db/migrate.mjs
+      - name: Signup, topup and historical rights regression
+        run: |
+          set -o pipefail
+          node --test apps/api/dist/signup-trial-topup.pg.test.js apps/api/dist/account.test.js apps/api/dist/payments.pg.test.js apps/api/dist/payment-refunds.pg.test.js apps/api/dist/payment-reconciliation.pg.test.js apps/api/dist/subscriptions.pg.test.js apps/api/dist/subscriptions-annual.pg.test.js apps/api/dist/subscription-changes.pg.test.js | tee "$RUNNER_TEMP/signup-trial.tap"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          const tap=readFileSync(process.env.RUNNER_TEMP+'/signup-trial.tap','utf8');
+          const n=k=>Number([...tap.matchAll(new RegExp('^# '+k+' (\\d+)$','gm'))].at(-1)?.[1]);
+          assert.ok(n('tests')>0);assert.equal(n('tests'),n('pass'));
+          for(const k of ['fail','skipped','cancelled','todo'])assert.equal(n(k),0);
+          JS
+      - name: Registration and topup browser checks
+        working-directory: apps/web
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test tests/subscription-account.spec.ts --grep 'signup trial policy'

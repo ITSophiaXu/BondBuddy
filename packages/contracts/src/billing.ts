@@ -16,6 +16,9 @@ export const INITIAL_FIXED_PRICES: Record<keyof typeof AUTHORING_BILLING_TASKS, 
   interim: 17900, annual: 27900, two_years: 48900, three_years: 68900,
   migration: 64900, migration_two_years: 85900, migration_three_years: 105900, new_authoring: 159900
 };
+/** One lifetime registration grant; purchased points remain CNY 1 = 100 points. */
+export const SIGNUP_TRIAL_POINTS = 50_000;
+
 export const RECHARGE_PACKS = [
   { id: 'cny200', amount_fen: 20000, points: 20000 },
   { id: 'cny500', amount_fen: 50000, points: 52500 },

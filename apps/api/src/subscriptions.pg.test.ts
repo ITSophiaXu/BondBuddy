@@ -99,7 +99,7 @@ test('synthetic subscriptions share the wallet, retain original cash rights, ref
     await t.test('legacy HTTP replays only the exact owner rejection and can never create a new subscription payment',async()=>{
       const who=await owner(),foreign=await owner(),active=await buy(who),input={request_id:uid(),plan_id:'professional',provider:'wechat'};
       const app=Fastify(),actor=async(r:any)=>r.headers['x-synthetic-owner']??who,headers={[BILLING_WIRE_HEADER]:LEGACY_BILLING_WIRE_VERSION};
-      installBillingWire(app,{db:()=>pool,owner:actor});installSubscriptions(app,pool,actor,true,[provider]);
+      installBillingWire(app,{db:()=>pool,owner:actor});installSubscriptions(app,pool,actor,true,[provider],true); // explicit legacy sales compatibility fixture
       app.setErrorHandler((e:any,_r,reply)=>reply.code(e.status??e.statusCode??500).send({code:e.code}));
       const post=(payload:object,extraHeaders:Record<string,string>={},url='/api/v1/subscriptions')=>app.inject({method:'POST',url,headers:extraHeaders,payload});
       try{
