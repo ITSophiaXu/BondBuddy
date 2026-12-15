@@ -32,3 +32,19 @@ Issue：#2021。开发基线：development/v1.0.3，4ed43e573e2d9a597a49af1ef0c8
 | 390×960 | ![原型手机](prototype-390-0.png) | ![实现手机](implementation-390-0.png) |
 
 开发与自测完成，尚未部署，待统一发布；用户验收待进行。
+## 历史募集书及上传前格式说明补充（2026-12-15）
+
+用户反馈独立的历史／参考募集书组件仍只提示 DOCX，没有解释旧版 DOC 的处理方式；同时要求材料上传前直接展示支持格式。本补充修改 prospectus-panel.ts 和 main.ts：
+
+- 历史／参考募集书上传前说明支持 .docx，并提示旧版 .doc 用 Word/WPS 打开后另存为 .docx；选择 .doc（含大写 .DOC）后给出相同指引，指向已有“重新选择”按钮。
+- 每个可选择文件的材料入口旁新增支持格式：Word（.docx）、Excel（.xlsx）、PDF、CSV、TXT、图片（.png、.jpg、.jpeg）与100MB上限。选择框以 aria-describedby 关联对应的可见说明。
+- 格式支持范围不变；历史募集书仍仅支持 .docx，不把财务材料支持的 .xlsx/PDF 等错误地列入历史稿入口。
+
+验证：web TypeScript/Vite 构建通过；现有历史稿/材料上传浏览器检查11 passed、0 failed、0 skipped；现有历史稿原型对照检查1 passed。额外复用现有 fixture 在1440/390视口检查：旧版历史稿拒绝且没有任何写请求；重新选择 .docx 可以保存；11个材料选择框逐一有格式说明与无障碍关联，共22项说明检查通过。均为synthetic材料与mock API，未调用模型，未执行真实Office转换；未新增自动化测试文件。
+
+原型仍为开发基线4ed43e57中的 prospectus-reference.html；唯一有意偏离是用户本次明确要求的新提示及格式说明。原型/实现同尺寸截图如下。
+
+| 视口 | 原型 | 实现（上传前说明） | 旧版 DOC 提示 | 财务材料格式说明 |
+| --- | --- | --- | --- | --- |
+| 1440×960 | ![原型桌面](prototype-empty-1440.png) | ![实现桌面](implementation-empty-1440.png) | ![旧DOC桌面](legacy-reference-1440.png) | ![材料桌面](material-formats-1440.png) |
+| 390×960 | ![原型手机](prototype-empty-390.png) | ![实现手机](implementation-empty-390.png) | ![旧DOC手机](legacy-reference-390.png) | ![材料手机](material-formats-390.png) |
