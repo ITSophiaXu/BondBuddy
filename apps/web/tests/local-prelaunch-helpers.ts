@@ -130,7 +130,7 @@ export async function registerSynthetic(page: Page, config: PrelaunchConfig) {
   // This agreement belongs only to the isolated synthetic account and terms version.
   await page.getByRole('link', { name: '注册', exact: true }).click();
   await expect(page.locator('#terms-version')).toHaveText(config.terms);
-  await page.getByLabel('手机号或用户名', { exact: true }).fill(username);
+  await page.getByLabel('用户名', { exact: true }).fill(username);
   await page.getByLabel('密码', { exact: true }).fill(password);
   await page.getByLabel('确认密码', { exact: true }).fill(password);
   await page.locator('#reg-agree').check();

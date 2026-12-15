@@ -5,11 +5,9 @@ import type { Pool, PoolClient } from 'pg';
 import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, RUN_STATES, schemas } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
-import { loginIdentity, normalizePhone } from './phone-identity.js';
-import { consumePhoneChallenge, issuePhoneChallenge } from './phone-registration.js';
-import type { PhoneRegistration } from './tencent-sms.js';
+import type { PhoneVerification } from './tencent-sms.js';
 
-export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string; phoneRegistration?: PhoneRegistration | null };
+export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string; phoneVerification?: PhoneVerification | null };
 export const passwordOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
 const dummyHash = argon2.hash(randomBytes(32), passwordOptions);
 const loginError = () => new Problem(401,'UNAUTHENTICATED','Invalid username or password');
@@ -17,6 +15,11 @@ const loginError = () => new Problem(401,'UNAUTHENTICATED','Invalid username or 
 const passwordError = () => new Problem(403,'PASSWORD_INVALID','Current password is incorrect');
 const terminalRunStates = ['succeeded','test_completed','failed','cancelled','rejected'];
 const activeRunStates = RUN_STATES.filter(state => !terminalRunStates.includes(state));
+function username(raw: string) {
+  const value=raw.toLowerCase();
+  if(!/^[a-z][a-z0-9_]{2,31}$/.test(value)) throw new Problem(422,'VALIDATION_FAILED','Username must be 3–32 ASCII letters, digits or underscores and start with a letter');
+  return value;
+}
 export function passwordValid(value: string) {
   return typeof value==='string' && value.length>=12 && value.length<=128 && Buffer.byteLength(value,'utf8')<=512 && !/[\u0000-\u001f\u007f]/.test(value);
 }
@@ -115,41 +118,33 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
   });
   app.post('/api/v1/auth/register',{schema:{body:schemas.RegisterRequest}},async(request,reply)=>{
     origin(request,config.allowedOrigin);json(request);
-    if(!config.termsVersion || !config.phoneRegistration)throw unavailable();
-    const b=request.body as {phone:string;challenge_id:string;code:string;password:string;accepted_terms_version:string};
-    const phone=normalizePhone(b.phone),name=phone.slice(3);
+    if(!config.termsVersion)throw unavailable();
+    const b=request.body as {username:string;password:string;accepted_terms_version:string};
+    const name=username(b.username);
     if(!passwordValid(b.password))throw new Problem(422,'VALIDATION_FAILED','Password must be 12–128 characters without control characters');
     if(b.accepted_terms_version!==config.termsVersion)throw new Problem(422,'AGREEMENT_REQUIRED','Current agreement version required');
+    const hash=await argon2.hash(b.password,passwordOptions);
     const result=await transaction(db,async client=>{
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`phone-register:${phone}`]);
-      const failure=await consumePhoneChallenge(client,config.phoneRegistration!,{...b,phone});
-      if(failure)return failure;
-      const hash=await argon2.hash(b.password,passwordOptions);
       const userId=uid(), eventId=uid();
-      const inserted=await client.query('INSERT INTO bb_users(id,username,phone_e164,phone_verified_at) VALUES($1,$2,$3,now()) ON CONFLICT DO NOTHING RETURNING id',[userId,name,phone]);
-      if(!inserted.rowCount)return new Problem(409,'IDEMPOTENCY_CONFLICT','Phone number already belongs to an account; sign in or contact support');
+      const inserted=await client.query('INSERT INTO bb_users(id,username) VALUES($1,$2) ON CONFLICT(username) DO NOTHING RETURNING id',[userId,name]);
+      if(!inserted.rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Username unavailable');
       await client.query('INSERT INTO bb_password_credentials(user_id,password_hash) VALUES($1,$2)',[userId,hash]);
-      await client.query('INSERT INTO bb_registration_events(user_id,event_id) VALUES($1,$2)',[userId,eventId]);
+      await client.query('INSERT INTO bb_registration_events(user_id,event_id,phone_reward_pending) VALUES($1,$2,true)',[userId,eventId]);
       await client.query('INSERT INTO bb_agreement_acceptances(user_id,terms_version,registration_event_id) VALUES($1,$2,$3)',[userId,b.accepted_terms_version,eventId]);
-      await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[eventId,userId,'user',userId,'user.registered',{user_id:userId,registration_event_id:eventId}]);
+      // Creating another username must not trigger welcome-credit consumers. The original
+      // registration event is published once, only after this account verifies a unique phone.
+      await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[uid(),userId,'user',userId,'user.account_created',{user_id:userId,registration_event_id:eventId}]);
       const created=await newSession(client,userId);
       await recordOperation(client,{owner:userId,requestId:request.id,traceId:request.id,kind:'auth_register',status:'submitted'});
       return created;
     });
-    if(result instanceof Problem)throw result;
     issueCookies(reply,result.access,result.refresh,result.csrfToken,result.refreshExpiry);
     return reply.code(201).send({user_id:result.userId,expires_at:result.accessExpiry.toISOString(),session_status:'active'});
-  });
-  app.post('/api/v1/auth/phone/challenges',{schema:{body:schemas.PhoneChallengeRequest,response:{201:schemas.PhoneChallengeResponse}}},async(request,reply)=>{
-    origin(request,config.allowedOrigin);json(request);
-    if(!config.termsVersion || !config.phoneRegistration)throw new Problem(503,'CAPABILITY_NOT_READY','Phone registration is not configured');
-    const result=await issuePhoneChallenge(db,config.phoneRegistration,(request.body as {phone:string}).phone,request.ip);
-    return reply.header('cache-control','no-store').code(201).send(result);
   });
   app.post('/api/v1/auth/login',{schema:{body:schemas.LoginRequest}},async(request,reply)=>{
     origin(request,config.allowedOrigin);json(request);
     const b=request.body as {username:string;password:string};
-    const name=loginIdentity(b.username);
+    const name=username(b.username);
     if(Buffer.byteLength(b.password,'utf8')>512)throw loginError();
     const source=request.ip; // Fastify's trusted remote address; never trust an arbitrary forwarded header.
     const result=await transaction(db,async client=>{
@@ -193,12 +188,12 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
   });
   app.get('/api/v1/account',async(request,reply)=>{
     const p=await session(request,config);
-    const q=await db.query(`SELECT u.id,u.username,u.phone_e164,u.created_at,c.updated_at AS password_updated_at,
+    const q=await db.query(`SELECT u.id,u.username,u.phone_e164,u.phone_verified_at,u.created_at,c.updated_at AS password_updated_at,
       (SELECT a.terms_version FROM bb_agreement_acceptances a WHERE a.user_id=u.id ORDER BY a.accepted_at DESC LIMIT 1) AS accepted_terms_version
       FROM bb_users u LEFT JOIN bb_password_credentials c ON c.user_id=u.id WHERE u.id=$1`,[p.userId]);
     const u=q.rows[0];
     reply.header('cache-control','no-store');
-    return {user_id:u.id,username:u.username,phone_masked:maskPhone(u.phone_e164),status:'active',created_at:date(u.created_at),accepted_terms_version:u.accepted_terms_version ?? null,current_terms_version:config.termsVersion ?? null,password_updated_at:u.password_updated_at ? date(u.password_updated_at) : null,self_service_recovery:'unavailable',support_contact:config.supportContact ?? null};
+    return {user_id:u.id,username:u.username,phone_masked:maskPhone(u.phone_e164),phone_verified:!!u.phone_verified_at,status:'active',created_at:date(u.created_at),accepted_terms_version:u.accepted_terms_version ?? null,current_terms_version:config.termsVersion ?? null,password_updated_at:u.password_updated_at ? date(u.password_updated_at) : null,self_service_recovery:u.phone_verified_at?'phone_sms':'unavailable',support_contact:config.supportContact ?? null};
   });
   app.get('/api/v1/account/sessions',async(request,reply)=>{
     const p=await session(request,config);

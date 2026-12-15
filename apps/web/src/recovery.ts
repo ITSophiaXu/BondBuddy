@@ -3,6 +3,7 @@ import { ApiClient, ApiError, friendlyError, type Dto } from './api';
 import type { ErrorOperation } from './user-facing-error';
 import { date, esc } from './ui';
 import { PASSWORD_HELP, USERNAME_PATTERN } from './register';
+import { renderPhonePasswordReset } from './phone-verification';
 const labels:Record<typeof RECOVERY_CHANNEL_KINDS[number],string>={email:'邮箱',support_chat:'原客服会话（如微信号）'};
 const errorText=(error:unknown,operation:ErrorOperation)=>error instanceof ApiError && error.code==='CHALLENGE_INVALID'?'确认码或链接无效、已使用或已过期，请联系原客服重新核验。':error instanceof ApiError && error.status===404?'记录不可用，或当前账号没有处理权限。':friendlyError(error,operation);
 const policy='只能通过事先绑定的联系方式核验账号归属。没有可靠旧记录时不能重置，原账号资料仍保留。';
@@ -75,13 +76,17 @@ function mountSupport(api:ApiClient,root:HTMLElement,live:()=>boolean) {
 }
 
 export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'request'|'reset',token:string|undefined,live:()=>boolean,done:()=>void) {
+  if(mode==='request')return renderPhonePasswordReset(api,root,live,()=>void renderManualRecoveryPage(api,root,mode,token,live,done));
+  return renderManualRecoveryPage(api,root,mode,token,live,done);
+}
+async function renderManualRecoveryPage(api:ApiClient,root:HTMLElement,mode:'request'|'reset',token:string|undefined,live:()=>boolean,done:()=>void) {
   root.innerHTML=`<main id="main" class="closed-layout" tabindex="-1"><section class="panel form-panel"><a class="brand" href="#/">BondBuddy</a><h1>${mode==='reset'?'设置新密码':'人工找回账号'}</h1><p class="muted">${mode==='reset'?'新密码设置成功后，所有旧会话将退出。':policy}</p><div id="recovery-public-body"><p role="status">正在读取找回信息…</p></div><p id="recovery-public-message" class="form-message" role="status"></p><a class="back-link" href="#/">返回登录</a></section></main>`;
   const body=root.querySelector<HTMLElement>('#recovery-public-body')!,message=root.querySelector<HTMLElement>('#recovery-public-message')!;
   let info:Dto<'RecoveryInfoResponse'>;
   try{info=await api.recoveryInfo();}catch(error){
     if(live()){
       body.innerHTML=`<p role="status">找回服务信息暂时无法读取。${esc(errorText(error,'read'))}</p><p>可先检查浏览器密码管理器中是否保存了本账号密码；注册新账号不会恢复原账号项目。</p><button class="button secondary" id="recovery-retry">重新读取找回方式</button>`;
-      body.querySelector('#recovery-retry')!.addEventListener('click',()=>void renderRecoveryPage(api,root,mode,token,live,done));
+      body.querySelector('#recovery-retry')!.addEventListener('click',()=>void renderManualRecoveryPage(api,root,mode,token,live,done));
     }
     return;
   }
@@ -91,7 +96,7 @@ export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'re
     return;
   }
   if(mode==='request'){
-    body.innerHTML=`<p>客服：${esc(info.support_contact!)}</p><form id="recovery-request-form"><label for="recover-username">手机号或用户名</label><input id="recover-username" required pattern="(?:${USERNAME_PATTERN}|1[3-9][0-9]{9})" maxlength="32" autocomplete="username"/><div class="form-actions"><button class="button primary">获取找回工单号</button></div></form>`;
+    body.innerHTML=`<p>客服：${esc(info.support_contact!)}</p><form id="recovery-request-form"><label for="recover-username">账号用户名</label><input id="recover-username" required pattern="${USERNAME_PATTERN}" maxlength="32" autocomplete="username"/><div class="form-actions"><button class="button primary">获取找回工单号</button></div></form>`;
     body.querySelector('form')!.addEventListener('submit',async event=>{
       event.preventDefault();const button=body.querySelector('button')!;button.disabled=true;
       try{const result=await api.recoveryRequest(body.querySelector<HTMLInputElement>('input')!.value.trim());if(live())body.innerHTML=`<p>已收到申请，需要核验原账号归属。</p><p>请把工单号 <code>${esc(result.ticket_id)}</code> 交给客服 ${esc(info.support_contact!)}，说明遇到的问题。请勿发送密码、验证码、身份证或客户材料。</p><p>${policy}</p>`;}

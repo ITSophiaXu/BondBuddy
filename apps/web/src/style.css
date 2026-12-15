@@ -21,5 +21,3 @@ progress{accent-color:var(--green)}
 #account-recovery select,#recovery-public-body select{font:inherit;width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}
 #account-recovery code,#recovery-public-body code{overflow-wrap:anywhere}
 #account-recovery h3{margin-top:20px}#support-record{margin-top:16px}#support-secret{font-family:monospace}
-
-.phone-code-row{display:flex;align-items:center;gap:12px}.phone-code-row input{min-width:0;flex:1}.phone-code-row button{flex-shrink:0;white-space:nowrap;margin:0}

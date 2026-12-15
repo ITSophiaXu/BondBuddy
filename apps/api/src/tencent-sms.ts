@@ -1,17 +1,18 @@
 import { createHash, createHmac } from 'node:crypto';
+import type { PhoneCodePurpose } from '@bondbuddy/contracts';
 
-export type RegistrationSms = { phone: string; code: string; challengeId: string };
-export type SmsTransport = { send(input: RegistrationSms): Promise<void> };
-export type PhoneRegistration = { transport: SmsTransport; codeSecret: string };
-type TencentSmsConfig = { secretId: string; secretKey: string; sdkAppId: string; signName: string; templateId: string; region: string; token?: string; includeMinutes: boolean };
+export type VerificationSms = { phone: string; code: string; challengeId: string; purpose: PhoneCodePurpose };
+export type SmsTransport = { send(input: VerificationSms): Promise<void> };
+export type PhoneVerification = { transport: SmsTransport; codeSecret: string };
+type TencentSmsConfig = { secretId: string; secretKey: string; sdkAppId: string; signName: string; templates:Record<PhoneCodePurpose,string>; region: string; token?: string };
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const hmac = (key: string | Buffer, value: string) => createHmac('sha256', key).update(value).digest();
 
 /** Tencent Cloud SMS 2021-01-11 / TC3; retries are deliberately left to a new, rate-limited challenge. */
 export function tencentSms(config: TencentSmsConfig, http: typeof fetch = fetch): SmsTransport {
-  return { async send({ phone, code, challengeId }) {
+  return { async send({ phone, code, challengeId, purpose }) {
     const body = JSON.stringify({ PhoneNumberSet: [phone], SmsSdkAppId: config.sdkAppId, SignName: config.signName,
-      TemplateId: config.templateId, TemplateParamSet: config.includeMinutes ? [code, '5'] : [code], SessionContext: challengeId });
+      TemplateId: config.templates[purpose], TemplateParamSet: [code], SessionContext: challengeId });
     const timestamp = Math.floor(Date.now() / 1000), date = new Date(timestamp * 1000).toISOString().slice(0, 10);
     const host = 'sms.tencentcloudapi.com', contentType = 'application/json; charset=utf-8';
     const signedHeaders = 'content-type;host';
@@ -33,12 +34,12 @@ export function tencentSms(config: TencentSmsConfig, http: typeof fetch = fetch)
 }
 
 /** No demo codes or production fallback. A separate server secret protects six-digit codes at rest. */
-export function phoneRegistrationFromEnv(env: NodeJS.ProcessEnv = process.env): PhoneRegistration | undefined {
+export function phoneVerificationFromEnv(env: NodeJS.ProcessEnv = process.env): PhoneVerification | undefined {
   if (env.BB_SMS_PROVIDER !== 'tencent') return undefined;
   const { BB_SMS_SECRET_ID: secretId, BB_SMS_SECRET_KEY: secretKey, BB_SMS_SDK_APP_ID: sdkAppId,
-    BB_SMS_SIGN_NAME: signName, BB_SMS_TEMPLATE_ID: templateId, BB_SMS_CODE_SECRET: codeSecret } = env;
-  if (!secretId || !secretKey || !sdkAppId || !signName || !templateId || !codeSecret || Buffer.byteLength(codeSecret) < 32) return undefined;
-  if (!/^\d+$/.test(sdkAppId) || !/^\d+$/.test(templateId)) return undefined;
-  return { codeSecret, transport: tencentSms({ secretId, secretKey, sdkAppId, signName, templateId,
-    region: env.BB_SMS_REGION || 'ap-beijing', token: env.BB_SMS_TOKEN, includeMinutes: env.BB_SMS_TEMPLATE_INCLUDE_MINUTES === '1' }) };
+    BB_SMS_SIGN_NAME: signName, BB_SMS_BIND_TEMPLATE_ID: bindTemplate, BB_SMS_RESET_TEMPLATE_ID: resetTemplate, BB_SMS_CODE_SECRET: codeSecret } = env;
+  if (!secretId || !secretKey || !sdkAppId || !signName || !bindTemplate || !resetTemplate || !codeSecret || Buffer.byteLength(codeSecret) < 32) return undefined;
+  if (![sdkAppId,bindTemplate,resetTemplate].every(v=>/^\d+$/.test(v))) return undefined;
+  return { codeSecret, transport: tencentSms({ secretId, secretKey, sdkAppId, signName, templates:{bind_phone:bindTemplate,password_reset:resetTemplate},
+    region: env.BB_SMS_REGION || 'ap-beijing', token: env.BB_SMS_TOKEN }) };
 }

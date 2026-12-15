@@ -1,4 +1,5 @@
 import { mountRecoveryAccount } from './recovery';
+import { mountPhoneBinding } from './phone-verification';
 import type { CLOSURE_RETAINED_RECORDS, RUN_STATES } from '@bondbuddy/contracts';
 import { ApiError, friendlyError, type ApiClient, type Dto } from './api';
 import { date, esc } from './ui';
@@ -66,7 +67,7 @@ export async function renderAccount(ctx: AccountContext) {
   const username = account.username;
   ctx.shell(`<div class="account-page"><header class="account-page-heading"><div><h1>我的账号</h1><p>账户信息与任务计费</p></div><button class="account-settings-trigger" id="open-account-settings" type="button" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M9 3h6l1 4 4 1v8l-4 1-1 4H9l-1-4-4-1V8l4-1 1-4Z"/></svg>账号设置</button></header>
     <div class="account-layout">
-    <section class="account-profile" aria-labelledby="account-info-title"><div class="account-profile-heading"><h2 id="account-info-title">基本信息</h2><span class="account-avatar" aria-hidden="true">${esc((username ?? '我').slice(0, 1).toUpperCase())}</span></div><dl class="settings-list" id="account-info"></dl></section>
+    <section class="account-profile" aria-labelledby="account-info-title"><div class="account-profile-heading"><h2 id="account-info-title">基本信息</h2><span class="account-avatar" aria-hidden="true">${esc((username ?? '我').slice(0, 1).toUpperCase())}</span></div><dl class="settings-list" id="account-info"></dl><div id="phone-binding"></div></section>
     <div id="account-credits" class="account-credits" aria-label="账户与计费"></div>
     </div><nav id="account-billing-management" aria-label="计费管理" hidden></nav></div>
     <dialog id="account-settings" class="account-settings-dialog" aria-labelledby="account-settings-title">
@@ -103,7 +104,7 @@ export async function renderAccount(ctx: AccountContext) {
 
   const paintInfo = () => {
     document.querySelector('#account-info')!.innerHTML = [
-      [/^1[3-9][0-9]{9}$/.test(account.username ?? '') ? '登录手机号' : '账户名', esc(account.username ?? '未设置（旧手机号账号）')],
+      ['账户名', esc(account.username ?? '未设置（旧手机号账号）')],
       ['绑定手机号', esc(account.phone_masked ?? '未绑定')]
     ].map(([term, value]) => `<div><dt>${term}</dt><dd>${value}</dd></div>`).join('');
   };
@@ -126,6 +127,7 @@ export async function renderAccount(ctx: AccountContext) {
     catch { /* The shown values stay; the next visit reloads them. */ }
   };
   paintInfo(); paintSessions();
+  mountPhoneBinding(ctx.api,document.querySelector<HTMLElement>('#phone-binding')!,account,live,syncAccount);
   void mountRecoveryAccount(ctx.api,live);
 
   document.querySelector('#session-list')!.addEventListener('click', async event => {
@@ -181,7 +183,7 @@ export async function renderAccount(ctx: AccountContext) {
       <h3>将被删除或停止访问</h3><ul><li>${preview.projects} 个项目</li><li>${preview.material_versions} 个材料版本</li><li>${preview.available_artifacts} 份可下载成果（下载权限同时撤销）</li><li>全部登录会话，包括当前页面</li></ul><p>${purgeNote}</p>
       <h3>依规保留的记录</h3><ul>${preview.retained_records.map(record => `<li>${esc(labelOf(retainedLabels, record))}</li>`).join('')}</ul>
       <h3>本机文件与余额</h3><p>${exportsNote}积分余额不提供现金退款，注销后无法继续使用账号内积分。</p></div>
-      ${preview.can_close ? `<form id="closure-form" novalidate><label for="closure-username">输入登录手机号或用户名 <strong>${esc(username)}</strong> 以确认</label><input id="closure-username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required/>
+      ${preview.can_close ? `<form id="closure-form" novalidate><label for="closure-username">输入用户名 <strong>${esc(username)}</strong> 以确认</label><input id="closure-username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required/>
       <label for="closure-password">输入密码以确认</label><input id="closure-password" type="password" autocomplete="current-password" maxlength="512" required/>
       <label class="check-row" for="closure-ack"><input id="closure-ack" type="checkbox"/><span>我了解注销后无法恢复：项目、材料和成果将无法访问，用户名也不能再次注册。</span></label>
       <p id="closure-message" class="form-message" role="status" hidden></p><div class="form-actions"><button class="button danger" type="submit">永久注销账号</button><button class="button secondary" id="closure-cancel" type="button">暂不注销</button></div></form>`
@@ -206,7 +208,7 @@ export async function renderAccount(ctx: AccountContext) {
     const form = event.target as HTMLFormElement;
     const confirmName = form.querySelector<HTMLInputElement>('#closure-username')!.value.trim();
     const passwordField = form.querySelector<HTMLInputElement>('#closure-password')!;
-    if (confirmName.toLowerCase() !== username!.toLowerCase()) { say('#closure-message', '输入的手机号或用户名与当前账号不一致。'); return; }
+    if (confirmName.toLowerCase() !== username!.toLowerCase()) { say('#closure-message', '输入的用户名与当前账号不一致。'); return; }
     if (!passwordField.value) { say('#closure-message', '请输入密码。'); return; }
     if (!form.querySelector<HTMLInputElement>('#closure-ack')!.checked) { say('#closure-message', '请先勾选确认已了解注销影响。'); return; }
     const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;

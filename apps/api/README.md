@@ -1,32 +1,22 @@
 # M1 persistent API and M1-02 session slice
 
-## 手机号验证码注册（2026-12-15）
+## 账号密码登录、绑定手机号与短信重置（2026-12-15 用户最新决定）
 
-新用户：输入中国大陆手机号 → 获取 6 位短信验证码 → 设置 12–128 字符密码并同意当前协议 → 注册进入工作区。之后使用手机号和密码登录；既有用户名账号继续登录、改密和人工找回。旧手机号账号没有密码时不自动接管或迁移。手机号仅证明号码控制权，不表示自然人实名认证。
+用户名密码注册、登录保持原流程，日常登录不发短信；没有手机号验证码登录接口。用户登录后在“我的账号”输入当前密码并验证短信后绑定手机号。每个中国大陆手机号只能绑定一个账号，注销后保留唯一占用，不能换账号重复领取新用户权益。手机号验证只证明号码控制权，不表示自然人实名认证。
 
-`POST /api/v1/auth/phone/challenges` 接收 `{phone}`；`POST /api/v1/auth/register` 必须提交 `{phone,challenge_id,code,password,accepted_terms_version}`。用户名注册请求直接拒绝。号码统一为 `+86`，同一手机号只有一个账号；账号注销仍保留号码唯一占用。只有校验成功才在同一事务中创建账号、协议记录和一次 `user.registered` 事件；本改动不新增或追补赠分规则。
+新建用户名只产生 `user.account_created`，不触发新用户赠分消费者。`bb_registration_events.phone_reward_pending` 对本迁移前账号默认 `false`，对本次新注册账号设为 `true`。绑定成功后，在同一事务中记录号码验证、将 pending 改为 false，并且仅一次发布原 registration event ID 对应的 `user.registered`。旧账号后来绑定不会补发历史资格；本改动不新增或追补赠分数额。后续赠分消费者必须以此验证后的事件为入口，不能以“创建用户名”发积分。
 
-验证码有效 5 分钟，每条挑战最多错误 5 次，成功后只能消费一次。重发使旧挑战失效。发送前以数据库锁预占次数：同号 60 秒间隔、5 次/滚动小时、10 次/滚动 24 小时；同来源 20 次/小时、50 次/24 小时；全站 500 次/24 小时。失败和超时也计数，不自动重试。API 重启不清除限额，代理地址只使用 Fastify 配置的可信来源。挑战仅保存带独立服务端密钥的 HMAC，不保存或回显验证码；后续发送时清理超过 30 天的挑战记录。
+“忘记密码”输入用户名与事先绑定的手机号，验证码校验通过后只修改密码、撤销全部旧会话及旧恢复票据；不会创建登录会话，用户仍需用账号密码重新登录。未知、未绑定或不匹配的账号请求得到相同挑战响应，但不发送短信。原人工核验找回仍作为备用入口，旧手机号身份不自动迁移或接管。
 
-先应用追加迁移 `0181_phone_registration.sql`。它兼容旧账号且不回填虚假的手机号验证时间；回滚时可回退应用，保留追加表和列。旧应用回退会重新开放用户名注册，因此发布回滚必须同时在入口关闭注册，不能将旧版注册作为安全降级。
+接口：`POST /account/phone/challenges` 和 `POST /account/phone` 要求会话、CSRF、可信 Origin 与当前密码；公开找回接口为 `POST /auth/phone/recovery/challenges`、`POST /auth/phone/recovery/reset`。验证码绑定用途、用户及号码，5 分钟有效、最多错误 5 次、成功后单次消费；重发使旧挑战失效。仅保存独立密钥保护的 HMAC，不保存/回显验证码。后续发送时清理超过 30 天的临时挑战。
 
-API 环境变量（Compose 已透传，默认全部关闭）：
+短信发送前以数据库锁预占次数：同号 60 秒间隔、5 次/滚动小时、10 次/滚动 24 小时；同来源 20 次/小时、50 次/24 小时；同目标账号 5 次/小时；全站 500 次/24 小时。失败、超时及未知账号请求仍计数，API 重启不清除限额，供应商请求不自动重试。绑定与重置使用不同模板，两者都只传一个 6 位数字验证码参数。
 
-| 变量 | 内容 |
-| --- | --- |
-| `BB_SMS_PROVIDER` | `tencent` |
-| `BB_SMS_SECRET_ID` / `BB_SMS_SECRET_KEY` | 已授权的服务端凭据；不入 Git、不发给浏览器 |
-| `BB_SMS_TOKEN` | 使用临时凭据时的 Token，可空 |
-| `BB_SMS_SDK_APP_ID` | 短信应用 SDKAppID |
-| `BB_SMS_SIGN_NAME` | 审核通过的签名原文 |
-| `BB_SMS_TEMPLATE_ID` | 审核通过的验证码模板 ID |
-| `BB_SMS_REGION` | 默认 `ap-beijing` |
-| `BB_SMS_CODE_SECRET` | 独立随机值，至少 32 字节；所有 API 实例保持一致 |
-| `BB_SMS_TEMPLATE_INCLUDE_MINUTES` | 默认 `0`：模板参数 `[验证码]`；`1`：`[验证码,"5"]`，须与审核模板对应 |
+部署先应用尚未部署的追加迁移 `0181_phone_verification.sql`。它不改变用户名格式，不回填虚假的手机号验证时间，不给旧账号重新发放资格。若回滚旧应用，应同时关闭新用户注册/赠分入口，避免旧注册事件绕过手机验证；不要删除或回退已应用迁移。
 
-缺失必要配置时发送和注册均关闭，既有账号登录继续可用。腾讯云官方接口：[SendSms（2021-01-11）](https://cloud.tencent.com/document/api/382/55981)、[TC3 签名方法 v3](https://cloud.tencent.com/document/api/213/30654)。2026-12-15 已核对官方文档；代码、本地数据库和离线发送器测试不代表腾讯云目标身份权限、签名模板或真实到达已验证。云端参数仍待登录控制台核对；没有创建密钥、修改 CAM 或发送真实短信。
+API 配置：`BB_SMS_PROVIDER=tencent`，`BB_SMS_SECRET_ID`、`BB_SMS_SECRET_KEY`（临时凭据另配 `BB_SMS_TOKEN`），`BB_SMS_SDK_APP_ID`、`BB_SMS_SIGN_NAME`、`BB_SMS_BIND_TEMPLATE_ID`、`BB_SMS_RESET_TEMPLATE_ID`，独立随机 `BB_SMS_CODE_SECRET` 至少 32 字节，各 API 实例保持一致；`BB_SMS_REGION` 默认 `ap-beijing`。Compose 已透传，默认关闭。缺失必要配置时仅关闭短信绑定/重置，用户名注册和密码登录继续可用，新用户赠分资格继续等待绑定。发布前同步新的协议版本。
 
-定向验证：编译 contracts/API/web；执行 `tencent-sms.test`、`phone-registration.pg.test`、`account.test`；Web `register.spec.ts` 验证页面模拟 HTTP 状态，`register-live.spec.ts` 使用真实 API/数据库和显式 `BB_E2E_SMS_INBOX` 离线收件箱验证注册→退出→登录。没有真实短信传输或模型调用。开发交付尚未部署，待统一集成验收与发布。
+官方接口：[SendSms（2021-01-11）](https://cloud.tencent.com/document/api/382/55981)、[TC3 签名方法 v3](https://cloud.tencent.com/document/api/213/30654)。2026-12-15 已只读核对控制台：现有默认应用、正常签名及生效的密码重置模板；绑定模板已获用户明确同意并提交腾讯云，当前待审核。没有发送真实短信、购买套餐、创建密钥或修改权限，目标身份实际发送权限和短信到达仍未验证。真实 Web/API/PostgreSQL 验证使用离线测试发送器，不能替代腾讯云发送验收。
 
 ## #34 owner/project Word artifact history
 

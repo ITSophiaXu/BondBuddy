@@ -1,4 +1,3 @@
-import { legacyPasswordUser } from './test-legacy-password-user.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -20,7 +19,7 @@ async function setup(supportContact:string|undefined='synthetic-support') {
     const cookies=res.cookies as Array<{name:string;value:string}>;
     return {cookie:cookies.map(c=>`${c.name}=${c.value}`).join('; '),'x-bb-csrf':cookies.find(c=>c.name==='bb_csrf')!.value,origin};
   };
-  async function register(){const username=`r_${randomUUID().replaceAll('-','').slice(0,20)}`;const r=await legacyPasswordUser(pool,app,origin,username,password,'synthetic-recovery-v1');assert.equal(r.statusCode,200,r.body);return {id:r.json().user_id,username,headers:credentials(r)};}
+  async function register(){const username=`r_${randomUUID().replaceAll('-','').slice(0,20)}`;const r=await publicPost('/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-recovery-v1'});assert.equal(r.statusCode,201,r.body);return {id:r.json().user_id,username,headers:credentials(r)};}
   const a=await register(),b=await register(),op=await register();
   await pool.query("INSERT INTO bb_operator_grants(id,user_id,role,granted_by,reason_code) VALUES($1,$2,'account_recovery','synthetic-test','synthetic_test')",[randomUUID(),op.id]);
   const send=(who:typeof a,method:string,url:string,payload?:any)=>app.inject({method:method as any,url,headers:who.headers,payload,remoteAddress});
@@ -39,7 +38,6 @@ async function setup(supportContact:string|undefined='synthetic-support') {
 
 test('#9 real sessions: binding, manual grant and single-use reset preserve data/tasks and revoke all old sessions',enabled,async()=>{
   const s=await setup();try{
-    // Recovery preserves a task of any kind; generation avoids unrelated update-material admission rules.
     const p=await s.send(s.a,'POST','/api/v1/projects',{name:'Synthetic recovery data',kind:'generation',issuer_name:null,market:null,offering:null});assert.equal(p.statusCode,201,p.body);
     const project=p.json().project_id;
     const input=await s.send(s.a,'POST',`/api/v1/projects/${project}/input-revisions`,{draft_revision:1,material_versions:[],requirement_message_ids:[]});assert.equal(input.statusCode,201,input.body);

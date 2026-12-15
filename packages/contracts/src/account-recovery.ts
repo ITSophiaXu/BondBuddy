@@ -17,7 +17,7 @@ export const recoverySchemas = {
   RecoveryBindingRequest:obj({kind,contact:Type.String({minLength:3,maxLength:RECOVERY_POLICY.contactMaxLength,pattern:'^[^\\u0000-\\u001f\\u007f]+$'}),current_password:Type.String({minLength:1,maxLength:512})}),
   RecoveryBindingResponse:obj({binding_id:id,status:Type.Literal('pending'),expires_at:time}),
   RecoveryConfirmRequest:obj({code:Type.String({pattern:'^[A-Za-z0-9_-]{12}$'})}),
-  RecoveryTicketRequest:obj({username:Type.String({pattern:'^(?:[A-Za-z][A-Za-z0-9_]{2,31}|1[3-9][0-9]{9})$'})}),
+  RecoveryTicketRequest:obj({username:Type.String({pattern:'^[A-Za-z][A-Za-z0-9_]{2,31}$'})}),
   RecoveryTicketResponse:obj({ticket_id:id,status:Type.Literal('received')}),
   RecoveryResetRequest:obj({token,new_password:password}),
   RecoveryResetResponse:obj({status:Type.Literal('password_reset'),sessions_revoked:Type.Integer({minimum:0})}),

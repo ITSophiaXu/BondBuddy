@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash, createHmac } from 'node:crypto';
-import { phoneRegistrationFromEnv, tencentSms } from './tencent-sms.js';
-import { loginIdentity, normalizePhone } from './phone-identity.js';
+import { phoneVerificationFromEnv, tencentSms } from './tencent-sms.js';
+import { normalizePhone } from './phone-identity.js';
 
-const config = { secretId:'synthetic-id',secretKey:'synthetic-secret',sdkAppId:'1400000000',signName:'合成签名',templateId:'1234',region:'ap-beijing',includeMinutes:false };
-const message = {phone:'+8613800000001',code:'123456',challengeId:'synthetic-challenge'};
-test('phone identity is canonical and old usernames remain case insensitive', () => {
+const config = { secretId:'synthetic-id',secretKey:'synthetic-secret',sdkAppId:'1400000000',signName:'合成签名',templates:{bind_phone:'1234',password_reset:'5678'},region:'ap-beijing' };
+const message = {phone:'+8613800000001',code:'123456',challengeId:'synthetic-challenge',purpose:'bind_phone' as const};
+test('local and +86 input bind the same phone', () => {
   assert.equal(normalizePhone('13800000001'),message.phone);
-  assert.equal(loginIdentity(message.phone),'13800000001');
-  assert.equal(loginIdentity('Alice_One'),'alice_one');
   for(const raw of ['+113800000001','12800000001','138 0000 0001','138000000011'])assert.throws(()=>normalizePhone(raw));
 });
 test('Tencent adapter uses the documented TC3 signature, one recipient and exact template order', async () => {
@@ -20,7 +18,7 @@ test('Tencent adapter uses the documented TC3 signature, one recipient and exact
     const headers=options!.headers as Record<string,string>,body=String(options!.body);
     assert.equal(headers['X-TC-Action'],'SendSms');assert.equal(headers['X-TC-Version'],'2021-01-11');
     assert.equal(options!.redirect,'error');assert.ok(options!.signal);
-    assert.deepEqual(JSON.parse(body),{PhoneNumberSet:[message.phone],SmsSdkAppId:config.sdkAppId,SignName:config.signName,TemplateId:config.templateId,TemplateParamSet:[message.code],SessionContext:message.challengeId});
+    assert.deepEqual(JSON.parse(body),{PhoneNumberSet:[message.phone],SmsSdkAppId:config.sdkAppId,SignName:config.signName,TemplateId:config.templates.bind_phone,TemplateParamSet:[message.code],SessionContext:message.challengeId});
     // Independent verifier computes the authorization from captured bytes, not adapter internals.
     const sha=(x:string)=>createHash('sha256').update(x).digest('hex');
     const h=(k:string|Buffer,x:string)=>createHmac('sha256',k).update(x).digest();
@@ -41,7 +39,7 @@ test('provider rejection, malformed response and timeout never count as a succes
   }
   await assert.rejects(tencentSms(config,async()=>{throw new Error('timeout');}).send(message));
 });
-test('missing configuration cannot enable registration', () => {
-  assert.equal(phoneRegistrationFromEnv({}),undefined);
-  assert.equal(phoneRegistrationFromEnv({BB_SMS_PROVIDER:'tencent'}),undefined);
+test('missing configuration cannot enable paid SMS operations', () => {
+  assert.equal(phoneVerificationFromEnv({}),undefined);
+  assert.equal(phoneVerificationFromEnv({BB_SMS_PROVIDER:'tencent'}),undefined);
 });

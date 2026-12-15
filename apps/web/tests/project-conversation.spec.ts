@@ -278,7 +278,7 @@ test('autosave retains text, revises the same message, and restores after reload
   expect(state.executes).toHaveLength(0); expect(state.inputs).toHaveLength(0);
   await page.reload(); await expect(page.locator('.cowork-message')).toContainText('用户修正：截至6月');
   await page.getByRole('button', { name: '退出', exact: true }).click();
-  await page.getByLabel('手机号或用户名').fill('first'); await page.getByLabel('密码').fill('synthetic-password');
+  await page.getByLabel('用户名').fill('first'); await page.getByLabel('密码').fill('synthetic-password');
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();
   await page.goto(`/#/projects/${id}`);
@@ -403,7 +403,7 @@ test('stale edit and cursor reread without overriding; owner switch clears priva
   await expect(page.getByLabel('补充募集书更新说明')).toHaveValue('另一页面已修改');
   await page.locator('#new-project-message').click();
   await page.getByRole('button', { name: '退出', exact: true }).click();
-  await page.getByLabel('手机号或用户名').fill('second'); await page.getByLabel('密码').fill('synthetic-password');
+  await page.getByLabel('用户名').fill('second'); await page.getByLabel('密码').fill('synthetic-password');
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();
   await page.goto(`/#/projects/${id}`);
