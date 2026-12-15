@@ -7,7 +7,7 @@ import { isFileAuthoringRecoveryCallId, type FileAuthoringCapture } from '@bondb
 import { fileAuthoringTimeoutMs, loadCodexAdapterConfig, type ContainedCallInput } from './codex-adapter.js';
 import { restoredDirectDocxTimeBudget, type DirectDocxTimeBudget } from './direct-docx-budget.js';
 import { freezeFinancialPlanForRecovery } from './direct-financial-workspace.js';
-import { AuthoringSourceUnreadable, readFormatFile } from './file-authoring-format.js';
+import { AuthoringSourceUnreadable, readFormatFile, WORD_FILE_MAX } from './file-authoring-format.js';
 import { buildFileAuthoringInstructions, type FileAuthoringInstructionSources } from './file-authoring-instructions.js';
 import { authorizedFileAuthoringRecovery, fileAuthoringContextDeadline, fileAuthoringUsesSmallBatches,
   recoverFileAuthoringInput, recordFileAuthoringCaptureFailure, restoreFileAuthoringWork, saveFileAuthoringRecovery,
@@ -58,11 +58,11 @@ function checkTask(task:AuthoringTask){
     || task.tools.some(name=>!trustedTools.includes(name)) || !outputs.some(o=>o.required)
     || new Set(outputs.map(o=>o.name)).size!==outputs.length
     || outputs.some(o=>!/^[-\w]+(?:\.[-\w]+)+$/.test(o.name)||o.name==='diagnostic.json'
-      || o.maxBytes!==undefined&&(!Number.isSafeInteger(o.maxBytes)||o.maxBytes<1)))
+      || o.maxBytes!==undefined&&(!Number.isSafeInteger(o.maxBytes)||o.maxBytes<1||o.maxBytes>WORD_FILE_MAX)))
     throw Error('AUTHORING_TASK_INVALID');
 }
 
-type TaskOutcome<V extends string> = Exclude<StageOutcome,{kind:'done'}> |
+type TaskOutcome<V extends string> = Extract<StageOutcome,{kind:'pause'|'fail'|'stopped'}> |
   (Extract<StageOutcome,{kind:'done'}> & {value:AuthoringTaskResult<V>});
 
 /** The adapter owns attempt release, provider intents, usage and completed-call replay. */
@@ -184,6 +184,7 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
       resultSchemaVersion:task.resultSchemaVersion,templateVersion:task.templateVersion,
       fileWorkspace:{openAttempt,directDocx:direct,timeBudget,completionCheck:task.scope!=='part',recovery:!!savedRecovery,
         get deadlineAt(){return deadlineAt;},prepare,collect,onFailure:task.scope==='part'?undefined:onFailure}}).run(ctx);
+    if(result.kind==='deliver'||result.kind==='qa_deliver')throw Error('AUTHORING_TASK_RESULT_INVALID');
     if(result.kind!=='done')return result;
     ctx.signal.throwIfAborted();
     workspace?.check(ctx);
