@@ -31,6 +31,10 @@ that could not be measured after a failed subprocess remain `null`; price remain
 已有修复或续跑保留其输入快照中的旧编号路径，正在运行及已保留的目录不改名。
 设计、安全约束和容量参数见 [File Authoring 工作区](../../docs/architecture/file-authoring-workspace.md)。
 
+`[Phase 2/4]` 整篇和定向修复通过同一任务调度入口运行。任务声明指令、工具、候选文件和校验规则；
+Runtime 管理工作区、模型调用、恢复和回读，`word_delivery` 保留最终验收权。
+见[四阶段总纲](../../docs/architecture/file-authoring-roadmap.md)和[统一 Agent Task Runtime（含合成 E2E）](../../docs/architecture/file-authoring-task-runtime.md)。
+
 ### 本地测试保留工作区
 
 仅测试环境支持显式设置 worker 环境变量：
