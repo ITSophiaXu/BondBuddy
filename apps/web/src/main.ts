@@ -1055,7 +1055,9 @@ function updateMaterialWorkspace(projectId: string) {
 function declaredMediaType(file: File, role: UploadRole): typeof M1_UPLOAD_MIME_TYPES[number] {
   const extension = file.name.toLowerCase().split('.').at(-1) ?? '';
   const mediaType = mimeByExtension[extension];
-  if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType)) throw new InvalidUploadFileError('此分区暂不支持该文件扩展名。请选择支持格式的文件，或移除此未保存行。');
+  if (extension === 'doc') throw new InvalidUploadFileError('暂不支持旧版 Word（.doc）格式。请用 Word 或 WPS 打开文件，选择“另存为”保存为 .docx，再点击“选择其他文件”上传。请勿仅修改文件名后缀。');
+  if (extension === 'xls') throw new InvalidUploadFileError('暂不支持旧版 Excel（.xls）格式。请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再点击“选择其他文件”上传。请勿仅修改文件名后缀。');
+  if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType)) throw new InvalidUploadFileError('此分区暂不支持该文件格式。支持 Word（.docx）、Excel（.xlsx）、PDF、CSV、TXT 和图片（PNG / JPG / JPEG）。请选择支持格式的文件，或移除此未保存行。');
   if ((role === 'historical' || role === 'reference') && extension !== 'docx') {
     throw new InvalidUploadFileError('历史／参考募集书仅支持 Word（.docx）。请选择其他文件，或移除此未保存行。');
   }
