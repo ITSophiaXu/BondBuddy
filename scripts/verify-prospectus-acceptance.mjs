@@ -29,6 +29,7 @@ const TOOL_FILES=Object.freeze([
   'apps/worker/src/run-pipeline.ts','apps/worker/src/durable-probe-journal.ts',
   'apps/worker/src/codex-adapter.ts','apps/worker/src/file-authoring-stage.ts','apps/worker/src/file-authoring-quality.ts',
   'apps/worker/src/file-authoring-task-runtime.ts','apps/worker/src/file-authoring-task-output.ts',
+  'apps/worker/src/file-authoring-chapters.ts','python/bondbuddy_file_authoring/chapters.py',
   'apps/worker/src/file-authoring-repair.ts','apps/worker/src/file-authoring-repair.test.ts',
   'apps/worker/src/unified-input.ts','apps/worker/src/file-authoring-format.ts','deploy/m1/codex-file-authoring-model-catalog.json',
   'deploy/m1/codex-copilot-file-authoring-model-catalog.json',

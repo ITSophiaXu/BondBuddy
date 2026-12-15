@@ -23,10 +23,12 @@ export function verifyLocalWorkerImage(imageId){
     throw Error('Local worker image does not match the fixed source snapshot; rebuild the worker image');
   // Image labels survive a later overlay build, so also check the actual modules
   // involved in preparing and restoring file-authoring work.
-  const modules=['file-authoring-stage.js','file-authoring-task-runtime.js','file-authoring-task-output.js','file-authoring-recovery.js'];
-  const paths=modules.map(name=>`/app/apps/worker/dist/${name}`);
+  const modules=['file-authoring-stage.js','file-authoring-task-runtime.js','file-authoring-task-output.js',
+    'file-authoring-recovery.js','file-authoring-chapters.js','run-pipeline.js'].map(name=>`apps/worker/dist/${name}`);
+  modules.push('python/bondbuddy_file_authoring/chapters.py');
+  const paths=modules.map(name=>`/app/${name}`);
   const actual=dockerCommand(['run','--rm','--read-only','--network','none','--entrypoint','sha256sum',imageId,...paths]).split(/\r?\n/);
-  const pinned=modules.map((name,index)=>`${createHash('sha256').update(readFileSync(join(repo,'apps/worker/dist',name))).digest('hex')}  ${paths[index]}`);
+  const pinned=modules.map((name,index)=>`${createHash('sha256').update(readFileSync(join(repo,name))).digest('hex')}  ${paths[index]}`);
   if(actual.length!==pinned.length||actual.some((line,index)=>line!==pinned[index]))
     throw Error('Local worker image contains different authoring modules; rebuild the worker image');
 }
