@@ -4,7 +4,6 @@ import {fileURLToPath} from 'node:url';
 import {expect,test,type Page,type Route} from '@playwright/test';
 import Fastify from 'fastify';
 import type {Pool} from 'pg';
-import {installSubscriptions} from '../../api/dist/subscriptions.js';
 import {AUTOMATIC_PRICE_VERSION,LEGACY_AUTOMATIC_PRICE_VERSION,automaticTaskTariff,DATA_POLICY_VERSION,DELETION_PURGED_CONTENT,DELETION_RETAINED_METADATA,type AutomaticPriceVersion,type DataPolicy,type SubscriptionCatalog,encodeBillingDto,type BillingWireDtoName,AUTOMATIC_TASK_TERMS,type AutomaticTaskSku} from '@bondbuddy/contracts';
 
 // Synthetic HTTP and UI evidence. No merchant, mandate, cash transfer or professional task is executed.
@@ -81,6 +80,18 @@ async function setup(page:Page,options:{alipay?:boolean;payment?:boolean;active?
     return json(route,404,{code:'NOT_FOUND'});
   });
   return{calls,settle:()=>{order={...order,state:'paid',credited_at:now};},setPeriodUnavailable:(status:404|503|undefined)=>{periodUnavailable=status;}};
+}
+
+async function continueLegacyCheckout(page:Page,plan='light',renew=false){
+  await page.evaluate(({plan,renew})=>{
+    const key='bondbuddy:checkout-intent:v1:subscription-owner';
+    if(!localStorage.getItem(key)){
+      const query=new URLSearchParams(location.hash.split('?')[1]);
+      const context=Object.fromEntries(['return_to','resume_request'].flatMap(key=>query.get(key)?[[key,query.get(key)!]]:[]));
+      localStorage.setItem(key,JSON.stringify({version:2,owner:'subscription-owner',request_id:crypto.randomUUID(),created_at:Date.now(),choice:{kind:'subscription',plan_id:plan,provider:'wechat',billing_cycle:'monthly',...(renew?{subscription_id:'subscription-1'}:{})},...(Object.keys(context).length?{context}:{})}));
+    }
+  },{plan,renew});
+  await page.reload();await page.getByRole('button',{name:'继续原付款',exact:true}).click();
 }
 
 test.beforeEach(async({page})=>page.setViewportSize({width:1440,height:960}));
@@ -243,7 +254,7 @@ test('late original-order verification cannot repaint after navigation',async({p
 
 test('closing the selected unpaid order allows a new amount only after the original is confirmed closed',async({page})=>{
   const {calls}=await setup(page,{payment:true});await page.goto('/#/account');
-  await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await continueLegacyCheckout(page);
   await expect(page.getByRole('button',{name:'充值并前往支付',exact:true})).toBeDisabled();
   const original=await page.evaluate(()=>JSON.parse(localStorage.getItem('bondbuddy:checkout-intent:v1:subscription-owner')!));
   await page.getByRole('button',{name:'取消本次付款并重新选择',exact:true}).click();
@@ -260,7 +271,7 @@ test('closing the selected unpaid order allows a new amount only after the origi
 
 for(const scenario of ['pending','unknown'] as const)test(`unconfirmed payment closure (${scenario}) retains the same order and prevents replacement`,async({page})=>{
   const {calls}=await setup(page,{payment:true,...(scenario==='pending'?{closeResult:'pending' as const}:{closeUnknown:true})});await page.goto('/#/account');
-  await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await continueLegacyCheckout(page);
   await page.getByRole('button',{name:'取消本次付款并重新选择',exact:true}).click();
   await expect(page.getByText(scenario==='pending'?'原订单关闭结果仍在核对。请刷新同一订单，确认结束后再重新选择。':/原付款关闭结果尚未确认/)).toBeVisible();
   await expect(page.getByRole('button',{name:'充值并前往支付',exact:true})).toBeDisabled();
@@ -272,7 +283,7 @@ for(const scenario of ['pending','unknown'] as const)test(`unconfirmed payment c
 
 test('payment winning a close race displays the paid result and never creates a replacement',async({page})=>{
   const {calls}=await setup(page,{payment:true,closeResult:'paid'});await page.goto('/#/account');
-  await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await continueLegacyCheckout(page);
   await page.getByRole('button',{name:'取消本次付款并重新选择',exact:true}).click();
   await expect(page.getByText('付款成功，积分已到账。',{exact:true})).toBeVisible();
   await expect(page.locator('.subscription-payment')).toHaveCount(0);
@@ -283,7 +294,7 @@ test('payment winning a close race displays the paid result and never creates a 
 test('durably rejected subscription request can be acknowledged after reload before choosing a topup',async({page})=>{
   const {calls}=await setup(page,{payment:true});let rejected=0;
   await page.route('**/api/v1/subscriptions',route=>{rejected++;return json(route,409,{code:'SUBSCRIPTION_CHECKOUT_REJECTED',message:'当前订阅状态已变化，原付款请求已结束且未创建订单。'});});
-  await page.goto('/#/account');await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await page.goto('/#/account');await continueLegacyCheckout(page);
   await expect(page.locator('.account-billing-error')).toContainText('未创建订单');
   const original=await page.evaluate(()=>JSON.parse(localStorage.getItem('bondbuddy:checkout-intent:v1:subscription-owner')!));
   expect(original.rejection).toBe('subscription_checkout_rejected');
@@ -307,7 +318,7 @@ test('paid close race resumes the named insufficient-points task exactly once',a
     localStorage.setItem('bondbuddy:billing-task:v2:'+task.id,JSON.stringify({...task,state:'needs_funds'}));return task;
   });
   await page.goto('/#/account?'+new URLSearchParams({return_to:task.returnTo,resume_request:task.id}));
-  await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await continueLegacyCheckout(page);
   await page.getByRole('button',{name:'取消本次付款并重新选择',exact:true}).click();
   await expect(page).toHaveURL(/#qa\?project=original-project$/);
   expect(resumes).toEqual([task.body]);
@@ -322,7 +333,7 @@ test('confirmed closure remains final when the following account refresh is unav
     if(closed&&path==='/api/v1/subscriptions/account')return json(route,503,{code:'DATA_UNAVAILABLE'});
     return route.fallback();
   });
-  await page.goto('/#/account');await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await page.goto('/#/account');await continueLegacyCheckout(page);
   await page.getByRole('button',{name:'取消本次付款并重新选择',exact:true}).click();
   await expect(page.getByRole('heading',{name:'订单已过期',exact:true})).toBeVisible();
   await expect(page.locator('.account-billing-error')).toHaveText('原付款已结束，账户信息暂未刷新，请刷新本订单状态。');
@@ -343,7 +354,7 @@ for(const action of ['close','refresh'] as const)test(`leaving during the ${acti
   });
   if(action==='refresh')await page.route('**/api/v1/commerce/topups/subscription-order-1/refresh',route=>{fixture.settle();return route.fallback();});
   await page.goto('/#/account');
-  await page.getByRole('button',{name:'开通轻量',exact:true}).click();
+  await continueLegacyCheckout(page);
   await expect(page.locator('.subscription-payment img')).toBeVisible();
   await expect(page.locator('[data-record="response-settled"]')).toBeVisible();
   await expect(page.locator('[data-history-refresh]')).toBeEnabled();
@@ -363,6 +374,7 @@ for(const action of ['close','refresh'] as const)test(`leaving during the ${acti
 test('subscription account shows point rights and disables unavailable payment capabilities',async({page})=>{
   // Use the real API route response here: a mocked enabled:true formerly hid
   // the API's provider-dependent fallback to the old cash-balance page.
+  const {installSubscriptions}=await import('../../api/dist/subscriptions.js');
   const app=Fastify();
   installSubscriptions(app,{} as Pool,async()=> 'subscription-owner',true,[]);
   let subscriptionCatalog:SubscriptionCatalog;
@@ -372,9 +384,6 @@ test('subscription account shows point rights and disables unavailable payment c
   await expect(page.locator('#account-balance-title')).toHaveText('可用积分');
   await expect(page.locator('.account-balance-value')).toHaveText('19,782积分');
   await expect(page.locator('.subscription-balance-sources')).toContainText('充值额度19,782 积分');
-  await expect(page.getByRole('button',{name:'开通轻量',exact:true})).toBeDisabled();
-  await expect(page.getByRole('button',{name:'开通专业',exact:true})).toBeDisabled();
-  await expect(page.getByRole('button',{name:'开通密集',exact:true})).toBeDisabled();
   await expect(page.locator('#subscription-topup-form')).toHaveCount(0);
   await expect(page.locator('[data-record="response-settled"] .credit-history-amount')).toContainText('消耗 1,218 积分');
   await expect(page.locator('.account-balance-total')).toContainText('21,000');
@@ -424,11 +433,11 @@ for(const cancel of [false,true])test(`server-confirmed payment polling ${cancel
   expect(fixture.calls.filter(call=>call.method==='POST'&&call.path.endsWith('/refresh'))).toEqual([]);
 });
 
-test('checkout retries one selected plan and never sends a client-controlled price or grants points on return',async({page})=>{
+test('legacy checkout retries its saved plan and never sends a client-controlled price or grants points on return',async({page})=>{
   const {calls}=await setup(page,{payment:true,uncertainCheckout:true});await page.goto('/#/account');
-  await page.getByRole('button',{name:'开通专业',exact:true}).click();
+  await continueLegacyCheckout(page,'professional');
   await expect(page.locator('.account-billing-error')).toBeVisible();
-  await page.getByRole('button',{name:'开通专业',exact:true}).click();
+  await continueLegacyCheckout(page,'professional');
   await expect(page.getByRole('heading',{name:'等待支付确认',exact:true})).toBeVisible();
   await expect(page.getByRole('img',{name:'本订单微信支付二维码'})).toHaveAttribute('src',/^data:image\/png;base64,/);
   const orders=calls.filter(call=>call.path==='/subscriptions'&&call.method==='POST');
@@ -491,9 +500,9 @@ test('unknown topup survives reload and another tab; changing the amount cannot 
   await secondPage.close();
 });
 
-test('manual renewal uses the renewal endpoint and restores its original plan after an unknown response',async({page})=>{
+test('legacy manual renewal uses the renewal endpoint and restores its original plan after an unknown response',async({page})=>{
   const fixture=await setup(page,{payment:true,expired:true,uncertainCheckout:true});await page.goto('/#/account');
-  await page.getByRole('button',{name:'续订专业',exact:true}).click();await expect(page.locator('.account-billing-error')).toBeVisible();
+  await continueLegacyCheckout(page,'professional',true);await expect(page.locator('.account-billing-error')).toBeVisible();
   await page.reload();await page.getByRole('button',{name:'继续原付款',exact:true}).click();
   await expect(page.getByRole('heading',{name:'等待支付确认',exact:true})).toBeVisible();
   const calls=fixture.calls.filter(call=>call.path==='/subscriptions/subscription-1/renew'&&call.method==='POST');
@@ -735,7 +744,8 @@ test('pending cancellation refreshes the original mandate across reload and forb
 
 test('account refresh keeps the simplified layout without reintroducing the task price table',async({page})=>{
   const {calls}=await setup(page);await page.goto('/#/account');
-  await expect(page.locator('.subscription-plan-grid')).toBeVisible();
+  await expect(page.locator('.subscription-topup')).toBeVisible();
+  await expect(page.locator('.subscription-plan-grid,[data-subscribe],[data-billing-cycle]')).toHaveCount(0);
   await page.evaluate(()=>window.dispatchEvent(new Event('bondbuddy:credits-changed')));
   await expect.poll(()=>calls.filter(c=>c.path==='/subscriptions/account').length).toBeGreaterThan(1);
   await expect(page.locator('.subscription-price-list,[data-task-price],[data-task-scope]')).toHaveCount(0);
@@ -829,25 +839,6 @@ test('topup preview follows each edit exactly and rejects invalid input without 
   expect(calls.filter(c=>c.method==='POST')).toHaveLength(0);
 });
 
-test('annual checkout displays the full 10-percent-discount price and monthly releases while preserving an unknown original cycle',async({page})=>{
-  const {calls}=await setup(page,{payment:true,uncertainCheckout:true});await page.goto('/#/account');
-  await page.getByRole('radio',{name:'年付 · 9折',exact:true}).click();
-  for(const [plan,amount,monthly] of [['light','2,149.20','21,000'],['professional','5,389.20','55,000'],['intensive','10,789.20','114,000']]){
-    const card=page.locator(`[data-subscription-plan="${plan}"]`);await expect(card.locator('.plan-price')).toHaveText(`¥${amount} / 年`);await expect(card).toContainText(`${monthly} 积分 / 月`);await expect(card).toContainText('一次支付全年费用，分12个月到账');
-  }
-  await page.locator('#subscription-topup-amount').fill('12.18');
-  await evidence(page,'subscription-final-annual-1440.png');
-  await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await evidence(page,'subscription-final-annual-390.png');await page.setViewportSize({width:1440,height:960});
-  await page.getByRole('button',{name:'开通专业',exact:true}).click();await expect(page.locator('.account-billing-error')).toBeVisible();
-  await page.getByRole('radio',{name:'月付',exact:true}).click();await page.getByRole('button',{name:'开通专业',exact:true}).click();
-  await expect(page.locator('.account-billing-error')).toContainText('已有原付款待核对');
-  await page.reload();await expect(page.getByRole('radio',{name:'年付 · 9折',exact:true})).toHaveAttribute('aria-checked','true');
-  await page.getByRole('button',{name:'继续原付款',exact:true}).click();await expect(page.locator('.subscription-payment')).toContainText('¥5,389.20');
-  await expect(page.locator('[data-payment-validity]')).toHaveText('全年 660,000 积分，按月到账 55,000 积分，每批有效90天');
-  const requests=calls.filter(c=>c.path==='/subscriptions'&&c.method==='POST');expect(requests).toHaveLength(2);expect(requests[0].body).toEqual(requests[1].body);
-  expect(requests[0].body).toMatchObject({billing_cycle:'annual',plan_id:'professional'});expect(calls.filter(c=>c.path.includes('auto-renew'))).toHaveLength(0);
-});
-
 test('a default paid checkout ends on the overview while an explicit history link retains order and refund detail',async({page})=>{
   const fixture=await setup(page,{payment:true});await page.goto('/#/account');
   await page.locator('#subscription-topup-amount').fill('12.18');await page.getByRole('button',{name:'充值并前往支付',exact:true}).click();
@@ -867,12 +858,9 @@ test('annual renewal shows the next whole-year charge and cancelling preserves t
   const {calls}=await setup(page,{payment:true,active:true,renewal:true,annual:true});await page.goto('/#/account');
   const control=page.getByRole('switch',{name:'自动续费',exact:true});await expect(control).toHaveCount(0);
   await expect(page.locator('.subscription-annual-releases')).toContainText('已发放 1/12 个月额度，剩余 11 个月；每月 21,000 积分');
-  await expect(page.locator('.subscription-plan .credit-pack-badge')).toHaveCount(1);await expect(page.locator('[data-subscription-plan="light"] .btn')).toHaveText('当前订阅');await expect(page.locator('.subscription-plan .btn').filter({hasText:'到期后可选'})).toHaveCount(2);
-  await page.getByRole('radio',{name:'月付',exact:true}).click();await expect(page.locator('.subscription-plan .credit-pack-badge')).toHaveCount(0);await expect(page.locator('.subscription-plan .btn').filter({hasText:'到期后可选'})).toHaveCount(3);
-  await page.getByRole('radio',{name:'年付 · 9折',exact:true}).click();await expect(page.locator('.subscription-plan .credit-pack-badge')).toHaveCount(1);
   await page.locator('#subscription-topup-amount').fill('12.18');await expect(page.locator('#subscription-topup-preview')).toHaveText('将到账 1,218 积分');
-  await evidence(page,'subscription-final-annual-current-1440.png');await regionEvidence(page,'subscription-final-annual-plans-detail-1440.png','.subscription-plans');await regionEvidence(page,'subscription-final-topup-detail-1440.png','.subscription-topup');
-  await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await evidence(page,'subscription-final-annual-current-390.png');await regionEvidence(page,'subscription-final-annual-card-detail-390.png','[data-subscription-plan="intensive"]');await regionEvidence(page,'subscription-final-topup-detail-390.png','.subscription-topup');await page.setViewportSize({width:1440,height:960});
+  await evidence(page,'subscription-final-annual-current-1440.png');await regionEvidence(page,'subscription-final-topup-detail-1440.png','.subscription-topup');
+  await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await evidence(page,'subscription-final-annual-current-390.png');await regionEvidence(page,'subscription-final-topup-detail-390.png','.subscription-topup');await page.setViewportSize({width:1440,height:960});
   await page.getByRole('button',{name:'管理订阅',exact:true}).click();await expect(control).toHaveAttribute('aria-checked','true');
   await expect(page.locator('[data-renewal-schedule]')).toContainText('¥2,149.20（年付）');await expect(page.locator('[data-renewal-schedule]')).toContainText('2027');
   await regionEvidence(page,'subscription-management-annual-1440.png','.subscription-management');
@@ -885,70 +873,29 @@ test('annual renewal shows the next whole-year charge and cancelling preserves t
   expect(calls.filter(c=>c.path.endsWith('/cancel')&&c.method==='POST')).toHaveLength(1);expect(calls.filter(c=>c.path.endsWith('/refunds')&&c.method==='POST')).toHaveLength(0);
 });
 
-async function changeFixture(page:Page,options:{partial?:boolean;stale?:boolean;unknown?:boolean;mandatePending?:boolean}={}){
-  const base=await setup(page,{payment:true,active:true,renewal:true});
-  let available=options.partial?'27500':'55000',quoteCount=0,attempts=0,created=false,paid=false,target='professional',cycle='annual';
-  const rejected=new Set<string>();let checkoutBody:any,acceptedQuote:any;
-  const subscription=()=>({id:'subscription-1',plan_id:paid?target:'professional',status:'active',auto_renew:!paid,mandate_status:paid?'cancelled':'active',current_period_start:now,current_period_end:paid&&cycle==='annual'?'2027-10-29T04:00:00Z':end,task_price_version:AUTOMATIC_PRICE_VERSION,billing_cycle:paid?cycle:'monthly',next_charge_at:paid?null:end,next_charge_amount_fen:paid?null:'49900'});
-  const quote=()=>{const plan=plans.find(p=>p.id===target)!,offset=available==='55000'?'49900':'24950',face=cycle==='annual'?plan.annual_amount_fen:plan.amount_fen;return{quote_id:'change-quote-'+quoteCount,source_period_id:'period-original',source_plan_id:'professional',target_plan_id:target,billing_cycle:cycle,face_amount_fen:String(face),credit_offset_fen:offset,pay_now_fen:String(BigInt(face)-BigInt(offset)),transfer_points:available,excluded_held_points:'0',monthly_points:String(plan.points),total_points:String(plan.points*(cycle==='annual'?12:1)),release_count:cycle==='annual'?12:1,expires_at:'2026-10-29T04:15:00Z'};};
-  const order=()=>({order_id:'change-order',provider:'wechat',state:paid?'paid':'pending',amount_fen:acceptedQuote?.pay_now_fen??'489020',points:acceptedQuote?.total_points??'660000',currency:'CNY',checkout_url:'weixin://wxpay/bizpayurl?pr=synthetic-change',project_id:null,expires_at:end,credited_at:paid?now:null});
-  const period=()=>({id:paid?'period-changed':'period-original',order_id:paid?'change-order':'subscription-original',plan_id:paid?target:'professional',status:'active',amount_fen:paid?order().amount_fen:'49900',points:paid?acceptedQuote.total_points:'55000',...(paid?{funding_kind:'mixed',face_amount_fen:acceptedQuote.face_amount_fen}:{}),available_points:created?paid?acceptedQuote.monthly_points:'0':available,held_points:created&&!paid?available:'0',task_held_points:'0',refund_held_points:'0',change_held_points:created&&!paid?available:'0',starts_at:now,ends_at:subscription().current_period_end,credits_expires_at:expiry,refundable_until:'2026-11-05T04:00:00Z',billing_cycle:subscription().billing_cycle,monthly_points:paid?acceptedQuote.monthly_points:'55000',release_count:paid?acceptedQuote.release_count:1,released_count:1,next_release_at:paid&&cycle==='annual'?end:null});
-  await page.route('**/api/v1/**',async route=>{
-    const request=route.request(),path=new URL(request.url()).pathname.replace('/api/v1',''),method=request.method(),body=request.postData()?request.postDataJSON():undefined;
-    if(path==='/subscriptions/account'){const p=period();return json(route,200,{subscription:subscription(),available_points:String(BigInt(p.available_points)+1000n),held_points:p.held_points,task_held_points:'0',refund_held_points:'0',change_held_points:p.change_held_points,subscription_available_points:p.available_points,topup_available_points:'1000',other_available_points:'0',periods:paid?[{...p,id:'period-original',order_id:'subscription-original',plan_id:'professional',status:'superseded',points:'55000',monthly_points:'55000',amount_fen:'49900',funding_kind:'cash',face_amount_fen:'49900',available_points:'0',task_held_points:'2000',billing_cycle:'monthly',release_count:1,next_release_at:null},p]:[p]});}
-    if(path==='/subscriptions/change-quotes'){base.calls.push({method,path,body});quoteCount++;target=body.plan_id;cycle=body.billing_cycle;acceptedQuote=quote();return json(route,201,{quote:acceptedQuote});}
-    if(path==='/subscriptions/change-checkouts'){
-      base.calls.push({method,path,body});attempts++;
-      if(rejected.has(body.request_id))return json(route,409,{code:'SUBSCRIPTION_CHANGE_QUOTE_STALE'});
-      if(options.stale&&attempts===1){rejected.add(body.request_id);available='27500';return json(route,409,{code:'SUBSCRIPTION_CHANGE_QUOTE_STALE'});}
-      if(options.mandatePending&&attempts===1)return json(route,409,{code:'SUBSCRIPTION_CHANGE_MANDATE_PENDING'});
-      if(checkoutBody)expect(body).toEqual(checkoutBody);else checkoutBody=body;created=true;
-      if(options.unknown&&attempts===1)return json(route,503,{code:'PAYMENT_UNAVAILABLE'});
-      return json(route,201,{subscription:subscription(),order:order(),change_id:'change-one'});
-    }
-    if(path==='/commerce/topups/change-order'||path==='/commerce/topups/change-order/refresh')return json(route,200,order());
-    if(path==='/subscriptions/orders/change-order/period')return json(route,200,{order_id:'change-order',period:{...period(),id:'period-changed',order_id:'change-order',billing_cycle:cycle,points:acceptedQuote.total_points,monthly_points:acceptedQuote.monthly_points,release_count:acceptedQuote.release_count,released_count:paid?1:0,funding_kind:'mixed',face_amount_fen:acceptedQuote.face_amount_fen,amount_fen:acceptedQuote.pay_now_fen}});
-    return route.fallback();
-  });
-  return{...base,settle:()=>{paid=true;},created:()=>created};
-}
 
-for(const scenario of [{name:'professional monthly upgrade',annual:false,partial:false,pay:'500.00',plan:'intensive',monthly:'114,000'},
-  {name:'professional monthly to annual',annual:true,partial:false,pay:'4,890.20',plan:'professional',monthly:'55,000'},
-  {name:'partially used monthly to annual',annual:true,partial:true,pay:'5,139.70',plan:'professional',monthly:'55,000'}]){
-  test(`${scenario.name} previews original paid-value credit and opens the new contract only after payment`,async({page})=>{
-    const fixture=await changeFixture(page,{partial:scenario.partial});await page.goto('/#/account');
-    await expect(page.locator('.subscription-current')).toContainText('专业 · 月付订阅');await expect(page.getByRole('switch',{name:'自动续费'})).toHaveCount(0);
-    if(scenario.annual)await page.getByRole('radio',{name:'年付 · 9折',exact:true}).click();
-    await page.locator(`[data-subscription-plan="${scenario.plan}"] button`).click();
-    await expect(page.getByRole('dialog')).toContainText('未用积分按原实付对价抵扣');await expect(page.locator('[data-change-pay-now]')).toHaveText('¥'+scenario.pay);expect(fixture.created()).toBe(false);
-    await evidence(page,`subscription-${scenario.name.replaceAll(' ','-')}-quote-1440.png`);
-    await regionEvidence(page,`subscription-${scenario.name.replaceAll(' ','-')}-quote-detail-1440.png`,'#subscription-change-dialog');
-    if(scenario.annual&&!scenario.partial){await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await regionEvidence(page,'subscription-annual-quote-detail-390.png','#subscription-change-dialog');await page.setViewportSize({width:1440,height:960});}
-    await page.getByRole('button',{name:'支付 ¥'+scenario.pay+' 并切换',exact:true}).click();
-    await expect(page.locator('.payment-amount')).toHaveText('¥'+scenario.pay);await expect(page.locator('[data-change-held]')).toBeVisible();
-    await expect(page.locator('.subscription-payment [data-change-funding]')).toContainText('本次实付 ¥'+scenario.pay);
-    await expect(page.locator('.subscription-current')).toContainText('专业 · 月付订阅');fixture.settle();await page.getByRole('button',{name:'刷新支付状态',exact:true}).click();
-    await expect(page.locator('.subscription-payment')).toHaveCount(0);await expect(page.locator('.subscription-current')).toContainText(scenario.monthly+' 积分');
-    await expect(page.locator('[data-period="period-original"]')).toContainText('已转换至新套餐');await expect(page.locator('[data-period="period-original"]')).toContainText('任务预留 2,000 积分，继续按原任务结算');
-    await expect(page.locator('[data-period="period-changed"] [data-change-funding]')).toContainText('本次实付 ¥'+scenario.pay);
-    if(scenario.annual)await expect(page.locator('.subscription-annual-releases')).toContainText('已发放 1/12 个月额度');
-    await page.getByRole('button',{name:'管理订阅',exact:true}).click();await expect(page.getByRole('switch',{name:'自动续费',exact:true})).toHaveAttribute('aria-checked','false');
-    expect(fixture.calls.filter(c=>c.path==='/subscriptions/change-checkouts')).toHaveLength(1);
-  });
-}
-
-test('stale change summary terminates only the rejected key and shows new actual payment before retry',async({page})=>{
-  const fixture=await changeFixture(page,{stale:true});await page.goto('/#/account');await page.getByRole('radio',{name:'年付 · 9折',exact:true}).click();await page.locator('[data-subscription-plan="professional"] button').click();
-  await page.getByRole('button',{name:'支付 ¥4,890.20 并切换',exact:true}).click();await expect(page.getByRole('dialog')).toContainText('可抵扣积分已变化或摘要已过期');expect(fixture.created()).toBe(false);
-  await page.getByRole('button',{name:'刷新付款摘要',exact:true}).click();await expect(page.locator('[data-change-pay-now]')).toHaveText('¥5,139.70');expect(fixture.calls.filter(c=>c.path==='/subscriptions/change-checkouts')).toHaveLength(1);
-  await page.getByRole('button',{name:'支付 ¥5,139.70 并切换',exact:true}).click();await expect(page.locator('.payment-amount')).toHaveText('¥5,139.70');
-  const checkouts=fixture.calls.filter(c=>c.path==='/subscriptions/change-checkouts');expect(checkouts).toHaveLength(2);expect(checkouts[0].body.request_id).not.toBe(checkouts[1].body.request_id);expect(checkouts[0].body.quote_id).not.toBe(checkouts[1].body.quote_id);
+for(const width of [1440,900,768,650,390,320])test(`topup-only account aligns controls at ${width}px without subscription sales`,async({page})=>{
+  const {calls}=await setup(page,{payment:true});await page.setViewportSize({width,height:960});await page.goto('/#/account');
+  await expect(page.getByRole('heading',{name:'按需充值',exact:true})).toBeVisible();
+  await expect(page.locator('.subscription-plans,[data-subscribe],[data-billing-cycle],#subscription-upgrade')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'订阅',exact:true})).toHaveCount(0);
+  const provider=page.locator('#subscription-topup-provider'),amount=page.locator('#subscription-topup-amount'),pay=page.getByRole('button',{name:'充值并前往支付',exact:true});
+  const [p,a,b]=await Promise.all([provider.boundingBox(),amount.boundingBox(),pay.boundingBox()]);expect(p&&a&&b).toBeTruthy();
+  for(const control of [p!,a!,b!])expect(control.height).toBe(44);
+  if(width>760){expect(Math.abs(p!.y-a!.y)).toBeLessThan(1);expect(Math.abs(a!.y-b!.y)).toBeLessThan(1);}
+  else if(width>480){expect(Math.abs(p!.y-a!.y)).toBeLessThan(1);expect(b!.y).toBeGreaterThan(a!.y+a!.height);}
+  else{expect(a!.y).toBeGreaterThan(p!.y+p!.height);expect(b!.y).toBeGreaterThan(a!.y+a!.height);}
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await amount.fill('12.18');await expect(page.locator('#subscription-topup-preview')).toHaveText('将到账 1,218 积分');
+  await evidence(page,`topup-only-${width}.png`);await regionEvidence(page,`topup-aligned-${width}.png`,'.subscription-topup');
+  expect(calls.filter(call=>call.method==='POST')).toEqual([]);
 });
 
-for(const failure of ['unknown','mandatePending'] as const)test(`${failure} subscription change retains the original request and quote across reload`,async({page})=>{
-  const fixture=await changeFixture(page,{[failure]:true});await page.goto('/#/account');await page.getByRole('radio',{name:'年付 · 9折',exact:true}).click();await page.locator('[data-subscription-plan="professional"] button').click();await page.getByRole('button',{name:'支付 ¥4,890.20 并切换',exact:true}).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);await page.reload();await expect(page.getByRole('button',{name:'继续原付款',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'继续原付款',exact:true}).click();await expect(page.locator('.payment-amount')).toHaveText('¥4,890.20');
-  const checkouts=fixture.calls.filter(c=>c.path==='/subscriptions/change-checkouts');expect(checkouts).toHaveLength(2);expect(checkouts[0].body).toEqual(checkouts[1].body);expect(fixture.calls.filter(c=>c.path==='/subscriptions/change-quotes')).toHaveLength(1);
+test('existing subscription management stays accessible without upgrade or new sales links',async({page})=>{
+  const {calls}=await setup(page,{payment:true,active:true,renewal:true});await page.goto('/#/account');
+  await expect(page.locator('.subscription-topup')).toBeVisible();await expect(page.locator('.subscription-current')).toBeVisible();
+  await expect(page.locator('.subscription-plans,[data-subscribe],[data-billing-cycle],#subscription-upgrade')).toHaveCount(0);
+  await page.getByRole('button',{name:'管理订阅',exact:true}).click();await expect(page.locator('.subscription-management')).toBeVisible();
+  await expect(page.locator('#subscription-upgrade')).toHaveCount(0);await expect(page.getByRole('button',{name:'停止自动续费',exact:true})).toBeVisible();
+  expect(calls.filter(call=>call.method==='POST')).toEqual([]);
 });
