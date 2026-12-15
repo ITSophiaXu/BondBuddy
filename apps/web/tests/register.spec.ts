@@ -125,16 +125,21 @@ test('privacy explains processing and configured deletion periods, and fails wit
   await installApi(context, { owner: null, agreement: 'ok', next: null, registered: [] });
   await page.goto('/#/data-policy');
   await expect(page.getByRole('heading', { name: '项目资料与 AI 处理' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '材料和数据不用于模型训练' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('你的材料和数据不会用于大模型训练。');
+  await expect(page.locator('.privacy-summary')).toHaveCount(0);
   for (const text of ['模型服务商', '账号隔离', '30 天', '180 天', '删除与注销']) await expect(page.locator('main')).toContainText(text);
   await page.getByRole('link', { name: '用户协议', exact: true }).click();
   await expect(page.getByRole('heading', { name: '用户协议', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: '任务与成果使用' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('你的材料和数据不会用于大模型训练。');
   await page.route('**/api/v1/data-policy', route => json(route, 503, { code: 'DATA_UNAVAILABLE' }));
   await page.goto('/#/data-policy');
   await page.reload();
   await expect(page.getByRole('status')).toContainText('暂时无法读取当前保存与清理期限');
   await expect(page.locator('main')).toContainText('模型服务商');
   await expect(page.locator('main')).not.toContainText('30 天');
+  await expect(page.locator('main')).toContainText('你的材料和数据不会用于大模型训练。');
 });
 
 

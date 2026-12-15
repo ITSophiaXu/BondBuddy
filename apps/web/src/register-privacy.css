@@ -17,3 +17,6 @@
 .legal-document .data-policy-section h2{font-size:17px;margin-bottom:12px}.legal-document .data-policy-section p{font-size:14px;line-height:1.95;color:#53645c;overflow-wrap:anywhere}
 .legal-unavailable{padding:20px;margin-top:24px;background:#f7f3e8;border-radius:8px;font-size:14px;line-height:1.8}
 @media(max-width:480px){.login-panel .agreement-card{padding:14px 12px}.login-panel .agreement-row{gap:8px}.login-panel .agreement-hint{margin-left:26px}.legal-heading h1{font-size:26px}.legal-tabs{margin-top:18px}}
+
+.legal-introduction{margin-top:24px;font-size:14px;line-height:1.95;color:#53645c;overflow-wrap:anywhere}
+.legal-document .data-policy-section p+p{margin-top:12px}

@@ -17,6 +17,21 @@
 - 隐私政策移除顶部宣传式提示卡，在正文明确“你的材料和数据不会用于大模型训练。”；用户协议的资料授权段和账号设置中的处理说明同步保持一致。此项为用户本次明确确认的产品承诺。
 - 不承诺仅本地处理、端到端加密、即时清除所有副本等未核实能力。
 
+## WorkBuddy 结构参考与适配
+
+用户进一步要求借鉴WorkBuddy的写法，更新BondBuddy两份正文。已阅读的官方国内PC版原文：
+
+- 软件许可及服务协议（页面更新于2026-11-19）：https://rule.tencent.com/rule/202603180001
+- 隐私保护指引PC端（页面更新于2026-11-30）：https://privacy.qq.com/document/preview/771d9a58551449e9a7e7445ebfe04966
+
+借鉴“服务协议与隐私分开、按功能说明处理目的和数据范围、单独说明第三方协作和用户权利”的组织方式。正文为BondBuddy重新编写，不复制腾讯的主体、司法管辖、免责、积分退费或实际功能。
+
+最终用户协议包含服务范围、账号授权、资料权利、任务成果、积分费用、隐私保密、停止使用、调整及争议处理；隐私正文按账号、材料与AI、模型训练、第三方、Cookie与本地存储、期限、删除、备份、安全与行权、更新及联系说明。
+
+保留用户明确确认的“不用于大模型训练”承诺，单独成节，并解释覆盖材料、对话、补充要求与任务生成内容；未引入WorkBuddy的体验优化开关、记忆、远程控制、自定义模型或企业管理员权限。未展示版本号，也未恢复已删除的顶部提示卡。
+
+事实核对：auth.ts的登录及密码哈希；upload-recovery.ts的浏览器本地恢复；data-lifecycle契约与deletion-lifecycle.ts的存储、模型处理及清理窗口；当前诚信核查代码的主体信息查询。未根据参考产品推定BondBuddy部署地域、数据出境或企业级加密能力。
+
 ## 上线交接
 
 代码完成后由指定集成及发布 chat 按既定流程处理。协议正文已改变，上线这批内容时应同步设置新的内部 BB_TERMS_VERSION，记录实际部署 commit 与协议内容对应关系；版本号仍不展示给用户。本 PR 不修改部署环境或数据库，不代表已完成现有账号重新同意机制。
@@ -35,6 +50,8 @@
 
 用户补充要求后的复验：前端build、上述5项相关单元测试与10项浏览器回归再次全部通过；重新生成并检查协议截图，顶部提示卡已移除，不用于大模型训练的承诺位于正文。无真实模型调用。
 
-页面证据：[注册卡片](registration-privacy-20261215/registration-detail.png)、[手机注册](registration-privacy-20261215/registration-mobile.png)、[隐私政策](registration-privacy-20261215/privacy-policy.png)、[用户协议](registration-privacy-20261215/user-agreement.png)。
+借鉴WorkBuddy结构后的验证：前端构建、5项相关单元测试与10项浏览器回归通过；现有浏览器用例补充验证训练承诺在用户协议、正常隐私页和期限接口失败时均可读，已移除的提示卡未恢复。已检查完整页面及训练说明局部截图。
+
+页面证据：[注册卡片](registration-privacy-20261215/registration-detail.png)、[手机注册](registration-privacy-20261215/registration-mobile.png)、[隐私政策](registration-privacy-20261215/privacy-policy.png)、[用户协议](registration-privacy-20261215/user-agreement.png)、[训练说明局部](registration-privacy-20261215/privacy-training-detail.png)。
 
 交付状态：开发与自测完成；代码完成，尚未部署，待统一发布。用户验收待进行。

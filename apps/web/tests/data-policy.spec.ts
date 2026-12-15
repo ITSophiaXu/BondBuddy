@@ -47,7 +47,7 @@ test('upload only links to policy; account disclosure keeps accurate retention a
   await expect(note).not.toContainText('模型服务商');
   await note.getByRole('link', { name: '数据保存与删除说明' }).click();
   await expect(page.locator('#account-data[open]')).toBeVisible();
-  for (const text of ['6 小时', '180 天', '21 天', '删除项目', '资料并非仅保存在你的设备上']) await expect(page.locator('main')).toContainText(text);
+  for (const text of ['6 小时', '180 天', '21 天', '删除项目', '资料会上传至平台']) await expect(page.locator('main')).toContainText(text);
   await expect(page.locator('body')).not.toContainText('只保存在本机');
 });
 

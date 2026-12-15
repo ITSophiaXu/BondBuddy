@@ -1,6 +1,7 @@
 import type { DataPolicy } from '@bondbuddy/contracts';
 import type { ApiClient } from './api';
-import { dataPolicyCopy, MODEL_TRAINING_NOTICE } from './data-policy-copy';
+import { dataPolicyCopy } from './data-policy-copy';
+import { privacySections, termsSections, TERMS_INTRODUCTION, PRIVACY_INTRODUCTION, type LegalSection } from './legal-documents';
 import { esc } from './ui';
 
 // Legal documents and deletion actions; retention windows always come from the API policy.
@@ -9,8 +10,6 @@ function policy(api: ApiClient) {
   cached ??= api.dataPolicy().catch(error => { cached = undefined; throw error; });
   return cached;
 }
-const unavailable = `暂时无法读取当前保存与清理期限，请稍后刷新。${MODEL_TRAINING_NOTICE}项目资料需上传至平台保存和处理；使用 AI 功能时，任务所需内容会交由模型服务商处理。`;
-
 export function renderUploadPolicyNote(_api: ApiClient, target: HTMLElement | null) {
   if (target) target.innerHTML = '<a href="#/account?section=data">数据保存与删除说明</a>';
 }
@@ -19,29 +18,18 @@ export async function renderDataPolicyPage(api: ApiClient, shell: (content: stri
   const terms = kind === 'terms';
   const heading = terms ? '用户协议' : '隐私政策';
   const frame = (body: string) => `<article class="legal-document"><a class="back-link" href="#/">← 返回我的项目</a><nav class="legal-tabs" aria-label="协议与隐私"><a href="#/terms" ${terms ? 'aria-current="page"' : ''}>用户协议</a><a href="#/data-policy" ${!terms ? 'aria-current="page"' : ''}>隐私政策</a></nav><header class="legal-heading"><p class="eyebrow">BondBuddy</p><h1>${heading}</h1><p class="muted">${terms ? '了解服务如何使用，以及你与平台各自的责任。' : '了解资料的使用范围、访问边界，以及保存和删除方式。'}</p></header>${body}</article>`;
-  const section = (title: string, text: string) => `<section class="data-policy-section"><h2>${esc(title)}</h2><p>${esc(text)}</p></section>`;
+  const section = (item: LegalSection) => `<section class="data-policy-section"><h2>${esc(item.title)}</h2>${item.paragraphs.map(text => `<p${item.status ? ' class="legal-unavailable" role="status"' : ''}>${esc(text)}</p>`).join('')}</section>`;
   shell(frame('<p role="status">正在读取说明…</p>'), 'policy');
   const [policyResult, agreementResult] = await Promise.allSettled([terms ? Promise.resolve(null) : policy(api), api.agreement()]);
   if (!current()) return;
   const contact = agreementResult.status === 'fulfilled' ? agreementResult.value.support_contact : null;
-  const support = section('联系与协助', contact ? `对服务使用或资料处理有疑问，或需要协助行使查阅、更正、删除等权利，请联系：${contact}。` : '你可在工作区管理项目资料，在“我的账号”的设置中修改密码、管理登录会话或申请注销。如需进一步协助，请通过平台提供的支持渠道联系。');
-  if (terms) {
-    shell(frame(
-      section('服务与使用范围', 'BondBuddy 为债券项目提供资料整理、文稿编制、复核和问答等辅助功能。具体可用能力以工作区实际开放的功能为准。注册前请阅读本协议及隐私政策，自主决定是否使用服务。') +
-      section('账号与资料授权', `请妥善保管账号和密码，并仅上传你有权使用、且符合所在机构保密要求的资料。涉及个人信息、商业秘密或其他敏感内容时，请先确认处理权限，并按需要脱敏。你保留上传资料的原有权利；使用服务即授权平台为保存项目、执行你发起的任务和向你提供结果进行必要处理，${MODEL_TRAINING_NOTICE}具体方式见隐私政策。`) +
-      section('任务与成果使用', '请在发起任务前核对材料、目标期间和处理要求。AI 输出可能存在遗漏或错误，文稿、分析和核查线索应由项目组结合原始资料及适用规则复核。平台输出不代表已完成专业签发、盖章或监管审核。请勿利用服务实施违法活动、侵害他人权益或绕过访问权限。') +
-      section('积分与费用', '涉及付费功能时，请先查阅“我的账号”中展示的价格、积分及退款规则，并留意任务页面的费用提示。适用范围、任务执行与结算状态以相应页面及记录为准；本协议不另行设定价格或扩大扣费授权。') +
-      section('资料管理与服务调整', '你可以按隐私政策说明删除材料、删除项目或申请注销账号。重要成果请及时下载留存。服务能力、协议或隐私处理规则发生实质调整时，平台应以适当方式告知适用范围；需要重新同意的，应在你确认后再适用。') + support
-    ), 'policy');
-    return;
-  }
-  const account = section('账号与使用信息', '为创建账号、验证登录和保障账号安全，平台处理用户名、登录凭据及必要的会话与安全记录；任务用量和积分记录用于任务恢复、费用核对及问题排查。');
-  if (policyResult.status !== 'fulfilled' || !policyResult.value) {
-    shell(frame(account + `<p class="legal-unavailable" role="status">${esc(unavailable)}</p>` + support), 'policy');
-    return;
-  }
-  const copy = dataPolicyCopy(policyResult.value);
-  shell(frame(account + section('项目资料与 AI 处理', copy.processing) + section('保存期限', copy.retention) + section('删除与注销', copy.deletion) + section('备份与清理', copy.backup) + support), 'policy');
+  const support: LegalSection = { title: '联系与协助', paragraphs: [contact
+    ? `对服务、费用或资料处理有疑问，或需要协助行使查阅、更正、复制、删除等权利，请联系：${contact}。请说明账号、涉及的项目及请求事项，以便核对处理。`
+    : '你可先通过工作区和“我的账号”的设置管理资料及账号。如需进一步协助，请通过平台提供的支持渠道联系，并说明涉及的项目及请求事项。'] };
+  const copy = policyResult.status === 'fulfilled' && policyResult.value ? dataPolicyCopy(policyResult.value) : undefined;
+  const sections = terms ? termsSections() : privacySections(copy);
+  const introduction = terms ? TERMS_INTRODUCTION : PRIVACY_INTRODUCTION;
+  shell(frame(`<p class="legal-introduction">${esc(introduction)}</p>` + [...sections, support].map(section).join('')), 'policy');
 }
 
 /** Delegated handlers for `data-delete-material` buttons and the `#delete-project` button on the project page. */
