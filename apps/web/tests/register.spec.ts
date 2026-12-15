@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { AGREEMENT_TITLE } from '@bondbuddy/contracts';
 
 // Synthetic /api/v1 fixture: exercises the registration UI against the public contract, not a live API.
 const origin = process.env.BB_E2E_BASE_URL ?? 'http://127.0.0.1:5173';
@@ -14,7 +15,7 @@ async function installApi(context: BrowserContext, state: Fixture) {
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
     const method = request.method();
     if (path === '/auth/agreement') return state.agreement === 'ok'
-      ? json(route, 200, { terms_version: terms, title: 'BondBuddy 用户协议与数据保存说明', summary_url_or_path: '/#/data-policy', support_contact: null })
+      ? json(route, 200, { terms_version: terms, title: AGREEMENT_TITLE, summary_url_or_path: '/#/data-policy', support_contact: null })
       : json(route, 503, { code: 'CAPABILITY_NOT_READY' });
     if (path === '/auth/register' && method === 'POST') {
       state.registered.push(request.postDataJSON());
