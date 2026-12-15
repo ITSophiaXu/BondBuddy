@@ -1,0 +1,121 @@
+
+Running 57 tests using 1 worker
+
+(node:15188) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:15188) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok  1 apps\web\tests\billing-navigation.spec.ts:38:1 › recharge order keeps execution ownership and returns to the exact mapped review (4.0s)
+  ok  2 apps\web\tests\billing-navigation.spec.ts:53:1 › associated-file recharge retains the check and never claims automatic batch continuation (2.9s)
+  x   3 apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order (2.3s)
+(node:36040) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:36040) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok  4 apps\web\tests\billing-navigation.spec.ts:79:1 › an external recharge return target is discarded (3.2s)
+  ok  5 apps\web\tests\subscription-account.spec.ts:99:1 › Alipay return ignores URL success claims, verifies only the original order and retains the receipt (4.6s)
+  ok  6 apps\web\tests\subscription-account.spec.ts:130:50 › returned expired order never claims crediting or offers its old checkout link (2.4s)
+  ok  7 apps\web\tests\subscription-account.spec.ts:130:50 › returned failed order never claims crediting or offers its old checkout link (2.3s)
+  ok  8 apps\web\tests\subscription-account.spec.ts:139:1 › an unrelated paid response cannot replace the original pending return order (3.1s)
+  ok  9 apps\web\tests\subscription-account.spec.ts:148:1 › payment prototype covers pending and paid states at the same desktop and mobile viewport sizes (2.1s)
+  ok 10 apps\web\tests\subscription-account.spec.ts:172:1 › Alipay automatic queries are bounded and manual retry keeps the original order (4.4s)
+  ok 11 apps\web\tests\subscription-account.spec.ts:193:1 › Alipay return restores only the saved original task context for the authenticated owner (4.2s)
+  ok 12 apps\web\tests\subscription-account.spec.ts:209:1 › return to a different owner or unavailable order never displays crediting or creates a payment (2.9s)
+  ok 13 apps\web\tests\subscription-account.spec.ts:219:1 › missing or ambiguous return order stays on the branded recovery page without querying a guessed order (1.4s)
+  ok 14 apps\web\tests\subscription-account.spec.ts:229:1 › signed-out payment return survives reload and login before showing authenticated crediting (4.4s)
+  ok 15 apps\web\tests\subscription-account.spec.ts:243:1 › late original-order verification cannot repaint after navigation (2.7s)
+  ok 16 apps\web\tests\subscription-account.spec.ts:255:1 › closing the selected unpaid order allows a new amount only after the original is confirmed closed (5.2s)
+  ok 17 apps\web\tests\subscription-account.spec.ts:272:54 › unconfirmed payment closure (pending) retains the same order and prevents replacement (6.5s)
+  ok 18 apps\web\tests\subscription-account.spec.ts:272:54 › unconfirmed payment closure (unknown) retains the same order and prevents replacement (5.7s)
+  ok 19 apps\web\tests\subscription-account.spec.ts:284:1 › payment winning a close race displays the paid result and never creates a replacement (4.8s)
+  ok 20 apps\web\tests\subscription-account.spec.ts:294:1 › durably rejected subscription request can be acknowledged after reload before choosing a topup (6.8s)
+  ok 21 apps\web\tests\subscription-account.spec.ts:310:1 › paid close race resumes the named insufficient-points task exactly once (5.1s)
+  ok 22 apps\web\tests\subscription-account.spec.ts:328:1 › confirmed closure remains final when the following account refresh is unavailable (4.8s)
+  ok 23 apps\web\tests\subscription-account.spec.ts:344:50 › leaving during the close payment history refresh preserves the chosen navigation (5.1s)
+  ok 24 apps\web\tests\subscription-account.spec.ts:344:50 › leaving during the refresh payment history refresh preserves the chosen navigation (5.3s)
+  ok 25 apps\web\tests\subscription-account.spec.ts:374:1 › subscription account shows point rights and disables unavailable payment capabilities (11.0s)
+  ok 26 apps\web\tests\subscription-account.spec.ts:398:1 › subscription quotation deep link shows its original scope and point amount without a purchase confirmation (2.6s)
+  ok 27 apps\web\tests\subscription-account.spec.ts:412:34 › server-confirmed payment polling automatically resumes the named task once (4.4s)
+  ok 28 apps\web\tests\subscription-account.spec.ts:412:34 › server-confirmed payment polling preserves cancelled waiting task (3.1s)
+  ok 29 apps\web\tests\subscription-account.spec.ts:436:1 › legacy checkout retries its saved plan and never sends a client-controlled price or grants points on return (5.9s)
+  ok 30 apps\web\tests\subscription-account.spec.ts:452:1 › account removes the task catalog while full-review consumption history stays in points (2.9s)
+  ok 31 apps\web\tests\subscription-account.spec.ts:461:1 › a protected paid v2 month retains its original historical consumption without a price table (2.7s)
+  ok 32 apps\web\tests\subscription-account.spec.ts:469:1 › small topup uses exact fen and preserves the non-subscription entry (3.8s)
+  ok 33 apps\web\tests\subscription-account.spec.ts:484:1 › unknown topup survives reload and another tab; changing the amount cannot create a replacement (10.8s)
+  ok 34 apps\web\tests\subscription-account.spec.ts:503:1 › legacy manual renewal uses the renewal endpoint and restores its original plan after an unknown response (6.0s)
+  ok 35 apps\web\tests\subscription-account.spec.ts:513:1 › a paid storage event does not turn a stale tab retry into a second topup (5.1s)
+  ok 36 apps\web\tests\subscription-account.spec.ts:530:1 › wallet and subscription period distinguish task holds from pending cash-refund credits (3.3s)
+  ok 37 apps\web\tests\subscription-account.spec.ts:544:1 › stopping automatic renewal preserves the current period and all remaining credits (3.3s)
+  ok 38 apps\web\tests\subscription-account.spec.ts:561:1 › subscription payment and task points remain distinct during an eligible full-period refund (2.8s)
+  ok 39 apps\web\tests\subscription-account.spec.ts:573:1 › an original subscription outside the latest 50 periods retains its original expiry and full-period refund rules (3.8s)
+  ok 40 apps\web\tests\subscription-account.spec.ts:588:40 › unavailable original period (404) does not classify an order as permanent recharge or allow the wrong refund (2.6s)
+  ok 41 apps\web\tests\subscription-account.spec.ts:588:40 › unavailable original period (503) does not classify an order as permanent recharge or allow the wrong refund (2.7s)
+  ok 42 apps\web\tests\subscription-account.spec.ts:604:1 › a verified recharge order explicitly returning null retains permanent credits and editable refund amount (2.5s)
+  ok 43 apps\web\tests\subscription-account.spec.ts:613:1 › losing original order detail closes an existing refund dialog until its period is verified again (2.9s)
+  ok 44 apps\web\tests\subscription-account.spec.ts:624:1 › a mismatched order detail cannot supply another order period or imply permanent validity (2.5s)
+  ok 45 apps\web\tests\subscription-account.spec.ts:633:1 › a mandate authorization link is not displayed as a completed automatic renewal (3.3s)
+  ok 46 apps\web\tests\subscription-account.spec.ts:657:1 › a verified paid order returns only to its valid named waiting task without another amount click (2.2s)
+  ok 47 apps\web\tests\subscription-account.spec.ts:675:1 › a paid order does not resume a task owned by another account (2.7s)
+  ok 48 apps\web\tests\subscription-account.spec.ts:689:1 › subscription preview shares the account layout and keeps its interactive example entirely local (3.4s)
+  ok 49 apps\web\tests\subscription-account.spec.ts:716:1 › quote-only authoring recovery pre-fills the exact topup gap in yuan without rewriting the task (2.4s)
+  ok 50 apps\web\tests\subscription-account.spec.ts:728:1 › pending cancellation refreshes the original mandate across reload and forbids reauthorization until confirmed (5.1s)
+  x  51 apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table (7.5s)
+(node:1976) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:1976) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 52 apps\web\tests\subscription-account.spec.ts:756:1 › account polling keeps the expanded billing rules open while reading (4.6s)
+  ok 53 apps\web\tests\subscription-account.spec.ts:768:1 › account polling and focus refresh preserve active recharge and refund controls (4.3s)
+  ok 54 apps\web\tests\subscription-account.spec.ts:798:1 › account refresh preserves the actual quality explanation textarea during IME composition (3.2s)
+  ok 55 apps\web\tests\subscription-account.spec.ts:826:1 › topup preview follows each edit exactly and rejects invalid input without a payment request (3.8s)
+  ok 56 apps\web\tests\subscription-account.spec.ts:841:1 › a default paid checkout ends on the overview while an explicit history link retains order and refund detail (4.8s)
+  ok 57 apps\web\tests\subscription-account.spec.ts:856:1 › annual renewal shows the next whole-year charge and cancelling preserves the remaining monthly entitlement (5.6s)
+
+
+  1) apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: "navigation-original"
+    Received: null
+
+      68 |   const wallet=page.getByRole('link',{name:'我的账号',exact:true});
+      69 |   await expect(wallet).toBeVisible();const href=await wallet.getAttribute('href'),query=new URLSearchParams(href!.split('?')[1]);
+    > 70 |   expect(query.get('project')).toBeNull();expect(query.get('return_project')).toBe(original);expect(query.get('return_to')).toBe(work);
+         |                                                                               ^
+      71 |   await wallet.click();await expect(page.locator('[data-pack="cny200"]')).toBeVisible();
+      72 |   await page.locator('[data-pack="cny200"]').click();
+      73 |   await expect(page.getByRole('heading',{name:'等待支付确认'})).toBeVisible();
+        at <worktree>\apps\web\tests\billing-navigation.spec.ts:70:79
+
+    Error Context: ..\..\..\..\AppData\Local\Temp\bondbuddy-web-test-results\billing-navigation-my-acco-685aa-iginal-project-to-its-order\error-context.md
+
+  2) apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: locator('.subscription-plan-grid')
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" locator('.subscription-plan-grid') with timeout 5000ms
+      - waiting for locator('.subscription-plan-grid')
+
+
+      745 | test('account refresh keeps the simplified layout without reintroducing the task price table',async({page})=>{
+      746 |   const {calls}=await setup(page);await page.goto('/#/account');
+    > 747 |   await expect(page.locator('.subscription-plan-grid')).toBeVisible();
+          |                                                         ^
+      748 |   await page.evaluate(()=>window.dispatchEvent(new Event('bondbuddy:credits-changed')));
+      749 |   await expect.poll(()=>calls.filter(c=>c.path==='/subscriptions/account').length).toBeGreaterThan(1);
+      750 |   await expect(page.locator('.subscription-price-list,[data-task-price],[data-task-scope]')).toHaveCount(0);
+        at <worktree>\apps\web\tests\subscription-account.spec.ts:747:57
+
+    Error Context: ..\..\..\..\AppData\Local\Temp\bondbuddy-web-test-results\subscription-account-accou-2f17c-ducing-the-task-price-table\error-context.md
+
+  2 failed
+    apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order
+    apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table
+  55 passed (4.4m)

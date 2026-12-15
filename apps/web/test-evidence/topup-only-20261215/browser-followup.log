@@ -1,0 +1,10 @@
+
+Running 1 test using 1 worker
+
+(node:25216) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:25216) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 1 apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table (4.0s)
+
+  1 passed (13.4s)
