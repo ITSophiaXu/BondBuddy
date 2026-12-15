@@ -5,7 +5,7 @@ import { login } from './live-helpers';
 test.skip(process.env.BB_E2E_LIVE !== '1', 'Requires a dedicated migrated API/database; no production or mocked API is used.');
 
 test('real UI register -> lands logged in -> logout -> login again', async ({ page }) => {
-  const user = { username: `Reg_${randomUUID().replaceAll('-', '').slice(0, 16)}`, password: `Synthetic-${randomUUID()}` };
+  const user = { username: `Reg_${randomUUID().replaceAll('-', '').slice(0, 16)}`, password: `Synthetic1-${randomUUID().slice(0, 16)}` };
   await page.goto('/');
   await page.getByRole('link', { name: '注册', exact: true }).click();
   await expect(page.locator('#terms-version')).toHaveText(process.env.BB_E2E_TERMS_VERSION ?? 'synthetic-web-test-v1');

@@ -872,8 +872,9 @@
     <details class="panel account-disclosure"><summary>修改密码</summary><div class="account-disclosure-body form-panel"><p class="muted">修改后会退出其他全部登录会话，当前页面保持登录。</p><form id="password-form" novalidate="">
   <input type="text" name="username" autocomplete="username" value="owner_a" hidden="" readonly="" style="">
   <label for="current-password">当前密码</label><input id="current-password" type="password" autocomplete="current-password" maxlength="512" required="" style="">
-  <label for="new-password">新密码 <span class="optional">12–128 个字符</span></label><input id="new-password" type="password" autocomplete="new-password" maxlength="128" required="" style="">
-  <label for="confirm-password">再次输入新密码</label><input id="confirm-password" type="password" autocomplete="new-password" maxlength="128" required="" style="">
+  <label for="new-password">新密码</label><input id="new-password" aria-describedby="new-password-help" type="password" autocomplete="new-password" minlength="8" maxlength="32" required="" style="">
+  <p id="new-password-help" class="settings-note">8–32 个字符，至少包含英文字母和数字，可使用特殊符号。</p>
+  <label for="confirm-password">再次输入新密码</label><input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="32" required="" style="">
   <p id="password-message" class="form-message" role="status" hidden=""></p><div class="form-actions"><button class="button primary" type="submit">修改密码</button></div></form></div></details>
     <details class="panel account-disclosure"><summary>账号找回</summary><div class="account-disclosure-body form-panel" id="account-recovery"><h2>账号找回</h2><p class="muted">只能通过事先绑定的联系方式核验账号归属。没有可靠旧记录时不能重置，原账号资料仍保留。</p><p>尚未绑定恢复联系方式。</p>
       <p class="muted">人工找回尚未开放，请妥善保管密码。</p>
