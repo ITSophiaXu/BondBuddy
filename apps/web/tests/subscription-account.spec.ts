@@ -5,7 +5,7 @@ import {expect,test,type Page,type Route} from '@playwright/test';
 import Fastify from 'fastify';
 import type {Pool} from 'pg';
 import {installSubscriptions} from '../../api/dist/subscriptions.js';
-import {AUTOMATIC_PRICE_VERSION,LEGACY_AUTOMATIC_PRICE_VERSION,automaticTaskTariff,DATA_POLICY_VERSION,DELETION_PURGED_CONTENT,DELETION_RETAINED_METADATA,type AutomaticPriceVersion,type DataPolicy,type SubscriptionCatalog,encodeBillingDto,type BillingWireDtoName,AUTOMATIC_TASK_TERMS,type AutomaticTaskSku} from '@bondbuddy/contracts';
+import {AGREEMENT_TITLE,AGREEMENT_SUMMARY_PATH,AUTOMATIC_PRICE_VERSION,LEGACY_AUTOMATIC_PRICE_VERSION,automaticTaskTariff,DATA_POLICY_VERSION,DELETION_PURGED_CONTENT,DELETION_RETAINED_METADATA,type AutomaticPriceVersion,type DataPolicy,type SubscriptionCatalog,encodeBillingDto,type BillingWireDtoName,AUTOMATIC_TASK_TERMS,type AutomaticTaskSku} from '@bondbuddy/contracts';
 
 // Synthetic HTTP and UI evidence. No merchant, mandate, cash transfer or professional task is executed.
 const now='2026-10-29T04:00:00Z',end='2026-11-29T04:00:00Z',expiry='2027-01-27T04:00:00Z';
@@ -978,12 +978,12 @@ test('signup trial policy: registration explains the one-time grant without prom
  await page.setViewportSize({width:1440,height:960});
  await page.route('**/api/v1/**',route=>{
   const path=new URL(route.request().url()).pathname;
-  if(path==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:'合成用户协议',summary_url_or_path:'/terms.html',support_contact:null});
+  if(path==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:null});
   return json(route,401,{code:'UNAUTHENTICATED',message:'Synthetic signed-out fixture'});
  });
  await page.goto('/#/register');
  await expect(page.getByRole('heading',{name:'免费注册，领取5万积分',exact:true})).toBeVisible();
- await expect(page.locator('.login-panel')).toContainText('注册即送 50,000 积分');
+ await expect(page.locator('.login-panel')).toContainText('创建账号，开启你的第一个债券项目。');
  await expect(page.locator('.login-panel')).toContainText('实际可完成次数随任务消耗变化');
  await evidence(page,'trial-register-1440.png');
  await page.setViewportSize({width:390,height:844});
@@ -995,7 +995,7 @@ test('signup trial policy: registration explains the one-time grant without prom
 test('signup trial policy: login prominently promotes the gift and its claim link opens registration',async({page})=>{
  await page.setViewportSize({width:1440,height:960});
  await page.route('**/api/v1/**',route=>{
-  if(new URL(route.request().url()).pathname==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:'合成用户协议',summary_url_or_path:'/terms.html',support_contact:null});
+  if(new URL(route.request().url()).pathname==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:null});
   return json(route,401,{code:'UNAUTHENTICATED',message:'Synthetic signed-out fixture'});
  });
  await page.goto('/#/');

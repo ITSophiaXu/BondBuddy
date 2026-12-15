@@ -8,14 +8,16 @@ test('real UI register -> lands logged in -> logout -> login again', async ({ pa
   const user = { username: `Reg_${randomUUID().replaceAll('-', '').slice(0, 16)}`, password: `Synthetic-${randomUUID()}` };
   await page.goto('/');
   await page.locator('#to-register').click();
-  await expect(page.locator('#terms-version')).toHaveText(process.env.BB_E2E_TERMS_VERSION ?? 'synthetic-web-test-v1');
+  await expect(page.locator('#reg-agree')).toBeVisible();
   await page.getByLabel('用户名', { exact: true }).fill(user.username);
   await page.getByLabel('密码', { exact: true }).fill(user.password);
   await page.getByLabel('确认密码', { exact: true }).fill(user.password);
   await page.getByRole('checkbox').check();
   const registered = page.waitForResponse(response => response.url().endsWith('/api/v1/auth/register'));
   await page.getByRole('button', { name: '免费注册，领取5万积分' }).click();
-  expect((await registered).status()).toBe(201);
+  const response = await registered;
+  expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON().accepted_terms_version).toBe(process.env.BB_E2E_TERMS_VERSION ?? 'synthetic-web-test-v1');
   await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '退出' }).click();
   await expect(page.getByRole('heading', { name: '登录工作区' })).toBeVisible();
@@ -23,7 +25,7 @@ test('real UI register -> lands logged in -> logout -> login again', async ({ pa
   // The same username in another case is the same, already-taken account.
   await page.getByRole('button', { name: '退出' }).click();
   await page.locator('#to-register').click();
-  await expect(page.locator('#terms-version')).toBeVisible();
+  await expect(page.locator('#reg-agree')).toBeVisible();
   await page.getByLabel('用户名', { exact: true }).fill(user.username.toUpperCase());
   await page.getByLabel('密码', { exact: true }).fill(user.password);
   await page.getByLabel('确认密码', { exact: true }).fill(user.password);

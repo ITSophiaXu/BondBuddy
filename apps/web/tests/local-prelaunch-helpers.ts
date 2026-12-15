@@ -129,14 +129,16 @@ export async function registerSynthetic(page: Page, config: PrelaunchConfig) {
   await page.goto('/');
   // This agreement belongs only to the isolated synthetic account and terms version.
   await page.locator('#to-register').click();
-  await expect(page.locator('#terms-version')).toHaveText(config.terms);
+  await expect(page.locator('#reg-agree')).toBeVisible();
   await page.getByLabel('用户名', { exact: true }).fill(username);
   await page.getByLabel('密码', { exact: true }).fill(password);
   await page.getByLabel('确认密码', { exact: true }).fill(password);
   await page.locator('#reg-agree').check();
   const response = page.waitForResponse(r => r.url().endsWith('/api/v1/auth/register') && r.request().method() === 'POST');
   await page.getByRole('button', { name: '免费注册，领取5万积分', exact: true }).click();
-  expect((await response).status()).toBe(201);
+  const registered = await response;
+  expect(registered.status()).toBe(201);
+  expect(registered.request().postDataJSON().accepted_terms_version).toBe(config.terms);
   const me = await browserApi(page, 'GET', '/api/v1/me'); expect(me.status).toBe(200);
   expect(typeof me.body.user_id).toBe('string');
   return { username, owner: me.body.user_id as string };

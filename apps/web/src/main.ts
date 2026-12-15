@@ -247,10 +247,10 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       <p class="switch-note">没有账号？<a id="to-register" href="#/register">免费注册，领取5万积分</a></p><p id="login-recovery" class="switch-note"></p>`;
   root.innerHTML = `<main id="main" class="login-layout" tabindex="-1">
     <div class="login-intro"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>
-      <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>注册即送</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能<br/>无月费，用完按需充值。</p>${registering?'<p class="signup-offer-note">注册成功，积分自动到账</p>':'<a class="button primary signup-offer-cta" href="#/register">免费注册，领取5万积分 <span aria-hidden="true">→</span></a>'}</div>
+      <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>注册即送</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能</p>${registering?'<p class="signup-offer-note">注册成功，积分自动到账</p>':'<a class="button primary signup-offer-cta" href="#/register">免费注册，领取5万积分 <span aria-hidden="true">→</span></a>'}</div>
       <p class="intro-foot">你的债券项目 AI 助手</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
-      ? `<p class="eyebrow">免费领取新用户注册礼</p><h2 id="login-title">免费注册，领取5万积分</h2><p class="muted">注册即送 ${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')} 积分，成功后自动到账。</p><p class="signup-offer-terms">每个新账号限领一次，实际可完成次数随任务消耗变化。</p>`
+      ? `<p class="eyebrow">免费领取新用户注册礼</p><h2 id="login-title">免费注册，领取5万积分</h2><p class="muted">创建账号，开启你的第一个债券项目。</p><p class="signup-offer-terms">每个新账号限领一次，实际可完成次数随任务消耗变化。</p>`
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
       </section></main>`;
@@ -294,7 +294,7 @@ function bindRegister() {
   api.agreement().then(agreement => {
     if (token !== epoch) return;
     termsVersion = agreement.terms_version;
-    agreementBox.innerHTML = `<input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>（版本 <span id="terms-version">${esc(agreement.terms_version)}</span>）${agreement.support_contact ? `，如有疑问请联系 ${esc(agreement.support_contact)}` : ''}。</label>`;
+    agreementBox.innerHTML = `<input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>${agreement.support_contact ? `，如有疑问请联系 ${esc(agreement.support_contact)}` : ''}。</label>`;
     button.disabled = false;
   }, error => {
     if (token !== epoch) return;

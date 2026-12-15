@@ -48,7 +48,8 @@ test('login page switches to registration, validates locally and lands logged in
   await page.locator('#to-register').click();
   await expect(page.getByRole('heading', { name: '免费注册，领取5万积分' })).toBeVisible();
   await expect(page.getByText('3–32 位，以字母开头，只能包含字母、数字和下划线，不区分大小写。')).toBeVisible();
-  await expect(page.locator('#terms-version')).toHaveText(terms);
+  await expect(page.locator('#reg-agree')).toBeVisible();
+  await expect(page.locator('#agreement')).not.toContainText(terms);
   await expect(page.getByRole('link', { name: /用户协议/ })).toHaveAttribute('href', '/#/data-policy');
   await fill(page, '1bad');
   await page.getByRole('checkbox').check();
