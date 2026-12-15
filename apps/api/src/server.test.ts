@@ -186,7 +186,7 @@ test('username/password sessions preserve owner resources across relogin', {skip
     assert.equal((await send('GET',`/api/v1/projects/${project}`,undefined,c5)).statusCode,200);
     const recovered=(await send('GET',`/api/v1/runs/${run.json().run_id}`,undefined,c5)).json();assert.equal(recovered.run_id,run.json().run_id);assert.equal(recovered.input_hash,input.input_hash);
     assert.equal((await pool.query('SELECT count(*)::int n FROM bb_registration_events WHERE user_id=$1',[first.json().user_id])).rows[0].n,1);
-    assert.equal((await pool.query('SELECT count(*)::int n FROM bb_outbox WHERE event_type=$1 AND owner_user_id=$2',['user.registered',first.json().user_id])).rows[0].n,1);
+    assert.equal((await pool.query('SELECT count(*)::int n FROM bb_outbox WHERE event_type=$1 AND owner_user_id=$2',['user.registered',first.json().user_id])).rows[0].n,0,'welcome eligibility waits for verified phone binding');
     const stored=await pool.query('SELECT u.phone_e164,u.username,c.password_hash FROM bb_users u JOIN bb_password_credentials c ON c.user_id=u.id WHERE u.id=$1',[first.json().user_id]);
     assert.equal(stored.rows[0].phone_e164,null);assert.equal(stored.rows[0].username,'alice_one');assert.match(stored.rows[0].password_hash,/^\$argon2id\$/);
     assert.equal(JSON.stringify(stored.rows).includes(pwd),false);
