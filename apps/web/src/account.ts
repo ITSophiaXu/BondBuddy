@@ -1,4 +1,5 @@
 import { mountRecoveryAccount } from './recovery';
+import { PASSWORD_HELP, PASSWORD_POLICY, passwordValid } from '@bondbuddy/contracts';
 import type { CLOSURE_RETAINED_RECORDS, RUN_STATES } from '@bondbuddy/contracts';
 import { ApiError, friendlyError, type ApiClient, type Dto } from './api';
 import { date, esc } from './ui';
@@ -30,8 +31,6 @@ const runStateLabels: Record<typeof RUN_STATES[number], string> = {
 const labelOf = (labels: Record<string, string>, code: string) => labels[code] ?? code;
 const purgeNote = '注销后以上内容立即无法访问，原件和衍生内容按“数据保存与删除”说明中的时限从平台存储中清理。';
 const exportsNote = '你已下载或导出到本机的文件不在平台管理范围内，注销不会删除它们，平台也不会将其视为已远程删除。';
-// Same rule as the API (apps/api/src/auth.ts) so the form can explain it before submitting.
-const passwordValid = (value: string) => value.length >= 12 && value.length <= 128 && new TextEncoder().encode(value).length <= 512 && !/[\u0000-\u001f\u007f]/.test(value);
 
 function say(selector: string, text: string, tone: 'ok' | 'error' = 'error') {
   const target = document.querySelector<HTMLElement>(selector);
@@ -42,8 +41,9 @@ function say(selector: string, text: string, tone: 'ok' | 'error' = 'error') {
 const passwordForm = (username: string) => `<p class="muted">修改后会退出其他全部登录会话，当前页面保持登录。</p><form id="password-form" novalidate>
   <input type="text" name="username" autocomplete="username" value="${esc(username)}" hidden readonly/>
   <label for="current-password">当前密码</label><input id="current-password" type="password" autocomplete="current-password" maxlength="512" required/>
-  <label for="new-password">新密码 <span class="optional">12–128 个字符</span></label><input id="new-password" type="password" autocomplete="new-password" maxlength="128" required/>
-  <label for="confirm-password">再次输入新密码</label><input id="confirm-password" type="password" autocomplete="new-password" maxlength="128" required/>
+  <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="new-password-help" required/>
+  <p id="new-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
+  <label for="confirm-password">再次输入新密码</label><input id="confirm-password" type="password" autocomplete="new-password" minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" required/>
   <p id="password-message" class="form-message" role="status" hidden></p><div class="form-actions"><button class="button primary" type="submit">修改密码</button></div></form>`;
 const closureStart = '<div class="form-actions"><button class="button secondary" id="closure-preview" type="button">查看注销影响</button></div>';
 const legacyNote = '<p class="muted">这是旧手机号账号，没有可验证的密码，因此不能在网页修改密码或注销。</p>';
@@ -156,7 +156,7 @@ export async function renderAccount(ctx: AccountContext) {
     const field = (id: string) => form.querySelector<HTMLInputElement>(`#${id}`)!;
     const currentPassword = field('current-password').value, newPassword = field('new-password').value;
     if (!currentPassword) { say('#password-message', '请输入当前密码。'); return; }
-    if (!passwordValid(newPassword)) { say('#password-message', '新密码需为 12–128 个字符，且不能包含控制字符。'); return; }
+    if (!passwordValid(newPassword)) { say('#password-message', `新密码不符合要求：${PASSWORD_HELP}`); return; }
     if (newPassword !== field('confirm-password').value) { say('#password-message', '两次输入的新密码不一致。'); return; }
     const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     button.disabled = true; button.textContent = '正在修改…'; say('#password-message', '');
@@ -171,7 +171,7 @@ export async function renderAccount(ctx: AccountContext) {
       if (error instanceof ApiError && error.code === 'PASSWORD_INVALID') { field('current-password').value = ''; field('current-password').focus(); }
       say('#password-message', !(error instanceof ApiError)
         ? '连接中断，无法确认密码是否已修改。下次登录时如旧密码无效，请使用刚设置的新密码。'
-        : error.code === 'VALIDATION_FAILED' ? '新密码需为 12–128 个字符，且不能包含控制字符。' : friendlyError(error, 'save'));
+        : error.code === 'VALIDATION_FAILED' ? `新密码不符合要求：${PASSWORD_HELP}` : friendlyError(error, 'save'));
     } finally { if (live()) { button.disabled = false; button.textContent = '修改密码'; } }
   });
 

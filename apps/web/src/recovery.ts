@@ -1,4 +1,4 @@
-import { RECOVERY_CHANNEL_KINDS, RECOVERY_POLICY } from '@bondbuddy/contracts';
+import { RECOVERY_CHANNEL_KINDS, RECOVERY_POLICY, PASSWORD_POLICY, passwordValid } from '@bondbuddy/contracts';
 import { ApiClient, ApiError, friendlyError, type Dto } from './api';
 import type { ErrorOperation } from './user-facing-error';
 import { date, esc } from './ui';
@@ -99,9 +99,10 @@ export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'re
     });
   }else{
     if(!token){body.textContent='请重新打开客服发送的完整重置链接。';return;}
-    body.innerHTML=`<form id="recovery-reset-form"><label for="reset-password">新密码</label><input id="reset-password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"/><p class="settings-note">${esc(PASSWORD_HELP)}</p><label for="reset-confirm">再次输入新密码</label><input id="reset-confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password"/><div class="form-actions"><button class="button primary">设置新密码并退出旧会话</button></div></form>`;
+    body.innerHTML=`<form id="recovery-reset-form" novalidate><label for="reset-password">新密码</label><input id="reset-password" aria-describedby="reset-password-help" type="password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" autocomplete="new-password"/><p id="reset-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p><label for="reset-confirm">再次输入新密码</label><input id="reset-confirm" type="password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" autocomplete="new-password"/><div class="form-actions"><button class="button primary">设置新密码并退出旧会话</button></div></form>`;
     body.querySelector('form')!.addEventListener('submit',async event=>{
       event.preventDefault();const button=body.querySelector('button')!,password=body.querySelector<HTMLInputElement>('#reset-password')!,confirm=body.querySelector<HTMLInputElement>('#reset-confirm')!;
+      if(!passwordValid(password.value)){message.textContent=`新密码不符合要求：${PASSWORD_HELP}`;return;}
       if(password.value!==confirm.value){message.textContent='两次输入的新密码不一致。';return;}
       button.disabled=true;
       try{await api.recoveryReset(token!,password.value);token=undefined;if(live())done();}
