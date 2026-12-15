@@ -16,7 +16,7 @@ import '../../../product-prototype/public/file-generation-ux.css';
 
 const referenceTitle='历史／参考募集书（必填）';
 const referenceDescription='上传本企业历史稿或相似企业募集书，作为本次更新的原稿或结构参考。';
-const referenceUploadHint='仅支持 Word（.docx） · 每次一份，单份不超过 100 MB · 选择或拖入后自动保存并采用为原稿。';
+const referenceUploadHint='仅支持 Word（.docx） · 每次一份，单份不超过 100 MB · 选择或拖入后自动保存并采用为原稿。旧版 .doc 请先用 Word 或 WPS 打开并另存为 .docx 后上传，请勿仅修改文件名后缀。';
 
 export class ProspectusPanel {
   private uploadProgress?:FileUploadProgress; private uploadProgressError?:string;
@@ -315,6 +315,7 @@ export class ProspectusPanel {
   private get uploadAccept(){return this.docxOnly?'.docx':'.docx,.pdf';}
   private get uploadFormats(){return this.docxOnly?'仅支持 Word（.docx）':'支持 Word（.docx）和 PDF';}
   private uploadFileError(file:File){
+    if(/\.doc$/i.test(file.name))return `${this.docxOnly?'历史／参考募集书仅支持 Word（.docx）。':''}暂不支持旧版 Word（.doc）格式。请用 Word 或 WPS 打开文件，选择“另存为”保存为 .docx，再点击“重新选择”上传。请勿仅修改文件名后缀。`;
     if(this.docxOnly&&!/\.docx$/i.test(file.name))return PROSPECTUS_DOCX_ONLY_MESSAGE;
     return !/\.(docx|pdf)$/i.test(file.name)||!file.size||file.size>M1_UPLOAD_LIMITS.fileBytes
       ? this.docxOnly?'请上传不超过 100 MB 的 Word（.docx）文件。':'请上传不超过 100 MB 的 DOCX 或 PDF 文件。':'';
