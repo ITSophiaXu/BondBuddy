@@ -48,7 +48,7 @@ class PdfFinancialTests(unittest.TestCase):
         self.assertEqual(unknown,[])
 
     def test_parent_and_consolidated_statements_remain_separate(self):
-        _,layout=self.fixture([Page("合并资产负债表",[["项目","2025年6月30日"],["资产总计","120"]]),Page("资产负债表",[["项目","2025年6月30日"],["资产总计","80"]])])
+        _,layout=self.fixture([Page("合并资产负债表",[["项目","2025年6月30日"],["资产总计","120"]]),Page("母公司资产负债表",[["项目","2025年6月30日"],["资产总计","80"]])])
         facts,_=source_facts([layout],{"target":{"issuer_name":ISSUER}})
         self.assertEqual(facts[("consolidated","2025-06-30","资产总计")][0]["value"],"120")
         self.assertEqual(facts[("parent","2025-06-30","资产总计")][0]["value"],"80")
