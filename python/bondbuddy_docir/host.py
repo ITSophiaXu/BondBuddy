@@ -315,6 +315,11 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--attempt", type=int, default=1)
     w.add_argument("--errors", type=Path)
     w.add_argument("--previous", type=Path)
+    tp = sub.add_parser("turn")
+    tp.add_argument("--out", type=Path, required=True)
+    tp.add_argument("--task", required=True)
+    tp.add_argument("--attempt", type=int, default=1)
+    tp.add_argument("--errors", type=Path)
     c = sub.add_parser("check")
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--task", required=True)
@@ -332,6 +337,11 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "workspace":
         errors = read_json(args.errors) if args.errors else []
         result = workspace(args.out / "prep", args.task, args.ws, args.attempt, errors, args.previous)
+    elif args.cmd == "turn":
+        errors = read_json(args.errors) if args.errors else []
+        task = _task(args.out / "prep", args.task)
+        result = {"task_id": args.task, "chapter_file": task["chapter"]["file"],
+                  "turn_input": turn_input(task, args.attempt, errors)}
     elif args.cmd == "check":
         result = check(args.out / "prep", args.task, args.chapter, args.report)
     else:

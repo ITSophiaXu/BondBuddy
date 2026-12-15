@@ -1,0 +1,184 @@
+/**
+ * [Phase 3/4] Multi-chapter authoring on the shared task runtime (test-only switch).
+ *
+ * DocIR (python/bondbuddy_docir) splits the base prospectus into chapters, extracts the financial
+ * ledger and plans the report periods. Each chapter is then one `part` task on the Phase 2 runtime:
+ * the Agent edits its chapter in a POC-style workspace under the attempt's output/docir/, the host
+ * checks the returned chapter against its own copies and retries with the errors (at most 3 attempts,
+ * each a new logical call), and finally merges the chapters into a tracked Word file.
+ *
+ * The merged candidate has the same shape as a whole-document direct candidate, so `word_delivery`
+ * renders, checks, repairs and delivers it unchanged. Chapters run one after another; concurrency,
+ * per-chapter recovery and the production engine switch are Phase 4.
+ */
+import {execFile} from 'node:child_process';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {digest} from '@bondbuddy/api/data';
+import {readFormatFile,type FormatFileRef} from './file-authoring-format.js';
+import {authoringPrefix,type AuthoringOutput,type AuthoringTaskResult} from './file-authoring-task-output.js';
+import {executeAuthoringTask,type AuthoringRuntimeOptions,type AuthoringTask} from './file-authoring-task-runtime.js';
+import {readAuthoringFile} from './file-authoring-repair.js';
+import type {StageContext,StageOutcome} from './run-pipeline.js';
+
+const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
+const MiB=1024*1024;
+const DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+/** Result version of one chapter task (not a Word candidate). */
+export const DOCIR_CHAPTER_RESULT='docir-chapter-v1';
+/** POC policy: first attempt plus two retries with the host's errors. */
+export const DOCIR_MAX_ATTEMPTS=3;
+const CHAPTER_MAX=16*MiB, REPORT_MAX=MiB;
+
+type ChapterResult=AuthoringTaskResult<typeof DOCIR_CHAPTER_RESULT>;
+type ChapterPlan={task_id:string;chapter_key:string;title:string;file:string;char_count:number};
+type Prepared={version:'docir-prepare-v1';chapters:number;facts:number;warnings:string[];tasks:ChapterPlan[];
+  report_period:string;base_report_period:string;period_mapping:unknown[]};
+type Check={task_id:string;status:'committed'|'no_change'|'failed';errors:{rule:string;block_id:string|null;message:string}[];
+  report:{pending?:unknown[]}|null};
+type Assembled={counts:Record<string,number>;consistency:unknown[];pending:{kind:string;description:string;chapter_key?:string|null}[];
+  export:{revisions:number;fallbacks:number;skipped:string[]}};
+
+/**
+ * Test-only switch, like BB_TEST_KEEP_AUTHORING_WORKSPACE: '1' requires NODE_ENV=test, any other
+ * non-empty value is a configuration error. Phase 4 replaces it with the production engine switch.
+ */
+export function docirChaptersEnabled(env:NodeJS.ProcessEnv=process.env){
+  const value=env.BB_TEST_DOCIR_CHAPTERS;
+  if(value===undefined||value===''||value==='0')return false;
+  if(value!=='1'||env.NODE_ENV!=='test')throw Error('AUTHORING_WORKSPACE_CONFIG_INVALID');
+  return true;
+}
+
+/** One host command of bondbuddy_docir.host; stdout is its JSON result. */
+async function docir<T>(args:string[],signal?:AbortSignal):Promise<T>{
+  const {stdout}=await promisify(execFile)(process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',
+    ['-B','-s','-m','bondbuddy_docir.host',...args],
+    {cwd:repo,env:{...process.env,PYTHONPATH:join(repo,'python'),PYTHONIOENCODING:'utf-8'},timeout:600000,maxBuffer:64*MiB,signal});
+  return JSON.parse(stdout) as T;
+}
+
+/** A declared model file outside output/; missing or unsafe counts as a missing output. */
+async function optionalFile(root:string,name:string,max:number){
+  try { return await readFormatFile(root,name,max); }
+  catch(error){
+    if(error instanceof Error&&(error.message==='WORD_OUTPUT_UNSAFE'||'code' in error&&error.code==='ENOENT'))return undefined;
+    throw error;
+  }
+}
+
+function validChapter(value:unknown,ctx:StageContext):value is ChapterResult{
+  const r=value as ChapterResult;
+  const ref=(f?:FormatFileRef)=>!!f&&f.key.startsWith(authoringPrefix(ctx))&&!f.key.includes('..')&&/^[a-f0-9]{64}$/.test(f.sha256)
+    &&Number.isSafeInteger(f.byte_size)&&f.byte_size>0;
+  return !!r&&r.version===DOCIR_CHAPTER_RESULT&&r.input_hash===ctx.run.input_hash.trim()&&!!r.summary
+    &&(r.error==='DOCIR_CHAPTER_OUTPUT_MISSING'||ref(r.files?.['chapter.md'])&&ref(r.files?.['report.json']));
+}
+
+/** The chapter Agent works in output/docir/ (POC layout); everything else in the attempt is read-only. */
+function chapterInstructions(turn:string){
+  return ['# 募集说明书分章更新（多章节模式）','',
+    '本任务只更新一个章节。章节工作区在 `output/docir/`：先执行 `cd output/docir`，再按其中的 `AGENTS.md` 完成任务；'
+    +'工作区内的工具命令（如 `python tools/doclint.py`）都在该目录下运行。',
+    '只修改 `AGENTS.md` 允许修改的文件（本章 `doc/sections/` 文件与 `out/report.json`），不要修改其他章节或工作区以外的文件。'
+    +'需要核对原件时，原始材料在 cwd 的 `materials/`（可用 `python read_material.py`）。宿主会在你结束后用自己的副本独立校验本章。',
+    '','## 本轮指令','',turn].join('\n');
+}
+
+/**
+ * Run the chapters of `whole` (a direct-docx Word task) and return a Word candidate built by the host.
+ * `summarize` supplies the stage's direct-docx summary fields for the merged candidate.
+ */
+export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'codex-file-word-v1'>,options:AuthoringRuntimeOptions,
+  summarize:(files:Record<string,FormatFileRef>,notes:string[])=>Record<string,unknown>):Promise<StageOutcome>{
+  const root=await mkdtemp(join(tmpdir(),'bb-docir-'));
+  try{
+    // Host-private copy of the same locked inputs, only to plan the chapters before any task opens.
+    const shared=join(root,'shared'),host=join(root,'host'),out=join(root,'docir');
+    for(const dir of [shared,host,...['materials','knowledge','data'].map(d=>join(shared,d))])await mkdir(dir,{recursive:true,mode:0o700});
+    const inputs=await whole.prepareInputs(shared,host,null);
+    const locked=JSON.parse(inputs.lockedInput.toString('utf8')) as {baseline_path:string;revision_author:string};
+    const prepared=await docir<Prepared>(['prepare','--input',join(host,'input.json'),'--materials-root',shared,'--out',out,'--run-id',ctx.run.id],ctx.signal);
+    if(prepared.version!=='docir-prepare-v1'||!prepared.tasks.length)throw Error('DOCIR_PREPARE_INVALID');
+    const results=[];
+    for(const plan of prepared.tasks){
+      let errors:Check['errors']=[],previous:string|undefined,accepted:Check|undefined;
+      for(let attempt=1;attempt<=DOCIR_MAX_ATTEMPTS&&!accepted;attempt++){
+        const dir=join(root,'results',`${plan.task_id}-a${attempt}`);
+        await mkdir(dir,{recursive:true});
+        const errorsFile=join(dir,'previous-errors.json');
+        await writeFile(errorsFile,JSON.stringify(errors));
+        const turn=await docir<{turn_input:string}>(['turn','--out',out,'--task',plan.task_id,'--attempt',String(attempt),'--errors',errorsFile],ctx.signal);
+        const outputs:AuthoringOutput[]=[
+          {name:'chapter.md',mediaType:'text/markdown',required:true,maxBytes:CHAPTER_MAX,
+            fromHost:({cwd})=>optionalFile(join(cwd,'output','docir'),plan.file,CHAPTER_MAX)},
+          {name:'report.json',mediaType:'application/json',required:true,maxBytes:REPORT_MAX,
+            fromHost:({cwd})=>optionalFile(join(cwd,'output','docir','out'),'report.json',REPORT_MAX)}];
+        const task:AuthoringTask<typeof DOCIR_CHAPTER_RESULT>={
+          scope:'part',id:`docir-${plan.task_id}-a${attempt}`,stageName:`docir_${plan.task_id}_a${attempt}`.replaceAll('-','_'),
+          templateVersion:'docir-chapter-v1',resultSchemaVersion:DOCIR_CHAPTER_RESULT,directDocx:false,
+          materialBytes:whole.materialBytes,prepareInputs:whole.prepareInputs,tools:['read_material.py'],
+          instructions:()=>({controlled:false,taskInstructions:chapterInstructions(turn.turn_input)}),
+          prepareAttempt:async cwd=>{
+            await docir(['workspace','--out',out,'--task',plan.task_id,'--ws',join(cwd,'output','docir'),'--attempt',String(attempt),
+              '--errors',errorsFile,...(previous?['--previous',previous]:[])],ctx.signal);
+          },
+          outputs,
+          summarize:async({missing})=>missing.length
+            ?{summary:{chapter:plan.task_id,attempt,missing_files:missing},error:'DOCIR_CHAPTER_OUTPUT_MISSING'}
+            :{summary:{chapter:plan.task_id,attempt}},
+          validate:validChapter,
+        };
+        const outcome=await executeAuthoringTask(ctx,task,options);
+        // Pause, failure or stop of one chapter ends the plan: never publish a partial document.
+        if(outcome.kind!=='done')return outcome;
+        const value=outcome.value;
+        if(value.error){
+          errors=[{rule:'A00',block_id:null,message:'章节或 out/report.json 未写回工作区'}];
+          continue;
+        }
+        const chapter=join(dir,'chapter.md'),report=join(dir,'report.json');
+        await writeFile(chapter,await readAuthoringFile(ctx,value.files['chapter.md'],CHAPTER_MAX));
+        await writeFile(report,await readAuthoringFile(ctx,value.files['report.json'],REPORT_MAX));
+        const checked=await docir<Check>(['check','--out',out,'--task',plan.task_id,'--chapter',chapter,'--report',report],ctx.signal);
+        if(checked.status==='failed'){errors=checked.errors;previous=chapter;continue;}
+        accepted=checked;
+        results.push({task_id:plan.task_id,status:checked.status,chapter,report:checked.report,errors:[]});
+      }
+      if(!accepted)results.push({task_id:plan.task_id,status:'failed',chapter:null,report:null,errors:errors.slice(0,20)});
+    }
+    const resultsFile=join(root,'results.json'),tracked=join(root,'tracked.docx');
+    await writeFile(resultsFile,JSON.stringify(results));
+    const assembled=await docir<Assembled>(['assemble','--out',out,'--results',resultsFile,'--tracked',tracked,
+      '--author',locked.revision_author],ctx.signal);
+    // Store the merged candidate exactly like a model candidate: private key, read back and verified.
+    const files:Record<string,FormatFileRef>={};
+    const store=async(name:string,bytes:Buffer,mediaType:string)=>{
+      ctx.signal.throwIfAborted();
+      const sha256=digest(bytes),key=`${authoringPrefix(ctx)}docir-merge/${sha256}/${name}`;
+      await ctx.blobs.put(key,bytes,mediaType);
+      const stored=await ctx.blobs.getIfExistsBounded(key,Math.max(bytes.length,1));
+      if(!stored||stored.length!==bytes.length||digest(stored)!==sha256)throw Error('AUTHORING_OUTPUT_STORE_FAILED');
+      files[name]={key,sha256,byte_size:bytes.length};
+    };
+    await store('tracked.docx',await readFile(tracked),DOCX);
+    await store('baseline.docx',await readFormatFile(shared,locked.baseline_path),DOCX);
+    await store('input.json',inputs.lockedInput,'application/json');
+    if(inputs.financialPlan)await store('financial-plan.json',inputs.financialPlan,'application/json');
+    const failed=results.filter(r=>r.status==='failed').map(r=>r.task_id);
+    const notes=[`分章执行：${prepared.tasks.length} 章，提交 ${assembled.counts.committed ?? 0}、无需修改 ${assembled.counts.no_change ?? 0}、`
+      +`未通过宿主校验 ${failed.length}${failed.length?`（${failed.join('、')}，保留原文）`:''}；待确认 ${assembled.pending.length} 项，`
+      +`全文一致性问题 ${assembled.consistency.length} 项。报告期 ${prepared.report_period}（原稿 ${prepared.base_report_period}）。`,
+      ...assembled.pending.slice(0,60).map(p=>`- [${p.kind}] ${p.chapter_key??'全文'}：${p.description}`.slice(0,400))];
+    return {kind:'done',value:{version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,
+      summary:{...summarize(files,[notes.join('\n').slice(0,12000)]),authoring_engine:'docir-chapters-v1',
+        docir:{chapters:prepared.tasks.length,counts:assembled.counts,failed_chapters:failed,pending:assembled.pending.length,
+          consistency_issues:assembled.consistency.length,revisions:assembled.export.revisions,
+          fallbacks:assembled.export.fallbacks,warnings:prepared.warnings.slice(0,20)}}}};
+  } finally {
+    await rm(root,{recursive:true,force:true});
+  }
+}
