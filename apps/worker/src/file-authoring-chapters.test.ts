@@ -10,20 +10,49 @@ import {inflateRawSync} from 'node:zlib';
 import {Pool} from 'pg';
 import {digest,type PrivateBlobs} from '@bondbuddy/api/data';
 import {loadCodexAdapterConfig} from './codex-adapter.js';
-import {DOCIR_CHAPTER_RESULT,docirChaptersEnabled,runDocirChapters} from './file-authoring-chapters.js';
-import type {AuthoringTask} from './file-authoring-task-runtime.js';
+import {DOCIR_CHAPTER_CONCURRENCY,DOCIR_CHAPTER_RESULT,DOCIR_DELIVERY_RESERVE_MS,DOCIR_MIN_ATTEMPT_MS,lockedProspectusEngine,
+  prospectusEngine,runDocirChapters,type DocirDependencies} from './file-authoring-chapters.js';
+import type {AuthoringRuntimeOptions,AuthoringTask} from './file-authoring-task-runtime.js';
 import {FileAuthoringWorkspace} from './file-authoring-workspace.js';
 import {fileAuthoringJournalOptions,type StageContext,type codexModelStage} from './run-pipeline.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const python=process.env.BONDBUDDY_TEST_PYTHON??'python3';
 
-test('the chapter engine is test-only and off by default',()=>{
-  assert.equal(docirChaptersEnabled({}),false);
-  assert.equal(docirChaptersEnabled({BB_TEST_DOCIR_CHAPTERS:'0'}),false);
-  assert.equal(docirChaptersEnabled({BB_TEST_DOCIR_CHAPTERS:'1',NODE_ENV:'test'}),true);
-  for(const env of [{BB_TEST_DOCIR_CHAPTERS:'1'},{BB_TEST_DOCIR_CHAPTERS:'1',NODE_ENV:'production'},{BB_TEST_DOCIR_CHAPTERS:'yes',NODE_ENV:'test'}])
-    assert.throws(()=>docirChaptersEnabled(env),/AUTHORING_WORKSPACE_CONFIG_INVALID/);
+test('[Phase 4] BB_PROSPECTUS_ENGINE is the only switch: whole by default, multi-chapter on request',()=>{
+  assert.equal(prospectusEngine({}),'whole');
+  assert.equal(prospectusEngine({BB_PROSPECTUS_ENGINE:''}),'whole');
+  assert.equal(prospectusEngine({BB_PROSPECTUS_ENGINE:'whole'}),'whole');
+  assert.equal(prospectusEngine({BB_PROSPECTUS_ENGINE:'multi-chapter',NODE_ENV:'production'}),'multi-chapter');
+  for(const value of ['chapters','docir-chapters','MULTI-CHAPTER','multi_chapter',' whole'])
+    assert.throws(()=>prospectusEngine({BB_PROSPECTUS_ENGINE:value}),/PROSPECTUS_ENGINE_CONFIG_INVALID/);
+  // The Phase 3 test-only switch no longer selects anything.
+  assert.equal(prospectusEngine({BB_TEST_DOCIR_CHAPTERS:'1',NODE_ENV:'test'}),'whole');
+  assert.equal(DOCIR_CHAPTER_CONCURRENCY,4);
+  assert.equal(DOCIR_DELIVERY_RESERVE_MS,1_200_000);
+});
+
+test('[Phase 4] the engine is locked per run before the first candidate and kept on resume',async()=>{
+  const saved:{stage:string;value:Record<string,unknown>;completed?:boolean}[]=[];
+  const checkpoint=(async(_p:unknown,_l:unknown,stage:string,value:Record<string,unknown>,completed?:boolean)=>{
+    saved.push({stage,value,completed});}) as unknown as Parameters<typeof lockedProspectusEngine>[1];
+  const context=(stages:Record<string,Record<string,unknown>>={},lease:Record<string,unknown>={})=>
+    ({checkpoint:stages,lease:{checkpoint:lease},pool:null}) as unknown as StageContext;
+  const fresh=context();
+  assert.equal(await lockedProspectusEngine(fresh,checkpoint,{BB_PROSPECTUS_ENGINE:'multi-chapter'}),'multi-chapter');
+  assert.deepEqual(saved,[{stage:'prospectus_engine',value:{engine:'multi-chapter'},completed:false}]);
+  // Same run after a configuration change: the saved choice wins and nothing new is written.
+  assert.equal(await lockedProspectusEngine(fresh,checkpoint,{BB_PROSPECTUS_ENGINE:'whole'}),'multi-chapter');
+  assert.equal(await lockedProspectusEngine(fresh,checkpoint,{BB_PROSPECTUS_ENGINE:'bogus'}),'multi-chapter');
+  assert.equal(saved.length,1);
+  // A run that started whole-document authoring before the lock existed stays whole.
+  assert.equal(await lockedProspectusEngine(context({file_authoring_v1_prompt:{snapshot_id:'s'}}),checkpoint,{BB_PROSPECTUS_ENGINE:'multi-chapter'}),'whole');
+  assert.equal(await lockedProspectusEngine(context({},{file_authoring_recovery:{attempt_id:'a'}}),checkpoint,{BB_PROSPECTUS_ENGINE:'multi-chapter'}),'whole');
+  // Whole needs no extra write: its prompt checkpoint is the lock.
+  assert.equal(await lockedProspectusEngine(context(),checkpoint,{}),'whole');
+  assert.equal(saved.length,1);
+  await assert.rejects(lockedProspectusEngine(context({prospectus_engine:{engine:'other'}}),checkpoint,{}),/INPUT_REVISION_CONFLICT/);
+  await assert.rejects(lockedProspectusEngine(context(),checkpoint,{BB_PROSPECTUS_ENGINE:'bogus'}),/PROSPECTUS_ENGINE_CONFIG_INVALID/);
 });
 
 test('only a recoverable file call records a capture deadline with its provider intent',()=>{
@@ -72,7 +101,11 @@ async function fixture(t:TestContext){
     outputs:[{name:'tracked.docx',mediaType:'application/octet-stream',required:true}],
     summarize:async()=>({summary:{}}),validate:(v):v is never=>false,
   };
-  return {ctx,objects,whole,original,config:loadCodexAdapterConfig({BB_CODEX_WORK_ROOT:root}),downloads:()=>downloads};
+  const progress:{stage:string;value:any;completed:boolean|undefined}[]=[];
+  const checkpoint=(async(_pool:unknown,_lease:unknown,stage:string,value:Record<string,unknown>,completed?:boolean)=>{
+    progress.push({stage,value,completed});}) as AuthoringRuntimeOptions['checkpoint'];
+  const deps=(concurrency:number,remaining=24*3600_000):DocirDependencies=>({concurrency,remainingMs:async()=>remaining});
+  return {ctx,objects,whole,original,config:loadCodexAdapterConfig({BB_CODEX_WORK_ROOT:root}),downloads:()=>downloads,checkpoint,progress,deps};
 }
 
 /** Fake chapter Agent: edits in output/docir like the POC Agent would, through the real runtime callbacks. */
@@ -122,7 +155,7 @@ const paragraphs=(xml:string,mode:'plain'|'reject')=>(xml.match(/<w:p[ >][\s\S]*
 
 const linux={skip:process.platform!=='linux'};
 test('chapters run as part tasks; a rejected chapter retries with host errors; the host merges a direct candidate',linux,async t=>{
-  const {ctx,objects,whole,original,config,downloads}=await fixture(t);
+  const {ctx,objects,whole,original,config,downloads,checkpoint,deps}=await fixture(t);
   const calls:string[]=[];
   const model=chapterModel(async(ws,id,file)=>{
     const taskId=id.replace(/^docir-/,'').replace(/-a\d$/,'');
@@ -142,8 +175,8 @@ test('chapters run as part tasks; a rejected chapter retries with host errors; t
     }
     return report(ws,taskId,true);
   },calls);
-  const outcome=await runDocirChapters(ctx,whole,{model,config},(files,notes)=>({format_execution:'direct-docx-v1',authoring_summary:notes,
-    effective_baseline_sha256:files['baseline.docx']?.sha256}));
+  const outcome=await runDocirChapters(ctx,whole,{model,config,checkpoint},(files,notes)=>({format_execution:'direct-docx-v1',authoring_summary:notes,
+    effective_baseline_sha256:files['baseline.docx']?.sha256}),deps(1));
   assert.equal(outcome.kind,'done');
   if(outcome.kind!=='done')return;
   assert.deepEqual(calls,['docir-c00-a1','docir-c01-a1','docir-c02-a1','docir-c03-a1','docir-c03-a2']);
@@ -167,14 +200,14 @@ test('chapters run as part tasks; a rejected chapter retries with host errors; t
 });
 
 test('a chapter that keeps failing host checks keeps the original text and is reported',linux,async t=>{
-  const {ctx,objects,whole,original,config}=await fixture(t);
+  const {ctx,objects,whole,original,config,checkpoint,deps}=await fixture(t);
   const calls:string[]=[];
   const model=chapterModel(async(ws,id,file)=>{
     const taskId=id.replace(/^docir-/,'').replace(/-a\d$/,'');
     if(taskId==='c02')await writeFile(join(ws,file),'没有块标记的正文\n');
     return report(ws,taskId,taskId==='c02');
   },calls);
-  const outcome=await runDocirChapters(ctx,whole,{model,config},(_files,notes)=>({authoring_summary:notes}));
+  const outcome=await runDocirChapters(ctx,whole,{model,config,checkpoint},(_files,notes)=>({authoring_summary:notes}),deps(1));
   assert.equal(outcome.kind,'done');
   if(outcome.kind!=='done')return;
   assert.equal(calls.filter(c=>c.startsWith('docir-c02-')).length,3);
@@ -186,12 +219,125 @@ test('a chapter that keeps failing host checks keeps the original text and is re
 });
 
 test('a paused chapter stops the plan without a merged candidate',linux,async t=>{
-  const {ctx,objects,whole,config}=await fixture(t);
+  const {ctx,objects,whole,config,checkpoint,deps}=await fixture(t);
   const calls:string[]=[];
   const model:typeof codexModelStage=options=>({name:options.name,run:async()=>{calls.push(options.logicalCallId);
     return options.logicalCallId==='docir-c01-a1'?{kind:'stopped'}:{kind:'stopped'};}});
-  const outcome=await runDocirChapters(ctx,whole,{model,config},()=>({}));
+  const outcome=await runDocirChapters(ctx,whole,{model,config,checkpoint},()=>({}),deps(1));
   assert.equal(outcome.kind,'stopped');
   assert.deepEqual(calls,['docir-c00-a1']);
   assert.ok(![...objects.keys()].some(k=>k.includes('/docir-merge/')));
+});
+
+const taskOf=(id:string)=>id.replace(/^docir-/,'').replace(/-a\d$/,'');
+
+test('[Phase 4] chapters run concurrently up to the limit and merge like a sequential run',linux,async t=>{
+  const {ctx,objects,whole,original,config,checkpoint,progress,deps}=await fixture(t);
+  const calls:string[]=[];
+  let active=0,peak=0;
+  const model=chapterModel(async(ws,id,file)=>{
+    active++;peak=Math.max(peak,active);
+    try{
+      await new Promise(resolve=>setTimeout(resolve,150));
+      if(taskOf(id)==='c03'){
+        const path=join(ws,file);
+        await writeFile(path,(await readFile(path,'utf8')).replace('发行人成立于2001年。','发行人成立于2001年，主营业务未发生变化。'));
+        return report(ws,'c03',true);
+      }
+      return report(ws,taskOf(id),false);
+    }finally{active--;}
+  },calls);
+  const outcome=await runDocirChapters(ctx,whole,{model,config,checkpoint},(_files,notes)=>({authoring_summary:notes}),deps(3));
+  assert.equal(outcome.kind,'done');
+  if(outcome.kind!=='done')return;
+  assert.equal(peak,3);
+  assert.deepEqual([...calls].sort(),['docir-c00-a1','docir-c01-a1','docir-c02-a1','docir-c03-a1']);
+  const value=outcome.value as {files:Record<string,{key:string}>;summary:Record<string,any>};
+  assert.equal(value.summary.docir.concurrency,3);
+  assert.deepEqual(value.summary.docir.counts,{committed:1,no_change:3,failed:0});
+  const tracked=documentXml(objects.get(value.files['tracked.docx'].key)!);
+  assert.deepEqual(paragraphs(tracked,'reject'),paragraphs(documentXml(original),'plain'));
+  assert.ok(paragraphs(tracked,'plain').some(p=>p.includes('主营业务未发生变化')));
+  // Progress is a non-completing checkpoint and its last write holds every chapter.
+  assert.ok(progress.length>=4&&progress.every(p=>p.stage==='docir_chapters'&&p.completed===false));
+  assert.deepEqual(Object.keys(progress.at(-1)!.value.chapters).sort(),['c00','c01','c02','c03']);
+});
+
+test('[Phase 4] a failed model call costs only that chapter attempt; a run-level failure ends the plan',linux,async t=>{
+  const {ctx,objects,whole,config,checkpoint,deps}=await fixture(t);
+  const calls:string[]=[];
+  const good=chapterModel(async(ws,id)=>report(ws,taskOf(id),false),calls);
+  const flaky:typeof codexModelStage=options=>options.logicalCallId==='docir-c01-a1'
+    ?{name:options.name,run:async()=>{calls.push(options.logicalCallId);return {kind:'fail',code:'MODEL_TIMEOUT'};}}:good(options);
+  const outcome=await runDocirChapters(ctx,whole,{model:flaky,config,checkpoint},()=>({}),deps(2));
+  assert.equal(outcome.kind,'done');
+  if(outcome.kind!=='done')return;
+  assert.deepEqual(calls.filter(c=>c.startsWith('docir-c01-')),['docir-c01-a1','docir-c01-a2']);
+  assert.deepEqual((outcome.value as any).summary.docir.attempts,{c00:1,c01:2,c02:1,c03:1});
+
+  const fatalCalls:string[]=[];
+  const fatal:typeof codexModelStage=options=>options.logicalCallId==='docir-c00-a1'
+    ?{name:options.name,run:async()=>{fatalCalls.push(options.logicalCallId);return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};}}
+    :chapterModel(async(ws,id)=>report(ws,taskOf(id),false),fatalCalls)(options);
+  const before=[...objects.keys()].filter(k=>k.includes('/docir-merge/')).length;
+  const failed=await runDocirChapters(ctx,whole,{model:fatal,config,checkpoint},()=>({}),deps(1));
+  assert.deepEqual(failed,{kind:'fail',code:'INPUT_REVISION_CONFLICT'});
+  assert.deepEqual(fatalCalls,['docir-c00-a1']);
+  assert.equal([...objects.keys()].filter(k=>k.includes('/docir-merge/')).length,before);
+});
+
+test('[Phase 4] the run-wide budget keeps the delivery reserve and caps each chapter deadline',linux,async t=>{
+  const {ctx,objects,whole,original,config,checkpoint,deps}=await fixture(t);
+  // Not enough time for one attempt after the reserve: no model call, every chapter keeps its text.
+  const none:string[]=[];
+  const outcome=await runDocirChapters(ctx,whole,{model:chapterModel(async(ws,id)=>report(ws,taskOf(id),false),none),config,checkpoint},
+    (_files,notes)=>({authoring_summary:notes}),deps(4,1_200_000+DOCIR_MIN_ATTEMPT_MS-1));
+  assert.equal(outcome.kind,'done');
+  if(outcome.kind!=='done')return;
+  assert.deepEqual(none,[]);
+  const value=outcome.value as {files:Record<string,{key:string}>;summary:Record<string,any>};
+  assert.deepEqual(value.summary.docir.skipped_chapters,['c00','c01','c02','c03']);
+  assert.match(value.summary.authoring_summary[0],/因总时间预算不足未执行 4/);
+  assert.deepEqual(paragraphs(documentXml(objects.get(value.files['tracked.docx'].key)!),'plain'),paragraphs(documentXml(original),'plain'));
+
+  // Ten minutes left after the reserve: each chapter deadline is at most ten minutes away.
+  const deadlines:number[]=[];
+  const capped:typeof codexModelStage=options=>{
+    const inner=chapterModel(async(ws,id)=>{deadlines.push(Date.parse(options.fileWorkspace!.deadlineAt!)-Date.now());return report(ws,taskOf(id),false);},[])(options);
+    return inner;
+  };
+  const done=await runDocirChapters(ctx,whole,{model:capped,config,checkpoint},()=>({}),deps(2,1_200_000+600_000));
+  assert.equal(done.kind,'done');
+  assert.equal(deadlines.length,4);
+  assert.ok(deadlines.every(ms=>ms>0&&ms<=600_000),String(deadlines));
+});
+
+test('[Phase 4] a pause starts no new chapter; a resumed run replays finished chapters by call id',linux,async t=>{
+  const {ctx,whole,config,checkpoint,progress,deps}=await fixture(t);
+  // Stand-in for the call journal: a finished logical call returns its stored value without new work.
+  const journal=new Map<string,unknown>();
+  const fresh:string[]=[];
+  let pauseC01=true;
+  const model:typeof codexModelStage=options=>{
+    const id=options.logicalCallId;
+    if(journal.has(id))return {name:options.name,run:async()=>({kind:'done',value:journal.get(id),checkpoint:{logical_call_id:id,prompt_snapshot_ref:id}})};
+    if(id==='docir-c01-a1'&&pauseC01)return {name:options.name,run:async()=>{fresh.push(id);
+      await new Promise(resolve=>setTimeout(resolve,50));return {kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'};}};
+    const inner=chapterModel(async(ws,call)=>{
+      if(taskOf(call)==='c00')await new Promise(resolve=>setTimeout(resolve,300));
+      return report(ws,taskOf(call),false);},fresh)(options);
+    return {name:options.name,run:async c=>{const r=await inner.run(c);if(r.kind==='done')journal.set(id,r.value);return r;}};
+  };
+  const paused=await runDocirChapters(ctx,whole,{model,config,checkpoint},()=>({}),deps(2));
+  assert.deepEqual(paused,{kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'});
+  // c00 was already running and finishes; c02 and c03 never start.
+  assert.deepEqual([...fresh].sort(),['docir-c00-a1','docir-c01-a1']);
+  assert.equal(progress.at(-1)!.value.chapters.c00.status,'no_change');
+  assert.ok(journal.has('docir-c00-a1'));
+
+  pauseC01=false;fresh.length=0;
+  const resumed=await runDocirChapters(ctx,whole,{model,config,checkpoint},()=>({}),deps(2));
+  assert.equal(resumed.kind,'done');
+  // The same call ids are planned again; only unfinished chapters do new work.
+  assert.deepEqual([...fresh].sort(),['docir-c01-a1','docir-c02-a1','docir-c03-a1']);
 });

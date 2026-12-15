@@ -37,6 +37,8 @@ export type AuthoringTask<Version extends string = string> = {
   templateVersion:string;
   resultSchemaVersion:Version;
   directDocx?:boolean;
+  /** Upper bound for this call's deadline, below the configured timeout (a plan's shared budget). */
+  timeLimitMs?:number;
   materialBytes:(number|undefined)[];
   prepareInputs:(shared:string,host:string|undefined,recovery:Recovery)=>Promise<PreparedInputs>;
   verifyLockedInput?:(lockedInput:Buffer)=>Promise<void>;
@@ -63,6 +65,7 @@ function checkTask(task:AuthoringTask){
   const recoverable=task.recoverable??scope!=='part';
   if(!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||!/^[a-zA-Z0-9_-]{1,128}$/.test(stageName)
     || recoverable!==isFileAuthoringRecoveryCallId(id) || (scope==='whole')!==(id==='file-authoring-v1')
+    || task.timeLimitMs!==undefined&&!(Number.isSafeInteger(task.timeLimitMs)&&task.timeLimitMs>0)
     || task.tools.some(name=>!trustedTools.includes(name)) || !outputs.some(o=>o.required)
     || new Set(outputs.map(o=>o.name)).size!==outputs.length
     || outputs.some(o=>!/^[-\w]+(?:\.[-\w]+)+$/.test(o.name)||o.name==='diagnostic.json'
@@ -98,7 +101,7 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
   const checkDeadline=()=>{
     ctx.signal.throwIfAborted();
     // Lock the clock only after capacity is granted. Expiry must not prevent journal replay.
-    if(deadlineAt===undefined&&!savedRecovery)deadlineAt=new Date(Date.now()+fileAuthoringTimeoutMs(config,direct)).toISOString();
+    if(deadlineAt===undefined&&!savedRecovery)deadlineAt=new Date(Date.now()+Math.min(fileAuthoringTimeoutMs(config,direct),task.timeLimitMs??Infinity)).toISOString();
     if(deadlineAt!==undefined&&Date.parse(deadlineAt)<=Date.now())throw Error('AUTHORING_CONTEXT_DEADLINE_EXCEEDED');
   };
   const timeBudget:DirectDocxTimeBudget|undefined = !direct ? undefined : deadlineAt

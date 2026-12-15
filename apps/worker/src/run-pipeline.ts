@@ -543,7 +543,7 @@ export function codexModelStage(options: {
           try {
             snapshotId = await savePromptSnapshot(pool, blobs, { owner: run.owner_user_id, projectId: run.project_id, runId: run.id, kind: 'model_request',
               version: await nextSnapshotVersion(pool, run.owner_user_id, run.project_id), body, inputRevision: run.input_revision, inputHash: run.input_hash.trim(), templateVersion: options.templateVersion });
-          } catch (error) { if ((error as { code?: string }).code !== '23505' || tries >= 3) throw error; }
+          } catch (error) { /* concurrent chapters race for versions */ if ((error as { code?: string }).code !== '23505' || tries >= 15) throw error; }
         }
         const pinned={snapshot_id:snapshotId,...(imageRef?{image_input:imageRef}:{})};
         await checkpointStage(pool, lease, promptStage, pinned);

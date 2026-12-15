@@ -1,5 +1,5 @@
 /**
- * [Phase 3/4] Multi-chapter authoring on the shared task runtime (test-only switch).
+ * [Phase 3/4, 4/4] Multi-chapter authoring on the shared task runtime.
  *
  * DocIR (python/bondbuddy_docir) splits the base prospectus into chapters, extracts the financial
  * ledger and plans the report periods. Each chapter is then one `part` task on the Phase 2 runtime:
@@ -8,8 +8,16 @@
  * each a new logical call), and finally merges the chapters into a tracked Word file.
  *
  * The merged candidate has the same shape as a whole-document direct candidate, so `word_delivery`
- * renders, checks, repairs and delivers it unchanged. Chapters run one after another; concurrency,
- * per-chapter recovery and the production engine switch are Phase 4.
+ * renders, checks, repairs and delivers it unchanged.
+ *
+ * Phase 4: `BB_PROSPECTUS_ENGINE=multi-chapter` selects this engine (default `whole`). The mode is
+ * locked in the run checkpoint before the first candidate, so a resumed run keeps it whatever the
+ * configuration says later. Up to DOCIR_CHAPTER_CONCURRENCY chapters run at once; each attempt is a
+ * deterministic logical call, so a resumed run replays finished chapters from the call journal
+ * instead of calling the model again. A chapter whose call fails (timeout, broken turn, invalid
+ * output) only loses that attempt; after the last attempt it keeps its original text. One run-wide
+ * time budget covers all chapters: no attempt starts unless the job's remaining execution time
+ * leaves DOCIR_DELIVERY_RESERVE_MS for the merge and word_delivery, and no attempt runs into it.
  */
 import {execFile} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
@@ -18,6 +26,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {digest} from '@bondbuddy/api/data';
+import {checkpointStage,remainingRunExecutionMs} from '@bondbuddy/api/queue';
 import {readFormatFile,type FormatFileRef} from './file-authoring-format.js';
 import {authoringPrefix,type AuthoringOutput,type AuthoringTaskResult} from './file-authoring-task-output.js';
 import {executeAuthoringTask,type AuthoringRuntimeOptions,type AuthoringTask} from './file-authoring-task-runtime.js';
@@ -42,16 +51,59 @@ type Check={task_id:string;status:'committed'|'no_change'|'failed';errors:{rule:
 type Assembled={counts:Record<string,number>;consistency:unknown[];pending:{kind:string;description:string;chapter_key?:string|null}[];
   export:{revisions:number;fallbacks:number;skipped:string[]}};
 
-/**
- * Test-only switch, like BB_TEST_KEEP_AUTHORING_WORKSPACE: '1' requires NODE_ENV=test, any other
- * non-empty value is a configuration error. Phase 4 replaces it with the production engine switch.
- */
-export function docirChaptersEnabled(env:NodeJS.ProcessEnv=process.env){
-  const value=env.BB_TEST_DOCIR_CHAPTERS;
-  if(value===undefined||value===''||value==='0')return false;
-  if(value!=='1'||env.NODE_ENV!=='test')throw Error('AUTHORING_WORKSPACE_CONFIG_INVALID');
-  return true;
+/** Model failures that only cost the chapter this attempt; anything else ends the run as before. */
+const CHAPTER_FAILURES=new Set(['MODEL_TIMEOUT','MODEL_TURN_FAILED','MODEL_OUTPUT_SCHEMA_INVALID','MODEL_STREAM_BROKEN',
+  'MODEL_PROCESS_EXIT_NONZERO','MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_CONTEXT_ROTATION_REQUIRED',
+  'MODEL_TOOL_ATTEMPT_BLOCKED']);
+/** Shortest attempt worth starting; a smaller budget keeps the chapter's original text. */
+export const DOCIR_MIN_ATTEMPT_MS=5*60_000;
+
+/** Chapters in flight at once within one run. */
+export const DOCIR_CHAPTER_CONCURRENCY=4;
+/** Execution time kept for the merge and word_delivery (render, checks, repairs). */
+export const DOCIR_DELIVERY_RESERVE_MS=20*60_000;
+
+export type ProspectusEngine='whole'|'multi-chapter';
+const ENGINE_STAGE='prospectus_engine';
+
+/** The only switch: BB_PROSPECTUS_ENGINE=whole (default) or multi-chapter. Anything else is a configuration error. */
+export function prospectusEngine(env:NodeJS.ProcessEnv=process.env):ProspectusEngine{
+  const value=env.BB_PROSPECTUS_ENGINE??'';
+  if(value===''||value==='whole')return 'whole';
+  if(value==='multi-chapter')return value;
+  throw Error('PROSPECTUS_ENGINE_CONFIG_INVALID');
 }
+
+/**
+ * The engine of this run's first candidate. `multi-chapter` is locked in the run checkpoint before any
+ * chapter starts; `whole` is locked by the whole-document prompt checkpoint (file_authoring_v1_prompt),
+ * which is pinned before its first model call. A resumed run keeps either choice; neither a
+ * configuration change nor a failed chapter switches the mode.
+ */
+export async function lockedProspectusEngine(ctx:StageContext,checkpoint:typeof checkpointStage=checkpointStage,
+  env:NodeJS.ProcessEnv=process.env):Promise<ProspectusEngine>{
+  const saved=ctx.checkpoint[ENGINE_STAGE]?.engine;
+  if(saved!==undefined){
+    if(saved==='whole'||saved==='multi-chapter')return saved;
+    throw Error('INPUT_REVISION_CONFLICT');
+  }
+  const startedWhole=Object.keys(ctx.checkpoint).some(k=>k.startsWith('file_authoring_v1'))
+    ||ctx.lease.checkpoint.file_authoring_recovery!==undefined;
+  const engine=startedWhole?'whole':prospectusEngine(env);
+  if(engine==='whole')return engine;
+  await checkpoint(ctx.pool,ctx.lease,ENGINE_STAGE,{engine},false);
+  ctx.checkpoint[ENGINE_STAGE]={engine};
+  return engine;
+}
+
+export type DocirDependencies={
+  /** Remaining job execution time (default: the run's lease). */
+  remainingMs?:()=>Promise<number>;
+  /** Test seams for the fixed limits. */
+  concurrency?:number;
+  reserveMs?:number;
+};
+type ChapterState={status:'running'|'committed'|'no_change'|'failed'|'skipped';attempts:number};
 
 /** One host command of bondbuddy_docir.host; stdout is its JSON result. */
 async function docir<T>(args:string[],signal?:AbortSignal):Promise<T>{
@@ -93,7 +145,7 @@ function chapterInstructions(turn:string){
  * `summarize` supplies the stage's direct-docx summary fields for the merged candidate.
  */
 export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'codex-file-word-v1'>,options:AuthoringRuntimeOptions,
-  summarize:(files:Record<string,FormatFileRef>,notes:string[])=>Record<string,unknown>):Promise<StageOutcome>{
+  summarize:(files:Record<string,FormatFileRef>,notes:string[])=>Record<string,unknown>,deps:DocirDependencies={}):Promise<StageOutcome>{
   const root=await mkdtemp(join(tmpdir(),'bb-docir-'));
   try{
     // Host-private copy of the same locked inputs, only to plan the chapters before any task opens.
@@ -103,10 +155,24 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
     const locked=JSON.parse(inputs.lockedInput.toString('utf8')) as {baseline_path:string;revision_author:string};
     const prepared=await docir<Prepared>(['prepare','--input',join(host,'input.json'),'--materials-root',shared,'--out',out,'--run-id',ctx.run.id],ctx.signal);
     if(prepared.version!=='docir-prepare-v1'||!prepared.tasks.length)throw Error('DOCIR_PREPARE_INVALID');
-    const results=[];
-    for(const plan of prepared.tasks){
-      let errors:Check['errors']=[],previous:string|undefined,accepted:Check|undefined;
-      for(let attempt=1;attempt<=DOCIR_MAX_ATTEMPTS&&!accepted;attempt++){
+    const concurrency=deps.concurrency??DOCIR_CHAPTER_CONCURRENCY,reserveMs=deps.reserveMs??DOCIR_DELIVERY_RESERVE_MS;
+    const remainingMs=deps.remainingMs??(()=>remainingRunExecutionMs(ctx.pool,ctx.lease));
+    type Result={task_id:string;status:string;chapter:string|null;report:Check['report'];errors:Check['errors']};
+    const results=new Map<string,Result>();
+    const progress:Record<string,ChapterState>={};
+    // Serialized so an older snapshot of the progress never lands after a newer one.
+    let saving:Promise<void>=Promise.resolve();
+    const saveProgress=()=>saving=saving.then(()=>(options.checkpoint??checkpointStage)(ctx.pool,ctx.lease,'docir_chapters',
+      {version:'docir-progress-v1',chapters:structuredClone(progress)},false));
+    let stopWith:Exclude<StageOutcome,{kind:'done'}>|undefined;
+    const runChapter=async(plan:ChapterPlan)=>{
+      let errors:Check['errors']=[],previous:string|undefined,accepted:Check|undefined,skipped=false;
+      progress[plan.task_id]={status:'running',attempts:0};
+      for(let attempt=1;attempt<=DOCIR_MAX_ATTEMPTS&&!accepted&&!stopWith;attempt++){
+        // Run-wide budget: never start an attempt that would eat the merge and delivery reserve.
+        const budget=await remainingMs()-reserveMs;
+        if(budget<DOCIR_MIN_ATTEMPT_MS){skipped=true;break;}
+        progress[plan.task_id].attempts=attempt;
         const dir=join(root,'results',`${plan.task_id}-a${attempt}`);
         await mkdir(dir,{recursive:true});
         const errorsFile=join(dir,'previous-errors.json');
@@ -119,7 +185,7 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
             fromHost:({cwd})=>optionalFile(join(cwd,'output','docir','out'),'report.json',REPORT_MAX)}];
         const task:AuthoringTask<typeof DOCIR_CHAPTER_RESULT>={
           scope:'part',id:`docir-${plan.task_id}-a${attempt}`,stageName:`docir_${plan.task_id}_a${attempt}`.replaceAll('-','_'),
-          templateVersion:'docir-chapter-v1',resultSchemaVersion:DOCIR_CHAPTER_RESULT,directDocx:false,
+          templateVersion:'docir-chapter-v1',resultSchemaVersion:DOCIR_CHAPTER_RESULT,directDocx:false,timeLimitMs:budget,
           materialBytes:whole.materialBytes,prepareInputs:whole.prepareInputs,tools:['read_material.py'],
           instructions:()=>({controlled:false,taskInstructions:chapterInstructions(turn.turn_input)}),
           prepareAttempt:async cwd=>{
@@ -133,8 +199,13 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
           validate:validChapter,
         };
         const outcome=await executeAuthoringTask(ctx,task,options);
-        // Pause, failure or stop of one chapter ends the plan: never publish a partial document.
-        if(outcome.kind!=='done')return outcome;
+        if(outcome.kind==='fail'&&CHAPTER_FAILURES.has(outcome.code)){
+          // Only this attempt is lost; the next one starts from the last rejected draft, if any.
+          errors=[{rule:'A01',block_id:null,message:`上一次执行未完成（${outcome.code}），请重新完成本章`}];
+          continue;
+        }
+        // Pause, stop or a run-level failure: start nothing new; finished chapters replay on resume.
+        if(outcome.kind!=='done'){stopWith??=outcome;break;}
         const value=outcome.value;
         if(value.error){
           errors=[{rule:'A00',block_id:null,message:'章节或 out/report.json 未写回工作区'}];
@@ -146,12 +217,28 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
         const checked=await docir<Check>(['check','--out',out,'--task',plan.task_id,'--chapter',chapter,'--report',report],ctx.signal);
         if(checked.status==='failed'){errors=checked.errors;previous=chapter;continue;}
         accepted=checked;
-        results.push({task_id:plan.task_id,status:checked.status,chapter,report:checked.report,errors:[]});
+        results.set(plan.task_id,{task_id:plan.task_id,status:checked.status,chapter,report:checked.report,errors:[]});
       }
-      if(!accepted)results.push({task_id:plan.task_id,status:'failed',chapter:null,report:null,errors:errors.slice(0,20)});
-    }
+      if(stopWith&&!accepted)return;
+      if(!accepted)results.set(plan.task_id,{task_id:plan.task_id,status:'failed',chapter:null,report:null,
+        errors:skipped?[{rule:'B00',block_id:null,message:'总时间预算不足，未执行，保留原文'}]:errors.slice(0,20)});
+      progress[plan.task_id].status=accepted?accepted.status as ChapterState['status']:skipped?'skipped':'failed';
+      await saveProgress();
+    };
+    // A fixed pool of runners; once a chapter stops the plan, no runner takes another chapter.
+    const queue=[...prepared.tasks];
+    const runners=Array.from({length:Math.min(concurrency,queue.length)},async()=>{
+      for(let plan=queue.shift();plan&&!stopWith;plan=queue.shift())await runChapter(plan);
+    });
+    const settled=await Promise.allSettled(runners);
+    await saving;
+    const rejected=settled.find((r):r is PromiseRejectedResult=>r.status==='rejected');
+    if(rejected)throw rejected.reason;
+    // Never publish a partial document.
+    if(stopWith)return stopWith;
+    const ordered=prepared.tasks.map(t=>results.get(t.task_id)!);
     const resultsFile=join(root,'results.json'),tracked=join(root,'tracked.docx');
-    await writeFile(resultsFile,JSON.stringify(results));
+    await writeFile(resultsFile,JSON.stringify(ordered));
     const assembled=await docir<Assembled>(['assemble','--out',out,'--results',resultsFile,'--tracked',tracked,
       '--author',locked.revision_author],ctx.signal);
     // Store the merged candidate exactly like a model candidate: private key, read back and verified.
@@ -168,14 +255,17 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
     await store('baseline.docx',await readFormatFile(shared,locked.baseline_path),DOCX);
     await store('input.json',inputs.lockedInput,'application/json');
     if(inputs.financialPlan)await store('financial-plan.json',inputs.financialPlan,'application/json');
-    const failed=results.filter(r=>r.status==='failed').map(r=>r.task_id);
+    const failed=ordered.filter(r=>r.status==='failed').map(r=>r.task_id);
+    const skipped=Object.entries(progress).filter(([,p])=>p.status==='skipped').map(([id])=>id);
     const notes=[`分章执行：${prepared.tasks.length} 章，提交 ${assembled.counts.committed ?? 0}、无需修改 ${assembled.counts.no_change ?? 0}、`
-      +`未通过宿主校验 ${failed.length}${failed.length?`（${failed.join('、')}，保留原文）`:''}；待确认 ${assembled.pending.length} 项，`
+      +`未通过宿主校验 ${failed.length}${failed.length?`（${failed.join('、')}，保留原文）`:''}`
+      +`${skipped.length?`，其中因总时间预算不足未执行 ${skipped.length}（${skipped.join('、')}）`:''}；待确认 ${assembled.pending.length} 项，`
       +`全文一致性问题 ${assembled.consistency.length} 项。报告期 ${prepared.report_period}（原稿 ${prepared.base_report_period}）。`,
       ...assembled.pending.slice(0,60).map(p=>`- [${p.kind}] ${p.chapter_key??'全文'}：${p.description}`.slice(0,400))];
     return {kind:'done',value:{version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,
       summary:{...summarize(files,[notes.join('\n').slice(0,12000)]),authoring_engine:'docir-chapters-v1',
-        docir:{chapters:prepared.tasks.length,counts:assembled.counts,failed_chapters:failed,pending:assembled.pending.length,
+        docir:{chapters:prepared.tasks.length,counts:assembled.counts,failed_chapters:failed,skipped_chapters:skipped,
+          concurrency,attempts:Object.fromEntries(Object.entries(progress).map(([id,p])=>[id,p.attempts])),pending:assembled.pending.length,
           consistency_issues:assembled.consistency.length,revisions:assembled.export.revisions,
           fallbacks:assembled.export.fallbacks,warnings:prepared.warnings.slice(0,20)}}}};
   } finally {
