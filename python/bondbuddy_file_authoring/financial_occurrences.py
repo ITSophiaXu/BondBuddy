@@ -1,6 +1,6 @@
 """Financial occurrences frozen from the baseline before model editing.
 
-Only Word/Excel literals are used. Matches require entity, scope, period and
+Only physically located Word/Excel/PDF literals are used. Matches require entity, scope, period and
 account identity. The source inventory, not the model's edits, owns coverage.
 This module is copied into the direct workspace with word_patch.py.
 """
@@ -121,14 +121,20 @@ def periods(text):
         end = f"{m[1]}-{month:02d}-{day:02d}"
         result.append({"end": end, "start": f"{m[1]}-{int(m[2] or 1):02d}-01" if m[2] else None,
                        "raw": m[0], "span": [m.start(), m.end()]})
-    return result
+    for m in re.finditer(r"(?<![0-9])((?:19|20)[0-9]{2})\s*[-/.]\s*([0-9]{1,2})\s*[-/.]\s*([0-9]{1,2})(?![0-9])",str(text)):
+        year,month,day=map(int,m.groups())
+        if 1<=month<=12 and 1<=day<=calendar.monthrange(year,month)[1]:
+            result.append({"end":f"{year:04d}-{month:02d}-{day:02d}","start":None,"raw":m[0],"span":[m.start(),m.end()]})
+    return sorted(result,key=lambda p:p["span"][0])
 
 def scope(text):
     c = compact(text)
-    if "母公司" in c and "合并" not in c:
-        return "parent"
-    if "合并" in c and "母公司" not in c:
-        return "consolidated"
+    # An equity account names the owners, not the scope of its statement.
+    c = re.sub(r"归属于母公司(?:所有者|股东)权益(?:合计)?", "", c)
+    parent=bool(re.search(r"母公司|公司本部|单体(?:财务)?报表|单体(?:资产负债表|利润表|现金流量表)",c))
+    consolidated="合并" in c
+    if parent and not consolidated:return "parent"
+    if consolidated and not parent:return "consolidated"
     return None
 
 def unit(text):
@@ -177,9 +183,48 @@ def financial_heading(text):
         r"财务(?:数据|状况|指标|分析|会计信息)|主要.{0,8}财务|偿债能力|盈利能力|资产结构|负债结构|现金流量分析|营业收入(?:及|和|与).*营业成本",c))
 
 
+def restricted_table(table):
+    """Use this table's declaration, never an unrelated earlier paragraph."""
+    header=" ".join(c["text"] for row in table.get("rows",[])[:2] for c in row)
+    return bool(re.search(r"受限原因|限制原因|受到限制|受限制|受限资产",header+" "+table.get("title","")))
+
+
+def borrowing_table(table):
+    return any(re.search(r"借款(?:类别|种类|类型)",compact(c["text"])) for row in table.get("rows",[])[:2] for c in row)
+
+
+def detail_table_title(title, rows, preceding):
+    table={"rows":rows,"title":title}
+    if not borrowing_table(table):return title
+    # A category header proves this is borrowing, not which borrowing period/type.
+    # The nearest explicit lead subject can disambiguate a stale earlier caption.
+    for text in reversed(preceding):
+        c=compact(text)
+        matches=list(re.finditer(r"短期借款|长期借款",c[:100]))
+        if len({m[0] for m in matches})>1:return "借款分类口径未明确"
+        match=matches[0] if matches else None
+        if match and not re.search(r"应付票据|长期应付款|受限|有息|其中",c[:match.start()]):
+            return c[:match.end()]
+        if any(a in c for a in PRIMARY_ACCOUNTS) and not unit(c):
+            return "借款分类口径未明确"
+    return title
+
+
+def restriction_reasons(table):
+    columns={c["col"] for row in table["rows"][:2] for c in row if re.search(r"受限原因|限制原因",c["text"])}
+    reasons={}
+    for row in table["rows"]:
+        raw=compact(" ".join(c["text"] for c in row if c["col"] in columns))
+        kinds=[kind for kind in ("保证金","冻结","抵押","质押") if kind in raw]
+        if row:reasons[row[0]["row"]]=kinds[0] if len(kinds)==1 else raw or "范围未明确"
+    return reasons
+
+
 def aggregate_account(table):
     """A whole-account total, not ageing/gross balances or a restricted subset."""
     title=compact(table.get("title", ""))
+    if restricted_table(table):return None
+    if borrowing_table(table) and not re.search(r"短期借款|长期借款",title):return None
     if "账龄" in title and "应付账款" not in title:return None
     if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|有息|期限|占比",title):return None
     names=list({ALIASES.get(a,a) for a in PRIMARY_ACCOUNTS|set(ALIASES) if a in title and ALIASES.get(a,a) in PRIMARY_ACCOUNTS and ALIASES.get(a,a) not in RATIOS})
@@ -258,9 +303,10 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                            "scope": current_scope, "external": external, "section": section})
         elif node.tag == q("tbl"):
             title = next((s for s in reversed(preceding) if len(s) < 110 and "。" not in s and
-                          re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s)), "")
+                          re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", compact(s))), "")
             rows=table_rows.get(node) if table_rows is not None else None
             if rows is None:rows=table_layout(node)
+            title=detail_table_title(title,rows,preceding)
             leading=" ".join(c["text"] for row in rows[:5] for c in row)
             if unit(leading):current_unit=unit(leading)
             context = " ".join(preceding[-5:]) + " " + headers
@@ -272,6 +318,26 @@ def layout_document(body, headers="", issuer="", table_rows=None):
             preceding=[]  # A preceding table caption must not identify a later table.
     return blocks
 
+def column_scope_proof(table, headers, col):
+    """The narrowest physical header owns the column; ties may be ambiguous."""
+    candidates=[]
+    for row in headers:
+        paired=any(compact(c["text"])=="合并" for c in row)
+        for c in row:
+            if not c["col"]<=col<c["col"]+c["span"]:continue
+            sc=scope(c["text"])
+            if compact(c["text"])=="公司" and paired:
+                sc="parent";c={**c,"paired_header":[h for h in row if compact(h["text"])=="合并"]}
+            if sc:candidates.append((c.get("source_span",c["span"]),sc,c))
+    label=table.get("_label_scope_header")
+    if label and scope(label["text"]):candidates.append((label.get("source_span",label["span"]),scope(label["text"]),label))
+    if not candidates:return None
+    width=min(c[0] for c in candidates);best=[c for c in candidates if c[0]==width]
+    scopes={c[1] for c in best}
+    return {"kind":"column_header","scope":next(iter(scopes)) if len(scopes)==1 else None,
+            "cells":[c[2] for c in best],"block":table.get("block")}
+
+
 def numeric_columns(table, default_period=None, default_scope=None, default_unit=None):
     cols = {}; header_rows = 0; started = False
     for row in table["rows"]:
@@ -282,7 +348,8 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
             break
         if not started and not any(periods(c["text"]) or re.search(r"本期|本年|期末|年初|上期|期初", c["text"]) for c in row):
             if header_rows>=12 or any(decimal(c["text"]) is not None for c in row[1:]):break
-            header_rows+=1;continue
+            # Scope/unit super-headers above the date row still own columns.
+            pass
         started=True
         for cell in row:
             p = periods(cell["text"])
@@ -302,22 +369,23 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                 concept=re.search(r"(?:本期|本年|上期|上年|期末|期初).*?[:：/](收入|成本)$",compact(cell["text"]))
                 if concept:dest["concept"]="营业"+concept[1]
                 elif col>0 and compact(cell["text"]) in {"收入","成本","营业收入","营业成本"}:dest["concept"]="营业"+compact(cell["text"]).removeprefix("营业")
-                s = scope(cell["text"])
-                if compact(cell["text"])=="公司" and any(compact(c["text"])=="合并" for r in table["rows"][:3] for c in r):
-                    s="parent"
-                if s:
-                    dest["scope"] = s
                 if re.search(r"占比|比例|比重|%", cell["text"]):
                     dest["unit"] = "%"
+                elif unit(cell["text"]):
+                    dest["unit"] = unit(cell["text"])
                 elif compact(cell["text"]) == "金额":
-                    dest["unit"] = default_unit
+                    dest.setdefault("unit",default_unit)
         header_rows += 1
     auxiliary = {n for row in table["rows"][:header_rows] for c in row
                  if re.fullmatch(r"附注(?:索引)?|注释|行次|序号|编号|备注|说明", compact(c["text"]))
                  for n in range(c["col"], c["col"] + c["span"])}
-    return {col: {**v, "scope": v.get("scope") or table.get("scope") or default_scope,
-                   "unit": v.get("unit") or default_unit}
-            for col, v in cols.items() if v.get("period") and col not in auxiliary}, header_rows
+    result={}
+    for col,value in cols.items():
+        if not value.get("period") or col in auxiliary:continue
+        proof=column_scope_proof(table,table["rows"][:header_rows],col)
+        result[col]={**value,"scope":proof["scope"] if proof else table.get("scope") or default_scope,
+                     "scope_header_proof":proof,"unit":value.get("unit") or default_unit}
+    return result,header_rows
 
 def transposed_book_fields(table, default_period, default_scope, default_unit):
     if not default_period or not default_unit or table["family"] not in {"固定资产","无形资产","存货"}:
@@ -405,6 +473,7 @@ def label_regions(table, cols, header_count):
 
 
 def fields(table, default_period=None, default_scope=None, default_unit=None, source=False):
+    table.update(_restricted=restricted_table(table),_restriction_reasons=restriction_reasons(table))
     cols, count = numeric_columns(table, default_period, default_scope, default_unit)
     regions = label_regions(table, cols, count)
     if not regions:
@@ -439,7 +508,7 @@ def fields(table, default_period=None, default_scope=None, default_unit=None, so
         header_text = " ".join(c["text"] for r in rows[:count] for c in r)
         local_scope = (scope(header["text"]) if header else None) or scope(header_text) or table.get("scope") or default_scope
         local_unit = (unit(header["text"]) if header else None) or unit(header_text) or default_unit
-        view = {**table, "rows": rows, "scope": local_scope}
+        view = {**table, "rows": rows, "scope": local_scope,"_label_scope_header":header}
         parsed = _region_fields(view, default_period, local_scope, local_unit, source)
         if view.get("_unresolved_sections"):
             table["_unresolved_sections"] = True
@@ -473,7 +542,8 @@ def _region_fields(table, default_period=None, default_scope=None, default_unit=
             if a in {"项目","科目","类别"} and any(periods(c["text"]) or re.search(r"本期|上期|期末|期初",c["text"]) for c in row[1:]):
                 current,used=numeric_columns({**table,"rows":table["rows"][table["rows"].index(row):]},
                                             default_period,default_scope,default_unit)
-                if current!=cols:
+                identity=lambda roles: {n:{k:v.get(k) for k in ("period","start","scope","unit","concept")} for n,v in roles.items()}
+                if identity(current)!=identity(cols):
                     table["_unresolved_sections"]=True;break
                 continue
             joined=" ".join(c["text"] for c in row)
@@ -507,7 +577,9 @@ def _region_fields(table, default_period=None, default_scope=None, default_unit=
                 key = "长期应付款/明细/" + a if a!="合计" else "长期应付款"
             if (source or table["family"] in {"balance","income","cash"}) and key not in PRIMARY_ACCOUNTS and not cat and not split_payable and a not in {"折旧","无形资产摊销","长期待摊费用摊销","利息支出"}:
                 key = table["family"] + "/" + a
-            if source and (re.search(r"受限原因|受到限制|受限资产",table.get("context","")+" "+" ".join(c["text"] for row in table["rows"][:2] for c in row))):key="restricted/"+key
+            if table.get("_restricted",restricted_table(table)):
+                reason=table.get("_restriction_reasons",{}).get(cell["row"],"范围未明确")
+                key="restricted/"+reason+"/"+key
             if source and table["family"]=="balance" and parent_account in {"存货","固定资产","无形资产"} and a!=parent_account and (compact(label).startswith("其中") or len(label)-len(label.lstrip())>=4):key=parent_account+"/"+a
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]
@@ -556,7 +628,150 @@ def source_locator(layout, table, row, cell):
     return f"docx/t/{table['block']}/{row}/{cell}"
 
 
-def source_facts(layouts, data):
+def corroborated_statement_scope(table, peers):
+    """Authenticate a comparative column against already scoped raw sources.
+
+    This is only used for an unqualified main statement paired with an explicit
+    consolidated statement in the same report. Require three distinct accounts,
+    a main total and nonzero witnesses in one period, with no contradictory
+    comparable account. Coincident single amounts and all-zero tables prove none.
+    """
+    if table["family"] not in {"balance","income","cash"}:return None
+    u=unit(table.get("context","")) or table.get("unit")
+    if u not in SCALES:return None
+    totals={"资产总计","负债合计","所有者权益合计","净利润","经营活动产生的现金流量净额"}
+    candidates=[]
+    for sc in ("parent","consolidated"):
+        view={**table,"scope":sc};matches=defaultdict(list);contradiction=False
+        for f in fields(view,default_scope=sc,default_unit=u,source=True):
+            if f["value"] is None:continue
+            expected_start=(f.get("start") or f["period"][:4]+"-01-01") if table["family"] in {"income","cash"} else None
+            known=[r for r in peers.get((sc,f["period"],f["account"]),[]) if
+                   r.get("priority")==100 and r.get("family")==table["family"] and r.get("scope_proof") and
+                   r.get("start")==expected_start]
+            if not known:continue
+            quantum=max([Decimal(r.get("quantum",".01")) for r in known]+[SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])])
+            rounded=lambda x:(Decimal(x)/quantum).quantize(Decimal(1),rounding=ROUND_HALF_UP)
+            if any(rounded(r["value"])!=rounded(f["value"]) for r in known):contradiction=True;break
+            matches[f["period"]].append({"account":f["account"],"value":f["value"],"row":f["row"],"cell":f["cell"],
+                "source":known[0]["source"],"location":known[0]["location"],"scope_proof":known[0]["scope_proof"]})
+        if contradiction:continue
+        for period,rows in matches.items():
+            if len({r["account"] for r in rows})>=3 and any(r["account"] in totals for r in rows) and sum(Decimal(r["value"])!=0 for r in rows)>=2:
+                candidates.append({"kind":"corroborated_comparative","scope":sc,"period":period,"accounts":rows,"block":table["block"]});break
+    return candidates[0] if len(candidates)==1 else None
+
+
+def source_scope_tables(layout, issuer="", peers=None):
+    """Resolve source scopes from local evidence, never the report-wide default.
+
+    Unqualified statements are not automatically parent statements. Numbered
+    references to an explicitly named note section can establish that identity.
+    Subsequent unqualified main statements may share that proven report group,
+    but an explicit title, a foreign compiler, or a new section ends the group.
+    """
+    notes=defaultdict(list)
+    for block in layout["blocks"]:
+        if block["kind"]!="p":continue
+        for line in block.get("text", "").splitlines():
+            c=compact(line)
+            m=re.match(r"^([一二三四五六七八九十百]+)[、.](.*(?:财务报表|财务报告).*(?:注释|附注))$",c)
+            if m and scope(m[2]):
+                notes[m[1]].append({"scope":scope(m[2]),"text":line,"block":block["block"]})
+    result=[];group=None;section=None;preceding=[];previous=None
+    for original in layout["blocks"]:
+        if original["kind"]=="p":
+            text=original.get("text", "");preceding.append(text)
+            # Only an exact scoped notes heading inside PDF page text can
+            # establish a section; arbitrary page/account text cannot do so.
+            for line in text.splitlines():
+                if len(line)<110 and scope(line) and re.fullmatch(r"[一二三四五六七八九十百]+[、.].*财务报表.*(?:注释|附注)",compact(line)):
+                    section={"scope":scope(line),"kind":"section_heading","text":line,"block":original["block"]};group=None
+            if len(text)<150 and "。" not in text:
+                if re.match(r"第[一二三四五六七八九十]+[章节]|^[一二三四五六七八九十]+[、.]",compact(text)):
+                    group=None;section=None
+                if scope(text) and (financial_heading(text) or re.search(r"财务报表.*(?:注释|附注)",text)) and not re.search(r"资产负债表|利润表|现金流量表|权益变动表",text):
+                    section={"scope":scope(text),"kind":"section_heading","text":text,"block":original["block"]}
+            continue
+        if original["kind"]!="t":continue
+        table=copy.deepcopy(original);title=table.get("title", "")
+        compilers=re.findall(r"(?:编制单位|编报单位)[:：]([^\n]*?(?:有限责任公司|股份有限公司|有限公司))", "\n".join(preceding))
+        if issuer and any(compact(name)!=compact(issuer) for name in compilers):
+            table["external"]=True;group=None;section=None
+        leading=" ".join(c["text"] for row in table["rows"][:4] for c in row)
+        explicit=scope(title)
+        if not explicit and re.search(r"资产负债表|利润表|现金流量表",compact(leading)):explicit=scope(leading)
+        proof={"kind":"explicit_title","scope":explicit,"text":title,"block":table["block"]} if explicit else None
+        # Numbered main-statement references need two distinct note items and
+        # one unambiguous explicitly scoped section in this same source file.
+        references=[]
+        for row in table["rows"]:
+            for cell in row:
+                m=re.fullmatch(r"([一二三四五六七八九十百]+)[、.]([0-9]+)",compact(cell["text"]))
+                if m:references.append((m[1],m[2]))
+        sections={prefix for prefix,item in references}
+        bound=[n for prefix in sections for n in notes.get(prefix,[])]
+        bound_scopes={n["scope"] for n in bound}
+        if len(set(references))>=2 and len(sections)==1 and len(bound_scopes)==1:
+            note_scope=next(iter(bound_scopes))
+            if explicit and explicit!=note_scope:
+                proof=None;table["scope_conflict"]=True
+            elif not proof:
+                proof={"kind":"note_references","scope":note_scope,"references":sorted(set(references)),"section":bound[0],"block":table["block"]}
+        is_statement=bool(re.fullmatch(r"(?:资产负债表|利润表|现金流量表|所有者权益变动表|股东权益变动表)(?:[（(]续[）)])?",compact(title)))
+        # A long narrative boundary cannot carry a previous statement's scope.
+        if any(len(t)>150 and "。" in t for t in preceding):group=None
+        if table.get("external"):group=None;section=None
+        if not proof and not table.get("scope_conflict"):
+            if section:proof={**section,"block":table["block"]}
+            elif is_statement and group:
+                proof={"kind":"statement_group","scope":group["scope"],"anchor":group,"block":table["block"]}
+        # Adjacent Word table fragments with the identical date header and no
+        # intervening paragraph are one physical statement, not a new default.
+        if not proof and layout.get("format")!="pdf" and not title and not preceding and previous and previous.get("scope_proof") and not table.get("external"):
+            header=lambda t: [(c["col"],c["span"],compact(c["text"])) for c in t["rows"][0]] if t["rows"] else []
+            if header(table)==header(previous) and previous["family"] in {"balance","income","cash"}:
+                proof={"kind":"adjacent_continuation","scope":previous["scope"],"anchor_block":previous["block"],"block":table["block"]}
+                table["family"]=previous["family"]
+        if not proof and not table.get("scope_conflict") and is_statement and peers and any(
+            t.get("scope")=="consolidated" and t.get("scope_proof") and t["family"]==table["family"] for t in result):
+            proof=corroborated_statement_scope(table,peers)
+        # A marked PDF continuation needs the same dated grid on the next page.
+        if not proof and previous and previous.get("scope_proof") and re.search(r"[（(]续[）)]|续表",title) and table.get("pdf_page")==previous.get("pdf_page",-2)+1:
+            date_grid=lambda t: [(c["col"],c["span"],tuple(p["end"] for p in periods(c["text"]))) for row in t["rows"][:2] for c in row if periods(c["text"])]
+            if table["family"]==previous["family"] and date_grid(table) and date_grid(table)==date_grid(previous) and (not table.get("unit") or table.get("unit")==previous.get("unit")):
+                proof={"kind":"marked_continuation","scope":previous["scope"],"anchor_block":previous["block"],"block":table["block"]}
+                table["unit"]=table.get("unit") or previous.get("unit")
+        if not proof and table.get("projection")=="equity_closing" and previous and previous.get("scope_proof") and table.get("pdf_page")==previous.get("pdf_page") and table.get("pdf_table")==previous.get("pdf_table"):
+            proof={"kind":"equity_projection","scope":previous["scope"],"anchor_block":previous["block"],"block":table["block"]}
+        if proof and proof["scope"]=="parent" and proof["kind"] in {"explicit_title","note_references","corroborated_comparative"}:
+            group=proof
+        elif explicit or (not is_statement and not table.get("projection")):
+            group=None
+        table["scope"]=proof["scope"] if proof else None
+        table["scope_proof"]=proof
+        table["scope_evidence"]=proof["kind"] if proof else "unresolved"
+        result.append(table);preceding=[];previous=table
+    return result
+
+
+def field_scope_proof(table, field):
+    """Column/group headers can be more specific than the table caption."""
+    if table.get("scope_conflict"):return None
+    header_proof=field.get("scope_header_proof")
+    if header_proof:return header_proof if header_proof["scope"]==field.get("scope") else None
+    labels=[h for h in field.get("header_evidence",[]) if
+            h["col"]<=field["col"]<h["col"]+h["span"] or
+            h["col"]==field.get("label_col")]
+    scopes={scope(h["text"]) for h in labels if scope(h["text"])}
+    if len(scopes)==1 and field.get("scope") in scopes:
+        return {"kind":"column_header","scope":field["scope"],"cells":labels,"block":table["block"]}
+    if len(scopes)>1 or table.get("scope_conflict"):return None
+    proof=table.get("scope_proof")
+    return proof if proof and proof["scope"]==field.get("scope") else None
+
+
+def source_facts(layouts, data, _scope_peers=None):
     issuer = data.get("target", {}).get("issuer_name", "")
     facts = defaultdict(list); unresolved = [u for layout in layouts for u in layout.get("unresolved",[])]; segment_tables=[]
     for layout in layouts:
@@ -576,14 +791,15 @@ def source_facts(layouts, data):
         default_period = next(iter(ends)) if len(ends) == 1 else None
         default_start = next((p["start"] for p in dp if p["end"]==default_period and p["start"]),None)
         default_unit = unit(joined)
-        ds = scope(heading) or ("consolidated" if "合并财务报表范围" in joined[:20000] else None)
+        # Report-wide prose does not establish the scope of every table.
+        ds = None
         prior_statement=None
-        for table in (b for b in layout["blocks"] if b["kind"] == "t"):
+        for table in source_scope_tables(layout,issuer,_scope_peers):
             if table.get("inventory_only") or table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
             if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
             leading=" ".join(c["text"] for row in table["rows"][:5] for c in row)
             table=dict(table)
-            if re.search(r"资产负债表|利润表|现金流量表",leading):
+            if re.search(r"资产负债表|利润表|现金流量表",compact(leading)):
                 table["family"]=family(leading);table["scope"]=scope(leading) or table.get("scope")
             elif not table["title"] and prior_statement:
                 table["family"]=prior_statement
@@ -602,6 +818,8 @@ def source_facts(layouts, data):
             if table.get("_unresolved_sections"):unresolved.append(layout["file"]+":financial_statement_sections_unresolved")
             for gap in table.get("_unresolved_label_groups", []):
                 unresolved.append(f"{layout['file']}:financial_label_group_unresolved:{table['block']}:{gap['start_col']}-{gap['end_col']}")
+            if not source_fields and not table.get("scope"):
+                unresolved.append(f"{layout['file']}:financial_scope_unresolved:{table['block']}")
             names={f["account"] for f in source_fields}
             income_prefix=set()
             for row in table["rows"]:
@@ -613,12 +831,16 @@ def source_facts(layouts, data):
             for f in source_fields:
                 if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
                     continue
+                scope_proof=field_scope_proof(table,f)
+                if not scope_proof:
+                    unresolved.append(f"{layout['file']}:financial_scope_unverified:{table['block']}")
+                    continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
                 key = (f["scope"], f["period"], f["account"])
                 location=source_locator(layout,table,f["row"],f["cell"])
                 extracted+=1
                 facts[key].append({"value": f["value"], "priority": priority, "source": layout["file"],
-                                   "family": table["family"],
+                                   "family": table["family"],"scope_proof":scope_proof,
                                    "reported_topline":table["family"]=="income" and f["account"]=="营业收入" and bool(re.match(r"^一[、.]",compact(f["label"]))) and not (income_prefix & {"营业总收入","已赚保费","手续费及佣金收入","利息收入"}),
                                    "quantum":str(SCALES[f["unit"]]*Decimal(1).scaleb(-f["precision"])),
                                    "label_location": source_locator(layout,table,f.get("label_row",f["row"]),f.get("label_cell",0)),
@@ -673,7 +895,10 @@ def source_facts(layouts, data):
                 facts[key]=[r for r in facts[key] if not (r["source"]==layout["file"] and r["location"].startswith(prefix))]
                 if not facts[key]:facts.pop(key)
             unresolved.append(layout["file"]+":segment_period_ambiguous")
-    return facts, unresolved
+    if _scope_peers is None and facts:
+        # The second pass uses only independently scoped first-pass records.
+        return source_facts(layouts,data,facts)
+    return facts, list(dict.fromkeys(unresolved))
 
 
 def unique_fact(facts, key):
