@@ -177,9 +177,48 @@ def financial_heading(text):
         r"财务(?:数据|状况|指标|分析|会计信息)|主要.{0,8}财务|偿债能力|盈利能力|资产结构|负债结构|现金流量分析|营业收入(?:及|和|与).*营业成本",c))
 
 
+def restricted_table(table):
+    """Use this table's declaration, never an unrelated earlier paragraph."""
+    header=" ".join(c["text"] for row in table.get("rows",[])[:2] for c in row)
+    return bool(re.search(r"受限原因|限制原因|受到限制|受限制|受限资产",header+" "+table.get("title","")))
+
+
+def borrowing_table(table):
+    return any(re.search(r"借款(?:类别|种类|类型)",compact(c["text"])) for row in table.get("rows",[])[:2] for c in row)
+
+
+def detail_table_title(title, rows, preceding):
+    table={"rows":rows,"title":title}
+    if not borrowing_table(table):return title
+    # A category header proves this is borrowing, not which borrowing period/type.
+    # The nearest explicit lead subject can disambiguate a stale earlier caption.
+    for text in reversed(preceding):
+        c=compact(text)
+        matches=list(re.finditer(r"短期借款|长期借款",c[:100]))
+        if len({m[0] for m in matches})>1:return "借款分类口径未明确"
+        match=matches[0] if matches else None
+        if match and not re.search(r"应付票据|长期应付款|受限|有息|其中",c[:match.start()]):
+            return c[:match.end()]
+        if any(a in c for a in PRIMARY_ACCOUNTS) and not unit(c):
+            return "借款分类口径未明确"
+    return title
+
+
+def restriction_reasons(table):
+    columns={c["col"] for row in table["rows"][:2] for c in row if re.search(r"受限原因|限制原因",c["text"])}
+    reasons={}
+    for row in table["rows"]:
+        raw=compact(" ".join(c["text"] for c in row if c["col"] in columns))
+        kinds=[kind for kind in ("保证金","冻结","抵押","质押") if kind in raw]
+        if row:reasons[row[0]["row"]]=kinds[0] if len(kinds)==1 else raw or "范围未明确"
+    return reasons
+
+
 def aggregate_account(table):
     """A whole-account total, not ageing/gross balances or a restricted subset."""
     title=compact(table.get("title", ""))
+    if restricted_table(table):return None
+    if borrowing_table(table) and not re.search(r"短期借款|长期借款",title):return None
     if "账龄" in title and "应付账款" not in title:return None
     if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|有息|期限|占比",title):return None
     names=list({ALIASES.get(a,a) for a in PRIMARY_ACCOUNTS|set(ALIASES) if a in title and ALIASES.get(a,a) in PRIMARY_ACCOUNTS and ALIASES.get(a,a) not in RATIOS})
@@ -261,6 +300,7 @@ def layout_document(body, headers="", issuer="", table_rows=None):
                           re.search(r"表\d+|^表[:：]|资产负债表|利润表|现金流量|固定资产|在建工程|无形资产|存货|负债结构|财务指标|偿债能力|长期待摊|应收|应付|预付|货币资金|递延|税费|借款|营业收入|营业成本|管理费用|财务费用|投资收益|实收资本|资本公积|盈余公积", s)), "")
             rows=table_rows.get(node) if table_rows is not None else None
             if rows is None:rows=table_layout(node)
+            title=detail_table_title(title,rows,preceding)
             leading=" ".join(c["text"] for row in rows[:5] for c in row)
             if unit(leading):current_unit=unit(leading)
             context = " ".join(preceding[-5:]) + " " + headers
@@ -405,6 +445,7 @@ def label_regions(table, cols, header_count):
 
 
 def fields(table, default_period=None, default_scope=None, default_unit=None, source=False):
+    table.update(_restricted=restricted_table(table),_restriction_reasons=restriction_reasons(table))
     cols, count = numeric_columns(table, default_period, default_scope, default_unit)
     regions = label_regions(table, cols, count)
     if not regions:
@@ -507,7 +548,9 @@ def _region_fields(table, default_period=None, default_scope=None, default_unit=
                 key = "长期应付款/明细/" + a if a!="合计" else "长期应付款"
             if (source or table["family"] in {"balance","income","cash"}) and key not in PRIMARY_ACCOUNTS and not cat and not split_payable and a not in {"折旧","无形资产摊销","长期待摊费用摊销","利息支出"}:
                 key = table["family"] + "/" + a
-            if source and (re.search(r"受限原因|受到限制|受限资产",table.get("context","")+" "+" ".join(c["text"] for row in table["rows"][:2] for c in row))):key="restricted/"+key
+            if table.get("_restricted",restricted_table(table)):
+                reason=table.get("_restriction_reasons",{}).get(cell["row"],"范围未明确")
+                key="restricted/"+reason+"/"+key
             if source and table["family"]=="balance" and parent_account in {"存货","固定资产","无形资产"} and a!=parent_account and (compact(label).startswith("其中") or len(label)-len(label.lstrip())>=4):key=parent_account+"/"+a
             if col.get("concept"):
                 key="segment/"+segment_name(a)+"/"+col["concept"]

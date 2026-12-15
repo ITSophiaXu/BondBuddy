@@ -159,6 +159,7 @@ def repair_with_evidence(root, plan, author, baseline, implementation):
             p.update(expected=None,action="unresolved")
     from .financial_consistency import inspect_output,regressions,coupled
     independent_before=inspect_output(root,plan)
+    original_targets={p["id"]:p for p in before["positions"]}
     rolled_back=[];vetoed=set();rollback_events=[]
     for attempt in range(3):
         candidate=copy.deepcopy(root)
@@ -169,7 +170,7 @@ def repair_with_evidence(root, plan, author, baseline, implementation):
         independent_after=inspect_output(candidate,plan)
         worse=regressions(independent_before,independent_after)
         if not worse:break
-        related=[p for p in safe.get("positions",[]) if p.get("expected") is not None and any(coupled(p,i) for i in worse)]
+        related=[p for p in safe.get("positions",[]) if p.get("expected") is not None and any(coupled(original_targets.get(p["id"],p),i) for i in worse)]
         blocked={p["id"] for p in related}
         rollback_events.append({"attempt":attempt+1,"issues":worse,"blocked_positions":sorted(blocked),
                                 "candidate_corrections":raw.get("corrected",[])})
