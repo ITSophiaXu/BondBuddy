@@ -34,6 +34,8 @@ async function main() {
     'apps/api/src/none-baseline.ts', 'apps/api/dist/none-baseline.js',
     'apps/worker/src/run-pipeline.ts', 'apps/worker/dist/run-pipeline.js',
     'apps/worker/src/file-authoring-stage.ts', 'apps/worker/dist/file-authoring-stage.js',
+    'apps/worker/src/file-authoring-task-runtime.ts', 'apps/worker/dist/file-authoring-task-runtime.js',
+    'apps/worker/src/file-authoring-task-output.ts', 'apps/worker/dist/file-authoring-task-output.js',
     'apps/worker/src/file-authoring-quality.ts', 'apps/worker/dist/file-authoring-quality.js',
     'apps/worker/src/unified-input.ts', 'apps/worker/dist/unified-input.js',
     'apps/api/src/production-rule-pin.ts', 'apps/api/dist/production-rule-pin.js',
