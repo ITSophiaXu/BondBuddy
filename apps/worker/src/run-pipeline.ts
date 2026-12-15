@@ -500,6 +500,16 @@ async function nextSnapshotVersion(pool: Pool, owner: string, projectId: string)
  * A model stage on the contained Codex adapter. The prompt is saved (scrubbed) as a #79 snapshot
  * and checkpointed before any call; the text actually sent is always read back from that snapshot.
  */
+/**
+ * Recovery metadata a provider intent may carry. Only a recoverable file call (whole document or
+ * repair, with an onFailure capture) records a capture flag and its deadline; part tasks such as
+ * DocIR chapters still enforce their own deadline in the runtime and adapter but record neither.
+ */
+export function fileAuthoringJournalOptions(options:{logicalCallId:string;fileWorkspace?:{onFailure?:unknown;deadlineAt?:string}}){
+  const capture=!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId);
+  return {fileAuthoringRecoveryCapture:capture,fileAuthoringDeadlineAt:capture?()=>options.fileWorkspace?.deadlineAt:undefined};
+}
+
 export function codexModelStage(options: {
   name: string; logicalCallId: string; config: CodexAdapterConfig | (() => CodexAdapterConfig);
   buildPrompt: (ctx: StageContext) => Promise<string>; schema: Record<string, unknown>; validate: (value: unknown) => boolean;
@@ -553,7 +563,7 @@ export function codexModelStage(options: {
         return !!envelope && options.validate(envelope.output);
       }
         : options.materialToolsTrace ? (value:unknown) => isMaterialModelEnvelope(value,options.materialTools!) && options.validate(value.model_output) : options.validate;
-      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId),fileAuthoringDeadlineAt:()=>options.fileWorkspace?.deadlineAt });
+      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, ...fileAuthoringJournalOptions(options) });
       const journal = options.wrapJournal ? options.wrapJournal(durable) : durable;
       const callGate = await ctx.validateBeforeModelCall?.();
       if (callGate) return callGate;

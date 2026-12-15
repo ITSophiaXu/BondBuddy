@@ -13,7 +13,7 @@ import {loadCodexAdapterConfig} from './codex-adapter.js';
 import {DOCIR_CHAPTER_RESULT,docirChaptersEnabled,runDocirChapters} from './file-authoring-chapters.js';
 import type {AuthoringTask} from './file-authoring-task-runtime.js';
 import {FileAuthoringWorkspace} from './file-authoring-workspace.js';
-import type {StageContext,codexModelStage} from './run-pipeline.js';
+import {fileAuthoringJournalOptions,type StageContext,type codexModelStage} from './run-pipeline.js';
 
 const repo=resolve(fileURLToPath(import.meta.url),'../../../..');
 const python=process.env.BONDBUDDY_TEST_PYTHON??'python3';
@@ -24,6 +24,19 @@ test('the chapter engine is test-only and off by default',()=>{
   assert.equal(docirChaptersEnabled({BB_TEST_DOCIR_CHAPTERS:'1',NODE_ENV:'test'}),true);
   for(const env of [{BB_TEST_DOCIR_CHAPTERS:'1'},{BB_TEST_DOCIR_CHAPTERS:'1',NODE_ENV:'production'},{BB_TEST_DOCIR_CHAPTERS:'yes',NODE_ENV:'test'}])
     assert.throws(()=>docirChaptersEnabled(env),/AUTHORING_WORKSPACE_CONFIG_INVALID/);
+});
+
+test('only a recoverable file call records a capture deadline with its provider intent',()=>{
+  const deadlineAt='2030-01-01T00:00:00.000Z',onFailure=async()=>{};
+  // A chapter enforces its deadline in the runtime but cannot record a recovery capture.
+  const part=fileAuthoringJournalOptions({logicalCallId:'docir-c00-a1',fileWorkspace:{deadlineAt}});
+  assert.equal(part.fileAuthoringRecoveryCapture,false);
+  assert.equal(part.fileAuthoringDeadlineAt,undefined);
+  const whole=fileAuthoringJournalOptions({logicalCallId:'file-authoring-v1',fileWorkspace:{deadlineAt,onFailure}});
+  assert.equal(whole.fileAuthoringRecoveryCapture,true);
+  assert.equal(whole.fileAuthoringDeadlineAt?.(),deadlineAt);
+  assert.equal(fileAuthoringJournalOptions({logicalCallId:'docir-c00-a1',fileWorkspace:{deadlineAt,onFailure}}).fileAuthoringDeadlineAt,undefined);
+  assert.equal(fileAuthoringJournalOptions({logicalCallId:'review-v1'}).fileAuthoringRecoveryCapture,false);
 });
 
 async function fixture(t:TestContext){
