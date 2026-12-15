@@ -1,0 +1,69 @@
+# [Phase 3/4] 文档拆分及合并（DocIR）
+
+**状态（2026-12-15）：实现完成，测试开关下可运行；真实案例验收见文末。正式分章路由、章节并发与单章恢复属于 Phase 4。**
+
+阶段总纲：[File Authoring 四阶段实施与验收](./file-authoring-roadmap.md) · 前置：[Phase 1 工作区](./file-authoring-workspace.md)、[Phase 2 统一 Agent Task Runtime](./file-authoring-task-runtime.md)
+
+本阶段把 DocIR POC（`lily0101/bondbuddy-multi-chapter`，`a6df85f`）的宿主能力移植到 BondBuddy，并用 Phase 2 的 Runtime 逐章执行。整篇模式不变；章节模式只在测试环境显式开启。
+
+## 做了什么
+
+| 总纲接口 | 实现 | 说明 |
+| --- | --- | --- |
+| `prepare` | `bondbuddy_docir.host prepare` | 锁定输入 → 拆分章节（块 ID 稳定，原始 XML 按需从原件读取并核对 SHA-256）、抽取主表与附注台账、推导报告期与期间对照、叠加知识（通用 → 品种 → 组织）、生成每章任务卡 |
+| `validate` | `bondbuddy_docir.host check` | 宿主用自己的副本逐章校验：块 ID、锁定块、表格结构、来源标注与期间、单位、待补与 `report.json` 一致 |
+| `merge` | `bondbuddy_docir.host assemble` | 按原始顺序合并；未通过校验的章节保留原文并列入待确认；全文一致性检查 |
+| `export` | 同上 | 以原件为底稿逐词比对，写成修订版 Word（作者为锁定输入的 `revision_author`） |
+
+POC 的 Runner 与编排循环没有移植：每章由 `apps/worker/src/file-authoring-chapters.ts` 声明为 Phase 2 的 `part` 任务。Python 不新增依赖（知识配置改为 JSON，结构校验用包内小型校验器）。
+
+```mermaid
+flowchart TD
+    S["fileAuthoringStage：首个直编候选且开关开启"] --> P["宿主私有目录：同一锁定输入 → host prepare"]
+    P --> T["每章一个 part 任务（顺序）"]
+    T --> A["Runtime：共享输入链接 + output/docir/ 章节工作区"]
+    A --> C["host check：宿主副本校验"]
+    C -->|未通过且未满 3 次| R["新调用：以被拒稿为起点 + 宿主错误"]
+    R --> A
+    C -->|通过或满 3 次| M["host assemble：合并、一致性、待确认、修订版导出"]
+    M --> W["与整篇直编同格式的候选 → word_delivery 原流程"]
+```
+
+## 开关与范围
+
+- `NODE_ENV=test` 且 `BB_TEST_DOCIR_CHAPTERS=1` 时生效；`1` 以外的非空值或非测试环境报 `AUTHORING_WORKSPACE_CONFIG_INVALID`。未设置时与 Phase 2 完全相同。
+- 只替换直编（`direct-docx-v1`）的首个候选。篇幅、财务与逐表修复仍是整篇任务，直接修改合并后的修订稿；`word_delivery` 的渲染、财务核对、逐表审计与交付不改。
+
+## 章节工作区
+
+POC 工作区原样放在尝试目录的可写区 `output/docir/`，工具与 `AGENTS.md` 的相对路径不变；Agent 先 `cd output/docir`。
+
+| 路径 | 内容 |
+| --- | --- |
+| `task.json`、`GUIDE.md`、`METRICS.md`、`ORG_PROMPT.md`、`AGENTS.md` | 任务卡、本章撰写要点、指标公式、组织规范、规则（只读） |
+| `doc/sections/<本章>.md`、`out/report.json` | Agent 唯一可写的两个文件；宿主以 `fromHost` 声明读取 |
+| `base/`、`data/ledger.json`、`data/notes.json`、`tools/` | 本章原稿、财务台账、`docfacts.py`/`docfind.py`/`doclint.py` |
+
+尝试目录的其余部分与整篇相同：`materials/`、`knowledge/`、`data/` 为指向 `shared/` 的只读链接。只读只是便利，宿主始终用 `host/` 私有目录中的副本重新校验。
+
+## 重试、失败与重放
+
+- 每章最多 3 次尝试，逻辑调用 ID 为 `docir-<章>-a<n>`；重试是新的 Codex 会话，可编辑章节以被拒稿为起点，任务卡带上宿主错误（POC 在同一会话中重试）。
+- 任一章暂停、失败或停止即结束本次计划，不产出半成品；连续 3 次未通过的章节保留原文，写入候选的待确认与 `summary.docir.failed_chapters`。
+- `model_generation` 阶段重启时各章按逻辑调用 ID 重放，不重复调用模型；准备与合并是确定性的。
+
+## 已知限制
+
+- 章节顺序执行，单章不能续跑（`part` 任务没有恢复快照）；“仅恢复交付”路径固定读取 `file-authoring-v1`，章节模式不支持。均在 Phase 4 处理。
+- 规划章节时在宿主私有目录再准备一次锁定输入（多一次原件读取与直编索引，任丘06 约 5 秒）。
+- 章节 Agent 使用移植的品种撰写要点与指标公式；指标口径仍有 13 项待业务确认（POC Q1–Q8 同源）。
+- 财务抽取只读 XLSX 报表与 DOCX 附注；PDF 报表仍只能通过 `read_material.py` 读取。
+
+## 测试
+
+- Python：`python -m unittest discover -s python/tests -p "test_docir*.py"`。移植 POC 单元用例 28 项；`BB_DOCIR_REAL_RUN` 指向保留的 Run 根时，另有 3 项真实数据用例（章节覆盖、无改动导出无修订、改一段后拒绝全部修订还原原稿且接受后只变该段）。
+- Worker（Linux）：`dist/file-authoring-chapters.test.js` 4 项：开关；首次被拒后带错误从被拒稿重试并合并为直编候选（拒绝修订等于原稿）；持续失败保留原文；暂停即停止。
+
+## 真实案例验收
+
+待补：任丘06-二期，测试开关开启，PR #1796 评分与 Phase 2 同口径对照。

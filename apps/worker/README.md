@@ -35,6 +35,8 @@ that could not be measured after a failed subprocess remain `null`; price remain
 Runtime 管理工作区、模型调用、恢复和回读，`word_delivery` 保留最终验收权。
 见[四阶段总纲](../../docs/architecture/file-authoring-roadmap.md)和[统一 Agent Task Runtime（含合成 E2E）](../../docs/architecture/file-authoring-task-runtime.md)。
 
+`[Phase 3/4]` 测试环境中 `NODE_ENV=test` 且 `BB_TEST_DOCIR_CHAPTERS=1` 时，直编首个候选改为按章节生成：DocIR 拆分与财务抽取后每章一个 `part` 任务，宿主逐章校验、合并并导出修订版 Word，再交原 `word_delivery`。见[文档拆分及合并](../../docs/architecture/file-authoring-docir.md)。
+
 ### 本地测试保留工作区
 
 仅测试环境支持显式设置 worker 环境变量：

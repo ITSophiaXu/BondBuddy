@@ -1,10 +1,12 @@
 # BondBuddy File Authoring 四阶段实施与验收总纲
 
-**当前阶段：Phase 2/4 · 统一 Agent Runtime**　｜　**状态：基于 Phase 1 独立推进，两个阶段真实案例 E2E 均未放行**　｜　2026-12-15
+**当前阶段：Phase 3/4 · 文档拆分及合并**　｜　**状态：Phase 2 任丘06 真实对照未见回退；Phase 3 实现完成，真实验收进行中**　｜　2026-12-15
 
 本总纲用于募集书更新的 File Authoring 大文件任务。阶段编号以本文为准。每次实现都要标注所属阶段并附上本总纲；原则上当前阶段的真实案例端到端验收通过后，才能开始下一阶段的开发和 PR。
 
-**本次例外（2026-12-15 用户确认）：** 允许以 [#2016](https://github.com/ITSophiaXu/BondBuddy/pull/2016) 的固定提交 `f19841c5f6adb9740f36a1623173a3b78e368aad` 为基线，独立开发 Phase 2 并提交 PR。只调整开发顺序，不豁免验收。Phase 1 仍需单独核对工作区专项与真实案例，Phase 2 的合成结果不替代任何阶段的真实验收。Phase 3、4 暂停。
+**本次例外（2026-12-15 用户确认）：** 允许以 [#2016](https://github.com/ITSophiaXu/BondBuddy/pull/2016) 的固定提交 `f19841c5f6adb9740f36a1623173a3b78e368aad` 为基线，独立开发 Phase 2 并提交 PR。只调整开发顺序，不豁免验收。Phase 1 仍需单独核对工作区专项与真实案例，Phase 2 的合成结果不替代任何阶段的真实验收。
+
+**进展（2026-12-15）：** 用户要求按阶段依次提交 PR，每个 PR 基于上一阶段，上一阶段真实案例通过后才开始下一阶段代码。Phase 2（#2032，rebase 到 `8d38b606`）在任丘06-二期真实案例上生成成功、宿主检查通过、PR #1796 评分落在历史范围内，据此开始 Phase 3。
 
 ## 四阶段总览
 
@@ -13,8 +15,8 @@
 | 阶段 | 名称 | 核心目标 | 当前状态 |
 | --- | --- | --- | --- |
 | **Phase 1** | [Workspace 重构](./file-authoring-workspace.md) | 一个 Run 一个工作区，共享只读输入，独立任务输出 | 🟡 真实验收未通过 |
-| **Phase 2** | [统一 Agent Runtime](./file-authoring-task-runtime.md) | 整篇与分章共用一套 Agent 执行代码 | 🟡 整篇与修复已接入，合成 E2E 通过，真实验收待办 |
-| **Phase 3** | 文档拆分及合并 | 引入 DocIR、财务抽取、章节校验和 Word 合并 | ⏸️ 等待 |
+| **Phase 2** | [统一 Agent Runtime](./file-authoring-task-runtime.md) | 整篇与分章共用一套 Agent 执行代码 | 🟡 整篇与修复已接入；任丘06 真实对照未见回退（#2032） |
+| **Phase 3** | [文档拆分及合并](./file-authoring-docir.md) | 引入 DocIR、财务抽取、章节校验和 Word 合并 | 🟡 实现完成（测试开关），真实验收进行中 |
 | **Phase 4** | 分章执行正式接入 | 单变量切换、章节并发、独立重试及统一交付 | ⏸️ 等待 |
 
 ## Phase 1：Workspace 重构
@@ -94,6 +96,8 @@ flowchart LR
 | `export` | 生成带修订痕迹的 Word |
 
 **本阶段边界：** 宿主在授权真实案例上验证拆分、验章、合并和修订导出。缺章、重复、越界或关键事实冲突不能作为成功成果交付。使用现有 Runtime 做验收，不提前启用正式分章路由。
+
+**实际实现（2026-12-15）：** 四个接口对应 `bondbuddy_docir.host` 的 `prepare`、`check`、`assemble` 命令；各章作为 Phase 2 的 `part` 任务顺序执行，仅在 `NODE_ENV=test` 且 `BB_TEST_DOCIR_CHAPTERS=1` 时替换直编首个候选，合并结果交原 `word_delivery`。详见[专题文档](./file-authoring-docir.md)。
 
 ## Phase 4：分章执行正式接入
 
