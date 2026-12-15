@@ -118,10 +118,10 @@ test('real first, repair and recovery prompts retain full instructions within th
         assert.equal(modelConfig!.model_gateway, 'enforce');
         assert.equal(modelConfig!.model_max_request_bytes, 2 * 1024 * 1024);
         assert.match(options.templateVersion!, /host-handoff/);
-        return { kind: 'done', value: 'synthetic prompt inspected; no provider call' };
+        return { kind: 'stopped' };
       } }),
     }).run(f.ctx);
-    assert.equal(result.kind, 'done');
+    assert.equal(result.kind, 'stopped');
     assert.equal(inspected, true);
   }
 });

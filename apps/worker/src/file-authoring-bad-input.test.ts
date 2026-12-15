@@ -47,9 +47,9 @@ test('corrected source produces its real source-bound manifest and reaches the s
       await options.fileWorkspace!.prepare(root);supplierCalls++;
       const manifest=JSON.parse(await readFile(join(root,'template-manifest.json'),'utf8'));
       assert.equal(manifest.baseline_sha256,digest(source));assert.equal(manifest.nodes[0].text,'SYNTHETIC corrected source');
-      return {kind:'done',value:{synthetic:true}};
+      return {kind:'stopped'};
     }})});
-    assert.equal((await stage.run(ctx)).kind,'done');assert.equal(supplierCalls,1);
+    assert.equal((await stage.run(ctx)).kind,'stopped');assert.equal(supplierCalls,1);
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
@@ -78,9 +78,9 @@ test('stage never disguises IO, cancellation or unexpected errors as a bad sourc
     const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{throw error;}})});
     await assert.rejects(stage.run(ctx),actual=>actual===error);
   }
-  const controller=new AbortController();ctx.signal=controller.signal;controller.abort();
+  const controller=new AbortController();ctx.signal=controller.signal;
   const aborted=new AuthoringSourceUnreadable();
-  const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{throw aborted;}})});
+  const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{controller.abort();throw aborted;}})});
   await assert.rejects(stage.run(ctx),error=>error===aborted);
 });
 
