@@ -86,7 +86,7 @@ class EvalFinancialRegressions(unittest.TestCase):
   locked=plan(old,source,('2024-06-30',),('2025-06-30',));ps=[p for p in locked['positions']if p['kind']=='prose'];self.assertTrue(all(p['expected']is not None for p in ps));baseline=copy.deepcopy(old._element);report=f.repair_document(old._element,locked,AUTHOR);self.assertEqual(report['missing'],0);self.assertIn('40%',paragraph_text(old.paragraphs[-1]._element));assert_reject(self,baseline,old._element)
 
  def test_restricted_asset_note_is_not_a_conflicting_total(self):
-  source=doc();source.add_paragraph('2025年6月末');table(source,'合并资产负债表 单位：元',[['项目','2025年6月末'],['货币资金','100']]);table(source,'所有权和使用权受到限制的资产 单位：元',[['项目','期末账面价值','受限原因'],['货币资金','20','保证金']])
+  source=doc();source.add_paragraph('2025年6月末');table(source,'合并资产负债表 单位：元',[['项目','2025年6月末'],['货币资金','100']]);table(source,'合并财务分析：所有权和使用权受到限制的资产 单位：元',[['项目','期末账面价值','受限原因'],['货币资金','20','保证金']])
   facts,issues=f.source_facts([{'file':'s','financial':True,'blocks':f.layout_document(source._element.body)}],{'target':{'issuer_name':'松岳能源有限公司'}});self.assertEqual(f.unique_fact(facts,('consolidated','2025-06-30','货币资金'))['value'],'100');self.assertTrue(any(k[2].endswith('货币资金')and k[2].startswith('restricted/')for k in facts))
 
  def test_unknown_component_does_not_block_known_series_in_same_sentence(self):

@@ -34,6 +34,11 @@ def correction_evidence(plan, position):
     if len(candidates)!=1:
         return False,"financial_source_binding_unverified"
     fact=candidates[0]
+    proof=fact.get("scope_proof") or {}
+    if proof.get("scope")!=fact.get("scope") or proof.get("kind") not in {
+        "explicit_title","section_heading","column_header","note_references","statement_group","adjacent_continuation",
+        "corroborated_comparative","marked_continuation","equity_projection"}:
+        return False,"financial_source_scope_unverified"
     if fact.get("blocked") or fact.get("extraction_status") in {"uncertain","conflict","ocr_unverified"}:
         return False,"financial_source_conflict_or_uncertain"
     # Main statement literals are the initial automatic correction boundary.
