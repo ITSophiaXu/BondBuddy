@@ -48,3 +48,16 @@ Issue：#2021。开发基线：development/v1.0.3，4ed43e573e2d9a597a49af1ef0c8
 | --- | --- | --- | --- | --- |
 | 1440×960 | ![原型桌面](prototype-empty-1440.png) | ![实现桌面](implementation-empty-1440.png) | ![旧DOC桌面](legacy-reference-1440.png) | ![材料桌面](material-formats-1440.png) |
 | 390×960 | ![原型手机](prototype-empty-390.png) | ![实现手机](implementation-empty-390.png) | ![旧DOC手机](legacy-reference-390.png) | ![材料手机](material-formats-390.png) |
+## 财务材料分区格式纠正（2026-12-15）
+
+用户指出审计报告区不应直接套用支持图片的通用材料清单。本补充让财务材料角色 audit/financial/interimFinancial/notes 的网页新上传入口仅接受 .docx/.xlsx/PDF；格式说明、初次文件选择、替换选择器及选择/拖拽后的校验共用相同分区判断。拖入独立图片会明确提示该财务分区不支持图片，并列出可用格式；CSV/TXT同样不属于本财务入口格式。其他补充材料仍使用通用列表并允许图片。历史稿DOCX与旧版Office另存为指引保留。
+
+该变更收窄募集书更新页的财务材料入口，不修改服务器通用上传契约，不处理既有材料，也不删除其他模块的OCR能力。
+
+实测：从当前main.ts提取实际格式判断，财务4角色×8扩展名及非财务图片共33项检查通过；真实本地Edge的1440/390视口，审计区显示与选择器均为DOCX/XLSX/PDF，图片拖入没有创建上传请求，替换选择器同样限制该三类，重新选择PDF可保存，其他担保材料仍显示图片。全部使用synthetic材料与mock API，未调用模型。
+
+| 桌面 | 手机 |
+| --- | --- |
+| ![财务区桌面](financial-formats-1440.png) | ![财务区手机](financial-formats-390.png) |
+
+前述第二批截图中的通用财务格式说明是当时版本，当前以本节的分区格式清单为准。

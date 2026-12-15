@@ -131,6 +131,17 @@ const uploadRecoveries=new Map<string,UploadRecovery>();
 const uploadJournalErrors=new Map<string,string>();
 const uploadReselectInputs=new Map<string,HTMLInputElement>();
 let materialProcessing: MaterialProcessing | undefined;
+const financialUploadRoles: readonly UploadRole[] = ['audit','financial','interimFinancial','notes'];
+function materialUploadAccept(role: UploadRole) {
+  return role === 'historical' || role === 'reference' ? '.docx'
+    : financialUploadRoles.includes(role) ? '.docx,.pdf,.xlsx'
+    : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+}
+function materialUploadFormats(role: UploadRole) {
+  return role === 'historical' || role === 'reference' ? 'Word（.docx）'
+    : financialUploadRoles.includes(role) ? 'Word（.docx）、Excel（.xlsx）、PDF'
+    : 'Word（.docx）、Excel（.xlsx）、PDF、CSV、TXT、图片（.png、.jpg、.jpeg）';
+}
 const mimeByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = {
   docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2],
   csv: M1_UPLOAD_MIME_TYPES[3], txt: M1_UPLOAD_MIME_TYPES[4], png: M1_UPLOAD_MIME_TYPES[5],
@@ -931,12 +942,10 @@ function renderMaterialPartitions(projectId: string) {
     const roleUploads = uploads.filter(upload => upload.role === role.code);
     const duplicates = (localUploads.get(projectId) ?? []).filter(upload => upload.role === role.code && upload.phase === 'persisted' && upload.material && upload.uploadId && upload.material.upload_id!==upload.uploadId).map(upload => ({filename: uploadName(upload), material: upload.material!}));
     const roleMaterials = materials.filter(material => material.role === role.code && !localMaterialIds.has(material.material_id));
-    const accept = role.code === 'historical' || role.code === 'reference'
-      ? '.docx'
-      : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+    const accept = materialUploadAccept(role.code);
     const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${materialDeleteControl(material.material_id)}</div></li>`).join('');
     const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" aria-describedby="material-upload-formats-${esc(role.code)}" data-upload-role="${esc(role.code)}"/></label>` : '';
-    return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${canAdd ? `<p class="material-upload-formats optional-material-formats" id="material-upload-formats-${esc(role.code)}">支持格式：${accept === '.docx' ? 'Word（.docx）' : 'Word（.docx）、Excel（.xlsx）、PDF、CSV、TXT、图片（.png、.jpg、.jpeg）'} · 单份不超过 100 MB。</p>` : ''}${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
+    return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${canAdd ? `<p class="material-upload-formats optional-material-formats" id="material-upload-formats-${esc(role.code)}">支持格式：${materialUploadFormats(role.code)} · 单份不超过 100 MB。</p>` : ''}${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
   }).join('')}</ul></section>`;
   }).join('');
   return groups;
@@ -1030,7 +1039,8 @@ function declaredMediaType(file: File, role: UploadRole): typeof M1_UPLOAD_MIME_
   const mediaType = mimeByExtension[extension];
   if (extension === 'doc') throw new InvalidUploadFileError('暂不支持旧版 Word（.doc）格式。请用 Word 或 WPS 打开文件，选择“另存为”保存为 .docx，再点击“选择其他文件”上传。请勿仅修改文件名后缀。');
   if (extension === 'xls') throw new InvalidUploadFileError('暂不支持旧版 Excel（.xls）格式。请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再点击“选择其他文件”上传。请勿仅修改文件名后缀。');
-  if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType)) throw new InvalidUploadFileError('此分区暂不支持该文件格式。支持 Word（.docx）、Excel（.xlsx）、PDF、CSV、TXT 和图片（PNG / JPG / JPEG）。请选择支持格式的文件，或移除此未保存行。');
+  if (financialUploadRoles.includes(role) && ['png','jpg','jpeg'].includes(extension)) throw new InvalidUploadFileError('审计报告／财务报表及附注不支持单独上传图片。请上传 Word（.docx）、Excel（.xlsx）或 PDF 文件。');
+  if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType) || (financialUploadRoles.includes(role) && !materialUploadAccept(role).split(',').includes('.' + extension))) throw new InvalidUploadFileError(`此分区暂不支持该文件格式。支持 ${materialUploadFormats(role)}。请选择支持格式的文件，或移除此未保存行。`);
   if ((role === 'historical' || role === 'reference') && extension !== 'docx') {
     throw new InvalidUploadFileError('历史／参考募集书仅支持 Word（.docx）。请选择其他文件，或移除此未保存行。');
   }
@@ -1063,7 +1073,7 @@ function restoreUploadRows(projectId:string){
 }
 function reselectUploadFile(upload:LocalUpload,replace=false){
   if(uploadReselectInputs.has(upload.key))return;
-  const input=document.createElement('input');input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=upload.role==='historical'||upload.role==='reference'?'.docx':'.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+  const input=document.createElement('input');input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=materialUploadAccept(upload.role);
   const clear=()=>{input.remove();if(uploadReselectInputs.get(upload.key)===input)uploadReselectInputs.delete(upload.key);};
   input.addEventListener('cancel',clear,{once:true});
   input.addEventListener('change',async()=>{
