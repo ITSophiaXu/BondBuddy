@@ -66,3 +66,4 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npx playwright test tests/subscription-account.spec.ts --grep 'signup trial policy'
+          npx playwright test tests/register.spec.ts

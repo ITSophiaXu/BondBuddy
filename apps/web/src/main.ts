@@ -239,18 +239,18 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
       <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"/>
       <div id="agreement" class="check-row agreement-row"><span class="muted">正在读取用户协议…</span></div>
-      <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
+      <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>免费注册，领取5万积分</button></form>
       <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
     : `<form id="login-form"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
       <label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512"/>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit">登录</button></form>
-      <p class="switch-note">没有账号？<a id="to-register" href="#/register">注册</a></p><p id="login-recovery" class="switch-note"></p>`;
+      <p class="switch-note">没有账号？<a id="to-register" href="#/register">免费注册，领取5万积分</a></p><p id="login-recovery" class="switch-note"></p>`;
   root.innerHTML = `<main id="main" class="login-layout" tabindex="-1">
     <div class="login-intro"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>
-      <div><p class="eyebrow">债券项目工作空间</p><h1>把每一次准备，<br/>接着做下去。</h1><p>项目资料按账号保存。重新登录，<br/>继续上次的工作。</p></div>
+      <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>注册即送</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能<br/>无月费，用完按需充值。</p>${registering?'<p class="signup-offer-note">注册成功，积分自动到账</p>':'<a class="button primary signup-offer-cta" href="#/register">免费注册，领取5万积分 <span aria-hidden="true">→</span></a>'}</div>
       <p class="intro-foot">有据可查 · 有序协作</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
-      ? `<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">新用户注册赠送 ${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')} 积分，可体验募集书更新等功能。无月费，用完按需充值；实际可完成次数随任务消耗变化。</p>`
+      ? `<p class="eyebrow">免费领取新用户注册礼</p><h2 id="login-title">免费注册，领取5万积分</h2><p class="muted">注册即送 ${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')} 积分，成功后自动到账。</p><p class="signup-offer-terms">每个新账号限领一次，实际可完成次数随任务消耗变化。</p>`
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
       <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;
@@ -319,7 +319,7 @@ function bindRegister() {
     } catch (error) {
       if (submit !== epoch) return;
       feedback.textContent = registerErrorMessage(error);
-      button.disabled = false; button.textContent = '注册并进入工作区';
+      button.disabled = false; button.textContent = '免费注册，领取5万积分';
     }
   });
 }

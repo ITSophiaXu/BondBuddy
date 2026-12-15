@@ -955,6 +955,7 @@ for(const failure of ['unknown','mandatePending'] as const)test(`${failure} subs
 
 
 test('signup trial policy: empty sales catalog shows trial points and direct topup without monthly plans',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
  const {calls}=await setup(page,{payment:true,subscriptionCatalog:{enabled:true,version:'bb-subscriptions-20261030-v2',plans:[],providers:['wechat'],auto_renew_available:false}});
  await page.route('**/api/v1/subscriptions/account',route=>json(route,200,{subscription:null,available_points:50000,held_points:0,task_held_points:0,refund_held_points:0,subscription_available_points:0,topup_available_points:0,other_available_points:50000,periods:[]}));
  await page.goto('/#/account');
@@ -974,17 +975,40 @@ test('signup trial policy: empty sales catalog shows trial points and direct top
 });
 
 test('signup trial policy: registration explains the one-time grant without promising a fixed task count',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
  await page.route('**/api/v1/**',route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:'合成用户协议',summary_url_or_path:'/terms.html',support_contact:null});
   return json(route,401,{code:'UNAUTHENTICATED',message:'Synthetic signed-out fixture'});
  });
  await page.goto('/#/register');
- await expect(page.getByRole('heading',{name:'注册工作区账号',exact:true})).toBeVisible();
- await expect(page.locator('.login-panel')).toContainText('新用户注册赠送 50,000 积分');
+ await expect(page.getByRole('heading',{name:'免费注册，领取5万积分',exact:true})).toBeVisible();
+ await expect(page.locator('.login-panel')).toContainText('注册即送 50,000 积分');
  await expect(page.locator('.login-panel')).toContainText('实际可完成次数随任务消耗变化');
  await evidence(page,'trial-register-1440.png');
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
  await evidence(page,'trial-register-390.png');
+});
+
+
+test('signup trial policy: login prominently promotes the gift and its claim link opens registration',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ await page.route('**/api/v1/**',route=>{
+  if(new URL(route.request().url()).pathname==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:'合成用户协议',summary_url_or_path:'/terms.html',support_contact:null});
+  return json(route,401,{code:'UNAUTHENTICATED',message:'Synthetic signed-out fixture'});
+ });
+ await page.goto('/#/');
+ await expect(page.locator('.signup-offer-title')).toContainText('注册即送');
+ await expect(page.locator('.signup-offer-number')).toHaveText('50,000');
+ expect(await page.locator('.signup-offer-number').evaluate(e=>parseFloat(getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(72);
+ await evidence(page,'trial-login-1440.png');
+ await page.setViewportSize({width:390,height:844});
+ await expect(page.locator('.signup-offer-cta')).toBeVisible();
+ const box=await page.locator('.signup-offer-number').boundingBox();expect(box!.y+box!.height).toBeLessThan(844);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+ await evidence(page,'trial-login-390.png');
+ await page.locator('.signup-offer-cta').click();
+ await expect(page.locator('#register-form')).toBeVisible();
+ await expect(page.getByRole('button',{name:'免费注册，领取5万积分',exact:true})).toBeVisible();
 });

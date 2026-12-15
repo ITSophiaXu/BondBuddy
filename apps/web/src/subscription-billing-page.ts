@@ -185,7 +185,7 @@ export class SubscriptionBillingPage{
   }
   private providerSelect(id:string,selected:Provider|undefined){return `<label class="account-payment-method">支付方式<select id="${id}">${this.catalog.providers.map(provider=>`<option value="${provider}" ${provider===selected?'selected':''}>${channels[provider]}</option>`).join('')}</select></label>`;}
   private subscriptionSummary(){
-    const subscription=this.account?.subscription;if(!subscription)return `<p class="subscription-plan-note">新注册账号赠送 ${points(SIGNUP_TRIAL_POINTS)} 积分，无月费，用完按需充值。实际可完成次数随任务消耗变化。</p>`;
+    const subscription=this.account?.subscription;if(!subscription)return `<p class="subscription-plan-note signup-trial-banner">新注册账号赠送 ${points(SIGNUP_TRIAL_POINTS)} 积分，无月费，用完按需充值。实际可完成次数随任务消耗变化。</p>`;
     const open=this.currentPeriodOpen(subscription),plan=this.catalog.plans.find(p=>p.id===subscription.plan_id);
     return `<section class="subscription-current" aria-label="当前订阅"><div class="subscription-current-copy"><span class="subscription-status">${open?'当前套餐 · 本期有效':subscription.status==='pending'?'当前套餐 · 等待付款':'当前套餐 · 本期已结束'}</span><h3>${esc(planLabel(subscription.plan_id))} · ${cycleLabel(subscription.billing_cycle)}订阅</h3><p>${plan?`每月 ${points(plan.points)} 积分。`:''}${subscription.current_period_end?`本期至 ${esc(date(subscription.current_period_end))}。`:''}</p>${this.annualEntitlement()}</div><div class="subscription-current-actions">${this.catalog.plans.length?`<button class="btn primary" type="button" id="subscription-upgrade">${open?'升级套餐':'选择套餐'}</button>`:''}<button class="btn secondary" type="button" id="subscription-manage">管理订阅</button></div></section>`;
   }
