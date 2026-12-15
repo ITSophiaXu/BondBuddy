@@ -1,0 +1,344 @@
+{
+  "combo": "sse-private",
+  "template_id": "sse-private-chapters",
+  "version": "2026.09.27-draft.6",
+  "chapters": [
+    {
+      "id": "front",
+      "number": null,
+      "title": "封面、声明、重大事项、释义和目录",
+      "aliases": [
+        "封面",
+        "声明",
+        "重大事项提示",
+        "释义",
+        "目录"
+      ],
+      "match": "第一个“第X节”之前的全部内容",
+      "period_sensitive": true,
+      "required_fields": [
+        "issue_identity",
+        "market_offering",
+        "risk_summary",
+        "definitions"
+      ],
+      "form_refs": [
+        "EX017:P00329"
+      ],
+      "applicability": "本期身份/期限/规模/评级与正文一致；重大事项最后回写；不全局替换历史日期。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "risk",
+      "number": "第一节",
+      "title": "第一节 风险提示及说明",
+      "aliases": [
+        "风险提示及说明"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "financial_risks",
+        "business_risks",
+        "terms_risks"
+      ],
+      "form_refs": [
+        "EX017:P00462"
+      ],
+      "applicability": "财务与业务重算后重写风险，量化余额及占比，保留仍成立的历史风险。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "terms",
+      "number": "第二节",
+      "title": "第二节 发行概况",
+      "aliases": [
+        "发行概况"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "approvals",
+        "tranches",
+        "options",
+        "institutions"
+      ],
+      "form_refs": [
+        "EX017:P00487"
+      ],
+      "applicability": "有权决议/批文/本期方案逐项核对，多品种逐一拆分，不复制旧批文及机构。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "funds",
+      "number": "第三节",
+      "title": "第三节 募集资金运用",
+      "aliases": [
+        "募集资金运用"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "use_items",
+        "project_approvals",
+        "debt_details",
+        "simulation"
+      ],
+      "form_refs": [
+        "EX017:P00544"
+      ],
+      "applicability": "按用途组合收集偿债/项目/股权/基金资料；更新专户、变更权限和发行后模拟。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "issuer",
+      "number": "第四节",
+      "title": "第四节 发行人基本情况",
+      "aliases": [
+        "发行人基本情况"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "registry",
+        "ownership",
+        "governance",
+        "segments",
+        "restructuring"
+      ],
+      "form_refs": [
+        "EX017:P00640"
+      ],
+      "applicability": "工商与章程、业务财务、合并范围相互核对；经营进度不按日期机械外推。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "financial",
+      "number": "第五节",
+      "title": "第五节 财务会计信息",
+      "aliases": [
+        "财务会计信息"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "statements",
+        "opinions",
+        "notes",
+        "ratios",
+        "debt",
+        "contingencies"
+      ],
+      "form_refs": [
+        "EX017:P00730"
+      ],
+      "applicability": "六张表滚动窗口、审计意见、重述、合并范围、指标、MD&A、债务和或有事项全量更新。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "credit",
+      "number": "第六节",
+      "title": "第六节 发行人及本期债券的资信情况",
+      "aliases": [
+        "发行人及本期债券的资信情况"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "ratings",
+        "bank_facilities",
+        "outstanding_bonds",
+        "defaults"
+      ],
+      "form_refs": [
+        "EX017:P00814"
+      ],
+      "applicability": "分开无评级/仅主体/主体及债项；授信及债券清单更新到实际证据时点。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "enhancement",
+      "number": "第七节",
+      "title": "第七节 增信情况",
+      "aliases": [
+        "增信情况"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "enhancement_type",
+        "guarantor",
+        "collateral",
+        "contracts"
+      ],
+      "form_refs": [
+        "EX017:P00849"
+      ],
+      "applicability": "无增信简述；有增信核对合同、担保主体、范围、期限和履行方式。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "tax",
+      "number": "第八节",
+      "title": "第八节 税项",
+      "aliases": [
+        "税项"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "tax_basis",
+        "tax_risk"
+      ],
+      "form_refs": [
+        "EX017:P00890"
+      ],
+      "applicability": "核对当期有效税务依据，不沿用未经核查的税率或个税结论。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "disclosure",
+      "number": "第九节",
+      "title": "第九节 信息披露安排",
+      "aliases": [
+        "信息披露安排"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": true,
+      "required_fields": [
+        "disclosure_officer",
+        "periodic_reports",
+        "material_events"
+      ],
+      "form_refs": [
+        "EX017:P00893"
+      ],
+      "applicability": "核对现行持续披露规则、本期负责人、定期/临时/兑付安排及专项义务。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "protection",
+      "number": "第十节",
+      "title": "第十节 投资者保护机制",
+      "aliases": [
+        "投资者保护机制"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "covenants",
+        "triggers",
+        "remedies"
+      ],
+      "form_refs": [
+        "EX017:P00896"
+      ],
+      "applicability": "与本期持有人规则/受托协议共同核对保护条款、触发及救济。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "default",
+      "number": "第十一节",
+      "title": "第十一节 违约事项及纠纷解决机制",
+      "aliases": [
+        "违约事项及纠纷解决机制"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "default_events",
+        "liability",
+        "dispute_resolution"
+      ],
+      "form_refs": [
+        "EX017:P00901"
+      ],
+      "applicability": "违约事件、责任、纠纷解决依本期协议，不凭生成器添加承诺。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "holders",
+      "number": "第十二节",
+      "title": "第十二节 债券持有人会议规则",
+      "aliases": [
+        "债券持有人会议规则"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "meeting_rules",
+        "voting",
+        "change_process"
+      ],
+      "form_refs": [
+        "EX017:P00904"
+      ],
+      "applicability": "取得当前签署/拟签署文本，核对召开、表决、约束力和用途调整程序。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "trustee",
+      "number": "第十三节",
+      "title": "第十三节 受托管理人",
+      "aliases": [
+        "受托管理人"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "trustee_agreement",
+        "rights",
+        "duties",
+        "contacts"
+      ],
+      "form_refs": [
+        "EX017:P00907"
+      ],
+      "applicability": "更换受托人时连同职责、地址、电话及关联引用全部更新。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "institutions",
+      "number": "第十四节",
+      "title": "第十四节 本次发行有关机构",
+      "aliases": [
+        "本次发行有关机构"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "institutions",
+        "contacts",
+        "interests"
+      ],
+      "form_refs": [
+        "EX017:P00914"
+      ],
+      "applicability": "按本期机构名单及利害关系确认更新，只有一家主承销商时不造联席。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "declarations",
+      "number": "第十五节",
+      "title": "第十五节 发行人及中介机构声明",
+      "aliases": [
+        "发行人及中介机构声明"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "signatories",
+        "statement_types",
+        "signature_dates"
+      ],
+      "form_refs": [
+        "EX017:P00926"
+      ],
+      "applicability": "按当期任职和适用声明类型匹配签章，不自动签字或推定同意。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    },
+    {
+      "id": "reference",
+      "number": "第十六节",
+      "title": "第十六节 备查文件",
+      "aliases": [
+        "备查文件"
+      ],
+      "match": "按节号匹配（第X节）；无节号时按别名匹配",
+      "period_sensitive": false,
+      "required_fields": [
+        "reference_files",
+        "inspection_location",
+        "contacts"
+      ],
+      "form_refs": [
+        "EX017:P00929"
+      ],
+      "applicability": "列真实已备文件、查阅地点与联系方式；目录/引用同步。 原文目录为工作骨架，尚非专业验收。 本次为私募范围；8.1章优先于公开发行专用文字。目录为专家工作骨架，可按有效原稿结构映射。"
+    }
+  ]
+}

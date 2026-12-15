@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/run_summary.schema.json",
+  "title": "运行汇总",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "runner": {
+      "type": "string"
+    },
+    "concurrency": {
+      "type": "integer"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "ended_at": {
+      "type": "string"
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "chapter_key": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "committed",
+              "no_change",
+              "failed"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "required": [
+          "task_id",
+          "chapter_key",
+          "status",
+          "duration_ms",
+          "attempts",
+          "result",
+          "usage"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "counts": {
+      "type": "object"
+    },
+    "consistency": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "pending_count": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "runner",
+    "concurrency",
+    "started_at",
+    "ended_at",
+    "tasks",
+    "counts",
+    "consistency",
+    "pending_count"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/attempt_log.schema.json",
+  "title": "单次尝试记录：实际发送给 Codex 的内容、结果与宿主校验",
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "type": "string"
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "runner": {
+      "type": "string"
+    },
+    "thread_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "turn_input": {
+      "type": "string"
+    },
+    "agent_status": {
+      "enum": [
+        "completed",
+        "failed",
+        "timeout"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "duration_ms": {
+      "type": "integer"
+    },
+    "usage": {},
+    "final_response": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "passed",
+        "errors"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "task_id",
+    "attempt",
+    "runner",
+    "thread_id",
+    "turn_input",
+    "agent_status",
+    "error",
+    "duration_ms",
+    "usage",
+    "final_response",
+    "validation"
+  ],
+  "additionalProperties": false
+}

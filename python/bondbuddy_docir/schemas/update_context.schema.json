@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/update_context.schema.json",
+  "title": "更新上下文：运行时推导的报告期计划、场景、变量、资料需求与问题",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "target": {
+      "type": "object"
+    },
+    "base": {
+      "type": "object"
+    },
+    "structure": {
+      "type": "object",
+      "properties": {
+        "n_periods": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "decided_by": {
+          "enum": [
+            "user",
+            "base",
+            "knowledge",
+            "fallback"
+          ]
+        },
+        "knowledge_default": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "detected_in_base": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "n_periods",
+        "label",
+        "decided_by",
+        "knowledge_default",
+        "detected_in_base",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "scenario": {
+      "type": "object",
+      "properties": {
+        "same_issuer": {
+          "type": "boolean"
+        },
+        "same_offering": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "cross_year",
+            "rolling",
+            "no_overlap"
+          ]
+        },
+        "reuse_base_values": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "same_issuer",
+        "same_offering",
+        "mode",
+        "reuse_base_values"
+      ],
+      "additionalProperties": false
+    },
+    "variables": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "base_variables": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "required_materials": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "level": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "code",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "knowledge": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "target",
+    "base",
+    "structure",
+    "scenario",
+    "variables",
+    "base_variables",
+    "required_materials",
+    "issues",
+    "knowledge"
+  ],
+  "additionalProperties": false
+}

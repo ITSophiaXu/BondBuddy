@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/agent_report.schema.json",
+  "title": "Agent 输出：out/report.json",
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "type": "string"
+    },
+    "result": {
+      "enum": [
+        "changed",
+        "no_change"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "no_change_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pending": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "block_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "no_source",
+              "conflict",
+              "needs_input",
+              "unsupported"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "description"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "task_id",
+    "result",
+    "summary",
+    "pending"
+  ],
+  "additionalProperties": false
+}

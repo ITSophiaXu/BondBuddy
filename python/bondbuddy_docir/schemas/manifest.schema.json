@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/manifest.schema.json",
+  "title": "章节清单（宿主拆分历史募集书的结果）",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "document": {
+      "type": "object",
+      "properties": {
+        "source_path": {
+          "type": "string"
+        },
+        "source_sha256": {
+          "type": "string"
+        },
+        "block_count": {
+          "type": "integer"
+        },
+        "chapter_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_path",
+        "source_sha256",
+        "block_count",
+        "chapter_count"
+      ],
+      "additionalProperties": false
+    },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^c\\d{2}$"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "char_count": {
+            "type": "integer"
+          },
+          "block_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "first_block": {
+                  "type": "string"
+                },
+                "last_block": {
+                  "type": "string"
+                },
+                "from_heading": {
+                  "type": "string"
+                },
+                "char_count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "key",
+                "first_block",
+                "last_block",
+                "from_heading",
+                "char_count"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "key",
+          "index",
+          "title",
+          "file",
+          "char_count",
+          "block_ids",
+          "segments"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "document",
+    "chapters"
+  ],
+  "additionalProperties": false
+}

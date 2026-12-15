@@ -1,0 +1,21 @@
+{
+  "combo": "nafmii-dfi",
+  "market": "nafmii",
+  "market_label": "交易商协会",
+  "offering": "dfi",
+  "offering_label": "DFI · 储架发行",
+  "status": "placeholder",
+  "status_note": "尚未整理：运行时只使用通用知识（common/）与原稿推导，资料检查报告会提示",
+  "document_purposes": [
+    "registration",
+    "issuance"
+  ],
+  "report_period": null,
+  "files": {},
+  "missing": [
+    "outline.yaml（标准章节结构）",
+    "guide.md（撰写要点）",
+    "metrics.md（品种指标补充）",
+    "report_period（报告期规则：默认期数、可选期数、财务报表有效期）"
+  ]
+}
