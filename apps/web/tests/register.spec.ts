@@ -129,11 +129,11 @@ test('agreement documents open separately, preserve the form and remain readable
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/#/register');
   await fill(page);
-  for (const name of ['《用户协议》', '《隐私政策》']) {
+  for (const [name, heading] of [['《BondBuddy 用户协议》','用户协议'], ['《隐私政策》','隐私政策']]) {
     const popupPromise = page.waitForEvent('popup');
     await page.getByRole('link', { name, exact: true }).click();
     const popup = await popupPromise;
-    await expect(popup.getByRole('heading', { name: name.slice(1, -1), exact: true })).toBeVisible();
+    await expect(popup.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     await expect(popup.locator('body')).not.toContainText(terms);
     expect(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await popup.close();
