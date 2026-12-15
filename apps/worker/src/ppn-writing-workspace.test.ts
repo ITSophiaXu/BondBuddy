@@ -51,10 +51,10 @@ test('PPN worker receives every pinned method, clause, table and point comment u
           const task = await readFile(join(directory, 'task.md'), 'utf8');
           assert.match(task, /ppn-writing-2026\.10\.13-v1/);
           assert.match(task, /旧任务快照未含该版本时继续按其原锁定知识执行/);
-          return {kind: 'done', value: {synthetic: true}};
+          return {kind: 'stopped'};
         }})});
       if (scenario === 'tampered') await assert.rejects(stage.run(ctx), /INPUT_REVISION_CONFLICT/);
-      else assert.equal((await stage.run(ctx)).kind, 'done');
+      else assert.equal((await stage.run(ctx)).kind, 'stopped');
     } finally {
       assert.ok(!relative(resolve(tmpdir()), resolve(directory)).startsWith('..'));
       await rm(directory, {recursive: true, force: true});
