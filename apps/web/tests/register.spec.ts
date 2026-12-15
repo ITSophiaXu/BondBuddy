@@ -5,7 +5,7 @@ const origin = process.env.BB_E2E_BASE_URL ?? 'http://127.0.0.1:5173';
 const now = '2026-09-25T12:00:00Z';
 const terms = 'synthetic-terms-2026-09';
 const policy = {"policy_version": "data_policy_m1_v1", "storage_location": "platform_private_cloud", "server_side_processing": true, "model_provider_processing": true, "active_retention": "until_user_deletes", "purge_enabled": true, "deleted_content_purge_days": 30, "orphan_upload_purge_hours": 24, "log_content_retention_days": 180, "backup_retention_days": 30, "pinned_by_active_run": "retained_until_run_ends", "purged_content": ["material_bytes", "parse_evidence_text", "ocr_objects", "parse_cache_objects", "word_artifacts", "prompt_snapshots", "provider_results"], "retained_metadata": ["hashes_and_sizes", "run_and_job_states", "model_call_attempts_and_usage", "audit_and_purge_receipts"]};
-type Fixture = { owner: string | null; agreement: 'ok' | 'unset'; next: number | 'network' | null; registered: unknown[] };
+type Fixture = { owner: string | null; agreement: 'ok' | 'unset'; next: number | 'network' | null; registered: unknown[]; resets?: unknown[] };
 const json = (route: Route, status: number, value?: unknown) => route.fulfill({ status, contentType: 'application/json', body: value === undefined ? '' : JSON.stringify(value) });
 
 async function installApi(context: BrowserContext, state: Fixture) {
@@ -26,6 +26,11 @@ async function installApi(context: BrowserContext, state: Fixture) {
       state.owner = 'user-new';
       await context.addCookies([{ name: 'bb_session', value: 'synthetic', url: origin, httpOnly: true }, { name: 'bb_csrf', value: 'synthetic-csrf', url: origin }]);
       return json(route, 201, { user_id: state.owner, session_status: 'active', expires_at: now });
+    }
+    if (path === '/auth/recovery/info') return json(route, 200, { enabled: true, support_contact: 'Synthetic support', link_minutes: 30 });
+    if (path === '/auth/recovery/reset' && method === 'POST') {
+      (state.resets ??= []).push(request.postDataJSON());
+      return json(route, 200, { status: 'password_reset', sessions_revoked: 2 });
     }
     if (path === '/data-policy') return json(route, 200, policy);
     if (!state.owner) return json(route, 401, { code: 'UNAUTHENTICATED' });
@@ -53,10 +58,26 @@ test('login page switches to registration, validates locally and lands logged in
   await expect(page.getByRole('checkbox')).not.toBeChecked();
   await expect(page.getByRole('link', { name: '《用户协议》', exact: true })).toHaveAttribute('href', '/#/terms');
   await expect(page.getByRole('link', { name: '《隐私政策》', exact: true })).toHaveAttribute('href', '/#/data-policy');
+  await expect(page.locator('#reg-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
+  if (process.env.BB_PASSWORD_EVIDENCE_DIR) {
+    for (const viewport of [{width:1280,height:900},{width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      await page.screenshot({path:process.env.BB_PASSWORD_EVIDENCE_DIR+'/registration-'+viewport.width+'.png', fullPage:true});
+    }
+  }
+  await expect(page.getByLabel('密码', { exact: true })).toHaveAttribute('aria-describedby', 'reg-password-help');
+  await expect(page.getByLabel('密码', { exact: true })).toHaveAttribute('minlength', '8');
+  await expect(page.getByLabel('密码', { exact: true })).toHaveAttribute('maxlength', '32');
   await fill(page, '1bad');
   await page.getByRole('checkbox').check();
   await submit(page);
   await expect(page.locator('#login-message')).toContainText('用户名格式不正确');
+  for (const password of ['Abc1234', '12345678', 'abcdefgh']) {
+    await fill(page, 'Synthetic_New1', password);
+    await submit(page);
+    await expect(page.locator('#login-message')).toContainText('密码不符合要求');
+    expect(state.registered).toHaveLength(0);
+  }
   await fill(page, 'Synthetic_New1', 'Synthetic-password-123', 'Synthetic-password-124');
   await submit(page);
   await expect(page.locator('#login-message')).toHaveText('两次输入的密码不一致。');
@@ -150,4 +171,26 @@ test('signed-in users can read both documents without losing the account setting
   await page.getByRole('link',{name:'隐私政策',exact:true}).click();
   await expect(page.getByRole('heading',{name:'隐私政策',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'我的账号',exact:true})).toBeVisible();
+});
+
+test('password reset shows the shared requirements and validates before submission', async ({page, context}) => {
+  const state: Fixture = {owner:null, agreement:'ok', next:null, registered:[], resets:[]};
+  await installApi(context, state);
+  const token = 'A'.repeat(43);
+  await page.goto('/#/reset/'+token);
+  await expect(page.locator('#reset-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
+  await expect(page.getByLabel('新密码', {exact:true})).toHaveAttribute('aria-describedby', 'reset-password-help');
+  const submit = page.getByRole('button', {name:'设置新密码并退出旧会话'});
+  for (const password of ['Abc1234', '12345678', 'abcdefgh']) {
+    await page.getByLabel('新密码', {exact:true}).fill(password);
+    await page.getByLabel('再次输入新密码').fill(password);
+    await submit.click();
+    await expect(page.locator('#recovery-public-message')).toContainText('新密码不符合要求');
+    expect(state.resets).toHaveLength(0);
+  }
+  await page.getByLabel('新密码', {exact:true}).fill('Abc12345');
+  await page.getByLabel('再次输入新密码').fill('Abc12345');
+  await submit.click();
+  await expect(page.getByRole('heading', {name:'登录工作区'})).toBeVisible();
+  expect(state.resets).toEqual([{token, new_password:'Abc12345'}]);
 });

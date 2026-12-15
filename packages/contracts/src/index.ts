@@ -1,4 +1,6 @@
 export * from './recovery-capture.js';
+import { NewPasswordSchema } from './password-policy.js';
+export * from './password-policy.js';
 import {DirectDocxChecksSchema} from './direct-docx.js';
 export * from './direct-docx.js';
 import { PdfQualitySchema, AuditPdfQualityCheckRequestSchema } from './pdf-quality.js';
@@ -283,14 +285,14 @@ export const schemas = {
   OcrReview: OcrReviewSchema, OcrCorrectionRequest: OcrCorrectionRequestSchema, OcrCorrection: OcrCorrectionSchema,
   Error: obj({ code: errorCode, message: Type.String(), retryable: Type.Boolean(), field_errors: Type.Array(obj({ field: Type.String(), code: Type.String(), message: Type.String() })), correlation_id: id }),
   Page: PageSchema,
-  RegisterRequest: obj({ username: Type.String({ minLength: 3, maxLength: 32, pattern: '^[A-Za-z][A-Za-z0-9_]{2,31}$', description: 'Normalized to lowercase ASCII; unique.' }), password: Type.String({ minLength: 12, maxLength: 128, description: 'Sent only in JSON over TLS; never persisted except as an Argon2id hash.' }), accepted_terms_version: Type.String({ minLength: 1, description: 'Exact current required agreement version.' }) }),
+  RegisterRequest: obj({ username: Type.String({ minLength: 3, maxLength: 32, pattern: '^[A-Za-z][A-Za-z0-9_]{2,31}$', description: 'Normalized to lowercase ASCII; unique.' }), password: NewPasswordSchema, accepted_terms_version: Type.String({ minLength: 1, description: 'Exact current required agreement version.' }) }),
   LoginRequest: obj({ username: Type.String({ minLength: 3, maxLength: 32 }), password: Type.String({ minLength: 1, maxLength: 512 }) }),
   SessionResponse: obj({ user_id: id, expires_at: utc, session_status: Type.Literal('active') }),
   MeResponse: obj({ user_id: id, session_status: Type.Literal('active') }),
   AccountResponse: obj({ user_id: id, username: nullable(Type.String()), phone_masked: nullable(Type.String({ description: 'Legacy phone identity with middle digits hidden; never the full number.' })), status: Type.Literal('active'), created_at: utc, accepted_terms_version: nullable(Type.String()), current_terms_version: nullable(Type.String()), password_updated_at: nullable(utc), self_service_recovery: Type.Literal('unavailable', { description: 'No verified recovery channel exists; recovery requires a reviewed manual process.' }), support_contact: nullable(Type.String({ description: 'Configured support entry; null until published.' })) }),
   AccountSessionListResponse: obj({ items: Type.Array(obj({ session_id: id, current: Type.Boolean(), created_at: utc, last_refreshed_at: nullable(utc), refresh_expires_at: utc })) }),
   SessionRevokeOthersResponse: obj({ revoked_sessions: Type.Integer({ minimum: 0 }) }),
-  PasswordChangeRequest: obj({ current_password: Type.String({ minLength: 1, maxLength: 512 }), new_password: Type.String({ minLength: 12, maxLength: 128 }) }),
+  PasswordChangeRequest: obj({ current_password: Type.String({ minLength: 1, maxLength: 512 }), new_password: NewPasswordSchema }),
   PasswordChangeResponse: obj({ revoked_sessions: Type.Integer({ minimum: 0, description: 'Other sessions revoked; the current session stays active.' }) }),
   AccountClosurePreviewResponse: obj({ can_close: Type.Boolean(), active_runs: Type.Array(obj({ run_id: id, project_id: id, state: runState })), projects: Type.Integer({ minimum: 0 }), material_versions: Type.Integer({ minimum: 0 }), available_artifacts: Type.Integer({ minimum: 0 }), balance_status: Type.Literal('not_applicable_m1', { description: 'M1 has no wallet; M2 replaces this with frozen/refundable balance handling before closure.' }), retained_records: Type.Array(enumOf(CLOSURE_RETAINED_RECORDS)), local_exports: Type.Literal('not_affected', { description: 'Files the user downloaded or exported are outside BondBuddy and are not deleted by closure.' }) }),
   AccountClosureRequest: obj({ password: Type.String({ minLength: 1, maxLength: 512 }), confirm_username: Type.String({ minLength: 3, maxLength: 32 }) }),

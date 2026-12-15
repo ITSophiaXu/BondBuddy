@@ -126,3 +126,20 @@ test('password change, session revocation and closure keep accounts isolated', {
     for(const secret of [alicePwd,aliceNew,a3.bb_session])assert.equal(dump.includes(secret),false);
   }finally{await app.close();await pool.end();}
 });
+
+
+test('all password-setting endpoints reject invalid new passwords before database access', async () => {
+  const app = createServer({allowedOrigin:origin});
+  try {
+    for (const password of ['Abc1234', '12345678', 'abcdefgh', 'a'.repeat(32)+'1', 'Abc1234\n']) {
+      for (const [url, payload] of [
+        ['/api/v1/auth/register', {username:'synthetic_user', password, accepted_terms_version:'test-v1'}],
+        ['/api/v1/account/password', {current_password:'legacy-password', new_password:password}],
+        ['/api/v1/auth/recovery/reset', {token:'A'.repeat(43), new_password:password}]
+      ] as const) {
+        const result = await app.inject({method:'POST', url, headers:{origin}, payload});
+        assert.equal(result.statusCode, 422, JSON.stringify({url,password,body:result.body}));
+      }
+    }
+  } finally { await app.close(); }
+});
