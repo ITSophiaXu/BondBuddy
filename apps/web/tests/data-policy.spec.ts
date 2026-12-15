@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { taskPage } from './collection-fixtures';
 
 // #6 synthetic browser check: policy copy is rendered from the API field, and deletion actions call the API.
 // Mocked API only; this is not deployed-browser acceptance.
@@ -21,6 +22,9 @@ async function install(page: Page, calls: string[], options: { blockProject?: bo
     if (path === '/api/v1/data-policy') { calls.push('policy'); return json(route, 200, policy); }
     if (path === '/api/v1/projects' && method === 'GET') return json(route, 200, { items: [], page: { next_cursor: null, has_more: false } });
     if (path === `/api/v1/projects/${projectId}` && method === 'GET') return json(route, 200, project);
+    // Current workspace restoration reads both collections before enabling material actions.
+    if (path === `/api/v1/projects/${projectId}/tasks`) return json(route, 200, taskPage(projectId, []));
+    if (path === `/api/v1/projects/${projectId}/prospectus-versions`) return json(route, 200, { project_id: projectId, current_version_id: null, selection_revision: 0, inactive_material_ids: [], versions: [] });
     if (path === `/api/v1/projects/${projectId}` && method === 'DELETE') {
       calls.push('delete-project');
       return options.blockProject ? json(route, 409, { code: 'PROJECT_DELETE_BLOCKED' }) : route.fulfill({ status: 204 });
@@ -43,7 +47,7 @@ test('upload only links to policy; account disclosure keeps accurate retention a
   await expect(note).not.toContainText('模型服务商');
   await note.getByRole('link', { name: '数据保存与删除说明' }).click();
   await expect(page.locator('#account-data[open]')).toBeVisible();
-  for (const text of ['6 小时', '180 天', '21 天', '删除项目', '浏览器中的文件不是唯一副本']) await expect(page.locator('main')).toContainText(text);
+  for (const text of ['6 小时', '180 天', '21 天', '删除项目', '资料并非仅保存在你的设备上']) await expect(page.locator('main')).toContainText(text);
   await expect(page.locator('body')).not.toContainText('只保存在本机');
 });
 
