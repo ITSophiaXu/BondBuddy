@@ -93,13 +93,15 @@ def extract_pdf_layout(path, relative, role, expected_sha256=None):
             page_amounts=0;indexed=0
             # Paragraph context retains issuer/report period and notes, not a financial claim.
             if text:blocks.append({"kind":"p","block":len(blocks),"text":text[:20000],"pdf_page":page_number})
+            previous_bottom=0
             for table_number,raw in enumerate(tables):
                 rows=_rows(raw,page_number,table_number)
                 if not rows or max((len(r) for r in rows),default=0)<2:continue
                 # Context is physically above this table; no dates inherited from a later page.
-                above=page.crop((0,0,page.width,max(1,raw.bbox[1]))).extract_text(x_tolerance=2,y_tolerance=3) or ""
+                above=page.crop((0,min(previous_bottom,max(0,raw.bbox[1]-1)),page.width,max(1,raw.bbox[1]))).extract_text(x_tolerance=2,y_tolerance=3) or ""
+                previous_bottom=max(previous_bottom,raw.bbox[3])
                 title=next((line.strip() for line in reversed(above.splitlines())
-                            if re.search(r"资产负债表|利润表|现金流量表|权益变动表",line)),"")
+                            if re.search(r"资产负债表|利润表|现金流量表|权益变动表",compact(line))),"")
                 if not title:
                     title=next((line.strip() for line in reversed(above.splitlines())
                                 if re.search(r"(?:[、.．]|[）)])\s*[^。]{1,30}$",line.strip())),"")

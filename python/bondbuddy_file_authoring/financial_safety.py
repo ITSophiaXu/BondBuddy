@@ -36,7 +36,8 @@ def correction_evidence(plan, position):
     fact=candidates[0]
     proof=fact.get("scope_proof") or {}
     if proof.get("scope")!=fact.get("scope") or proof.get("kind") not in {
-        "explicit_title","section_heading","column_header","note_references","statement_group","adjacent_continuation"}:
+        "explicit_title","section_heading","column_header","note_references","statement_group","adjacent_continuation",
+        "corroborated_comparative","marked_continuation","equity_projection"}:
         return False,"financial_source_scope_unverified"
     if fact.get("blocked") or fact.get("extraction_status") in {"uncertain","conflict","ocr_unverified"}:
         return False,"financial_source_conflict_or_uncertain"
