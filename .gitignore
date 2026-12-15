@@ -118,3 +118,8 @@ docs/runbooks/*
 !deploy/m1/.env.execution.example
 
 !docs/runbooks/compare-model-authoring.md
+
+# Registration agreement and privacy redesign evidence
+!docs/acceptance/2026-12-15-registration-privacy-redesign.md
+!docs/acceptance/registration-privacy-20261215/
+!docs/acceptance/registration-privacy-20261215/*.png

@@ -1,3 +1,4 @@
+import { PASSWORD_POLICY } from '@bondbuddy/contracts';
 import {paymentLoginReturn} from './payment-return-route';
 import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
 import './coming-soon.css';
@@ -47,6 +48,7 @@ import { blankDraft, validateDraft } from './form-model';
 import { bindUpdateForm, readUpdateForm, updateFormFields, revealUpdateFormErrors } from './update-form';
 import { renderAccount, renderClosed, type AccountContext } from './account';
 import { bindDeletionActions, renderDataPolicyPage, renderUploadPolicyNote } from './data-policy';
+import './register-privacy.css';
 import { date, esc, icon } from './ui';
 import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister } from './register';
 import { referenceSnapshotResolver } from './reference';
@@ -131,6 +133,17 @@ const uploadRecoveries=new Map<string,UploadRecovery>();
 const uploadJournalErrors=new Map<string,string>();
 const uploadReselectInputs=new Map<string,HTMLInputElement>();
 let materialProcessing: MaterialProcessing | undefined;
+const financialUploadRoles: readonly UploadRole[] = ['audit','financial','interimFinancial','notes'];
+function materialUploadAccept(role: UploadRole) {
+  return role === 'historical' || role === 'reference' ? '.docx'
+    : financialUploadRoles.includes(role) ? '.docx,.pdf,.xlsx'
+    : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+}
+function materialUploadFormats(role: UploadRole) {
+  return role === 'historical' || role === 'reference' ? 'Word（.docx）'
+    : financialUploadRoles.includes(role) ? 'Word（.docx）、Excel（.xlsx）、PDF'
+    : 'Word（.docx）、Excel（.xlsx）、PDF、CSV、TXT、图片（.png、.jpg、.jpeg）';
+}
 const mimeByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = {
   docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2],
   csv: M1_UPLOAD_MIME_TYPES[3], txt: M1_UPLOAD_MIME_TYPES[4], png: M1_UPLOAD_MIME_TYPES[5],
@@ -209,23 +222,23 @@ function publicRecovery(mode: 'request' | 'reset') {
 function routeSignedOut(hash = location.hash) {
   epoch++;
   const paymentReturn=paymentLoginReturn(hash);
-  const route = paymentReturn??(['#/data-policy', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
+  const route = paymentReturn??(['#/data-policy', '#/terms', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
   if(route!=='#/reset')recoveryToken=undefined;
   if (location.hash !== route) history.replaceState(null, '', `${location.pathname}${location.search}${route}`);
   if (route === '#/recover') publicRecovery('request');
   else if (route === '#/reset') publicRecovery('reset');
-  else if (route === '#/data-policy') renderPublicPolicy();
+  else if (route === '#/data-policy' || route === '#/terms') renderPublicPolicy(route === '#/terms' ? 'terms' : 'privacy');
   else if (route === '#/register') renderLogin('', 'register');
   else renderLogin(paymentReturn?'请登录下单时使用的 BondBuddy 账号，登录后将继续核对本次付款。':'');
 }
 
 // The agreement links here, so the data-policy page is also readable before an account exists.
-function renderPublicPolicy() {
+function renderPublicPolicy(kind: 'terms' | 'privacy') {
   signedOutView = true;
   const token = ++epoch;
   void renderDataPolicyPage(api, content => {
     root.innerHTML = `<main id="main" class="closed-layout" tabindex="-1"><div class="panel closed-panel"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>${content.replace('← 返回我的项目', '← 返回登录')}</div></main>`;
-  }, () => token === epoch && !identity);
+  }, () => token === epoch && !identity, kind);
 }
 
 function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
@@ -234,10 +247,10 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   const form = registering
     ? `<form id="register-form" novalidate><label for="reg-username">用户名</label><input id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
       <p id="reg-username-help" class="settings-note">${esc(USERNAME_HELP)}</p>
-      <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="reg-password-help"/>
+      <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
-      <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"/>
-      <div id="agreement" class="check-row agreement-row"><span class="muted">正在读取用户协议…</span></div>
+      <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}"/>
+      <div id="agreement" class="agreement-card"><span class="muted">正在读取用户协议…</span></div>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
       <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
     : `<form id="login-form"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
@@ -252,7 +265,7 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">设置用户名和密码，注册后直接进入工作区。</p>'
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
-      <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;
+      <p id="registration-privacy-note" class="privacy-note">资料按账号隔离，上传不等于公开。</p></section></main>`;
   if (registering) bindRegister(); else {
     bindLogin();
     const link=document.querySelector<HTMLElement>('#login-recovery');
@@ -293,7 +306,7 @@ function bindRegister() {
   api.agreement().then(agreement => {
     if (token !== epoch) return;
     termsVersion = agreement.terms_version;
-    agreementBox.innerHTML = `<input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>（版本 <span id="terms-version">${esc(agreement.terms_version)}</span>）${agreement.support_contact ? `，如有疑问请联系 ${esc(agreement.support_contact)}` : ''}。</label>`;
+    agreementBox.innerHTML = `<div class="check-row agreement-row"><input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="/#/terms" target="_blank" rel="noopener">《用户协议》</a>和<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a></label></div><p class="agreement-hint">了解资料如何使用，以及如何管理和删除。</p>`;
     button.disabled = false;
   }, error => {
     if (token !== epoch) return;
@@ -350,7 +363,7 @@ function shell(content: string, section: string) {
     <div class="workspace"><div class="workspace-icon">${prototypeIcon('building')}</div><div><strong>我的工作空间</strong><small>PERSONAL WORKSPACE</small></div></div>
     <nav aria-label="主导航">${nav('tasks','clock','任务进度与结果',section === 'projects')}<div class="nav-label">开始工作</div>${nav('update','update','更新募集书',section === 'new' || section === 'workspace')}${nav('review','review','复核募集书',section === 'review')}${nav('generate','spark','文件生成',section === 'generate')}${nav('integrity','shield','诚信核查',section === 'integrity')}${nav('qa','chat','项目问答',section === 'qa')}</nav>
     <div class="sidebar-bottom"><div class="user account"><a class="account-entry" href="${esc(rechargeHref())}" aria-label="我的账号" title="我的账号" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button id="logout" class="text-button" type="button">退出</button></div></div></aside>
-    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '数据说明' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
+    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '协议与隐私' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
     <main id="main" tabindex="-1">${context?`<section class="project-context" aria-label="当前项目"><div><small>当前项目</small><strong data-project-context-name>${esc(projectNames.get(context.projectId)??'当前项目')}</strong></div><a href="${projectWorkHref('files',context.projectId)}">返回本项目文件</a></section>`:''}${content}</main></div></div>`;
   if(context&&!projectNames.has(context.projectId)&&!projectNameRequests.has(context.projectId)){
     const owner=identity,expectedProject=context.projectId;
@@ -499,10 +512,11 @@ async function renderRoute() {
   }
   if (!raw || legacyDashboard) history.replaceState(null,'',location.pathname+location.search+'#tasks'+(raw.includes('?')?'?'+raw.split('?')[1]:''));
   if (/^review(\?|$)/.test(requested)) { const query=new URLSearchParams(requested.split('?')[1]??''); if(query.has('new'))renderNewReview(api,shell,()=>token===epoch,query);else{reviewEntry=new ReviewEntry(api,shell,()=>token===epoch);await reviewEntry.render(query.get('project')??undefined);}return; }
+  if(requested==='/terms'||requested==='/data-policy'){await renderDataPolicyPage(api,shell,()=>token===epoch,requested==='/terms'?'terms':'privacy');return;}
   if(requested==='/billing/prices'){billingPriceAdmin=new BillingPriceAdminPage(api,shell,()=>token===epoch,identity);await billingPriceAdmin.render();return;}
   if(requested==='/billing/task-refunds'){taskRefundAdmin=new TaskRefundAdminPage(api,shell,()=>token===epoch,identity);await taskRefundAdmin.render();return;}
   if(requested==='/admin/dashboard'){adminDashboard=new AdminDashboardPage(api,adminShell,()=>token===epoch);await adminDashboard.render();return;}
-  if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/')||requested==='/data-policy'){
+  if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/')){
     const query=new URLSearchParams(requested.split('?')[1]??'');
     const project=query.get('project')??undefined;
     const order=requested.startsWith('payment/')?decodeURIComponent(requested.slice(8)):query.get('order')??undefined;
@@ -510,7 +524,7 @@ async function renderRoute() {
     if(token!==epoch)return;
     const host=document.querySelector<HTMLElement>('#account-credits');
     if(host){billingPage=new BillingPage(api,html=>{if(token===epoch)host.innerHTML=html;},()=>token===epoch,project,order,identity);await billingPage.render();}
-    if(requested==='/data-policy'||query.get('section')==='data'){const details=document.querySelector<HTMLDetailsElement>('#account-data');if(details){document.querySelector<HTMLDialogElement>('#account-settings')?.showModal();details.open=true;details.scrollIntoView({block:'start'});}}
+    if(query.get('section')==='data'){const details=document.querySelector<HTMLDetailsElement>('#account-data');if(details){document.querySelector<HTMLDialogElement>('#account-settings')?.showModal();details.open=true;details.scrollIntoView({block:'start'});}}
     return;
   }
   if (/^consistency(\?|$)/.test(requested)) {fileConsistency=new FileConsistency(api,shell,()=>token===epoch,new URLSearchParams(requested.split('?')[1]).get('project')??'',identity);await fileConsistency.render();return;}
@@ -925,17 +939,15 @@ function renderMaterialPartitions(projectId: string) {
     // Keep saved secondary-role files and source declarations accessible without
     // exposing duplicate upload pickers or empty subtype sections.
     const roles = partition.roles.filter(role => partition.primary.includes(role.code) || uploads.some(upload => upload.role === role.code) || materials.some(material => material.role === role.code));
-    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">按实际情况提供，未上传这些可选材料也可继续编制。</p><p class="optional-material-formats" id="material-formats-${index}">${OPTIONAL_MATERIAL_FORMATS}</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
+    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">按实际情况提供，未上传这些可选材料也可继续编制。</p>` : ''}${partition.primary.length ? `<p class="optional-material-formats" id="material-formats-${index}">${partition.optional ? OPTIONAL_MATERIAL_FORMATS : `支持格式：${materialUploadFormats(partition.primary[0])}。`}单份不超过 100 MB。</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
     const role = {...rawRole,label:OPTIONAL_MATERIAL_GUIDANCE[rawRole.code]?.label ?? rawRole.label};
     const canAdd = partition.primary.includes(role.code);
     const roleUploads = uploads.filter(upload => upload.role === role.code);
     const duplicates = (localUploads.get(projectId) ?? []).filter(upload => upload.role === role.code && upload.phase === 'persisted' && upload.material && upload.uploadId && upload.material.upload_id!==upload.uploadId).map(upload => ({filename: uploadName(upload), material: upload.material!}));
     const roleMaterials = materials.filter(material => material.role === role.code && !localMaterialIds.has(material.material_id));
-    const accept = role.code === 'historical' || role.code === 'reference'
-      ? '.docx'
-      : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+    const accept = materialUploadAccept(role.code);
     const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${materialDeleteControl(material.material_id)}</div></li>`).join('');
-    const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" ${partition.optional ? `aria-describedby="material-formats-${index}"` : ''} data-upload-role="${esc(role.code)}"/></label>` : '';
+    const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" aria-describedby="material-formats-${index}" data-upload-role="${esc(role.code)}"/></label>` : '';
     return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
   }).join('')}</ul></section>`;
   }).join('');
@@ -1028,7 +1040,10 @@ function updateMaterialWorkspace(projectId: string) {
 function declaredMediaType(file: File, role: UploadRole): typeof M1_UPLOAD_MIME_TYPES[number] {
   const extension = file.name.toLowerCase().split('.').at(-1) ?? '';
   const mediaType = mimeByExtension[extension];
-  if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType)) throw new InvalidUploadFileError('此分区暂不支持该文件扩展名。请选择支持格式的文件，或移除此未保存行。');
+  if (extension === 'doc') throw new InvalidUploadFileError('暂不支持旧版 Word（.doc）格式。请用 Word 或 WPS 打开文件，选择“另存为”保存为 .docx，再点击“选择其他文件”上传。请勿仅修改文件名后缀。');
+  if (extension === 'xls') throw new InvalidUploadFileError('暂不支持旧版 Excel（.xls）格式。请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再点击“选择其他文件”上传。请勿仅修改文件名后缀。');
+  if (financialUploadRoles.includes(role) && ['png','jpg','jpeg'].includes(extension)) throw new InvalidUploadFileError('审计报告／财务报表及附注不支持单独上传图片。请上传 Word（.docx）、Excel（.xlsx）或 PDF 文件。');
+  if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType) || (financialUploadRoles.includes(role) && !materialUploadAccept(role).split(',').includes('.' + extension))) throw new InvalidUploadFileError(`此分区暂不支持该文件格式。支持 ${materialUploadFormats(role)}。请选择支持格式的文件，或移除此未保存行。`);
   if ((role === 'historical' || role === 'reference') && extension !== 'docx') {
     throw new InvalidUploadFileError('历史／参考募集书仅支持 Word（.docx）。请选择其他文件，或移除此未保存行。');
   }
@@ -1061,7 +1076,7 @@ function restoreUploadRows(projectId:string){
 }
 function reselectUploadFile(upload:LocalUpload,replace=false){
   if(uploadReselectInputs.has(upload.key))return;
-  const input=document.createElement('input');input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=upload.role==='historical'||upload.role==='reference'?'.docx':'.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+  const input=document.createElement('input');input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=materialUploadAccept(upload.role);
   const clear=()=>{input.remove();if(uploadReselectInputs.get(upload.key)===input)uploadReselectInputs.delete(upload.key);};
   input.addEventListener('cancel',clear,{once:true});
   input.addEventListener('change',async()=>{

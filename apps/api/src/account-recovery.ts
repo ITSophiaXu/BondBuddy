@@ -3,7 +3,7 @@ import * as argon2 from 'argon2';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
 import type { Static } from '@sinclair/typebox';
-import { schemas, RECOVERY_POLICY as policy, RECOVERY_ROLE, RECOVERY_EVENT_TYPES } from '@bondbuddy/contracts';
+import { NewPasswordSchema, schemas, RECOVERY_POLICY as policy, RECOVERY_ROLE, RECOVERY_EVENT_TYPES } from '@bondbuddy/contracts';
 import { checkPassword, clearCookies, json, origin, passwordOptions, passwordValid, session, type AuthConfig } from './auth.js';
 import { date, digest, missing, Problem, transaction, uid } from './data.js';
 
@@ -165,7 +165,7 @@ export function installAccountRecovery(app:FastifyInstance,config:AuthConfig) {
   app.post('/api/v1/admin/account-recovery/tickets/:ticket_id/issue',{schema:{body:schemas.RecoveryIssueRequest,response:response('RecoveryLinkResponse')}},async r=>{await requireReady();return supportTicket(r,true);});
   app.post('/api/v1/auth/recovery/reset',{schema:{body:schemas.RecoveryResetRequest,response:response('RecoveryResetResponse')}},async(r,reply)=>{
     publicJson(r);await requireReady();const b=r.body as Input<'RecoveryResetRequest'>;
-    if(!passwordValid(b.new_password))throw new Problem(422,'VALIDATION_FAILED','Password must be 12–128 characters');
+    if(!passwordValid(b.new_password))throw new Problem(422,'VALIDATION_FAILED',NewPasswordSchema.description!);
     await rate([[`reset-source:${r.ip}`,30],[`reset-token:${digest(b.token)}`,5]]);
     const result=await transaction(db,async c=>{
       const found=await c.query('SELECT user_id FROM bb_recovery_tickets WHERE token_hash=$1',[digest(b.token)]);if(!found.rows[0]?.user_id)throw invalid();

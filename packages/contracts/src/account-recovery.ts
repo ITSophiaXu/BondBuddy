@@ -1,9 +1,9 @@
 import { Type, type TSchema } from '@sinclair/typebox';
+import { NewPasswordSchema } from './password-policy.js';
 const obj = <T extends Record<string, TSchema>>(properties:T) => Type.Object(properties,{additionalProperties:false});
 const nullable = <T extends TSchema>(schema:T) => Type.Union([schema,Type.Null()]);
 const id = Type.String({minLength:1,maxLength:128,pattern:'^[A-Za-z0-9_-]+$'});
 const time = Type.String({pattern:'^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$'});
-const password = Type.String({minLength:12,maxLength:128});
 const token = Type.String({pattern:'^[A-Za-z0-9_-]{43}$'});
 export const RECOVERY_POLICY = { linkMinutes:30, bindingRequestHours:24, ticketHours:24, contactMaxLength:200, codeLength:12 } as const;
 export const RECOVERY_CHANNEL_KINDS = ['email','support_chat'] as const;
@@ -19,7 +19,7 @@ export const recoverySchemas = {
   RecoveryConfirmRequest:obj({code:Type.String({pattern:'^[A-Za-z0-9_-]{12}$'})}),
   RecoveryTicketRequest:obj({username:Type.String({pattern:'^[A-Za-z][A-Za-z0-9_]{2,31}$'})}),
   RecoveryTicketResponse:obj({ticket_id:id,status:Type.Literal('received')}),
-  RecoveryResetRequest:obj({token,new_password:password}),
+  RecoveryResetRequest:obj({token,new_password:NewPasswordSchema}),
   RecoveryResetResponse:obj({status:Type.Literal('password_reset'),sessions_revoked:Type.Integer({minimum:0})}),
   RecoverySupportBindingResponse:obj({binding_id:id,username:Type.String(),kind,contact:Type.String(),requested_at:time}),
   RecoverySupportCodeResponse:obj({code:Type.String(),expires_at:time,contact:Type.String(),kind}),
