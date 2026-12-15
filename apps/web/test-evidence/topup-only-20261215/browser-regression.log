@@ -72,7 +72,7 @@ Running 57 tests using 1 worker
   ok 57 apps\web\tests\subscription-account.spec.ts:856:1 › annual renewal shows the next whole-year charge and cancelling preserves the remaining monthly entitlement (5.6s)
 
 
-  1) apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order 
+  1) apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order
 
     Error: expect(received).toBe(expected) // Object.is equality
 
@@ -90,7 +90,7 @@ Running 57 tests using 1 worker
 
     Error Context: ..\..\..\..\AppData\Local\Temp\bondbuddy-web-test-results\billing-navigation-my-acco-685aa-iginal-project-to-its-order\error-context.md
 
-  2) apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table 
+  2) apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table
 
     Error: expect(locator).toBeVisible() failed
 
@@ -116,6 +116,6 @@ Running 57 tests using 1 worker
     Error Context: ..\..\..\..\AppData\Local\Temp\bondbuddy-web-test-results\subscription-account-accou-2f17c-ducing-the-task-price-table\error-context.md
 
   2 failed
-    apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order 
-    apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table 
+    apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order
+    apps\web\tests\subscription-account.spec.ts:745:1 › account refresh keeps the simplified layout without reintroducing the task price table
   55 passed (4.4m)

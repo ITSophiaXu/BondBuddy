@@ -13,7 +13,7 @@ Running 2 tests using 1 worker
   ok 2 apps\web\tests\subscription-account.spec.ts:469:1 › small topup uses exact fen and preserves the non-subscription entry (4.6s)
 
 
-  1) apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order 
+  1) apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order
 
     Error: expect(received).toBe(expected) // Object.is equality
 
@@ -32,5 +32,5 @@ Running 2 tests using 1 worker
     Error Context: ..\..\..\..\AppData\Local\Temp\bondbuddy-web-test-results\billing-navigation-my-acco-685aa-iginal-project-to-its-order\error-context.md
 
   1 failed
-    apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order 
+    apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order
   1 passed (25.7s)
