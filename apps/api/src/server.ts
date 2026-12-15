@@ -218,9 +218,10 @@ export function createServer(settings: Settings = {}) {
   registerProjectQa(app, db, owner, commercial);
   registerQaKnowledge(app, db, owner);
   registerReadableReview(app, db, owner, blob);
-  installPayments(app,pool,owner,paidAuthoring&&!commercial,paymentProviders);
+  // New purchases use exact-amount topups; old paid orders keep callback/refund support.
+  installPayments(app,pool,owner,false,paymentProviders);
   installPaymentReconciliation(app,pool,paymentProviders);
-  installCommerce(app,pool,owner,commercial,paymentProviders);
+  installCommerce(app,pool,owner,paidAuthoring||commercial,paymentProviders);
   installSubscriptions(app,pool,owner,subscriptionBilling,paymentProviders);
   app.post('/api/v1/projects/:project_id/target-period-evidence-decisions',{
     schema:{body:schemas.TargetPeriodEvidenceDecisionRequest,response:{200:schemas.TargetPeriodEvidenceDecisionResponse}}},async request=>{
