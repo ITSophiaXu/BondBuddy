@@ -249,7 +249,7 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       <div><p class="eyebrow">债券项目工作空间</p><h1>把每一次准备，<br/>接着做下去。</h1><p>项目资料按账号保存。重新登录，<br/>继续上次的工作。</p></div>
       <p class="intro-foot">有据可查 · 有序协作</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
-      ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">设置用户名和密码，注册后直接进入工作区。</p>'
+      ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">设置用户名和密码。注册后请在“我的账号”验证并绑定手机号，完成后才可领取新用户赠分。</p>'
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
       <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;

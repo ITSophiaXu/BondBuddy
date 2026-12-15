@@ -50,7 +50,7 @@ test('browser diagnostics are owned, bounded, redacted, deduplicated, audited an
   const send = (method: 'GET' | 'POST', url: string, payload?: unknown) => app.inject({ method, url,
     headers: { origin: ORIGIN }, payload: payload as never });
   try {
-    const project = await send('POST', '/api/v1/projects', { name: 'Synthetic', kind: 'update', issuer_name: null, market: null, offering: null });
+    const project = await send('POST', '/api/v1/projects', { name: 'Synthetic', kind: 'generation', issuer_name: null, market: null, offering: null });
     assert.equal(project.statusCode, 201, project.body);
     const projectId = project.json().project_id as string;
     const revision = await send('POST', `/api/v1/projects/${projectId}/input-revisions`,

@@ -5,8 +5,9 @@ import type { Pool, PoolClient } from 'pg';
 import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, RUN_STATES, schemas } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
+import type { PhoneVerification } from './tencent-sms.js';
 
-export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string };
+export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string; phoneVerification?: PhoneVerification | null };
 export const passwordOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
 const dummyHash = argon2.hash(randomBytes(32), passwordOptions);
 const loginError = () => new Problem(401,'UNAUTHENTICATED','Invalid username or password');
@@ -128,9 +129,11 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
       const inserted=await client.query('INSERT INTO bb_users(id,username) VALUES($1,$2) ON CONFLICT(username) DO NOTHING RETURNING id',[userId,name]);
       if(!inserted.rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Username unavailable');
       await client.query('INSERT INTO bb_password_credentials(user_id,password_hash) VALUES($1,$2)',[userId,hash]);
-      await client.query('INSERT INTO bb_registration_events(user_id,event_id) VALUES($1,$2)',[userId,eventId]);
+      await client.query('INSERT INTO bb_registration_events(user_id,event_id,phone_reward_pending) VALUES($1,$2,true)',[userId,eventId]);
       await client.query('INSERT INTO bb_agreement_acceptances(user_id,terms_version,registration_event_id) VALUES($1,$2,$3)',[userId,b.accepted_terms_version,eventId]);
-      await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[eventId,userId,'user',userId,'user.registered',{user_id:userId,registration_event_id:eventId}]);
+      // Creating another username must not trigger welcome-credit consumers. The original
+      // registration event is published once, only after this account verifies a unique phone.
+      await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[uid(),userId,'user',userId,'user.account_created',{user_id:userId,registration_event_id:eventId}]);
       const created=await newSession(client,userId);
       await recordOperation(client,{owner:userId,requestId:request.id,traceId:request.id,kind:'auth_register',status:'submitted'});
       return created;
@@ -185,12 +188,12 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
   });
   app.get('/api/v1/account',async(request,reply)=>{
     const p=await session(request,config);
-    const q=await db.query(`SELECT u.id,u.username,u.phone_e164,u.created_at,c.updated_at AS password_updated_at,
+    const q=await db.query(`SELECT u.id,u.username,u.phone_e164,u.phone_verified_at,u.created_at,c.updated_at AS password_updated_at,
       (SELECT a.terms_version FROM bb_agreement_acceptances a WHERE a.user_id=u.id ORDER BY a.accepted_at DESC LIMIT 1) AS accepted_terms_version
       FROM bb_users u LEFT JOIN bb_password_credentials c ON c.user_id=u.id WHERE u.id=$1`,[p.userId]);
     const u=q.rows[0];
     reply.header('cache-control','no-store');
-    return {user_id:u.id,username:u.username,phone_masked:maskPhone(u.phone_e164),status:'active',created_at:date(u.created_at),accepted_terms_version:u.accepted_terms_version ?? null,current_terms_version:config.termsVersion ?? null,password_updated_at:u.password_updated_at ? date(u.password_updated_at) : null,self_service_recovery:'unavailable',support_contact:config.supportContact ?? null};
+    return {user_id:u.id,username:u.username,phone_masked:maskPhone(u.phone_e164),phone_verified:!!u.phone_verified_at,status:'active',created_at:date(u.created_at),accepted_terms_version:u.accepted_terms_version ?? null,current_terms_version:config.termsVersion ?? null,password_updated_at:u.password_updated_at ? date(u.password_updated_at) : null,self_service_recovery:u.phone_verified_at?'phone_sms':'unavailable',support_contact:config.supportContact ?? null};
   });
   app.get('/api/v1/account/sessions',async(request,reply)=>{
     const p=await session(request,config);

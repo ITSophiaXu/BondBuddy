@@ -33,7 +33,7 @@ test('password change, session revocation and closure keep accounts isolated', {
     const b1=await register('bob_acct',bobPwd);assert.equal(b1.statusCode,201,b1.body);const cb1=jar(b1);
 
     const account=await send('GET','/api/v1/account',undefined,ca1);assert.equal(account.statusCode,200,account.body);
-    assert.deepEqual({...account.json() as Record<string,unknown>,created_at:null,password_updated_at:null},{user_id:alice,username:'alice_acct',phone_masked:null,status:'active',created_at:null,accepted_terms_version:'synthetic-v1',current_terms_version:'synthetic-v1',password_updated_at:null,self_service_recovery:'unavailable',support_contact:'synthetic-support'});
+    assert.deepEqual({...account.json() as Record<string,unknown>,created_at:null,password_updated_at:null},{user_id:alice,username:'alice_acct',phone_masked:null,phone_verified:false,status:'active',created_at:null,accepted_terms_version:'synthetic-v1',current_terms_version:'synthetic-v1',password_updated_at:null,self_service_recovery:'unavailable',support_contact:'synthetic-support'});
     await pool.query("INSERT INTO bb_users(id,phone_e164) VALUES('synthetic-legacy-phone','+8613800000009')");
     await pool.query("INSERT INTO bb_auth_sessions(id,user_id,access_hash,refresh_hash,csrf_hash,access_expires_at,refresh_expires_at) VALUES('synthetic-legacy-session','synthetic-legacy-phone',$1,$2,$3,now()+interval '15 minutes',now()+interval '1 day')",['1'.repeat(64),'2'.repeat(64),'3'.repeat(64)]);
 

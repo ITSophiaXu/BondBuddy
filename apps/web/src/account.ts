@@ -1,4 +1,5 @@
 import { mountRecoveryAccount } from './recovery';
+import { mountPhoneBinding } from './phone-verification';
 import type { CLOSURE_RETAINED_RECORDS, RUN_STATES } from '@bondbuddy/contracts';
 import { ApiError, friendlyError, type ApiClient, type Dto } from './api';
 import { date, esc } from './ui';
@@ -66,7 +67,7 @@ export async function renderAccount(ctx: AccountContext) {
   const username = account.username;
   ctx.shell(`<div class="account-page"><header class="account-page-heading"><div><h1>我的账号</h1><p>账户信息与任务计费</p></div><button class="account-settings-trigger" id="open-account-settings" type="button" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M9 3h6l1 4 4 1v8l-4 1-1 4H9l-1-4-4-1V8l4-1 1-4Z"/></svg>账号设置</button></header>
     <div class="account-layout">
-    <section class="account-profile" aria-labelledby="account-info-title"><div class="account-profile-heading"><h2 id="account-info-title">基本信息</h2><span class="account-avatar" aria-hidden="true">${esc((username ?? '我').slice(0, 1).toUpperCase())}</span></div><dl class="settings-list" id="account-info"></dl></section>
+    <section class="account-profile" aria-labelledby="account-info-title"><div class="account-profile-heading"><h2 id="account-info-title">基本信息</h2><span class="account-avatar" aria-hidden="true">${esc((username ?? '我').slice(0, 1).toUpperCase())}</span></div><dl class="settings-list" id="account-info"></dl><div id="phone-binding"></div></section>
     <div id="account-credits" class="account-credits" aria-label="账户与计费"></div>
     </div><nav id="account-billing-management" aria-label="计费管理" hidden></nav></div>
     <dialog id="account-settings" class="account-settings-dialog" aria-labelledby="account-settings-title">
@@ -126,6 +127,7 @@ export async function renderAccount(ctx: AccountContext) {
     catch { /* The shown values stay; the next visit reloads them. */ }
   };
   paintInfo(); paintSessions();
+  mountPhoneBinding(ctx.api,document.querySelector<HTMLElement>('#phone-binding')!,account,live,syncAccount);
   void mountRecoveryAccount(ctx.api,live);
 
   document.querySelector('#session-list')!.addEventListener('click', async event => {

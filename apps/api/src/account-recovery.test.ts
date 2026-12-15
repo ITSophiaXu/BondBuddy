@@ -38,10 +38,10 @@ async function setup(supportContact:string|undefined='synthetic-support') {
 
 test('#9 real sessions: binding, manual grant and single-use reset preserve data/tasks and revoke all old sessions',enabled,async()=>{
   const s=await setup();try{
-    const p=await s.send(s.a,'POST','/api/v1/projects',{name:'Synthetic recovery data',kind:'update',issuer_name:null,market:null,offering:null});assert.equal(p.statusCode,201,p.body);
+    const p=await s.send(s.a,'POST','/api/v1/projects',{name:'Synthetic recovery data',kind:'generation',issuer_name:null,market:null,offering:null});assert.equal(p.statusCode,201,p.body);
     const project=p.json().project_id;
     const input=await s.send(s.a,'POST',`/api/v1/projects/${project}/input-revisions`,{draft_revision:1,material_versions:[],requirement_message_ids:[]});assert.equal(input.statusCode,201,input.body);
-    const run=await s.send(s.a,'POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:project,input_revision:1,input_hash:input.json().input_hash,task_kind:'update',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'});assert.equal(run.statusCode,202,run.body);
+    const run=await s.send(s.a,'POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:project,input_revision:1,input_hash:input.json().input_hash,task_kind:'generation',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'});assert.equal(run.statusCode,202,run.body);
     const second=s.credentials(await s.login());
     const binding=await s.bind(),ticket=await s.ticket(),token=await s.issue(ticket,binding);
     assert.equal((await s.send(s.a,'GET','/api/v1/me')).statusCode,200,'request/issuance do not log out the user');
