@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { passwordValid } from '@bondbuddy/contracts';
 import { fixtureJson } from './billing-fixture-wire';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -69,7 +70,7 @@ async function installApi(context: BrowserContext, state: Fixture) {
     if (path === '/account/password') {
       const change = body as { current_password: string; new_password: string };
       if (state.rateLimitNext) { state.rateLimitNext = false; return json(route, 429, { code: 'RATE_LIMITED' }); }
-      if (change.new_password.length < 12) return json(route, 422, { code: 'VALIDATION_FAILED' });
+      if (!passwordValid(change.new_password)) return json(route, 422, { code: 'VALIDATION_FAILED' });
       if (change.current_password !== state.password) return json(route, 403, { code: 'PASSWORD_INVALID' });
       const revoked = state.sessions.filter(item => !item.current).length;
       state.password = change.new_password; state.passwordUpdatedAt = now; state.sessions = state.sessions.filter(item => item.current);
@@ -155,14 +156,31 @@ test('password change checks input locally, keeps the session on a wrong passwor
   const state = fixture(); await installApi(context, state);
   await openSettings(page, state);
   await openSecurity(page);
+  const evidence = process.env.BB_PASSWORD_EVIDENCE_DIR;
+  if(evidence) {
+    for (const name of ['登录会话','注销账号']) await page.locator('summary').filter({hasText:name}).click();
+    await mkdir(evidence,{recursive:true});
+    for (const viewport of [{width:1280,height:900},{width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      await expect(page.locator('#new-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
+      await page.locator('#account-settings').evaluate(element=>{element.scrollTop=0;});
+      await page.screenshot({path:join(evidence,'implementation-password-'+viewport.width+'.png')});
+      const prototype=await context.newPage();await prototype.setViewportSize(viewport);
+      await prototype.goto('/@fs/'+resolve('../../product-prototype/public/account-credits.html').replaceAll('\\','/'));
+      await prototype.getByRole('button',{name:'账号设置',exact:true}).click();
+      await prototype.locator('summary').filter({hasText:'修改密码'}).click();
+      await expect(prototype.locator('#new-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
+      await prototype.screenshot({path:join(evidence,'prototype-password-'+viewport.width+'.png')});await prototype.close();
+    }
+  }
   const current = page.getByLabel('当前密码', { exact: true });
-  const next = page.getByLabel('新密码 12–128 个字符', { exact: true });
+  const next = page.getByLabel('新密码', { exact: true });
   const repeat = page.getByLabel('再次输入新密码', { exact: true });
   const submit = page.getByRole('button', { name: '修改密码' });
   const message = page.locator('#password-message');
 
   await current.fill(state.password); await next.fill('short'); await repeat.fill('short'); await submit.click();
-  await expect(message).toHaveText('新密码需为 12–128 个字符，且不能包含控制字符。');
+  await expect(message).toHaveText('新密码不符合要求：8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
   await next.fill('Synthetic-new-password-456'); await repeat.fill('Synthetic-new-password-789'); await submit.click();
   await expect(message).toHaveText('两次输入的新密码不一致。');
   expect(calls(state, '/account/password')).toHaveLength(0);

@@ -9,9 +9,9 @@ test('register form checks mirror the RegisterRequest contract', () => {
   assert.equal(validateRegister(valid), '');
   for (const username of ['ab', '1abc', 'a-b-c', 'a'.repeat(33), '用户名abc']) assert.match(validateRegister({ ...valid, username }), /用户名格式/);
   assert.equal(validateRegister({ ...valid, username: 'a'.repeat(32) }), '');
-  assert.match(validateRegister({ ...valid, password: 'short', confirm: 'short' }), /12–128/);
-  const long = 'x'.repeat(129);
-  assert.match(validateRegister({ ...valid, password: long, confirm: long }), /12–128/);
+  assert.match(validateRegister({ ...valid, password: 'short', confirm: 'short' }), /8–32/);
+  const long = 'x'.repeat(32)+'1';
+  assert.match(validateRegister({ ...valid, password: long, confirm: long }), /8–32/);
   assert.match(validateRegister({ ...valid, confirm: 'Synthetic-password-2' }), /不一致/);
   assert.match(validateRegister({ ...valid, agreed: false }), /勾选/);
 });
@@ -31,4 +31,14 @@ test('agreement link accepts same-origin paths and https only', () => {
   assert.equal(agreementHref('/#/data-policy'), '/#/data-policy');
   assert.equal(agreementHref('https://example.invalid/terms'), 'https://example.invalid/terms');
   for (const bad of ['javascript:alert(1)', '//evil.example/x', 'http://example.invalid/terms', 'nonsense']) assert.equal(agreementHref(bad), '/#/data-policy');
+});
+
+
+test('register rejects missing character classes and accepts the 8-character minimum', () => {
+  for (const password of ['12345678', 'abcdefgh', 'Abc1234\n']) {
+    assert.match(validateRegister({...valid, password, confirm:password}), /至少包含英文字母和数字/);
+  }
+  for (const password of ['Abc12345', 'Abc12!@#']) {
+    assert.equal(validateRegister({...valid, password, confirm:password}), '');
+  }
 });
