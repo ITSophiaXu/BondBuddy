@@ -7,6 +7,8 @@ import { historicalExclusions, lockNoneBaseline, NoneBaselineConflict } from './
 import { FIRST_DRAFT_EXCLUSION_SCOPE, type FirstDraftConfirmationRequest } from '@bondbuddy/contracts';
 import { registerQaKnowledge } from './qa-knowledge.js';
 import { registerIntegrity } from './integrity.js';
+import {installUsageBillingMaintenance} from './usage-billing-maintenance.js';
+import {usageBillingSummary} from './usage-billing.js';
 import { readAuthoringProgress } from './authoring-progress.js';
 import { installCreditHistory } from './credit-history.js';
 import { installAccountRecovery } from './account-recovery.js';
@@ -164,6 +166,7 @@ export function createServer(settings: Settings = {}) {
   // Fastify runs onClose hooks in reverse registration order. Register the
   // owned pool first so in-flight payment/statement reconciliation drains first.
   if(!settings.pool)app.addHook('onClose',async()=>{await pool.end();});
+  installUsageBillingMaintenance(app,pool);
   const subscriptionBilling=settings.enableSubscriptionBilling??process.env.BB_SUBSCRIPTION_BILLING_ENABLED==='1';
   configureAutomaticBilling(pool,subscriptionBilling);
   app.addHook('onRequest',(_request,_reply,done)=>withAutomaticBillingRequest(subscriptionBilling,done));
@@ -218,9 +221,10 @@ export function createServer(settings: Settings = {}) {
   registerProjectQa(app, db, owner, commercial);
   registerQaKnowledge(app, db, owner);
   registerReadableReview(app, db, owner, blob);
-  installPayments(app,pool,owner,paidAuthoring&&!commercial,paymentProviders);
+  // New purchases use exact-amount topups; old paid orders keep callback/refund support.
+  installPayments(app,pool,owner,false,paymentProviders);
   installPaymentReconciliation(app,pool,paymentProviders);
-  installCommerce(app,pool,owner,commercial,paymentProviders);
+  installCommerce(app,pool,owner,paidAuthoring||commercial,paymentProviders);
   installSubscriptions(app,pool,owner,subscriptionBilling,paymentProviders);
   app.post('/api/v1/projects/:project_id/target-period-evidence-decisions',{
     schema:{body:schemas.TargetPeriodEvidenceDecisionRequest,response:{200:schemas.TargetPeriodEvidenceDecisionResponse}}},async request=>{
@@ -1376,6 +1380,8 @@ export function createServer(settings: Settings = {}) {
   });
   app.get('/api/v1/runs/:run_id/credit-charge',{schema:{response:{200:schemas.RunCreditChargeResponse}}},async request=>{
     const user=await owner(request),r=await run(db(),user,param(request,'run_id'));
+    const usage=await usageBillingSummary(db(),user,r.id);
+    if(usage)return {usage,quote:null,state:usage.state};
     const progress=await readAuthoringProgress(db(),user,r.id);
     if(!r.reservation_id)return {quote:null,state:null,...(progress?{progress}:{})};
     // Published scope expiry is immutable; retain the accepted terms even after the scope closes.
@@ -1396,7 +1402,7 @@ export function createServer(settings: Settings = {}) {
   });
   app.post('/api/v1/runs/execute',{schema:{body:schemas.ExecuteRequest}},async (request,reply)=>{
     const user=await owner(request);
-    const b=body<{execution_request_id:string;project_id:string;input_revision:number;input_hash:string;task_kind:string;input_manifest_ref:string;storage_origin:string;workspace_id:string;quote_id?:string;test_grant_id?:string;user_prompt?:string}>(request);
+    const b=body<{execution_request_id:string;project_id:string;input_revision:number;input_hash:string;task_kind:string;input_manifest_ref:string;storage_origin:string;workspace_id:string;usage_policy_version?:string;quote_id?:string;test_grant_id?:string;user_prompt?:string}>(request);
     const traceId=uid();
     const requestHash=digest(canonical({project_id:b.project_id,input_revision:b.input_revision,input_hash:b.input_hash,task_kind:b.task_kind,input_manifest_ref:b.input_manifest_ref,storage_origin:b.storage_origin,workspace_id:b.workspace_id,...(b.quote_id?{quote_id:b.quote_id}:{}),...(b.user_prompt?{user_prompt_sha256:digest(b.user_prompt)}:{}),...(b.test_grant_id?{channel:'non_production_test',test_grant_id:b.test_grant_id}:{})}));
     const rawExecutionKey=executionKeyStorage(b.execution_request_id);
@@ -1555,7 +1561,7 @@ export function createServer(settings: Settings = {}) {
       if(paidAuthoring && !testGrantId && ['update','generation'].includes(lockedKind)) {
         if(!classifyFixedPrice(input.rows[0].manifest).task)
           throw new Problem(422,'INPUT_REQUIRED','请补齐项目信息和已上传的原稿信息，保存当前输入后重新获取报价。');
-        await reserveCredits(client,user,q.rows[0],b.quote_id,input.rows[0],currentProject,undefined,commercial);
+        await reserveCredits(client,user,q.rows[0],b.quote_id,input.rows[0],currentProject,undefined,commercial,b.usage_policy_version);
       }
       if(prepared)await prepared.register(client,{kind:'run_execute',runId,inputRevision:b.input_revision,inputHash:b.input_hash,materialVersions:input.rows[0].material_versions});
       await recordOperation(client,{owner:user,projectId:b.project_id,runId,requestId:request.id,traceId:runId,kind:'execute',status:'submitted',inputRevision:b.input_revision,inputHash:b.input_hash});

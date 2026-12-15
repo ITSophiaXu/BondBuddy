@@ -17,15 +17,15 @@ export async function auditCreditClient(c:PoolClient,owner?:string){
         COALESCE(sum(a.points) FILTER(WHERE ch.state IN ('applied','refunded')),0) transferred
       FROM bb_subscription_change_allocations a JOIN bb_subscription_changes ch ON ch.id=a.change_id GROUP BY a.lot_id)
       SELECT l.id,l.owner_user_id,l.remaining::text,l.frozen::text,
-        (COALESCE(sum(a.points) FILTER(WHERE a.state='held' AND a.billing_policy<>'authoring_balance_v2'),0)+COALESCE(refunds.held,0)+COALESCE(changes.held,0))::text AS expected_frozen,
+        (COALESCE(sum(CASE WHEN a.state<>'held' OR a.billing_policy='authoring_balance_v2' THEN 0 WHEN a.billing_policy='llm_usage_markup_v1' THEN a.points-COALESCE(a.charged_points,0) ELSE a.points END),0)+COALESCE(refunds.held,0)+COALESCE(changes.held,0))::text AS expected_frozen,
         (l.original_points-COALESCE(sum(CASE WHEN a.compensated THEN a.points ELSE COALESCE(a.charged_points,CASE WHEN a.state='settled' THEN a.points ELSE 0 END) END),0)-COALESCE(refunds.refunded,0)-COALESCE(changes.transferred,0))::text AS expected_remaining
       FROM bb_credit_lots l LEFT JOIN allocations a ON a.lot_id=l.id LEFT JOIN refunds ON refunds.lot_id=l.id LEFT JOIN changes ON changes.lot_id=l.id
       WHERE ($1::text IS NULL OR l.owner_user_id=$1)
-      GROUP BY l.id,refunds.held,refunds.refunded,changes.held,changes.transferred HAVING l.frozen<>COALESCE(sum(a.points) FILTER(WHERE a.state='held' AND a.billing_policy<>'authoring_balance_v2'),0)+COALESCE(refunds.held,0)+COALESCE(changes.held,0)
+      GROUP BY l.id,refunds.held,refunds.refunded,changes.held,changes.transferred HAVING l.frozen<>COALESCE(sum(CASE WHEN a.state<>'held' OR a.billing_policy='authoring_balance_v2' THEN 0 WHEN a.billing_policy='llm_usage_markup_v1' THEN a.points-COALESCE(a.charged_points,0) ELSE a.points END),0)+COALESCE(refunds.held,0)+COALESCE(changes.held,0)
       OR l.remaining<>l.original_points-COALESCE(sum(CASE WHEN a.compensated THEN a.points ELSE COALESCE(a.charged_points,CASE WHEN a.state='settled' THEN a.points ELSE 0 END) END),0)-COALESCE(refunds.refunded,0)-COALESCE(changes.transferred,0)`,[owner??null])).rows;
     const reservationDrift=(await c.query(`SELECT r.id,r.owner_user_id,r.run_id,r.state,r.points::text FROM bb_credit_reservations r
       JOIN bb_runs run ON run.id=r.run_id JOIN bb_credit_quotes q ON q.id=r.quote_id
-      WHERE ($1::text IS NULL OR r.owner_user_id=$1) AND (r.points<>q.points OR r.owner_user_id<>run.owner_user_id OR run.reservation_id IS DISTINCT FROM r.id
+      WHERE r.billing_policy<>'llm_usage_markup_v1' AND ($1::text IS NULL OR r.owner_user_id=$1) AND (r.points<>q.points OR r.owner_user_id<>run.owner_user_id OR run.reservation_id IS DISTINCT FROM r.id
       OR (r.billing_policy<>'authoring_balance_v2' AND (r.points<>(SELECT COALESCE(sum(points),0) FROM bb_credit_allocations WHERE reservation_id=r.id)
       OR NOT EXISTS(SELECT 1 FROM bb_credit_events e WHERE e.reservation_id=r.id AND e.kind='reserve' AND e.points=r.points)
       OR (r.state<>'held' AND (r.points<>(SELECT COALESCE(sum(e.points),0) FROM bb_credit_events e WHERE e.reservation_id=r.id AND e.kind IN ('settle','release')) OR COALESCE(r.charged_points,CASE WHEN r.state='settled' THEN r.points ELSE 0 END)<>(SELECT COALESCE(sum(e.points),0) FROM bb_credit_events e WHERE e.reservation_id=r.id AND e.kind='settle')))))
@@ -33,6 +33,36 @@ export async function auditCreditClient(c:PoolClient,owner?:string){
         COALESCE(r.charged_points,0)<>(SELECT COALESCE(sum(points),0) FROM bb_credit_allocations WHERE reservation_id=r.id)
         OR COALESCE(r.charged_points,0)<>(SELECT COALESCE(sum(points),0) FROM bb_credit_events WHERE reservation_id=r.id AND kind='settle')
         OR EXISTS(SELECT 1 FROM bb_credit_events WHERE reservation_id=r.id AND kind IN ('reserve','release')))))`,[owner??null])).rows;
+    // Usage cap is a commercial maximum, not a frozen allocation. Cross-check
+    // the independent request, allocation, gross-debit and append-only event views.
+    reservationDrift.push(...(await c.query(`SELECT r.id,r.owner_user_id,r.run_id,r.state,r.points::text
+      FROM bb_credit_reservations r LEFT JOIN bb_runs run ON run.id=r.run_id
+      LEFT JOIN bb_credit_quotes q ON q.id=r.quote_id
+      LEFT JOIN bb_project_qa_quotes qa ON qa.id=r.quote_id
+      CROSS JOIN LATERAL (SELECT COALESCE(sum(points-COALESCE(charged_points,0)),0) held,
+        COALESCE(sum(charged_points),0) charged FROM bb_credit_allocations WHERE reservation_id=r.id) a
+      CROSS JOIN LATERAL (SELECT COALESCE(sum(held_points) FILTER(WHERE state='prepared'),0) held,
+        COALESCE(sum(billed_cost_units),0) billed FROM bb_usage_request_billing WHERE reservation_id=r.id) requests
+      CROSS JOIN LATERAL (SELECT COALESCE(sum(points) FILTER(WHERE kind='reserve'),0) reserved,
+        COALESCE(sum(points) FILTER(WHERE kind='settle'),0) charged,
+        COALESCE(sum(points) FILTER(WHERE kind='release'),0) released,
+        COALESCE(sum(points) FILTER(WHERE kind='correction'),0) refunded FROM bb_credit_events WHERE reservation_id=r.id) e
+      WHERE r.billing_policy='llm_usage_markup_v1' AND ($1::text IS NULL OR r.owner_user_id=$1) AND (
+        num_nonnulls(q.id,qa.id)<>1 OR r.owner_user_id IS DISTINCT FROM run.owner_user_id OR run.reservation_id IS DISTINCT FROM r.id
+        OR CASE WHEN r.usage_snapshot->'cap_points'='null'::jsonb THEN r.points<>0 OR r.usage_snapshot->'budget_points' IS DISTINCT FROM 'null'::jsonb
+          ELSE r.points::text IS DISTINCT FROM r.usage_snapshot->>'cap_points' OR r.points>COALESCE(q.points,qa.points) END
+        OR q.id IS NOT NULL AND (q.owner_user_id<>r.owner_user_id OR q.project_id<>run.project_id OR q.input_revision<>run.input_revision OR q.input_hash<>run.input_hash)
+        OR qa.id IS NOT NULL AND (qa.owner_user_id<>r.owner_user_id OR qa.run_id<>r.run_id OR qa.input_hash<>run.input_hash)
+        OR COALESCE(r.charged_points,0)<>a.charged OR COALESCE(r.charged_points,0)<>e.charged
+        OR r.usage_cost_units<>requests.billed OR r.usage_refunded_points<>e.refunded
+        OR a.held<>requests.held OR e.reserved<>e.charged+e.released+requests.held
+        OR (r.usage_snapshot->'cap_points'<>'null'::jsonb AND COALESCE(r.charged_points,0)>r.points) OR r.usage_refunded_points>COALESCE(r.charged_points,0)
+        OR r.state<>'held' AND (requests.held<>0 OR a.held<>0)
+        OR r.state='held' AND r.usage_refunded_points<>0
+        OR r.state='settled' AND r.usage_refunded_points<>0
+        OR r.state='released' AND r.usage_refunded_points<>COALESCE(r.charged_points,0)
+        OR EXISTS(SELECT 1 FROM bb_usage_request_billing WHERE reservation_id=r.id AND state<>'prepared' AND held_points<>0)
+      )`,[owner??null])).rows);
     const paymentDrift=(await c.query(`SELECT o.id,o.owner_user_id,o.provider,o.merchant_id,o.state FROM bb_recharge_orders o LEFT JOIN bb_credit_lots l
       ON l.owner_user_id=o.owner_user_id AND l.source_key='recharge:'||o.id
       LEFT JOIN bb_subscription_periods sp ON sp.owner_user_id=o.owner_user_id AND sp.order_id=o.id

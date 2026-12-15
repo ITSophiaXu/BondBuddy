@@ -1,0 +1,63 @@
+name: Usage billing regression
+on:
+  pull_request:
+    branches: [development/v1.0.3]
+    paths:
+      - '.github/workflows/usage-billing-regression.yml'
+      - 'apps/api/src/billing-*.ts'
+      - 'apps/api/src/usage-billing*.ts'
+      - 'apps/worker/src/model-gateway*.ts'
+      - 'packages/contracts/src/usage-*.ts'
+      - 'apps/web/src/usage-billing*.ts'
+      - 'db/migrations/*usage*.sql'
+permissions:
+  contents: read
+jobs:
+  synthetic-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bb_usage_test
+          POSTGRES_PASSWORD: synthetic_only
+          POSTGRES_DB: bb_usage_template
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U bb_usage_test -d bb_usage_template"
+          --health-interval 10s --health-timeout 5s --health-retries 6
+    env:
+      DATABASE_URL: postgresql://bb_usage_test:synthetic_only@127.0.0.1:5432/bb_usage_template
+      BB_TEST_DATABASE_URL: postgresql://bb_usage_test:synthetic_only@127.0.0.1:5432/bb_usage_template
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Build only required packages
+        run: |
+          for package in packages/contracts packages/domain packages/rule-pack-registry packages/rule-applicability-context apps/api apps/worker apps/web; do
+            node node_modules/typescript/bin/tsc -p "$package/tsconfig.json"
+          done
+          node node_modules/typescript/bin/tsc -p apps/web/tsconfig.test.json
+      - name: Fresh migrations, including Windows newline and finalizer assertions
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          for (const name of ['0182_usage_finalization_retry.sql','0183_usage_uncapped_pricing.sql']) {
+            const path='db/migrations/'+name;
+            writeFileSync(path,readFileSync(path,'utf8').replace(/\r\n/g,'\n').replace(/\n/g,'\r\n'));
+          }
+          JS
+          node db/migrate.mjs
+      - name: Local synthetic wallet, safety and proxy TLS tests
+        run: |
+          openssl version
+          suites=(packages/contracts/dist/usage-pricing.test.js apps/web/dist-test/usage-billing.test.js packages/contracts/dist/usage-billing.test.js apps/api/dist/usage-billing.pg.test.js apps/api/dist/billing-safety.pg.test.js apps/api/dist/billing-safety-integration.pg.test.js apps/api/dist/authoring-progress.pg.test.js apps/api/dist/integrity-scope.pg.test.js apps/api/dist/task-fixed-prices.pg.test.js apps/worker/dist/model-gateway.test.js)
+          for suite in apps/worker/dist/usage-billing.pg.test.js apps/worker/dist/usage-billing.test.js apps/api/dist/usage-billing-policy.test.js; do
+            if [ -f "$suite" ]; then suites+=("$suite"); fi
+          done
+          node --test "${suites[@]}"

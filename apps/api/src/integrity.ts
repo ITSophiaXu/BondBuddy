@@ -33,7 +33,7 @@ async function reserve(c:PoolClient,owner:string,run:any,manifest:IntegrityInput
  await lockCreditAccount(c,owner);
  const points=manifest.points;
  const balance=await creditBalanceExact(c,owner);
- if(balance.available<points)throw new Problem(402,'CREDITS_INSUFFICIENT',isAutomaticPriceVersion(manifest.price_version)?`本轮诚信核查需要 ${points.toLocaleString('zh-CN')} 积分，当前可用 ${balance.available.toLocaleString('zh-CN')} 积分，还差 ${(BigInt(points)-balance.available).toLocaleString('zh-CN')} 积分；名单已保留，补足后自动继续。`:manifest.pricing_mode?'服务余额不足，请补充本次已确认金额；名单已保留。':'每轮诚信核查需要 5,000 积分，请补充积分后开始；名单已保留。');
+ if(balance.available<points)throw new Problem(402,'CREDITS_INSUFFICIENT',isAutomaticPriceVersion(manifest.price_version)?`本轮诚信核查需要 ${points.toLocaleString('zh-CN')} 积分，当前可用 ${balance.available.toLocaleString('zh-CN')} 积分，还差 ${(BigInt(points)-balance.available).toLocaleString('zh-CN')} 积分；名单已保留，补足后自动继续。`:manifest.pricing_mode?'服务余额不足，请补充本次已确认金额；名单已保留。':`每轮诚信核查需要 ${points.toLocaleString('zh-CN')} 积分，请补充积分后开始；名单已保留。`);
  const quote=uid(),reservation=uid();
  await c.query('INSERT INTO bb_integrity_quotes(id,owner_user_id,run_id,input_hash,points,price_version,scope_quote_id,scope_lines,scope_work_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[quote,owner,run.id,run.input_hash,points,manifest.price_version,manifest.scope_quote_id??null,JSON.stringify(manifest.scope_lines??[]),scopeHash??null]);
  await c.query("INSERT INTO bb_credit_reservations(id,owner_user_id,run_id,quote_id,points,billing_policy) VALUES($1,$2,$3,$4,$5,'on_delivery')",[reservation,owner,run.id,quote,points]);
@@ -72,7 +72,7 @@ export async function readIntegrity(db:Pool,owner:string,id:string,requested?:st
  const evidence=(await db.query('SELECT * FROM bb_integrity_evidence WHERE owner_user_id=$1 AND project_id=$2 ORDER BY created_at,id',[owner,id])).rows;
  const observations=(await db.query('SELECT run_id,record FROM bb_integrity_observations WHERE owner_user_id=$1 AND run_id=ANY($2::text[]) ORDER BY subject_id,site_id',[owner,rows.map(r=>r.run_id)])).rows;
  const artifacts=(await db.query('SELECT a.* FROM bb_integrity_artifacts a JOIN bb_runs r ON r.id=a.run_id AND r.owner_user_id=a.owner_user_id WHERE a.owner_user_id=$1 AND r.project_id=$2 AND r.state=\'succeeded\'',[owner,id])).rows;
- return {draft:draft?.draft??empty(),revision:draft?.revision??0,price:commercial?{points:0,version:OUTCOME_PRICE_VERSION,...commerceMetadata(0),quote_status:'pending_scope'}:INTEGRITY_PRICE,rounds:rows.map(r=>({
+ return {draft:draft?.draft??empty(),revision:draft?.revision??0,price:INTEGRITY_PRICE,rounds:rows.map(r=>({
   run_id:r.run_id,round_id:r.round_id,operation:r.operation,sequence:r.sequence,state:r.state,stage:r.stage??null,created_at:date(r.created_at),manifest:r.manifest,
   records:r.result?.records??observations.filter(x=>x.run_id===r.run_id).map(x=>x.record),
   evidence:evidence.filter(e=>e.round_id===r.round_id).map(e=>({...e.record,id:e.id,created_at:date(e.created_at)})),
@@ -87,9 +87,7 @@ export function registerIntegrity(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
   return transaction(db(),async c=>{
    await project(c,user,id);const draft=(await c.query('SELECT * FROM bb_integrity_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,id])).rows[0];
    if(!draft||draft.revision!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','请保存名单与网站范围后获取报价。');validateIntegrityDraft(draft.draft,true);
-   if(!commercial)return {points:INTEGRITY_PRICE.points,price_version:INTEGRITY_PRICE.version};
-   const snapshot={draft:draft.draft},price=await requestScope(c,user,id,'integrity_round',workScopeHash(snapshot),snapshot);
-   return{points:price.amount_fen,price_version:OUTCOME_PRICE_VERSION,...scopePriceMetadata(price)};
+   return {points:INTEGRITY_PRICE.points,price_version:INTEGRITY_PRICE.version};
   });
  });
  app.get(base+'/runs/:run_id/captures/:capture_id',{schema:{params:integritySchemas.IntegrityCaptureParams}},async(r,reply)=>{
@@ -116,9 +114,9 @@ export function registerIntegrity(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
   const runId=await transaction(db(),async c=>{const p=await project(c,user,id,true),hash=inputManifestHash({id,...b}),key='integrity:'+b.request_id,old=await existing(c,user,key,hash);if(old)return old;
    const draft=(await c.query('SELECT * FROM bb_integrity_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,id])).rows[0];
    if(!draft||draft.revision!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','请保存名单与网站范围后开始。');validateIntegrityDraft(draft.draft,true);
-   const price=commercial?await assertScopeQuote(c,b.scope_quote_id,user,id,'integrity_round',workScopeHash({draft:draft.draft}),b.expected_points):null;
-   if(b.price_version!==(price?.price_version??INTEGRITY_PRICE.version)||!commercial&&b.expected_points!==INTEGRITY_PRICE.points)throw conflict('QUOTE_CHANGED','请核对本轮范围报价。');
-   return createRun(c,user,p,key,hash,{version:'integrity-round-v1',operation:'check',round_id:uid(),project_name:p.name,draft:draft.draft,points:price?.amount_fen??INTEGRITY_PRICE.points,...(price?scopePriceMetadata(price):{}),price_version:price?.price_version??INTEGRITY_PRICE.version,records:[],evidence_ids:[],collector:'official-browser-v1'},commercial?workScopeHash({draft:draft.draft}):undefined);
+   if(b.scope_quote_id)throw conflict('QUOTE_CHANGED','诚信核查已改为固定22,738积分，请重新确认。');
+   if(b.price_version!==INTEGRITY_PRICE.version||b.expected_points!==INTEGRITY_PRICE.points)throw conflict('QUOTE_CHANGED','请核对本轮范围报价。');
+   return createRun(c,user,p,key,hash,{version:'integrity-round-v1',operation:'check',round_id:uid(),project_name:p.name,draft:draft.draft,points:INTEGRITY_PRICE.points,price_version:INTEGRITY_PRICE.version,records:[],evidence_ids:[],collector:'official-browser-v1'});
   });return {run_id:runId};
  });
  app.post(base+'/runs/:run_id/evidence',{schema:{body:integritySchemas.IntegrityManualRequest,response:{200:integritySchemas.IntegrityWorkspaceResponse}}},async r=>{

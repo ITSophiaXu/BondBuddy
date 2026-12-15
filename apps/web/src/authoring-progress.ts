@@ -1,3 +1,5 @@
+import {usageBillingReceipt} from './usage-billing.js';
+import type {UsageBillingSummary} from '@bondbuddy/contracts';
 import {int64} from '@bondbuddy/contracts';
 import {formatPoints} from '@bondbuddy/contracts';
 import {AUTHORING_ACTIVITY_LABELS,isAutomaticPriceVersion,type Run,type RunEvent,type AuthoringProgress} from './billing-types.js';
@@ -58,7 +60,8 @@ export function authoringStatus(run:Run,events:RunEvent[],p?:AuthoringProgress){
   const summary=report?.summary?`最近一次模型进度：${report.summary}${notice?' '+notice:''}`:notice;
   return {title,summary,phase:(run.stage==='claimed'||run.stage==='input_lock'||run.stage==='materials_ready'?1:run.stage?.includes('word_delivery')?3:2) as 1|2|3};
 }
-export function authoringCreditReceipt(run:Run,p?:AuthoringProgress,legacy?:{points:string;state:string}&CommercePriceMetadata,error=false):string{
+export function authoringCreditReceipt(run:Run,p?:AuthoringProgress,legacy?:{points:string;state:string}&CommercePriceMetadata,error=false,usage?:UsageBillingSummary):string{
+  if(usage)return usageBillingReceipt(usage);
   if(isCnyPrice(legacy))return `<section class="authoring-credit-meter" aria-label="${isAutomaticPriceVersion(legacy?.price_version)?'任务积分费用':'人民币任务费用'}"><div><span>${legacy!.state==='settled'?'本次已结算':legacy!.state==='released'?'预留已释放':'本次已预留'}</span><strong role="status">${displayPrice(legacy)}</strong></div><p>按确认范围交付结算；未交付部分释放。原范围修正与平台重试包含，不按内部轮次加收。</p></section>`;
   if(run.billing_mode!=='fixed_credits')return '<p class="task-credit-receipt">本次任务按提交时的试用规则执行，不扣积分。</p>';
   if(!p){

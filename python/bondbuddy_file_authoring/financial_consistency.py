@@ -51,10 +51,54 @@ def source_ambiguities(plan, confirmed):
             if (i["scope"],i["period"],i.get("start"),i["metric"]) not in resolved]
 
 
+def detail_sum_issues(table):
+    """Check only explicit exhaustive borrowing/restricted classifications.
+
+    Read actual raw rows and column roles independently of plan expectations.
+    A blank, 'whereof', unknown member or nested total leaves the relation unchecked.
+    """
+    from . import financial_occurrences as f
+    restricted=f.restricted_table(table);borrowing=f.borrowing_table(table)
+    if not (restricted or borrowing) or table.get("external"):return []
+    cols,count=f.numeric_columns(table,default_scope=table.get("scope") or "consolidated",default_unit=table.get("unit"))
+    rows=[r for r in table["rows"][count:] if r and any(f.compact(c["text"]) for c in r)]
+    totals=[r for r in rows if f.account(r[0]["text"])=="合计"]
+    if len(totals)!=1 or rows[-1] is not totals[0]:return []
+    members=rows[:-1]
+    if len(members)<2:return []
+    labels=[f.compact(r[0]["text"]) for r in members]
+    if any(re.search(r"其中|小计|合计|减[:：]|加[:：]",s) for s in labels):return []
+    if borrowing and any(not re.fullmatch(r"(?:信用|保证|抵押|质押|抵押保证|质押保证|其他)借款",f.account(s)) for s in labels):return []
+    if borrowing and len(set(labels))!=len(labels):return []
+    if restricted:
+        reasons=f.restriction_reasons(table)
+        identities=[(f.account(r[0]["text"]),reasons.get(r[0]["row"])) for r in members]
+        if len(set(identities))!=len(identities) or any(not reason or reason=="范围未明确" for _,reason in identities):return []
+    issues=[]
+    for col,role in cols.items():
+        if role.get("unit") not in {"元","万元","亿元"} or not role.get("period"):continue
+        evidence=[]
+        for row in [*members,totals[0]]:
+            cells=[c for c in row if c["col"]==col and c["span"]==1]
+            if len(cells)!=1 or f.decimal(cells[0]["text"]) is None:break
+            c=cells[0];value=f.decimal(c["text"]);quantum=f.SCALES[role["unit"]]*Decimal(1).scaleb(value.as_tuple().exponent)
+            evidence.append({"location":f"docx/t/{table['block']}/{c['row']}/{c['cell']}","value":str(value*f.SCALES[role["unit"]]),"quantum":str(quantum),"label":row[0]["text"]})
+        else:
+            gap=abs(sum(Decimal(e["value"]) for e in evidence[:-1])-Decimal(evidence[-1]["value"]))
+            tolerance=sum(Decimal(e["quantum"])/2 for e in evidence)
+            if gap<=tolerance:continue
+            fs=f.fields(table,default_scope=role.get("scope"),default_unit=role["unit"])
+            issues.append({"code":"FINANCIAL_DETAIL_SUM_MISMATCH","identity":f"detail:{table['block']}:{col}:{role['period']}",
+                "block":table["block"],"scope":role.get("scope"),"period":role["period"],"metric":"受限资产明细加总" if restricted else "借款分类加总",
+                "accounts":sorted({x["account"] for x in fs}),"gap":str(gap),"tolerance":str(tolerance),"evidence":evidence})
+    return issues
+
+
 def inspect_output(root, plan):
     from . import financial_occurrences as f
     from .word_patch import q
     blocks=f.layout_document(root.find(q("body")));records=[];balances=[];unchecked=0
+    details=[i for table in blocks if table["kind"]=="t" for i in detail_sum_issues(table)]
     issuer=f.compact((plan.get("retention_policy") or {}).get("issuer_name",""))
     for table in (b for b in blocks if b["kind"]=="t"):
         if table.get("external") or table["family"] not in {"balance","income","cash"}:continue
@@ -99,10 +143,10 @@ def inspect_output(root, plan):
     document=conflicts(records,"FINANCIAL_DOCUMENT_CONFLICT")
     sources=source_conflicts(plan)
     ambiguous=source_ambiguities(plan,sources)
-    issues=sources+document+balances+ambiguous
+    issues=sources+document+balances+details+ambiguous
     return {"version":VERSION,"compared":len(records),"source_conflicts":len(sources),"document_conflicts":len(document),
-            "balance_errors":len(balances),"source_ambiguities":len(ambiguous),"unchecked_prose":unchecked,"issues":issues,
-            "status":"mismatch" if sources or document or balances else "not_checked" if ambiguous or not records else "passed"}
+            "balance_errors":len(balances),"detail_sum_errors":len(details),"source_ambiguities":len(ambiguous),"unchecked_prose":unchecked,"issues":issues,
+            "status":"mismatch" if sources or document or balances or details else "not_checked" if ambiguous or not records else "passed"}
 
 
 def regressions(before,after):
@@ -112,4 +156,8 @@ def regressions(before,after):
 
 
 def coupled(position, issue):
-    return position.get("scope")==issue.get("scope") and position.get("period")==issue.get("period") and position.get("account") in issue.get("accounts",[])
+    if position.get("scope")!=issue.get("scope") or position.get("period")!=issue.get("period"):return False
+    target=position.get("target") or {}
+    if issue.get("block") is not None and target.get("block") is not None:
+        return target["block"]==issue["block"]
+    return position.get("account") in issue.get("accounts",[])

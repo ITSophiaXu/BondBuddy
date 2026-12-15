@@ -329,29 +329,33 @@ export async function processDueSubscriptionCreditReleases(pool:Pool,limit=100,o
   }
   return{checked:due.length,issued};
 }
-export function installSubscriptions(app:FastifyInstance,pool:Pool,owner:(r:FastifyRequest)=>Promise<string>,enabled:boolean,providers:readonly PaymentProvider[]){
-  installSubscriptionChanges(app,pool,owner,enabled,providers);
+export function installSubscriptions(app:FastifyInstance,pool:Pool,owner:(r:FastifyRequest)=>Promise<string>,enabled:boolean,providers:readonly PaymentProvider[],allowNewSales=false){
+  // New service policy is trial + topup. Explicit injection only retains legacy engine tests.
+  const selling=enabled&&allowNewSales;
+  const salesClosed=()=>new Problem(503,'PAYMENT_UNAVAILABLE','订阅已停止新购和续费，请直接充值积分。');
+  installSubscriptionChanges(app,pool,owner,selling,providers);
   app.get('/api/v1/subscriptions/catalog',{schema:{response:{200:schemas.SubscriptionCatalogResponse}}},async r=>{
-    await owner(r);return{enabled,version:SUBSCRIPTION_CATALOG_VERSION,plans:SUBSCRIPTION_PLANS,
-      providers:enabled?providers.map(p=>p.name):[],auto_renew_available:enabled&&providers.some(supportsAutomaticRenewal)};
+    await owner(r);return{enabled,version:SUBSCRIPTION_CATALOG_VERSION,plans:selling?SUBSCRIPTION_PLANS:[],
+      providers:enabled?providers.map(p=>p.name):[],auto_renew_available:selling&&providers.some(supportsAutomaticRenewal)};
   });
   app.get('/api/v1/subscriptions/account',{schema:{response:{200:schemas.SubscriptionAccountResponse}}},async r=>subscriptionAccount(pool,await owner(r)));
   app.post('/api/v1/subscriptions',{schema:{body:schemas.SubscriptionCheckoutRequest,response:{201:schemas.SubscriptionCheckoutResponse}}},async(r,reply)=>{
-    const user=await owner(r);if(!enabled)throw unavailable();return reply.code(201).send(await createSubscriptionCheckout(pool,user,r.body as SubscriptionCheckoutRequest,providers));
+    const user=await owner(r);if(!selling)throw salesClosed();return reply.code(201).send(await createSubscriptionCheckout(pool,user,r.body as SubscriptionCheckoutRequest,providers));
   });
   app.post('/api/v1/subscriptions/:subscription_id/renew',{schema:{body:schemas.SubscriptionCheckoutRequest,response:{201:schemas.SubscriptionCheckoutResponse}}},async(r,reply)=>{
-    const user=await owner(r);if(!enabled)throw unavailable();return reply.code(201).send(await createSubscriptionCheckout(pool,user,r.body as SubscriptionCheckoutRequest,providers,(r.params as any).subscription_id));
+    const user=await owner(r);if(!selling)throw salesClosed();return reply.code(201).send(await createSubscriptionCheckout(pool,user,r.body as SubscriptionCheckoutRequest,providers,(r.params as any).subscription_id));
   });
   app.post('/api/v1/subscriptions/:subscription_id/cancel',{schema:{body:schemas.SubscriptionCancelRequest,response:{200:schemas.SubscriptionResponse}}},async r=>
     cancelSubscription(pool,await owner(r),(r.params as any).subscription_id,(r.body as {request_id:string}).request_id,providers));
   app.post('/api/v1/subscriptions/:subscription_id/auto-renew',{schema:{body:schemas.SubscriptionAutoRenewRequest,response:{200:schemas.SubscriptionAutoRenewResponse}}},async r=>{
-    const user=await owner(r);if(!enabled)throw unavailable();return setSubscriptionAutoRenew(pool,user,(r.params as any).subscription_id,r.body as SubscriptionAutoRenewRequest,providers);
+    const user=await owner(r),body=r.body as SubscriptionAutoRenewRequest;if(body.enabled&&!selling)throw salesClosed();return setSubscriptionAutoRenew(pool,user,(r.params as any).subscription_id,body,providers);
   });
   app.post('/api/v1/subscriptions/:subscription_id/auto-renew/refresh',{schema:{body:{type:'object',additionalProperties:false},response:{200:schemas.SubscriptionAutoRenewResponse}}},async r=>
     refreshSubscriptionMandate(pool,await owner(r),(r.params as any).subscription_id,providers));
-  if(enabled){
+  {
+    // Already-paid annual releases continue even when subscription sales are disabled.
     let busy=false;
-    const timer=setInterval(()=>{if(busy)return;busy=true;void (async()=>{await processDueSubscriptionCreditReleases(pool);await processDueSubscriptionRenewals(pool,providers);})().catch(e=>app.log.error({err:e},'Subscription renewal/release reconciliation failed')).finally(()=>{busy=false;});},60000);
+    const timer=setInterval(()=>{if(busy)return;busy=true;void (async()=>{await processDueSubscriptionCreditReleases(pool);if(selling)await processDueSubscriptionRenewals(pool,providers);})().catch(e=>app.log.error({err:e},'Subscription renewal/release reconciliation failed')).finally(()=>{busy=false;});},60000);
     timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});
   }
 }

@@ -8,7 +8,7 @@ import { isolatedTestDatabase } from './test-database.js';
 const connection=await isolatedTestDatabase();
 const origin='https://recovery.test';
 const password='Synthetic-old-password-2026';
-const replacement='Synthetic-recovered-password-2026';
+const replacement='Synthetic-recovered-2026';
 const enabled={skip:!connection};
 async function setup(supportContact:string|undefined='synthetic-support') {
   const pool=new Pool({connectionString:connection});

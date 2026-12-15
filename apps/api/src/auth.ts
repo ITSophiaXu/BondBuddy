@@ -2,9 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import * as argon2 from 'argon2';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
-import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, RUN_STATES, schemas } from '@bondbuddy/contracts';
+import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, NewPasswordSchema, passwordValid, RUN_STATES, schemas } from '@bondbuddy/contracts';
+export { passwordValid } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
+import {grantCredits} from './billing.js';
+import {SIGNUP_TRIAL_POINTS} from '@bondbuddy/contracts';
 
 export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string };
 export const passwordOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
@@ -18,9 +21,6 @@ function username(raw: string) {
   const value=raw.toLowerCase();
   if(!/^[a-z][a-z0-9_]{2,31}$/.test(value)) throw new Problem(422,'VALIDATION_FAILED','Username must be 3–32 ASCII letters, digits or underscores and start with a letter');
   return value;
-}
-export function passwordValid(value: string) {
-  return typeof value==='string' && value.length>=12 && value.length<=128 && Buffer.byteLength(value,'utf8')<=512 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 const limitKey=(value:string)=>createHash('sha256').update(value).digest('hex');
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -120,7 +120,7 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
     if(!config.termsVersion)throw unavailable();
     const b=request.body as {username:string;password:string;accepted_terms_version:string};
     const name=username(b.username);
-    if(!passwordValid(b.password))throw new Problem(422,'VALIDATION_FAILED','Password must be 12–128 characters without control characters');
+    if(!passwordValid(b.password))throw new Problem(422,'VALIDATION_FAILED',NewPasswordSchema.description!);
     if(b.accepted_terms_version!==config.termsVersion)throw new Problem(422,'AGREEMENT_REQUIRED','Current agreement version required');
     const hash=await argon2.hash(b.password,passwordOptions);
     const result=await transaction(db,async client=>{
@@ -131,6 +131,8 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
       await client.query('INSERT INTO bb_registration_events(user_id,event_id) VALUES($1,$2)',[userId,eventId]);
       await client.query('INSERT INTO bb_agreement_acceptances(user_id,terms_version,registration_event_id) VALUES($1,$2,$3)',[userId,b.accepted_terms_version,eventId]);
       await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[eventId,userId,'user',userId,'user.registered',{user_id:userId,registration_event_id:eventId}]);
+      // Issuance and registration commit together: login/retry cannot grant again.
+      await grantCredits(client,{owner:userId,source:'existing_grant',key:'signup-trial:'+userId,points:SIGNUP_TRIAL_POINTS,expiresAt:null,actor:'registration',reason:'one_time_signup_trial'});
       const created=await newSession(client,userId);
       await recordOperation(client,{owner:userId,requestId:request.id,traceId:request.id,kind:'auth_register',status:'submitted'});
       return created;
@@ -222,7 +224,7 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
     const p=await session(request,config,true);json(request);
     const b=request.body as {current_password:string;new_password:string};
     if(Buffer.byteLength(b.current_password,'utf8')>512)throw passwordError();
-    if(!passwordValid(b.new_password))throw new Problem(422,'VALIDATION_FAILED','Password must be 12–128 characters without control characters');
+    if(!passwordValid(b.new_password))throw new Problem(422,'VALIDATION_FAILED',NewPasswordSchema.description!);
     const hash=await argon2.hash(b.new_password,passwordOptions);
     const result=await transaction(db,async client=>{
       const u=await client.query("SELECT username FROM bb_users WHERE id=$1 AND status='active' FOR UPDATE",[p.userId]);

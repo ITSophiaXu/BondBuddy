@@ -14,7 +14,7 @@ test('real settings: revoked sessions stop working, password change revokes othe
   };
   const laptop = await device();
   await login(page, a);
-  await page.getByRole('link', { name: '我的账号' }).click();
+  await page.goto('/account.html');
   await expect(page.locator('#account-info')).toContainText(a.username);
   await expect(page.locator('.session-row').filter({ hasText: '当前会话' })).toHaveCount(1);
   await page.getByRole('button', { name: '账号设置', exact: true }).click();
@@ -28,7 +28,7 @@ test('real settings: revoked sessions stop working, password change revokes othe
   const phone = await device();
   const newPassword = `Synthetic-new-${Date.now()}`;
   await page.getByLabel('当前密码', { exact: true }).fill(a.password);
-  await page.getByLabel('新密码 12–128 个字符', { exact: true }).fill(newPassword);
+  await page.getByLabel('新密码', { exact: true }).fill(newPassword);
   await page.getByLabel('再次输入新密码', { exact: true }).fill(newPassword);
   await page.getByRole('button', { name: '修改密码' }).click();
   await expect(page.locator('#password-message')).toHaveText('密码已修改。已退出其他 1 个会话，当前页面保持登录。');
@@ -55,6 +55,6 @@ test('real settings: revoked sessions stop working, password change revokes othe
   await Promise.all([laptop.dispose(), phone.dispose(), again.dispose()]);
 
   await login(page, b);
-  await page.getByRole('link', { name: '我的账号' }).click();
+  await page.goto('/account.html');
   await expect(page.locator('#account-info')).toContainText(b.username);
 });

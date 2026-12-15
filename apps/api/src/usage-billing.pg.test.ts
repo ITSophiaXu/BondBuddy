@@ -51,7 +51,7 @@ test('concurrent tasks cannot overdraw the last funded points',{skip:!db},withPo
  for(const h of [a,b]){await pool.query("UPDATE bb_runs SET state='cancelled' WHERE id=$1",[h.run]);await reconcileUsageBilling(pool,h.owner,h.run);}
  assert.equal((await creditBalanceExact(pool,a.owner)).available,100n);
 }));
-test('product cap continues on platform funds, while an explicit lower task budget stops',{skip:!db},withPool(async pool=>{
+test('legacy frozen product cap continues on platform funds, while its lower task budget stops',{skip:!db},withPool(async pool=>{
  const cap=await setup(pool,{points:20,snapshot:snapshot('20')});
  await transaction(pool,c=>reserveUsageRequest(c,cap.owner,cap.run,'first',String(S)));
  await transaction(pool,c=>settleUsageRequest(c,cap.owner,cap.run,'first',{cost_units:String(S),fingerprint:digest('first')}));
@@ -76,4 +76,85 @@ test('accounting retry failure cannot undo the independent task terminal state',
   assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.finalization_pending,true);
  }finally{await pool.query('DROP TRIGGER bb_synthetic_usage_refund_failure ON bb_credit_events; DROP FUNCTION bb_synthetic_usage_refund_failure()');}
  await reconcileUsageBilling(pool,h.owner,h.run);assert.equal((await creditBalanceExact(pool,h.owner)).available,1000n);
+}));
+
+test('legacy pilot prepayment retains its frozen platform-excess allowance',{skip:!db},withPool(async pool=>{
+ const h=await setup(pool,{points:20});
+ const hold=await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,'p99',String(10n*S),true,String(S/10n)));
+ assert.equal(hold.admitted,true);assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.reserved_points,'10');
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,'p99',{cost_units:String(S),fingerprint:digest('p99')}));
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.charged_points,'10');
+ await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,'later',String(S/10n)));
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,'later',{cost_units:'0',fingerprint:digest('later')}));
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.charged_points,'10');
+}));
+
+test('uncapped K60 settles actual usage above prepay and original quote, with audit and source refunds', {skip:!db}, withPool(async pool=>{
+ const s={...snapshot(),version:'synthetic-k60',multiplier_bps:'600000',cap_points:null,budget_points:null};
+ const h=await setup(pool,{points:100000,snapshot:s});
+ const {auditCredits}=await import('./billing-audit.js');
+ assert.equal((await pool.query('SELECT points::text FROM bb_credit_reservations WHERE id=$1',[h.reservation])).rows[0].points,'0');
+ assert.equal((await auditCredits(pool,h.owner)).consistent,true);
+ const prepay=String(S/100n);
+ for(const [key,amount] of [['large',5n*S],['next',S]] as const){
+  assert.equal((await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,key,String(10n*S),true,prepay))).admitted,true);
+  const receipt={cost_units:String(amount),fingerprint:digest(key)};
+  await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,key,receipt));
+  await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,key,receipt));
+  assert.equal((await auditCredits(pool,h.owner)).consistent,true);
+ }
+ const bill=await usageBillingSummary(pool,h.owner,h.run);
+ assert.equal(bill?.charged_points,'36000');assert.equal(bill?.cap_points,null);assert.equal(bill?.reserved_points,'0');
+ assert.equal((await creditBalanceExact(pool,h.owner)).available,64000n);
+ await pool.query("UPDATE bb_runs SET state='cancelled' WHERE id=$1",[h.run]);
+ await reconcileUsageBilling(pool,h.owner,h.run);await reconcileUsageBilling(pool,h.owner,h.run);
+ assert.equal((await creditBalanceExact(pool,h.owner)).available,100000n);
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.refunded_points,'36000');
+ assert.equal((await auditCredits(pool,h.owner)).consistent,true);
+}));
+
+test('uncapped prepay overrun uses only available funds, pauses and never later pursues the platform shortfall', {skip:!db}, withPool(async pool=>{
+ const s={...snapshot(),version:'synthetic-k60-shortfall',multiplier_bps:'600000',cap_points:null,budget_points:null};
+ const h=await setup(pool,{points:1000,snapshot:s});
+ const {enqueue}=await import('./queue.js'),{auditCredits}=await import('./billing-audit.js');
+ await transaction(pool,async c=>{await enqueue(c,(await c.query('SELECT * FROM bb_runs WHERE id=$1',[h.run])).rows[0]);});
+ await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,'overrun',String(S),true,String(S/100n)));
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,'overrun',{cost_units:String(S),fingerprint:digest('overrun')}));
+ assert.equal((await creditBalanceExact(pool,h.owner)).available,0n);
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.charged_points,'1000');
+ assert.equal((await pool.query('SELECT credit_pause_requested FROM bb_jobs WHERE run_id=$1',[h.run])).rows[0].credit_pause_requested,true);
+ assert.equal((await auditCredits(pool,h.owner)).consistent,true);
+ await transaction(pool,c=>grantCredits(c,{owner:h.owner,source:'existing_grant',key:uid(),points:10000,expiresAt:null,actor:'synthetic',reason:'Synthetic recharge'}));
+ await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,'new-work',String(S/100n)));
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,'new-work',{cost_units:String(S/100n),fingerprint:digest('new-work')}));
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.charged_points,'1060');
+ assert.equal((await creditBalanceExact(pool,h.owner)).available,9940n);
+ assert.equal((await auditCredits(pool,h.owner)).consistent,true);
+}));
+
+test('unknown receipts release holds and do not consume platform request budget', {skip:!db}, withPool(async pool=>{
+ const h=await setup(pool,{snapshot:{...snapshot(),platform_budget_units:String(S),cap_points:null,budget_points:null}});
+ for(let n=0;n<5;n++){
+  const key='unknown-budget-'+n;
+  assert.equal((await transaction(pool,c=>reserveUsageRequest(c,h.owner,h.run,key,String(S)))).admitted,true);
+  await transaction(pool,c=>settleUsageRequest(c,h.owner,h.run,key,{cost_units:null,fingerprint:digest(key)}));
+ }
+ assert.equal((await usageBillingSummary(pool,h.owner,h.run))?.unknown_requests,5);
+ assert.equal((await creditBalanceExact(pool,h.owner)).frozen,0n);
+}));
+test('uncapped QA preserves owned question/input guards and can charge above its original per-question quote', {skip:!db}, withPool(async pool=>{
+ const s={...snapshot(),version:'synthetic-qa-k60',multiplier_bps:'600000',cap_points:null,budget_points:null};
+ const h=await setup(pool,{points:10000,snapshot:s}),project=uid(),run=uid(),quote=uid(),hash='c'.repeat(64);
+ const {auditCredits}=await import('./billing-audit.js');
+ await pool.query("INSERT INTO bb_projects(id,owner_user_id,name,kind) VALUES($1,$2,'synthetic uncapped QA','generation')",[project,h.owner]);
+ await pool.query("INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids) VALUES($1,1,$2,1,$3,'{}','[]','[]')",[project,h.owner,hash]);
+ await pool.query("INSERT INTO bb_runs(id,owner_user_id,project_id,input_revision,input_hash,execution_request_id,task_kind,request_hash,state) VALUES($1,$2,$3,1,$4,$1,'generation',$4,'queued')",[run,h.owner,project,hash]);
+ await pool.query("INSERT INTO bb_project_qa_runs(run_id,owner_user_id,project_id,sequence,operation,manifest,input_hash) VALUES($1,$2,$3,1,'answer',$5,$4)",[run,h.owner,project,hash,{questions:[{id:'q0',question:'Synthetic question'}]}]);
+ await pool.query("INSERT INTO bb_project_qa_quotes(id,owner_user_id,run_id,input_hash,question_count,unit_points,points,price_version) VALUES($1,$2,$3,$4,1,60,60,'project-qa-question-60-v1')",[quote,h.owner,run,hash]);
+ await transaction(pool,c=>createUsageReservation(c,{id:run,owner_user_id:h.owner},quote,s));
+ await transaction(pool,c=>reserveUsageRequest(c,h.owner,run,'qa-request',String(S),true,String(S/100n)));
+ await transaction(pool,c=>settleUsageRequest(c,h.owner,run,'qa-request',{cost_units:String(S/10n),fingerprint:digest('qa-request')}));
+ assert.equal((await usageBillingSummary(pool,h.owner,run))?.charged_points,'600');
+ assert.equal((await auditCredits(pool,h.owner)).consistent,true);
+ await assert.rejects(pool.query("INSERT INTO bb_credit_reservations(id,owner_user_id,run_id,quote_id,points,billing_policy,charged_points,usage_snapshot) VALUES($1,$2,$3,$4,0,'llm_usage_markup_v1',0,$5)",[uid(),h.owner,h.run,quote,s]),{code:'23514'});
 }));

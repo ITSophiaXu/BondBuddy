@@ -93,22 +93,22 @@ def extract_pdf_layout(path, relative, role, expected_sha256=None):
             page_amounts=0;indexed=0
             # Paragraph context retains issuer/report period and notes, not a financial claim.
             if text:blocks.append({"kind":"p","block":len(blocks),"text":text[:20000],"pdf_page":page_number})
+            previous_bottom=0
             for table_number,raw in enumerate(tables):
                 rows=_rows(raw,page_number,table_number)
                 if not rows or max((len(r) for r in rows),default=0)<2:continue
                 # Context is physically above this table; no dates inherited from a later page.
-                above=page.crop((0,0,page.width,max(1,raw.bbox[1]))).extract_text(x_tolerance=2,y_tolerance=3) or ""
+                above=page.crop((0,min(previous_bottom,max(0,raw.bbox[1]-1)),page.width,max(1,raw.bbox[1]))).extract_text(x_tolerance=2,y_tolerance=3) or ""
+                previous_bottom=max(previous_bottom,raw.bbox[3])
                 title=next((line.strip() for line in reversed(above.splitlines())
-                            if re.search(r"资产负债表|利润表|现金流量表|权益变动表",line)),"")
+                            if re.search(r"资产负债表|利润表|现金流量表|权益变动表",compact(line))),"")
                 if not title:
                     title=next((line.strip() for line in reversed(above.splitlines())
                                 if re.search(r"(?:[、.．]|[）)])\s*[^。]{1,30}$",line.strip())),"")
-                # Standard unqualified issuer main statements denote the legal-entity scope.
+                # A plain statement title alone does not establish legal-entity scope.
                 sc=scope(title)
-                if not sc and re.fullmatch(r"(?:资产负债表|利润表|现金流量表|所有者权益变动表)(?:[（(]续[）)])?",compact(title)):
-                    sc="parent"
                 block={"kind":"t","block":len(blocks),"title":title,"context":above[-6000:],"family":family(title),
-                       "unit":unit(above),"scope":sc,"scope_evidence":"explicit" if scope(title) else "unqualified_issuer_statement" if sc else "unresolved",
+                       "unit":unit(above),"scope":sc,"scope_evidence":"explicit" if sc else "unresolved",
                        "inventory_only":bool(re.search(r"所有者权益变动表|股东权益变动表",title)),
                        "external":False,"rows":rows,"pdf_page":page_number,"pdf_table":table_number,"raw_cell_inventory":True}
                 blocks.append(block);indexed+=1

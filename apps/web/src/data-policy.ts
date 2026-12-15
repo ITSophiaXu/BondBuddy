@@ -1,29 +1,35 @@
 import type { DataPolicy } from '@bondbuddy/contracts';
 import type { ApiClient } from './api';
 import { dataPolicyCopy } from './data-policy-copy';
+import { privacySections, termsSections, TERMS_INTRODUCTION, PRIVACY_INTRODUCTION, type LegalSection } from './legal-documents';
 import { esc } from './ui';
 
-// #6: upload-area notice, data-policy page and deletion actions. Copy is rendered from the API policy only.
+// Legal documents and deletion actions; retention windows always come from the API policy.
 let cached: Promise<DataPolicy> | undefined;
 function policy(api: ApiClient) {
   cached ??= api.dataPolicy().catch(error => { cached = undefined; throw error; });
   return cached;
 }
-const unavailable = '暂时无法读取数据保存与删除说明，请稍后刷新。上传的文件会保存在平台服务器并在服务端处理。';
-
 export function renderUploadPolicyNote(_api: ApiClient, target: HTMLElement | null) {
   if (target) target.innerHTML = '<a href="#/account?section=data">数据保存与删除说明</a>';
 }
 
-export async function renderDataPolicyPage(api: ApiClient, shell: (content: string, section: string) => void, current: () => boolean) {
-  shell('<p role="status">正在读取数据说明…</p>', 'policy');
-  let copy: ReturnType<typeof dataPolicyCopy>;
-  try { copy = dataPolicyCopy(await policy(api)); }
-  catch { if (current()) shell(`<div class="empty-state"><h1>数据保存与删除说明</h1><p>${esc(unavailable)}</p></div>`, 'policy'); return; }
+export async function renderDataPolicyPage(api: ApiClient, shell: (content: string, section: string) => void, current: () => boolean, kind: 'terms' | 'privacy' = 'privacy') {
+  const terms = kind === 'terms';
+  const heading = terms ? '用户协议' : '隐私政策';
+  const frame = (body: string) => `<article class="legal-document"><a class="back-link" href="#/">← 返回我的项目</a><nav class="legal-tabs" aria-label="协议与隐私"><a href="#/terms" ${terms ? 'aria-current="page"' : ''}>用户协议</a><a href="#/data-policy" ${!terms ? 'aria-current="page"' : ''}>隐私政策</a></nav><header class="legal-heading"><p class="eyebrow">BondBuddy</p><h1>${heading}</h1><p class="muted">${terms ? '了解服务如何使用，以及你与平台各自的责任。' : '了解资料的使用范围、访问边界，以及保存和删除方式。'}</p></header>${body}</article>`;
+  const section = (item: LegalSection) => `<section class="data-policy-section"><h2>${esc(item.title)}</h2>${item.paragraphs.map(text => `<p${item.status ? ' class="legal-unavailable" role="status"' : ''}>${esc(text)}</p>`).join('')}</section>`;
+  shell(frame('<p role="status">正在读取说明…</p>'), 'policy');
+  const [policyResult, agreementResult] = await Promise.allSettled([terms ? Promise.resolve(null) : policy(api), api.agreement()]);
   if (!current()) return;
-  const section = (title: string, text: string) => `<section class="panel data-policy-section"><h2>${title}</h2><p>${esc(text)}</p></section>`;
-  shell(`<a class="back-link" href="#/">← 返回我的项目</a><div class="page-heading"><div><p class="eyebrow">数据政策</p><h1>数据保存与删除说明</h1><p class="muted">以下时限来自平台当前服务配置。</p></div></div>
-    ${section('上传与云端处理', copy.processing)}${section('保存期限', copy.retention)}${section('如何删除', copy.deletion)}${section('备份', copy.backup)}`, 'policy');
+  const contact = agreementResult.status === 'fulfilled' ? agreementResult.value.support_contact : null;
+  const support: LegalSection = { title: '联系与协助', paragraphs: [contact
+    ? `对服务、费用或资料处理有疑问，或需要协助行使查阅、更正、复制、删除等权利，请联系：${contact}。请说明账号、涉及的项目及请求事项，以便核对处理。`
+    : '你可先通过工作区和“我的账号”的设置管理资料及账号。如需进一步协助，请通过平台提供的支持渠道联系，并说明涉及的项目及请求事项。'] };
+  const copy = policyResult.status === 'fulfilled' && policyResult.value ? dataPolicyCopy(policyResult.value) : undefined;
+  const sections = terms ? termsSections() : privacySections(copy);
+  const introduction = terms ? TERMS_INTRODUCTION : PRIVACY_INTRODUCTION;
+  shell(frame(`<p class="legal-introduction">${esc(introduction)}</p>` + [...sections, support].map(section).join('')), 'policy');
 }
 
 /** Delegated handlers for `data-delete-material` buttons and the `#delete-project` button on the project page. */

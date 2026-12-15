@@ -90,19 +90,29 @@ def _records(root: Path):
         elif suffix == '.xlsx':
             from openpyxl import load_workbook
             from urllib.parse import quote
-            workbook = load_workbook(path, read_only=True, data_only=True)
+            with ZipFile(path) as archive:
+                if sum(member.file_size for member in archive.infolist())>250_000_000:
+                    raise ValueError('Office 文件展开后超出读取限制')
+            workbook = load_workbook(path, read_only=False, data_only=True)
             try:
                 for sheet in workbook:
                     financial_rows=[]; preamble=[]; start=None
+                    merged=list(sheet.merged_cells.ranges)
                     for row_no, row in enumerate(sheet, 1):
                         cells = [f'{cell.coordinate}={cell.value}' for cell in row if cell.value is not None]
                         if start is None:
                             preamble.extend(str(c.value) for c in row if c.value is not None)
-                            if any(label_header(str(c.value or '')) for c in row):start=row_no
+                            if any(label_header(str(c.value or '')) for c in row) or sum(str(c.value or '').strip() in {'合并','母公司','公司','公司本部'} for c in row)>=2:start=row_no
                         if start is not None:
-                            financial_rows.append([{'row':row_no-1,'cell':i,'col':i,'span':1,'vmerge':None,
-                                                    'text':str(c.value) if c.value is not None else ''}
-                                                   for i,c in enumerate(row)])
+                            parsed=[]
+                            for i,c in enumerate(row):
+                                region=next((m for m in merged if m.min_row<=row_no<=m.max_row and m.min_col<=i+1<=m.max_col),None)
+                                if region and i+1!=region.min_col:continue
+                                parsed.append({'row':row_no-1,'cell':i,'col':i,
+                                    'span':region.max_col-region.min_col+1 if region else 1,
+                                    'vmerge':('restart' if row_no==region.min_row else 'continue') if region and region.max_row>region.min_row else None,
+                                    'text':str(c.value) if c.value is not None else ''})
+                            financial_rows.append(parsed)
                         if cells:
                             yield {'file': material['path'], 'location': f'xlsx/{quote(sheet.title, safe="")}/{row_no}', 'text': ' | '.join(cells)}
                     if start is not None:
