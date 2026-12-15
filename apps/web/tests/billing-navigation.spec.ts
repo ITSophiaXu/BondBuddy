@@ -12,7 +12,7 @@ const json=(route:Route,status:number,body:unknown)=>route.fulfill({status,conte
 async function setup(page:Page){
   const calls:{method:string;path:string;body:unknown}[]=[];
   const orders=new Map<string,Record<string,unknown>>();
-  await page.route('**/api/v1/**',async route=>{
+  await page.context().route('**/api/v1/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname.replace('/api/v1',''),method=req.method(),body=req.postData()?req.postDataJSON():undefined;
     calls.push({method,path,body});
     if(path==='/me')return json(route,200,{user_id:'synthetic-navigation-owner',session_status:'active'});
@@ -62,13 +62,19 @@ test('associated-file recharge retains the check and never claims automatic batc
   expect(state.calls.filter(c=>c.method==='POST').every(c=>c.path==='/credits/recharge-orders')).toBe(true);
 });
 
-test('my account retains topic navigation without assigning the original project to its order',async({page})=>{
+test('my account retains a saved topic return without assigning the original project to its order',async({page})=>{
   const state=await setup(page),work=`#generate?topic=topic-1&run=run-1&return_project=${original}`;
-  await page.goto('/'+work);
+  // Historical topic navigation remains carried by the account URL while generation is unavailable.
+  await page.goto('/#/account?'+new URLSearchParams({return_project:original,return_to:work}));
+  const originalUrl=page.url();
   const wallet=page.getByRole('link',{name:'我的账号',exact:true});
   await expect(wallet).toBeVisible();const href=await wallet.getAttribute('href'),query=new URLSearchParams(href!.split('?')[1]);
   expect(query.get('project')).toBeNull();expect(query.get('return_project')).toBe(original);expect(query.get('return_to')).toBe(work);
-  await wallet.click();await expect(page.locator('[data-pack="cny200"]')).toBeVisible();
+  const originalPage=page;
+  const [accountPage]=await Promise.all([page.waitForEvent('popup'),wallet.click()]);page=accountPage;
+  await expect(page).toHaveURL(/\/account\.html#/);
+  await expect(originalPage).toHaveURL(originalUrl);
+  await expect(page.locator('[data-pack="cny200"]')).toBeVisible();
   await page.locator('[data-pack="cny200"]').click();
   await expect(page.getByRole('heading',{name:'等待支付确认'})).toBeVisible();
   const create=state.calls.find(c=>c.path==='/credits/recharge-orders'&&c.method==='POST');

@@ -70,3 +70,9 @@ export function rechargeHref(executionProjectId?:string,hash=location.hash):stri
   if(returnTo)query.set('return_to',returnTo);
   return '#/account'+(query.size?'?'+query:'');
 }
+
+/** Personal account opens in its own document while retaining project/checkout context. */
+export const ACCOUNT_PAGE_PATH = '/account.html';
+export function accountLoginReturn(hash: string, pathname: string): string | undefined {
+  return pathname === ACCOUNT_PAGE_PATH && /^#\/account(?:\?|$)/.test(hash) ? hash : undefined;
+}

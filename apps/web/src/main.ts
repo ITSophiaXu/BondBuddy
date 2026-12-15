@@ -21,7 +21,7 @@ import { BillingPriceAdminPage } from './billing-price-admin';
 import { TaskRefundAdminPage } from './task-refund-admin-page';
 import { AdminDashboardPage } from './admin-dashboard-page';
 import { ProjectAssistant } from './project-assistant';
-import { projectListContext, withProjectContext, projectBackLink, projectSection, navigationProjectContext, projectWorkHref, rechargeHref } from './project-navigation';
+import { projectListContext, withProjectContext, projectBackLink, projectSection, navigationProjectContext, projectWorkHref, rechargeHref, ACCOUNT_PAGE_PATH, accountLoginReturn } from './project-navigation';
 import { prototypeIcon, workspaceSteps } from './prototype-design';
 import { renderRecoveryPage } from './recovery';
 import { ProjectBrowser, clearProjectBrowserCache } from './project-browser';
@@ -137,6 +137,7 @@ const mimeByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = {
   jpg: M1_UPLOAD_MIME_TYPES[6], jpeg: M1_UPLOAD_MIME_TYPES[6]
 };
 const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('bondbuddy-session') : undefined;
+const standaloneAccount = location.pathname === ACCOUNT_PAGE_PATH;
 const api = new ApiClient(() => signedOut(identity ? '登录已失效。已保存的项目会在重新登录后恢复。' : ''));
 const accountPage: AccountContext = {
   api, shell, epoch: () => epoch, reload: () => { void renderRoute(); },
@@ -185,7 +186,7 @@ function signedOut(message = '') {
   currentRoute = '/';
   if (anonymous) { routeSignedOut(hash); return; } // e.g. the first /me 401 on #/register or #/data-policy
   const paymentReturn=paymentLoginReturn(hash);
-  history.replaceState(null, '', `${location.pathname}${location.search}${paymentReturn??'#/'}`);
+  history.replaceState(null, '', `${location.pathname}${location.search}${paymentReturn??accountLoginReturn(hash, location.pathname)??'#/'}`);
   renderLogin(paymentReturn?'请登录下单时使用的 BondBuddy 账号，登录后将继续核对本次付款。':message);
 }
 sessionChannel?.addEventListener('message', () => signedOut('账号会话已在其他页面更改，请重新登录。'));
@@ -209,7 +210,7 @@ function publicRecovery(mode: 'request' | 'reset') {
 function routeSignedOut(hash = location.hash) {
   epoch++;
   const paymentReturn=paymentLoginReturn(hash);
-  const route = paymentReturn??(['#/data-policy', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
+  const route = paymentReturn??accountLoginReturn(hash, location.pathname)??(['#/data-policy', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
   if(route!=='#/reset')recoveryToken=undefined;
   if (location.hash !== route) history.replaceState(null, '', `${location.pathname}${location.search}${route}`);
   if (route === '#/recover') publicRecovery('request');
@@ -274,7 +275,7 @@ function bindLogin() {
       if (token !== epoch) return;
       (form.elements.namedItem('password') as HTMLInputElement).value = '';
       identity = result.user_id; signedOutView = false; sessionChannel?.postMessage('changed');
-      history.replaceState(null, '', `${location.pathname}${location.search}${paymentLoginReturn(location.hash)??'#tasks'}`);
+      history.replaceState(null, '', `${location.pathname}${location.search}${paymentLoginReturn(location.hash)??accountLoginReturn(location.hash, location.pathname)??(standaloneAccount?'#/account':'#tasks')}`);
       await renderRoute();
     } catch (error) {
       if (token !== epoch) return;
@@ -313,7 +314,7 @@ function bindRegister() {
       const result = await api.register({ username: input.username, password: input.password, accepted_terms_version: termsVersion });
       if (submit !== epoch) return;
       identity = result.user_id; signedOutView = false; sessionChannel?.postMessage('changed');
-      history.replaceState(null, '', `${location.pathname}${location.search}#tasks`);
+      history.replaceState(null, '', `${location.pathname}${location.search}${standaloneAccount?'#/account':'#tasks'}`);
       await renderRoute();
     } catch (error) {
       if (submit !== epoch) return;
@@ -349,7 +350,7 @@ function shell(content: string, section: string) {
   root.innerHTML = `<div class="prototype-app"><aside class="sidebar" id="sidebar"><button class="mobile-menu-close icon-btn" id="close-menu" aria-label="关闭菜单">${prototypeIcon('close')}</button><a class="brand" href="#tasks"><img src="/favicon.svg" alt=""/>bondbuddy<small>BETA</small></a>
     <div class="workspace"><div class="workspace-icon">${prototypeIcon('building')}</div><div><strong>我的工作空间</strong><small>PERSONAL WORKSPACE</small></div></div>
     <nav aria-label="主导航">${nav('tasks','clock','任务进度与结果',section === 'projects')}<div class="nav-label">开始工作</div>${nav('update','update','更新募集书',section === 'new' || section === 'workspace')}${nav('review','review','复核募集书',section === 'review')}${nav('generate','spark','文件生成',section === 'generate')}${nav('integrity','shield','诚信核查',section === 'integrity')}${nav('qa','chat','项目问答',section === 'qa')}</nav>
-    <div class="sidebar-bottom"><div class="user account"><a class="account-entry" href="${esc(rechargeHref())}" aria-label="我的账号" title="我的账号" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button id="logout" class="text-button" type="button">退出</button></div></div></aside>
+    <div class="sidebar-bottom"><div class="user account"><a class="account-entry" href="${standaloneAccount ? '' : ACCOUNT_PAGE_PATH}${esc(rechargeHref())}" ${standaloneAccount ? '' : 'target="_blank" rel="noopener"'} aria-label="我的账号" title="${standaloneAccount ? '我的账号' : '我的账号（新标签页打开）'}" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button id="logout" class="text-button" type="button">退出</button></div></div></aside>
     <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '数据说明' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
     <main id="main" tabindex="-1">${context?`<section class="project-context" aria-label="当前项目"><div><small>当前项目</small><strong data-project-context-name>${esc(projectNames.get(context.projectId)??'当前项目')}</strong></div><a href="${projectWorkHref('files',context.projectId)}">返回本项目文件</a></section>`:''}${content}</main></div></div>`;
   if(context&&!projectNames.has(context.projectId)&&!projectNameRequests.has(context.projectId)){
