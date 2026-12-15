@@ -47,6 +47,7 @@ import { blankDraft, validateDraft } from './form-model';
 import { bindUpdateForm, readUpdateForm, updateFormFields, revealUpdateFormErrors } from './update-form';
 import { renderAccount, renderClosed, type AccountContext } from './account';
 import { bindDeletionActions, renderDataPolicyPage, renderUploadPolicyNote } from './data-policy';
+import './register-privacy.css';
 import { date, esc, icon } from './ui';
 import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister } from './register';
 import { referenceSnapshotResolver } from './reference';
@@ -209,23 +210,23 @@ function publicRecovery(mode: 'request' | 'reset') {
 function routeSignedOut(hash = location.hash) {
   epoch++;
   const paymentReturn=paymentLoginReturn(hash);
-  const route = paymentReturn??(['#/data-policy', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
+  const route = paymentReturn??(['#/data-policy', '#/terms', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
   if(route!=='#/reset')recoveryToken=undefined;
   if (location.hash !== route) history.replaceState(null, '', `${location.pathname}${location.search}${route}`);
   if (route === '#/recover') publicRecovery('request');
   else if (route === '#/reset') publicRecovery('reset');
-  else if (route === '#/data-policy') renderPublicPolicy();
+  else if (route === '#/data-policy' || route === '#/terms') renderPublicPolicy(route === '#/terms' ? 'terms' : 'privacy');
   else if (route === '#/register') renderLogin('', 'register');
   else renderLogin(paymentReturn?'请登录下单时使用的 BondBuddy 账号，登录后将继续核对本次付款。':'');
 }
 
 // The agreement links here, so the data-policy page is also readable before an account exists.
-function renderPublicPolicy() {
+function renderPublicPolicy(kind: 'terms' | 'privacy') {
   signedOutView = true;
   const token = ++epoch;
   void renderDataPolicyPage(api, content => {
     root.innerHTML = `<main id="main" class="closed-layout" tabindex="-1"><div class="panel closed-panel"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>${content.replace('← 返回我的项目', '← 返回登录')}</div></main>`;
-  }, () => token === epoch && !identity);
+  }, () => token === epoch && !identity, kind);
 }
 
 function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
@@ -237,7 +238,7 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
       <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"/>
-      <div id="agreement" class="check-row agreement-row"><span class="muted">正在读取用户协议…</span></div>
+      <div id="agreement" class="agreement-card"><span class="muted">正在读取用户协议…</span></div>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
       <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
     : `<form id="login-form"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
@@ -252,7 +253,7 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">设置用户名和密码，注册后直接进入工作区。</p>'
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
-      <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;
+      <p id="registration-privacy-note" class="privacy-note">资料按账号隔离，上传不等于公开。</p></section></main>`;
   if (registering) bindRegister(); else {
     bindLogin();
     const link=document.querySelector<HTMLElement>('#login-recovery');
@@ -293,7 +294,7 @@ function bindRegister() {
   api.agreement().then(agreement => {
     if (token !== epoch) return;
     termsVersion = agreement.terms_version;
-    agreementBox.innerHTML = `<input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>（版本 <span id="terms-version">${esc(agreement.terms_version)}</span>）${agreement.support_contact ? `，如有疑问请联系 ${esc(agreement.support_contact)}` : ''}。</label>`;
+    agreementBox.innerHTML = `<div class="check-row agreement-row"><input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="/#/terms" target="_blank" rel="noopener">《用户协议》</a>和<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a></label></div><p class="agreement-hint">了解资料如何使用，以及如何管理和删除。</p>`;
     button.disabled = false;
   }, error => {
     if (token !== epoch) return;
@@ -350,7 +351,7 @@ function shell(content: string, section: string) {
     <div class="workspace"><div class="workspace-icon">${prototypeIcon('building')}</div><div><strong>我的工作空间</strong><small>PERSONAL WORKSPACE</small></div></div>
     <nav aria-label="主导航">${nav('tasks','clock','任务进度与结果',section === 'projects')}<div class="nav-label">开始工作</div>${nav('update','update','更新募集书',section === 'new' || section === 'workspace')}${nav('review','review','复核募集书',section === 'review')}${nav('generate','spark','文件生成',section === 'generate')}${nav('integrity','shield','诚信核查',section === 'integrity')}${nav('qa','chat','项目问答',section === 'qa')}</nav>
     <div class="sidebar-bottom"><div class="user account"><a class="account-entry" href="${esc(rechargeHref())}" aria-label="我的账号" title="我的账号" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button id="logout" class="text-button" type="button">退出</button></div></div></aside>
-    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '数据说明' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
+    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '协议与隐私' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
     <main id="main" tabindex="-1">${context?`<section class="project-context" aria-label="当前项目"><div><small>当前项目</small><strong data-project-context-name>${esc(projectNames.get(context.projectId)??'当前项目')}</strong></div><a href="${projectWorkHref('files',context.projectId)}">返回本项目文件</a></section>`:''}${content}</main></div></div>`;
   if(context&&!projectNames.has(context.projectId)&&!projectNameRequests.has(context.projectId)){
     const owner=identity,expectedProject=context.projectId;
@@ -499,10 +500,11 @@ async function renderRoute() {
   }
   if (!raw || legacyDashboard) history.replaceState(null,'',location.pathname+location.search+'#tasks'+(raw.includes('?')?'?'+raw.split('?')[1]:''));
   if (/^review(\?|$)/.test(requested)) { const query=new URLSearchParams(requested.split('?')[1]??''); if(query.has('new'))renderNewReview(api,shell,()=>token===epoch,query);else{reviewEntry=new ReviewEntry(api,shell,()=>token===epoch);await reviewEntry.render(query.get('project')??undefined);}return; }
+  if(requested==='/terms'||requested==='/data-policy'){await renderDataPolicyPage(api,shell,()=>token===epoch,requested==='/terms'?'terms':'privacy');return;}
   if(requested==='/billing/prices'){billingPriceAdmin=new BillingPriceAdminPage(api,shell,()=>token===epoch,identity);await billingPriceAdmin.render();return;}
   if(requested==='/billing/task-refunds'){taskRefundAdmin=new TaskRefundAdminPage(api,shell,()=>token===epoch,identity);await taskRefundAdmin.render();return;}
   if(requested==='/admin/dashboard'){adminDashboard=new AdminDashboardPage(api,adminShell,()=>token===epoch);await adminDashboard.render();return;}
-  if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/')||requested==='/data-policy'){
+  if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/')){
     const query=new URLSearchParams(requested.split('?')[1]??'');
     const project=query.get('project')??undefined;
     const order=requested.startsWith('payment/')?decodeURIComponent(requested.slice(8)):query.get('order')??undefined;
@@ -510,7 +512,7 @@ async function renderRoute() {
     if(token!==epoch)return;
     const host=document.querySelector<HTMLElement>('#account-credits');
     if(host){billingPage=new BillingPage(api,html=>{if(token===epoch)host.innerHTML=html;},()=>token===epoch,project,order,identity);await billingPage.render();}
-    if(requested==='/data-policy'||query.get('section')==='data'){const details=document.querySelector<HTMLDetailsElement>('#account-data');if(details){document.querySelector<HTMLDialogElement>('#account-settings')?.showModal();details.open=true;details.scrollIntoView({block:'start'});}}
+    if(query.get('section')==='data'){const details=document.querySelector<HTMLDetailsElement>('#account-data');if(details){document.querySelector<HTMLDialogElement>('#account-settings')?.showModal();details.open=true;details.scrollIntoView({block:'start'});}}
     return;
   }
   if (/^consistency(\?|$)/.test(requested)) {fileConsistency=new FileConsistency(api,shell,()=>token===epoch,new URLSearchParams(requested.split('?')[1]).get('project')??'',identity);await fileConsistency.render();return;}

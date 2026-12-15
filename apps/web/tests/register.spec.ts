@@ -48,8 +48,11 @@ test('login page switches to registration, validates locally and lands logged in
   await page.getByRole('link', { name: '注册', exact: true }).click();
   await expect(page.getByRole('heading', { name: '注册工作区账号' })).toBeVisible();
   await expect(page.getByText('3–32 位，以字母开头，只能包含字母、数字和下划线，不区分大小写。')).toBeVisible();
-  await expect(page.locator('#terms-version')).toHaveText(terms);
-  await expect(page.getByRole('link', { name: /用户协议/ })).toHaveAttribute('href', '/#/data-policy');
+  await expect(page.locator('body')).not.toContainText(terms);
+  await expect(page.locator('#agreement')).not.toContainText('版本');
+  await expect(page.getByRole('checkbox')).not.toBeChecked();
+  await expect(page.getByRole('link', { name: '《用户协议》', exact: true })).toHaveAttribute('href', '/#/terms');
+  await expect(page.getByRole('link', { name: '《隐私政策》', exact: true })).toHaveAttribute('href', '/#/data-policy');
   await fill(page, '1bad');
   await page.getByRole('checkbox').check();
   await submit(page);
@@ -93,7 +96,58 @@ test('registration stays closed when no agreement version is configured', async 
 test('the agreement link opens the data-policy page without an account', async ({ page, context }) => {
   await installApi(context, { owner: null, agreement: 'ok', next: null, registered: [] });
   await page.goto('/#/data-policy');
-  await expect(page.getByRole('heading', { name: '数据保存与删除说明' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '隐私政策' })).toBeVisible();
   await page.getByRole('link', { name: '← 返回登录' }).click();
   await expect(page.getByRole('heading', { name: '登录工作区' })).toBeVisible();
+});
+
+
+test('agreement documents open separately, preserve the form and remain readable on mobile', async ({ page, context }) => {
+  await installApi(context, { owner: null, agreement: 'ok', next: null, registered: [] });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/#/register');
+  await fill(page);
+  for (const name of ['《用户协议》', '《隐私政策》']) {
+    const popupPromise = page.waitForEvent('popup');
+    await page.getByRole('link', { name, exact: true }).click();
+    const popup = await popupPromise;
+    await expect(popup.getByRole('heading', { name: name.slice(1, -1), exact: true })).toBeVisible();
+    await expect(popup.locator('body')).not.toContainText(terms);
+    expect(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await popup.close();
+  }
+  await expect(page.getByLabel('用户名', { exact: true })).toHaveValue('Synthetic_New1');
+  await expect(page.getByRole('checkbox')).not.toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('privacy explains processing and configured deletion periods, and fails without inventing periods', async ({ page, context }) => {
+  await installApi(context, { owner: null, agreement: 'ok', next: null, registered: [] });
+  await page.goto('/#/data-policy');
+  await expect(page.getByRole('heading', { name: '项目资料与 AI 处理' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '材料和数据不用于模型训练' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('你的材料和数据不会用于大模型训练。');
+  await expect(page.locator('.privacy-summary')).toHaveCount(0);
+  for (const text of ['模型服务商', '账号隔离', '30 天', '180 天', '删除与注销']) await expect(page.locator('main')).toContainText(text);
+  await page.getByRole('link', { name: '用户协议', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '用户协议', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '任务与成果使用' })).toBeVisible();
+  await expect(page.locator('main')).toContainText('你的材料和数据不会用于大模型训练。');
+  await page.route('**/api/v1/data-policy', route => json(route, 503, { code: 'DATA_UNAVAILABLE' }));
+  await page.goto('/#/data-policy');
+  await page.reload();
+  await expect(page.getByRole('status')).toContainText('暂时无法读取当前保存与清理期限');
+  await expect(page.locator('main')).toContainText('模型服务商');
+  await expect(page.locator('main')).not.toContainText('30 天');
+  await expect(page.locator('main')).toContainText('你的材料和数据不会用于大模型训练。');
+});
+
+
+test('signed-in users can read both documents without losing the account settings entry', async ({page,context}) => {
+  await installApi(context, {owner:'user-new',agreement:'ok',next:null,registered:[]});
+  await page.goto('/#/terms');
+  await expect(page.getByRole('heading',{name:'用户协议',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'隐私政策',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'隐私政策',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'我的账号',exact:true})).toBeVisible();
 });
