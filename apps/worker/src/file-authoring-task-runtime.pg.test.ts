@@ -19,7 +19,7 @@ import {isolatedTestDatabase} from './test-database.js';
 const connection=process.env.BB_TEST_AZURITE_CONNECTION_STRING;
 const enabled=process.platform==='linux'&&!!connection&&!!process.env.BONDBUDDY_TEST_CODEX_SANDBOX&&!!process.env.BB_TEST_DATABASE_URL;
 
-function syntheticChapterDocument(kind:'audit'|'reference'){
+function syntheticChapterDocument(kind:'audit'|'reference'|'conflict'){
   return execFileSync(process.env.BONDBUDDY_TEST_PYTHON??'python3',['-c',`
 from docx import Document
 import sys
@@ -29,7 +29,8 @@ if audit:
     d.add_paragraph('合成目标发行人')
 else:
     d.add_paragraph('第一节 风险提示')
-    d.add_paragraph('截至2024年末，发行人合并资产总计为50.00万元。')
+    amount='51.00' if sys.argv[1]=='conflict' else '50.00'
+    d.add_paragraph('截至2024年末，发行人合并资产总计为'+amount+'万元。')
     d.add_paragraph('第二节 财务信息')
 d.add_paragraph('发行人合并资产负债表 单位：万元')
 t=d.add_table(rows=2,cols=2)
@@ -41,9 +42,12 @@ d.save(sys.stdout.buffer)
 `,kind]);
 }
 
-for(const chapters of [false,true])test(`synthetic ${chapters?'chapter':'direct'} update: API → leased task → measured fake CLI → host-rendered revision → authorized download`,
+for(const scenario of ['direct','chapter','conflict'])test(scenario==='conflict'
+  ?'synthetic chapter conflict: wrong prose against the same table fact cannot be delivered'
+  :`synthetic ${scenario} update: API → leased task → measured fake CLI → host-rendered revision → authorized download`,
   {skip:!enabled,timeout:180000},async t=>{
-    const pool=new Pool({connectionString:await isolatedTestDatabase(undefined,chapters?'chapter-runtime':'task-runtime')});
+    const chapters=scenario!=='direct';
+    const pool=new Pool({connectionString:await isolatedTestDatabase(undefined,`task-runtime-${scenario}`)});
     const container=`bb-task-${randomUUID()}`,blobs=azureBlobs(connection!,container);
     const origin='http://bondbuddy.test',owner=randomUUID(),issuer='合成目标发行人';
     let active=owner;
@@ -64,7 +68,7 @@ for(const chapters of [false,true])test(`synthetic ${chapters?'chapter':'direct'
     assert.equal(project.statusCode,201,project.body);
     const id=project.json().project_id,path=`/api/v1/projects/${id}`;
     const audit=await uploadSyntheticAudit(app,id,chapters?syntheticChapterDocument('audit'):undefined);
-    const reference=await uploadSyntheticReference(app,id,chapters?syntheticChapterDocument('reference'):undefined);
+    const reference=await uploadSyntheticReference(app,id,chapters?syntheticChapterDocument(scenario==='conflict'?'conflict':'reference'):undefined);
     const current=(await get(path)).json();
     const aligned=await app.inject({method:'PATCH',url:path,headers:{origin,'if-match':String(current.draft_revision)},
       payload:{update_details:{...current.update_details,source_prospectuses:current.update_details.source_prospectuses.map((source:SourceProspectus)=>({
@@ -104,6 +108,14 @@ for(const chapters of [false,true])test(`synthetic ${chapters?'chapter':'direct'
         const replay=await generation.run(ctx);
         assert.equal(replay.kind,'done');
         assert.deepEqual(replay.value,saved);
+        if(chapters){
+          const checkpoint={...ctx.checkpoint};
+          delete checkpoint.model_generation;
+          const journalReplay=await generation.run({...ctx,checkpoint});
+          assert.equal(journalReplay.kind,'done');
+          assert.ok(validFileResult(journalReplay.value,ctx));
+          assert.deepEqual(journalReplay.value.files['chapter-report.json'],saved.files['chapter-report.json']);
+        }
         replays++;
         const result=await delivery.run(ctx);
         assert.equal(result.kind,'deliver');
@@ -112,8 +124,8 @@ for(const chapters of [false,true])test(`synthetic ${chapters?'chapter':'direct'
         assert.notEqual(digest(result.bytes),saved.files['baseline.docx'].sha256);
         return result;
       }}],onUnexpectedError:error=>assert.fail(JSON.stringify(error))});
-    assert.equal(status,'succeeded');
-    assert.equal(replays,1);
+    assert.equal(status,scenario==='conflict'?'failed':'succeeded');
+    assert.equal(replays,scenario==='conflict'?0:1);
     const calls=await pool.query('SELECT logical_call_id,outcome,usage_status,total_tokens FROM bb_provider_call_observations WHERE run_id=$1',[runId]);
     assert.deepEqual(calls.rows.map(row=>row.logical_call_id).sort(),
       chapters?['chapter-ch0001-v1','chapter-ch0003-v1']:['file-authoring-v1']);
@@ -123,6 +135,13 @@ for(const chapters of [false,true])test(`synthetic ${chapters?'chapter':'direct'
       assert.equal(Number(call.total_tokens),150);
     }
     const run=(await get(`/api/v1/runs/${runId}`)).json();
+    if(scenario==='conflict'){
+      assert.equal(run.state,'failed');
+      assert.ok(!run.artifact_id);
+      const job=await pool.query('SELECT checkpoint FROM bb_jobs WHERE run_id=$1',[runId]);
+      assert.equal(job.rows[0].checkpoint.stages.model_generation.chapter_error,'CHAPTER_FINANCIAL_MISMATCH');
+      return;
+    }
     assert.equal(run.state,'succeeded');
     const artifactPath=`/api/v1/artifacts/${run.artifact_id}`;
     const artifact=(await get(artifactPath)).json();
