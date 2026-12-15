@@ -16,7 +16,7 @@
 
 API 配置：`BB_SMS_PROVIDER=tencent`，`BB_SMS_SECRET_ID`、`BB_SMS_SECRET_KEY`（临时凭据另配 `BB_SMS_TOKEN`），`BB_SMS_SDK_APP_ID`、`BB_SMS_SIGN_NAME`、`BB_SMS_BIND_TEMPLATE_ID`、`BB_SMS_RESET_TEMPLATE_ID`，独立随机 `BB_SMS_CODE_SECRET` 至少 32 字节，各 API 实例保持一致；`BB_SMS_REGION` 默认 `ap-beijing`。Compose 已透传，默认关闭。缺失必要配置时仅关闭短信绑定/重置，用户名注册和密码登录继续可用，新用户赠分资格继续等待绑定。发布前同步新的协议版本。
 
-官方接口：[SendSms（2021-01-11）](https://cloud.tencent.com/document/api/382/55981)、[TC3 签名方法 v3](https://cloud.tencent.com/document/api/213/30654)。2026-12-15 已只读核对控制台：现有默认应用、正常签名及生效的密码重置模板；绑定模板已获用户明确同意并提交腾讯云，当前待审核。没有发送真实短信、购买套餐、创建密钥或修改权限，目标身份实际发送权限和短信到达仍未验证。真实 Web/API/PostgreSQL 验证使用离线测试发送器，不能替代腾讯云发送验收。
+官方接口：[SendSms（2021-01-11）](https://cloud.tencent.com/document/api/382/55981)、[TC3 签名方法 v3](https://cloud.tencent.com/document/api/213/30654)。2026-12-15 已只读核对控制台：现有默认应用、正常签名及生效的密码重置模板；绑定模板已获用户明确同意并提交腾讯云，最新复核已生效（2803950）。没有发送真实短信、购买套餐、创建密钥或修改权限，目标身份实际发送权限和短信到达仍未验证。真实 Web/API/PostgreSQL 验证使用离线测试发送器，不能替代腾讯云发送验收。
 
 ## #34 owner/project Word artifact history
 
