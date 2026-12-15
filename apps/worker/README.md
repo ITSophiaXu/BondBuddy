@@ -35,6 +35,13 @@ that could not be measured after a failed subprocess remain `null`; price remain
 Runtime 管理工作区、模型调用、恢复和回读，`word_delivery` 保留最终验收权。
 见[四阶段总纲](../../docs/architecture/file-authoring-roadmap.md)和[统一 Agent Task Runtime（含合成 E2E）](../../docs/architecture/file-authoring-task-runtime.md)。
 
+### [Phase 3/4] 章节拆分与合并（仅独立验收）
+
+[`chapterAcceptanceStages({runId})`](src/file-authoring-chapters.ts) 为隔离案例提供一对生成与交付阶段，不接入默认路由。
+宿主从固定 DOCX 和财务计划生成任务卡，复用 `part` 调度，按原序合并并核对修订的接受、拒绝视图。
+在 [四阶段总纲](../../docs/architecture/file-authoring-roadmap.md) 和 [章节专题](../../docs/architecture/file-authoring-chapters.md)
+查看授权条件、调用示例、失败边界与合成复验。仅运行原整篇任务不能验证本阶段。
+
 ### 本地测试保留工作区
 
 仅测试环境支持显式设置 worker 环境变量：

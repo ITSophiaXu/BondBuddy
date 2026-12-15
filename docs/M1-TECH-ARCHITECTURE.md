@@ -954,3 +954,7 @@ The material row displays affected page numbers and recommends electronic origin
 ## 2026-12-14：[Phase 1/4] File Authoring 工作区
 
 同一有效租约内复用一份只读输入，按任务、尝试隔离写入，宿主控制生成、修复和交付。仅完成离线专项验证，真实案例未验收；不启用分章。见[四阶段总纲](architecture/file-authoring-roadmap.md)和[Workspace 重构](architecture/file-authoring-workspace.md)。
+
+## 2026-12-15：[Phase 3/4] File Authoring 分章验收
+
+仅在独立验收中将固定 DOCX 与财务计划转为章节任务卡，使用 [Phase 2 Runtime](architecture/file-authoring-task-runtime.md) 顺序执行；宿主按原序合并、核对财务与修订并交原直编交付检查。生产路由不变。见[四阶段总纲](architecture/file-authoring-roadmap.md)及[章节专题](architecture/file-authoring-chapters.md)。

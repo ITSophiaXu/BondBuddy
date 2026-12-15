@@ -1,10 +1,10 @@
 # BondBuddy File Authoring 四阶段实施与验收总纲
 
-**当前阶段：Phase 2/4 · 统一 Agent Runtime**　｜　**状态：基于 Phase 1 独立推进，两个阶段真实案例 E2E 均未放行**　｜　2026-12-15
+**当前阶段：[Phase 3/4] [章节拆分、校验与合并](./file-authoring-chapters.md)**　｜　**状态：合成链路通过，真实案例待验收；Phase 4 未启动**　｜　2026-12-15
 
 本总纲用于募集书更新的 File Authoring 大文件任务。阶段编号以本文为准。每次实现都要标注所属阶段并附上本总纲；原则上当前阶段的真实案例端到端验收通过后，才能开始下一阶段的开发和 PR。
 
-**本次例外（2026-12-15 用户确认）：** 允许以 [#2016](https://github.com/ITSophiaXu/BondBuddy/pull/2016) 的固定提交 `f19841c5f6adb9740f36a1623173a3b78e368aad` 为基线，独立开发 Phase 2 并提交 PR。只调整开发顺序，不豁免验收。Phase 1 仍需单独核对工作区专项与真实案例，Phase 2 的合成结果不替代任何阶段的真实验收。Phase 3、4 暂停。
+**开发顺序与验收分开（2026-12-15）：** 用户此前允许从 [#2016](https://github.com/ITSophiaXu/BondBuddy/pull/2016) 的 `f19841c5` 独立推进 Phase 2。本次允许从 [#2032](https://github.com/ITSophiaXu/BondBuddy/pull/2032) 的 `a479183866428fd068213eb791a654cb3ae93331` 继续 Phase 3 技术验证。任丘 06 既有真实 Run 使用 `b5a9a733`，经一次审计恢复，模型到修订 Word、下载及哈希核对跑通。固定候选与计划在三个提交离线回放审计一致，合并口径其他应收款同句比例未解析的旧问题仍在。详见[前置证据边界](./file-authoring-chapters.md#前置证据)。这不是财务质量通过，也不表示在 `a4791838` 重跑了该模型任务。
 
 ## 四阶段总览
 
@@ -13,8 +13,8 @@
 | 阶段 | 名称 | 核心目标 | 当前状态 |
 | --- | --- | --- | --- |
 | **Phase 1** | [Workspace 重构](./file-authoring-workspace.md) | 一个 Run 一个工作区，共享只读输入，独立任务输出 | 🟡 真实验收未通过 |
-| **Phase 2** | [统一 Agent Runtime](./file-authoring-task-runtime.md) | 整篇与分章共用一套 Agent 执行代码 | 🟡 整篇与修复已接入，合成 E2E 通过，真实验收待办 |
-| **Phase 3** | 文档拆分及合并 | 引入 DocIR、财务抽取、章节校验和 Word 合并 | ⏸️ 等待 |
+| **Phase 2** | [统一 Agent Runtime](./file-authoring-task-runtime.md) | 整篇与分章共用一套 Agent 执行代码 | 🟡 既有案例技术链路跑通，财务及固定版本验收未放行 |
+| **Phase 3** | [文档拆分及合并](./file-authoring-chapters.md) | 引入 DocIR、财务抽取、章节校验和 Word 合并 | 🟡 独立验收入口已实现；仅合成验证，等待真实案例 |
 | **Phase 4** | 分章执行正式接入 | 单变量切换、章节并发、独立重试及统一交付 | ⏸️ 等待 |
 
 ## Phase 1：Workspace 重构
@@ -95,6 +95,8 @@ flowchart LR
 
 **本阶段边界：** 宿主在授权真实案例上验证拆分、验章、合并和修订导出。缺章、重复、越界或关键事实冲突不能作为成功成果交付。使用现有 Runtime 做验收，不提前启用正式分章路由。
 
+**当前入口：** [Worker `chapterAcceptanceStages`](../../apps/worker/src/file-authoring-chapters.ts) 和 [Python 宿主](../../python/bondbuddy_file_authoring/chapters.py)。在隔离队列显式安装阶段，按原序执行 `part`；正常启动 Worker 不经过这里。真实验证步骤与限制见[章节专题](./file-authoring-chapters.md)。
+
 ## Phase 4：分章执行正式接入
 
 **解决最终端到端执行问题。**
@@ -167,6 +169,7 @@ flowchart TD
     C --> D
     D -->|失败| C
     D -->|Phase 1 和 2 均通过后| E
+    D -.->|本次仅准予技术推进| E
     E --> F
     F -->|失败| E
     F -->|通过| G
