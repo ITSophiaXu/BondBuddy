@@ -62,6 +62,10 @@ def project_from_input(data: dict, root: Path) -> dict:
         end = cutoff if m["role"] == "interimFinancial" else (annual_ends[-1] if annual_ends else None)
         financials.append({"path": str(root / m["path"]), "kind": "statements" if suffix == ".xlsx" else "notes",
                            **({"period_end": end} if end else {})})
+    # Same order as the POC projects: statements before notes, newest period first. File and fact
+    # ids follow this order, so the ledger matches a POC run of the same materials.
+    financials.sort(key=lambda f: (f["kind"] != "statements", f.get("period_end") is None,
+                                   "".join(chr(0x10FFFF - ord(c)) for c in f.get("period_end", ""))))
     latest = _latest([{"end": cutoff}]) if cutoff else _latest(periods)
     if not latest or not data.get("baseline_path"):
         raise ValueError("DOCIR_INPUT_INCOMPLETE")
@@ -70,8 +74,9 @@ def project_from_input(data: dict, root: Path) -> dict:
                                     for r in data.get("requirements") or []]] if x)
     return {
         "target": {"issuer_name": target["issuer_name"], "market": target["market"], "offering": target["offering"],
-                   "latest_period": latest, "issue_params": None,
-                   **({"report_periods": len(periods)} if periods else {})},
+                   # No report_periods: like the POC, the structure follows the original for the same issuer
+                   # and offering, otherwise the product knowledge (context.decide_structure).
+                   "latest_period": latest, "issue_params": None},
         "base": {"prospectus": str(root / data["baseline_path"]),
                  "market": source.get("market") or target["market"],
                  "offering": source.get("offering") or target["offering"],
@@ -145,6 +150,23 @@ def prepare(input_path: Path, materials_root: Path, out: Path, run_id: str) -> d
     if st.get("待确认") or st.get("原稿公式"):
         warnings.append(f"财务指标公式：待确认 {st.get('待确认', 0)} 项、未经业务确认的原稿公式 {st.get('原稿公式', 0)} 项")
     warnings += [f"[{i['level']}] {i['message']}" for i in ctx["issues"] if i["level"] != "info"]
+    # The POC's data-quality report, unchanged in shape (schema: check_report).
+    report = {"schema_version": "1.0", "generated_at": date.today().isoformat() + "T00:00:00Z", "files": quality["files"],
+              "conflicts": quality["conflicts"], "note_mismatches": quality.get("note_mismatches", []),
+              "chapters": [{"key": c["key"], "title": c["title"], "char_count": c["char_count"],
+                            "segments": len(c["segments"])} for c in manifest["chapters"]],
+              "period_mapping": {"mode": mapping["mode"],
+                                 "pairs": [{"from": m["from"]["labels"][0] if m["from"] else None,
+                                            "to": m["to"]["labels"][0] if m["to"] else None, "action": m["action"]}
+                                           for m in mapping["mapping"]]},
+              "update_context": {"target": ctx["knowledge"]["target"], "base": ctx["knowledge"]["base"],
+                                 "structure": ctx["structure"], "scenario": ctx["scenario"],
+                                 "report_period": ctx["variables"]["报告期"],
+                                 "base_report_period": ctx["base_variables"]["报告期"],
+                                 "required_materials": ctx["required_materials"], "issues": ctx["issues"]},
+              "warnings": warnings}
+    validate(report, "check_report")
+    write_json(prep / "check_report.json", report)
     tasks = build_tasks(prep, project, run_id)
     for t in tasks:
         write_json(prep / "tasks" / f"{t['task_id']}.json", t)
