@@ -21,6 +21,9 @@ docs/testing/*
 !docs/product-decisions/
 docs/product-decisions/*
 !docs/product-decisions/2026-12-07-update-scope-and-coming-soon.md
+!docs/product-decisions/2026-12-13-usage-billing-platform-failure.md
+!docs/product-decisions/2026-12-13-global-usage-billing.md
+!docs/product-decisions/2026-12-14-usage-billing-k60-uncapped.md
 !docs/product-decisions/2026-11-07-project-qa-direct-answer.md
 !docs/product-decisions/2026-11-05-latest-financial-window.md
 !docs/product-decisions/2026-10-11-authoring-dynamic-balance.md

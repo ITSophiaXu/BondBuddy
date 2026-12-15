@@ -1,3 +1,4 @@
+import {UsageBillingSummarySchema,UsageBillingOfferSchema} from './usage-billing.js';
 import {Type,type Static} from '@sinclair/typebox';
 import {ProjectFileAssetSchema,ProjectFileSourceSchema,ProjectFileTextSchema,type ProjectFileAsset,type ProjectFileSource} from './project-file-workspace.js';
 import {OutcomePriceVersionSchema,CommerceMetadataFields} from './commerce.js';
@@ -28,9 +29,9 @@ export const QaEvidenceTextSchema=obj({...ProjectFileTextSchema.properties,forma
 export const QaResultSchema=obj({version:Type.Literal('project-qa-result-v1'),input_hash:hash,document:QaDocumentSchema,snapshot:ProjectFileTextSchema,questions:Type.Array(QaQuestionSchema,{maxItems:200}),answers:Type.Array(QaAnswerSchema,{maxItems:200}),warnings:Type.Array(text,{maxItems:300}),evidence:Type.Array(obj({filename:short,snapshot:QaEvidenceTextSchema}),{maxItems:50})});
 export type QaResult=Static<typeof QaResultSchema>;
 // sequence is the immutable task order; answer_sequence counts only answer attempts across the full project history.
-export const QaRunSchema=obj({...CommerceMetadataFields,run_id:id,sequence:Type.Integer({minimum:1}),answer_sequence:Type.Optional(Type.Integer({minimum:1})),operation:Type.Union([Type.Literal('prepare'),Type.Literal('answer')]),state:short,stage:nullable(short),error_code:Type.Optional(nullable(short)),created_at:short,manifest:QaInputSchema,result:nullable(QaResultSchema),artifact_id:nullable(id),reserved_points:Type.Integer({minimum:0}),charged_points:Type.Integer({minimum:0})});
+export const QaRunSchema=obj({usage:Type.Optional(UsageBillingSummarySchema),...CommerceMetadataFields,run_id:id,sequence:Type.Integer({minimum:1}),answer_sequence:Type.Optional(Type.Integer({minimum:1})),operation:Type.Union([Type.Literal('prepare'),Type.Literal('answer')]),state:short,stage:nullable(short),error_code:Type.Optional(nullable(short)),created_at:short,manifest:QaInputSchema,result:nullable(QaResultSchema),artifact_id:nullable(id),reserved_points:Type.Integer({minimum:0}),charged_points:Type.Integer({minimum:0})});
 export type QaRun=Static<typeof QaRunSchema>;
-export const QaWorkspaceSchema=obj({draft:QaDraftSchema,revision:Type.Integer({minimum:0}),runs:Type.Array(QaRunSchema),materials:Type.Array(QaAssetSchema),prospectus:Type.Optional(nullable(ProjectFileSourceSchema)),price:obj({...CommerceMetadataFields,points:Type.Integer({minimum:0}),version:qaPriceVersion})});
+export const QaWorkspaceSchema=obj({usage_billing_available:Type.Optional(Type.Boolean()),draft:QaDraftSchema,revision:Type.Integer({minimum:0}),runs:Type.Array(QaRunSchema),materials:Type.Array(QaAssetSchema),prospectus:Type.Optional(nullable(ProjectFileSourceSchema)),price:obj({...CommerceMetadataFields,points:Type.Integer({minimum:0}),version:qaPriceVersion})});
 export type QaWorkspace=Static<typeof QaWorkspaceSchema>;
 /** Old snapshots remain readable; every new answer must pin the adopted project prospectus. */
 export function qaSameAsset(a:ProjectFileAsset,b:ProjectFileAsset):boolean {
@@ -46,10 +47,10 @@ export function qaProspectusIssue(prospectus:ProjectFileSource|null|undefined,ma
 }
 export const qaSchemas={QaWorkspaceResponse:QaWorkspaceSchema,QaRunResponse:obj({run_id:id}),QaQuery:obj({run_id:Type.Optional(id)}),
  QaQuoteRequest:obj({expected_revision:Type.Integer({minimum:0}),included_followup_of:Type.Optional(id)}),
- QaQuoteResponse:obj({...CommerceMetadataFields,points:Type.Integer({minimum:0,maximum:100000000}),price_version:qaPriceVersion}),
+ QaQuoteResponse:obj({usage_offer:Type.Optional(UsageBillingOfferSchema),...CommerceMetadataFields,points:Type.Integer({minimum:0,maximum:100000000}),price_version:qaPriceVersion}),
  QaPrepareRequest:obj({request_id:id,source:ProjectFileAssetSchema}),
  QaDraftRequest:obj({expected_revision:Type.Integer({minimum:0}),draft:QaDraftSchema}),
- QaAnswerRequest:obj({scope_quote_id:Type.Optional(id),included_followup_of:Type.Optional(id),request_id:id,expected_revision:Type.Integer({minimum:0}),expected_points:Type.Integer({minimum:0,maximum:100000000}),price_version:qaPriceVersion}),
+ QaAnswerRequest:obj({usage_policy_version:Type.Optional(id),scope_quote_id:Type.Optional(id),included_followup_of:Type.Optional(id),request_id:id,expected_revision:Type.Integer({minimum:0}),expected_points:Type.Integer({minimum:0,maximum:100000000}),price_version:qaPriceVersion}),
  QaCasesResponse:obj({cases:Type.Array(QaCaseSchema),can_review:Type.Boolean()}),
  QaCaseQuery:obj({q:Type.Optional(Type.String({maxLength:200}))}),
  QaCaseCreateRequest:obj({request_id:id,content:QaCaseContentSchema}),
