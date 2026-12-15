@@ -15,7 +15,7 @@ test('prepared QA has one 12000 reservation for multiple questions and no metere
  const previous=process.env.BB_USAGE_BILLING_QA_ENABLED;process.env.BB_USAGE_BILLING_QA_ENABLED='1';
  const app=createServer({pool,enableOutcomePricing:true,paymentProviders:[],principal:async()=>({userId:owner,csrfVerified:true}),allowedOrigin:'http://fixed.test'});
  try{
-  await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'qa_fixed_'+owner.replaceAll('-','')]);
+  await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'qa_fixed_'+owner.replaceAll('-','').slice(0,20)]);
   await transaction(pool,c=>grantCredits(c,{owner,source:'existing_grant',key:uid(),points:50000,expiresAt:null,actor:'synthetic',reason:'Isolated test only'}));
   await pool.query("INSERT INTO bb_projects(id,owner_user_id,name,kind) VALUES($1,$2,'Synthetic QA','generation')",[project,owner]);
   const manifest:QaInput={version:'project-qa-v1',operation:'answer',project_name:'Synthetic QA',source:{filename:'synthetic.docx',asset:{kind:'material',pin:{source_project_id:project,material_id:uid(),material_version:1,sha256:digest('synthetic')}}},preparation_id:preparation,questions:[{id:'q0',start:0,end:0,question:'Question one'},{id:'q1',start:1,end:1,question:'Question two'}],materials:[],requirements:'',cases:[],price_version:PROJECT_QA_PRICE.version,points:12000};

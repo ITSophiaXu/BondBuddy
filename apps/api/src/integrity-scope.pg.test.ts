@@ -15,7 +15,7 @@ for(const commercial of [false,true])test(`integrity fixed 22738 ignores commerc
  const app=createServer({pool,enableOutcomePricing:commercial,paymentProviders:[],principal:async()=>({userId:owner,csrfVerified:true}),allowedOrigin:'http://fixed.test'});
  const send=(path:string,payload:unknown)=>app.inject({method:'POST',url:`/api/v1/projects/${project}/integrity/${path}`,payload:payload as any,headers:{origin:'http://fixed.test'}});
  try{
-  await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'fixed_'+owner.replaceAll('-','')]);
+  await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[owner,'fixed_'+owner.replaceAll('-','').slice(0,20)]);
   await pool.query("INSERT INTO bb_projects(id,owner_user_id,name,kind) VALUES($1,$2,'Synthetic integrity','update')",[project,owner]);
   let revision=0;
   for(const count of [1,5]){
