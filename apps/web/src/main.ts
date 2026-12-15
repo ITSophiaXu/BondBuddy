@@ -248,12 +248,12 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   root.innerHTML = `<main id="main" class="login-layout" tabindex="-1">
     <div class="login-intro"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>
       <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>注册即送</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能<br/>无月费，用完按需充值。</p>${registering?'<p class="signup-offer-note">注册成功，积分自动到账</p>':'<a class="button primary signup-offer-cta" href="#/register">免费注册，领取5万积分 <span aria-hidden="true">→</span></a>'}</div>
-      <p class="intro-foot">有据可查 · 有序协作</p></div>
+      <p class="intro-foot">你的债券项目 AI 助手</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
       ? `<p class="eyebrow">免费领取新用户注册礼</p><h2 id="login-title">免费注册，领取5万积分</h2><p class="muted">注册即送 ${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')} 积分，成功后自动到账。</p><p class="signup-offer-terms">每个新账号限领一次，实际可完成次数随任务消耗变化。</p>`
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
-      <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;
+      </section></main>`;
   if (registering) bindRegister(); else {
     bindLogin();
     const link=document.querySelector<HTMLElement>('#login-recovery');
