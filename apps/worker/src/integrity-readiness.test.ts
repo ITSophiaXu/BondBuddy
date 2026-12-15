@@ -109,9 +109,63 @@ test('page readiness, query conditions, retries and honest results in real Chrom
    const r=await run(url=>url.pathname==='/query'?'ok':html('<form onsubmit="return false"><select><option>请选择</option><option>企业名称</option><option>证书编号或报告编号</option></select><input placeholder="请输入搜索内容"><button id="submit" onclick="searchForm()"> </button></form><main>请输入名称</main>',submit.replace('const q=',"if(document.querySelector('select').value!=='企业名称')return;const q=")),options,INTEGRITY_SITES.find(s=>s.id==='commerce-credit')!);
    assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
   });
-  await t.test('MOA legacy qt field is recognized without a placeholder',async()=>{
-   const r=await run(url=>url.pathname==='/query'?'ok':html('<form onsubmit="return false"><input name="qt" id="loginname" value="请输入关键字"><button id="submit">搜索</button></form><main>请输入名称</main>',submit));
-   assert.equal(r.outcome,'no_results');
+  await t.test('MOA legacy qt and standard q fields are recognized without a placeholder',async()=>{
+   for(const name of ['qt','q']){
+    const r=await run(url=>url.pathname==='/query'?'ok':html(`<form onsubmit="return false"><input name="${name}" id="loginname" value="请输入关键字"><button id="submit">搜索</button></form><main>请输入名称</main>`,submit));
+    assert.equal(r.outcome,'no_results');
+   }
+  });
+  await t.test('Rule D: ARIA semantic searchbox and role=button submit work without CSS-specific selectors',async()=>{
+   const r=await run(url=>url.pathname==='/query'?'ok':html('<div class="custom-search"><input type="text" aria-label="信用信息检索"><div role="button" id="submit">检索</div></div><main>请输入</main>',submit));
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Layer 2: candidate search input scoring prefers top site-wide search over footer or service-list inputs',async()=>{
+   const r=await run(url=>url.pathname==='/query'?'ok':html(
+    '<section style="margin-top:400px"><form><span>政务服务事项清单</span><input id="service-kw" placeholder="请输入事项清单关键词"></form></section>'
+    +'<header style="position:fixed;top:10px;left:10px"><input id="site-search" type="search" placeholder="全站搜索"><button id="submit">搜索</button></header>'
+    +'<footer><input id="footer-search" placeholder="搜索"></footer><main>请输入</main>',
+    "document.querySelector('#submit').onclick=async()=>{const q=document.querySelector('#site-search').value;if(!q)return;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};"
+   ));
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Layer 3: adjacent clickable pointer icon and compositionend/input/change events submit custom SPA search',async()=>{
+   const r=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div style="display:flex;align-items:center"><input id="spa-q" placeholder="企业名称查询"><span id="go" style="cursor:pointer;display:inline-block;width:24px;height:24px;margin-left:8px">🔍</span></div><main>请输入</main>',
+    "let model='',seenComp=false;const inp=document.querySelector('#spa-q');inp.addEventListener('compositionend',()=>{seenComp=true;});inp.addEventListener('input',()=>{model=inp.value;});document.querySelector('#go').onclick=async()=>{if(!seenComp||!model)return;await fetch('/query?q='+encodeURIComponent(model));document.querySelector('main').textContent='本次查询 '+model+' 共0条';};"
+   ));
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Multi-strategy: ignores outer wrapper div.search-btn containing input and falls back to Enter/next-input when inert',async()=>{
+   const r1=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div class="search-btn el-input"><input id="q" placeholder="请输入关键词，例如企业名称"><div class="el-input-group__append"><button class="el-button">搜索</button></div></div><main>请输入</main>',
+    "document.querySelector('button.el-button').onclick=async()=>{const q=document.querySelector('#q').value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};"
+   ));
+   assert.equal(r1.outcome,'no_results');assert.equal(r1.search_performed,true);
+   const r2=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div><input id="q" placeholder="请输入企业信息"><button id="dead">搜索</button></div><main>请输入</main>',
+    "document.querySelector('#q').addEventListener('keydown',async e=>{if(e.key==='Enter'){const q=e.target.value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';}});"
+   ),{...options,waitMs:9000});
+   assert.equal(r2.outcome,'no_results');assert.equal(r2.search_performed,true);
+   const r3=await run(url=>url.pathname==='/query'?'ok':html(
+    '<div class="search_input1"><input type="text" placeholder="请输入企业信息" id="cInfo"><button type="button" class="btn btn-primary" id="spaced">搜 索</button></div><main>请输入</main>',
+    "document.querySelector('#spaced').onclick=async()=>{const q=document.querySelector('#cInfo').value;await fetch('/query?q='+encodeURIComponent(q));document.querySelector('main').textContent='本次查询 '+q+' 共0条';};"
+   ));
+   assert.equal(r3.outcome,'no_results');assert.equal(r3.search_performed,true);
+  });
+  await t.test('Rule B: queryTerms scoped site accepts core subject name reflection after scoped submission',async()=>{
+   const scopedSite={...site,id:'tax-dishonest',queryTerms:['重大税收违法']};
+   const r=await run(url=>url.pathname==='/query'?html('<main>本次查询 '+subject.name+' 无匹配的搜索结果！</main>'):html(form,`document.querySelector('#submit').onclick=()=>location.href='/query?q='+encodeURIComponent(document.querySelector('input').value);`),options,scopedSite);
+   assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);
+  });
+  await t.test('Rule A: navigation-aborted stylesheet (net::ERR_ABORTED) does not fail an official page',async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const p=new URL(route.request().url()).pathname;
+    if(p==='/nav-aborted.css')return route.abort('aborted');
+    if(p==='/query')return route.fulfill({contentType:'application/json',body:'{"total":0}'});
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:html('<link rel="stylesheet" href="/nav-aborted.css">'+form,submit)});
+   });
+   try{const r=await collectInContext(context,site,subject,new AbortController().signal,options);assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);}finally{await context.close();}
   });
   await t.test('an inert form does not claim that a search was submitted',async()=>{
    const r=await run(()=>html(form),{...options,waitMs:4000});
@@ -157,6 +211,23 @@ test('page readiness, query conditions, retries and honest results in real Chrom
    const context=await browser.newContext();
    await context.route('**/*',route=>new URL(route.request().url()).pathname==='/style.css'?(mode==='abort'?route.abort():route.fulfill({status:503,body:''})):route.fulfill({contentType:'text/html; charset=utf-8',body:html('<link rel="stylesheet" href="/style.css">'+form+'<aside class="feedback"><input placeholder="请输入验证码"></aside>',submit)}));
    try{const r=await collectInContext(context,site,subject,new AbortController().signal,options);assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.code,'network_error');assert.match(r.diagnostic?.detail??'',/^OFFICIAL_STYLESHEET_LOAD_FAILED/);assert.equal(r.search_performed,false);}finally{await context.close();}
+  });
+  for(const styleMode of ['external','inline','empty-inline','none'] as const)await t.test(`blocked third-party stylesheet is ignored only when official CSS loaded intact (${styleMode})`,async()=>{
+   const context=await browser.newContext();
+   await context.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if(u.hostname==='static.thirdparty.invalid')return route.abort('blockedbyclient');
+    if(u.pathname==='/official.css')return route.fulfill({contentType:'text/css',body:'body{margin:0}'});
+    if(u.pathname==='/query')return route.fulfill({contentType:'application/json',body:'{"total":0}'});
+    const own=styleMode==='external'?'<link rel="stylesheet" href="/official.css">':styleMode==='inline'?'<style>body{margin:0}</style>':styleMode==='empty-inline'?'<style></style>':'';
+    const links=own+'<link rel="stylesheet" href="http://static.thirdparty.invalid/share.css">';
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:html(links+form,submit)});
+   });
+   try{
+    const r=await collectInContext(context,site,subject,new AbortController().signal,options);
+    if(styleMode==='external'||styleMode==='inline'){assert.equal(r.outcome,'no_results');assert.equal(r.search_performed,true);}
+    else {assert.equal(r.outcome,'failed');assert.equal(r.diagnostic?.code,'network_error');assert.match(r.diagnostic?.detail??'',/^OFFICIAL_STYLESHEET_LOAD_FAILED/);}
+   }finally{await context.close();}
   });
   await t.test('unchanged stale zero is never accepted as this query',async()=>{
    const r=await run(url=>url.pathname==='/query'?'ok':html(form.replace('请输入名称','共0条'),`document.querySelector('#submit').onclick=()=>fetch('/query?q='+encodeURIComponent(document.querySelector('input').value));`));assert.equal(r.outcome,'unverified');
