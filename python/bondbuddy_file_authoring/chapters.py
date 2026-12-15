@@ -83,16 +83,15 @@ def docir(root, styles):
                 if item.tag in {q("fldChar"), q("fldSimple"), q("instrText"), q("drawing"),
                                 q("object"), q("pict"), q("sdt")}:
                     protected = True
-            toc = (role and role["kind"] == "toc") or (kind == "p" and role and
-                                                      re.search(r"[\s.．…·]+\d+$", title))
-            if kind == "p" and title and not protected and not toc and role and role["level"] == 0 and (
-                    role["recognition"] != "text_candidate" or
-                    (CHAPTER.match(title) and len(title) <= 40 and not re.search(r"[。；！？]", title))):
+            numbered = kind == "p" and CHAPTER.match(title) and len(title) <= 40 and not re.search(r"[。；！？]", title)
+            toc = (role and role["kind"] == "toc") or (numbered and re.search(r"[\s.．…·]+\d+$", title))
+            top_level = role and role["level"] == 0 and role["recognition"] != "text_candidate"
+            if kind == "p" and title and not protected and not toc and (numbered or top_level):
                 if current["blocks"]:
                     chapters.append(current)
                 current = {"id": f"ch{index + 1:04}", "title": title, "blocks": []}
             block["paragraphs"].append({"id": block["id"] + suffix, "text": text,
-                                        "editable": not (protected or toc or role or (not title and kind != "t"))})
+                                        "editable": not (protected or numbered or role or (not title and kind != "t"))})
         current["blocks"].append(block)
     if current["blocks"]:
         chapters.append(current)
@@ -181,7 +180,7 @@ def check_finance(plan, body, changed):
     blocks = finance.layout_document(body)
     audit = finance.audit(plan, blocks)
     # A rewritten sentence cannot make a known conflict disappear by losing its match.
-    verified = set()
+    verified, displays = set(), {}
     for item in audit["positions"]:
         if item["verdict"] in {"wrong", "missing"} or (
                 item["expected"] is not None and item["verdict"] != "correct"):
@@ -189,6 +188,12 @@ def check_finance(plan, body, changed):
         target = item.get("target")
         if target and item["verdict"] == "correct":
             verified.add((target["block"], target.get("row"), target.get("cell"), tuple(target.get("span", []))))
+            # Even retained values can disagree across the source's prose and tables.
+            if item.get("period") and item.get("expected") is not None and item["account"] in finance.PRIMARY_ACCOUNTS:
+                key = (item["scope"], item["account"], item.get("start"), item["period"], item["unit"], item["precision"])
+                shown = finance.display(item["expected"], item["unit"], item["precision"])
+                if displays.setdefault(key, shown) != shown:
+                    raise ValueError("CHAPTER_FINANCIAL_CONFLICT")
 
     # The frozen denominator alone cannot see a newly written reference elsewhere.
     facts = defaultdict(list)

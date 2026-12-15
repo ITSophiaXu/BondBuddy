@@ -166,3 +166,15 @@ class Chapters(unittest.TestCase):
         doc.add_paragraph("普通段落")
         with self.assertRaisesRegex(ValueError, "HEADINGS_MISSING"):
             ch.docir(doc._element, {})
+
+    def test_different_retained_values_cannot_both_pass_the_same_fact(self):
+        doc = Document(self.source)
+        doc.paragraphs[3].text = "截至2024年末，发行人合并资产总计为51.00万元。"
+        data = {**self.data, "target": {"issuer_name": "合成公司",
+                                       "details": {"target_reporting_periods": [{"end": "2024-12-31"}]}}}
+        body = doc._element.body
+        plan = finance.build_plan(data, [{"file": data["baseline_path"], "financial": False,
+                                         "blocks": finance.layout_document(body)}])
+        self.assertEqual(finance.audit(plan, finance.layout_document(body))["correct"], 2)
+        with self.assertRaisesRegex(ValueError, "CHAPTER_FINANCIAL_CONFLICT"):
+            ch.check_finance(plan, body, set())
