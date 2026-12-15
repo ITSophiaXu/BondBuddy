@@ -1,0 +1,195 @@
+TAP version 13
+# Subtest: QaAnswerRequest preserves numeric recovery while keeping the current wire strict
+ok 1 - QaAnswerRequest preserves numeric recovery while keeping the current wire strict
+  ---
+  duration_ms: 9.172
+  ...
+# Subtest: IntegrityRunRequest preserves numeric recovery while keeping the current wire strict
+ok 2 - IntegrityRunRequest preserves numeric recovery while keeping the current wire strict
+  ---
+  duration_ms: 1.5556
+  ...
+# Subtest: ProjectFileBatchRequest preserves numeric recovery while keeping the current wire strict
+ok 3 - ProjectFileBatchRequest preserves numeric recovery while keeping the current wire strict
+  ---
+  duration_ms: 1.8771
+  ...
+# Subtest: ProjectFileCheckRequest preserves numeric recovery while keeping the current wire strict
+ok 4 - ProjectFileCheckRequest preserves numeric recovery while keeping the current wire strict
+  ---
+  duration_ms: 2.0086
+  ...
+# Subtest: ProjectFileUpdateRequest preserves numeric recovery while keeping the current wire strict
+ok 5 - ProjectFileUpdateRequest preserves numeric recovery while keeping the current wire strict
+  ---
+  duration_ms: 1.3618
+  ...
+# Subtest: WorkpaperStart preserves numeric recovery while keeping the current wire strict
+ok 6 - WorkpaperStart preserves numeric recovery while keeping the current wire strict
+  ---
+  duration_ms: 7.2123
+  ...
+# Subtest: numeric recovery preserves the original bounded request limits
+ok 7 - numeric recovery preserves the original bounded request limits
+  ---
+  duration_ms: 2.9812
+  ...
+# Subtest: mixed file package returns from funding with its original request, tariff and exact template quote
+ok 8 - mixed file package returns from funding with its original request, tariff and exact template quote
+  ---
+  duration_ms: 99.9881
+  ...
+# Subtest: local funding links bind the authenticated owner and exact waiting request, never a changed or unknown task
+ok 9 - local funding links bind the authenticated owner and exact waiting request, never a changed or unknown task
+  ---
+  duration_ms: 46.2188
+  ...
+# Subtest: task recovery rejects a different owner, tampered input, expired intent and arbitrary routes
+ok 10 - task recovery rejects a different owner, tampered input, expired intent and arbitrary routes
+  ---
+  duration_ms: 28.625
+  ...
+# Subtest: native-string file-check batches and explicit retries preserve the same durable request
+ok 11 - native-string file-check batches and explicit retries preserve the same durable request
+  ---
+  duration_ms: 68.454
+  ...
+# Subtest: payment resumes only the named original task with identical request and clears its receipt once
+ok 12 - payment resumes only the named original task with identical request and clears its receipt once
+  ---
+  duration_ms: 217.0097
+  ...
+# Subtest: 402 is recoverable, unknown results do not automatically restart, and old pricing is untouched
+ok 13 - 402 is recoverable, unknown results do not automatically restart, and old pricing is untouched
+  ---
+  duration_ms: 78.4378
+  ...
+# Subtest: a changed body cannot reuse a pending original request key
+ok 14 - a changed body cannot reuse a pending original request key
+  ---
+  duration_ms: 24.5802
+  ...
+# Subtest: explicit quota rejection clears recovery while generic rate limits retain the unknown original
+ok 15 - explicit quota rejection clears recovery while generic rate limits retain the unknown original
+  ---
+  duration_ms: 10.7284
+  ...
+# Subtest: reload after resuming or an unknown response replays the original request once, including concurrent returns
+ok 16 - reload after resuming or an unknown response replays the original request once, including concurrent returns
+  ---
+  duration_ms: 16.1021
+  ...
+# Subtest: quote-only requests retain a hashed points requirement without changing the execution body
+ok 17 - quote-only requests retain a hashed points requirement without changing the execution body
+  ---
+  duration_ms: 57.8189
+  ...
+# Subtest: silent storage loss prevents the initial task submission
+ok 18 - silent storage loss prevents the initial task submission
+  ---
+  duration_ms: 3.4257
+  ...
+# Subtest: payment-assisted batch recovery requires a named billing resume and preserves other paused batches
+ok 19 - payment-assisted batch recovery requires a named billing resume and preserves other paused batches
+  ---
+  duration_ms: 45.5938
+  ...
+# Subtest: legacy numeric envelope and digest are retained while nested resume uses explicit replay transport
+ok 20 - legacy numeric envelope and digest are retained while nested resume uses explicit replay transport
+  ---
+  duration_ms: 7.1893
+  ...
+# Subtest: current envelopes reject numeric monetary bodies and preserve exact large requirements
+ok 21 - current envelopes reject numeric monetary bodies and preserve exact large requirements
+  ---
+  duration_ms: 22.9856
+  ...
+# Subtest: a durably rejected subscription request permits an observed topup but stale tabs cannot replace its key
+ok 22 - a durably rejected subscription request permits an observed topup but stale tabs cannot replace its key
+  ---
+  duration_ms: 13.8279
+  ...
+# Subtest: an exact subscription rejection cannot release accepted orders or unrelated checkout kinds
+ok 23 - an exact subscription rejection cannot release accepted orders or unrelated checkout kinds
+  ---
+  duration_ms: 1.7747
+  ...
+# Subtest: a rejected legacy subscription intent keeps its exact key and becomes a readable final intent
+ok 24 - a rejected legacy subscription intent keeps its exact key and becomes a readable final intent
+  ---
+  duration_ms: 6.7043
+  ...
+# Subtest: subscription change recovery keeps the quote and cycle after an unknown checkout
+ok 25 - subscription change recovery keeps the quote and cycle after an unknown checkout
+  ---
+  duration_ms: 5.5479
+  ...
+# Subtest: only a permanent server quote rejection releases a change intent while preserving its old-key barrier
+ok 26 - only a permanent server quote rejection releases a change intent while preserving its old-key barrier
+  ---
+  duration_ms: 3.4051
+  ...
+# Subtest: unknown checkout retains its original key and body across reload, time and general errors
+ok 27 - unknown checkout retains its original key and body across reload, time and general errors
+  ---
+  duration_ms: 1.5997
+  ...
+# Subtest: concurrent tabs reuse one intent; a changed plan, provider or amount never reuses its key
+ok 28 - concurrent tabs reuse one intent; a changed plan, provider or amount never reuses its key
+  ---
+  duration_ms: 1.9085
+  ...
+# Subtest: subscription renewal recovery keeps the original subscription endpoint and plan
+ok 29 - subscription renewal recovery keeps the original subscription endpoint and plan
+  ---
+  duration_ms: 1.3129
+  ...
+# Subtest: annual checkout recovery preserves its cycle and never reuses its key for a monthly purchase
+ok 30 - annual checkout recovery preserves its cycle and never reuses its key for a monthly purchase
+  ---
+  duration_ms: 29.4013
+  ...
+# Subtest: pre-cycle monthly checkout keeps its exact original body when explicitly choosing monthly
+ok 31 - pre-cycle monthly checkout keeps its exact original body when explicitly choosing monthly
+  ---
+  duration_ms: 3.2754
+  ...
+# Subtest: an accepted subscription order keeps its historical amount and points across catalog changes
+ok 32 - an accepted subscription order keeps its historical amount and points across catalog changes
+  ---
+  duration_ms: 1.3487
+  ...
+# Subtest: recovery from another task keeps the first payment task context
+ok 33 - recovery from another task keeps the first payment task context
+  ---
+  duration_ms: 3.3727
+  ...
+# Subtest: only a matching server-confirmed terminal order permits a new explicitly observed purchase
+ok 34 - only a matching server-confirmed terminal order permits a new explicitly observed purchase
+  ---
+  duration_ms: 1.5384
+  ...
+# Subtest: corrupted or lossy storage and mismatched acknowledgements do not permit another payment
+ok 35 - corrupted or lossy storage and mismatched acknowledgements do not permit another payment
+  ---
+  duration_ms: 2.9485
+  ...
+# Subtest: an existing number-v1 intent retries its original numeric request without a new key or silent conversion
+ok 36 - an existing number-v1 intent retries its original numeric request without a new key or silent conversion
+  ---
+  duration_ms: 1.2422
+  ...
+# Subtest: version-2 order snapshots preserve int64 values above the safe-number limit and reject lossy acknowledgements
+ok 37 - version-2 order snapshots preserve int64 values above the safe-number limit and reject lossy acknowledgements
+  ---
+  duration_ms: 4.0382
+  ...
+1..37
+# tests 37
+# suites 0
+# pass 37
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 7037.1565

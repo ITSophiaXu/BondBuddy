@@ -1,0 +1,36 @@
+
+Running 2 tests using 1 worker
+
+(node:33344) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:33344) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  x  1 apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order (4.1s)
+(node:42800) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42800) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 2 apps\web\tests\subscription-account.spec.ts:469:1 › small topup uses exact fen and preserves the non-subscription entry (4.6s)
+
+
+  1) apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order 
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: "navigation-original"
+    Received: null
+
+      68 |   const wallet=page.getByRole('link',{name:'我的账号',exact:true});
+      69 |   await expect(wallet).toBeVisible();const href=await wallet.getAttribute('href'),query=new URLSearchParams(href!.split('?')[1]);
+    > 70 |   expect(query.get('project')).toBeNull();expect(query.get('return_project')).toBe(original);expect(query.get('return_to')).toBe(work);
+         |                                                                               ^
+      71 |   await wallet.click();await expect(page.locator('[data-pack="cny200"]')).toBeVisible();
+      72 |   await page.locator('[data-pack="cny200"]').click();
+      73 |   await expect(page.getByRole('heading',{name:'等待支付确认'})).toBeVisible();
+        at <worktree>\apps\web\tests\billing-navigation.spec.ts:70:79
+
+    Error Context: ..\..\..\..\AppData\Local\Temp\bondbuddy-web-test-results\billing-navigation-my-acco-685aa-iginal-project-to-its-order\error-context.md
+
+  1 failed
+    apps\web\tests\billing-navigation.spec.ts:65:1 › my account retains topic navigation without assigning the original project to its order 
+  1 passed (25.7s)
