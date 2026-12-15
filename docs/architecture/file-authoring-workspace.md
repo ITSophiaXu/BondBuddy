@@ -67,6 +67,97 @@ flowchart TD
     D -->|失败、取消、暂停或租约结束| F
 ```
 
+## 函数调用关系
+
+上方为调度者，下方按阶段分组：每租约一次的准备、每次尝试的 cwd 与启动、Agent 在沙箱内经链接读取、收集恢复与清理。`containedModelCall` 出边上的数字 1–5 是一次尝试内的调用顺序；实线为直接调用，虚线为 Agent 进程内的调用或等待关系。
+
+```mermaid
+flowchart TB
+  classDef new fill:#fbe6da,stroke:#c2410c,color:#2b2622
+  classDef mod fill:#ffffff,stroke:#c2410c,color:#2b2622
+  classDef py fill:#eef3fb,stroke:#4a6fa5,color:#2b2622
+
+  subgraph P0["调度"]
+    direction TB
+    RP["runPipelineOnce<br/>run-pipeline.ts"]:::mod
+    ST["fileAuthoringStage.run<br/>file-authoring-stage.ts"]:::mod
+    CM["containedModelCall<br/>codex-adapter.ts"]:::mod
+  end
+
+  subgraph P1["租约准备（每租约一次）"]
+    direction TB
+    NW["new FileAuthoringWorkspace<br/>file-authoring-workspace.ts"]:::new
+    LD["workspace.load → loadUnifiedInput<br/>file-authoring-workspace.ts"]:::new
+    OA["openAttempt<br/>file-authoring-stage.ts"]:::new
+    OP["workspace.open<br/>file-authoring-workspace.ts"]:::new
+    AD["admit · reserveBytes · workspaceLimits<br/>file-authoring-workspace.ts"]:::new
+    PI["prepareInputs<br/>file-authoring-stage.ts"]:::new
+    RF["recoverFinancialPlan<br/>file-authoring-recovery.ts"]:::new
+    PD["prepareDirectFinancialWorkspace<br/>direct-financial-workspace.ts"]:::mod
+    IX["direct_batch.py index --input<br/>direct_batch.py"]:::py
+  end
+
+  subgraph P2["每次尝试：cwd 与启动"]
+    direction TB
+    PR["prepare(cwd)<br/>file-authoring-stage.ts"]:::mod
+    LK["attempt.link()<br/>file-authoring-workspace.ts"]:::new
+    WB["writeSharedBinding<br/>file-authoring-workspace.ts"]:::new
+    VP["verifyFilePermissions<br/>codex-file-permissions.ts"]:::mod
+    FP["filePermissionArgs<br/>codex-file-permissions.ts"]:::mod
+    RC["runCodexProcess → buildCodexArgs<br/>codex-adapter.ts"]:::mod
+  end
+
+  subgraph P3["沙箱内经链接读取（Agent）"]
+    direction TB
+    IM["callAuthoringImageTool → sharedImage<br/>authoring-image-tools.ts"]:::new
+    PT["continuation · fixed_edit · preflight<br/>reverse_audit · direct_batch"]:::py
+    SI["shared_input → _linked_directory<br/>workspace.py"]:::py
+  end
+
+  subgraph P4["收集、恢复与清理"]
+    direction TB
+    CO["collect · onFailure<br/>file-authoring-stage.ts"]:::mod
+    VI["verifyInputs<br/>file-authoring-stage.ts"]:::new
+    SR["saveFileAuthoringRecovery<br/>file-authoring-recovery.ts"]:::mod
+    RL["attempt.release → removeAttempt<br/>file-authoring-workspace.ts"]:::new
+    CL["workspace.close<br/>file-authoring-workspace.ts"]:::new
+  end
+
+  RP --> ST -->|codexModelStage| CM
+  RP --> NW
+  ST --> LD
+  CM -->|1| OA --> OP --> AD
+  OP -->|首次| PI
+  PI --> PD --> IX
+  PI -->|旧快照恢复| RF
+  CM -->|2| PR
+  PR --> LK
+  PR --> WB
+  CM -->|3| VP --> FP
+  CM -->|4| RC --> FP
+  RC -.->|Agent 调用| IM
+  RC -.->|Agent 调用| PT --> SI
+  CM -->|5| CO
+  CO --> VI
+  CO -->|失败快照| SR
+  CM -->|finally| RL
+  RP -->|finally| CL
+  CL -.->|等待未释放的尝试| RL
+```
+
+图例：橙底为本 PR 新增，白底为修改，蓝底为 Python 工具。
+
+| 函数 | 作用 |
+| --- | --- |
+| `FileAuthoringWorkspace`（`load` / `open` / `close`） | 绑定本次租约；输入只加载一次；`open` 首次准入并准备 `shared/`，之后每次核对指纹、检查 `shared/` 白名单并发放空的尝试目录；`close` 等待尝试释放后删除整个 Run 根。 |
+| `admit` · `reserveBytes` · `workspaceLimits` | 在 `.admission.lock` 下统计活跃根与预留、清理过期遗留根，按可配置的上限、预留和最低空闲判断是否准入。 |
+| `openAttempt` · `prepareInputs` | 编制阶段交给 Adapter 的回调：前者向工作区申请尝试，后者在首次准入时把原件、知识、直编索引写入 `shared/`，锁定输入与财务清单写入 `host/`。 |
+| `prepare(cwd)` · `attempt.link()` · `writeSharedBinding` | 每次尝试：建立三个目录链接，写入 `input.json`、`shared-inputs.json`（共享文件摘要）、提示词、辅助脚本和模板清单。 |
+| `verifyFilePermissions` · `filePermissionArgs` | 授予本 Run 的 `shared/` 只读，并在实际沙箱中探测：经链接可读，写 `shared/`、读 `host/` 与所有者锁均被拒绝。 |
+| `sharedImage` · `shared_input` | Agent 侧读取共享文件的唯一例外入口：名称须在绑定文件和锁定输入中登记，链接须仍指向本 Run 的 `shared/`。 |
+| `verifyInputs` · `collect` · `saveFileAuthoringRecovery` | 收集前核对共享文件与每轮写入的只读文件未变；失败快照保留宿主财务清单，不保存可写索引。 |
+| `removeAttempt` | 先解除目录链接再删除尝试目录，避免删除时进入 `shared/`。 |
+
 ## 输入、路径和权限
 
 | 旧工作区路径 | 本阶段路径与访问规则 |
