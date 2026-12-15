@@ -34,7 +34,10 @@ def unique_keys(pairs):
 
 
 def load(path):
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("CHAPTER_JSON_INVALID") from exc
 
 
 def locked_source(shared, host):
@@ -80,7 +83,8 @@ def docir(root, styles):
                 if item.tag in {q("fldChar"), q("fldSimple"), q("instrText"), q("drawing"),
                                 q("object"), q("pict"), q("sdt")}:
                     protected = True
-            toc = (role and role["kind"] == "toc") or re.search(r"(?:\t|[.．…·]{2,}|\s{2,})\s*\d+$", title)
+            toc = (role and role["kind"] == "toc") or (kind == "p" and role and
+                                                      re.search(r"[\s.．…·]+\d+$", title))
             if kind == "p" and title and not protected and not toc and role and role["level"] == 0 and (
                     role["recognition"] != "text_candidate" or
                     (CHAPTER.match(title) and len(title) <= 40 and not re.search(r"[。；！？]", title))):
@@ -88,7 +92,7 @@ def docir(root, styles):
                     chapters.append(current)
                 current = {"id": f"ch{index + 1:04}", "title": title, "blocks": []}
             block["paragraphs"].append({"id": block["id"] + suffix, "text": text,
-                                        "editable": not (protected or toc or role or not title)})
+                                        "editable": not (protected or toc or role or (not title and kind != "t"))})
         current["blocks"].append(block)
     if current["blocks"]:
         chapters.append(current)
@@ -144,6 +148,7 @@ def validate(card, result):
             raise ValueError("CHAPTER_SOURCE_MISMATCH")
         after = edit["after"]
         if (not isinstance(after, str) or not after.strip() or after == edit["before"]
+                or re.search(r"[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]", after)
                 or len(after) > 32768 or CHAPTER.match(after.strip()) and not CHAPTER.match(edit["before"].strip())):
             raise ValueError("CHAPTER_EDIT_INVALID")
         edits[key] = after
@@ -219,6 +224,19 @@ def check_finance(plan, body, changed):
     return finance.summary(audit)
 
 
+def insert_planned_rows(root, plan, author):
+    """Only the host can add a row absent from the source, and only from a frozen fact."""
+    additions = [p for p in plan["positions"] if p["action"] == "insert" and p["expected"] is not None]
+    if not additions:
+        return []
+    ids = {p["table"] for p in additions}
+    subset = {**plan, "positions": additions, "tables": [t for t in plan["tables"] if t["id"] in ids]}
+    report = finance.repair_document(root, subset, author)
+    if not set(report["corrected"]) <= {p["id"] for p in additions}:
+        raise ValueError("CHAPTER_INSERT_OUT_OF_SCOPE")
+    return report["corrected"]
+
+
 def export(shared, host, area):
     data, plan, parts = locked_source(shared, host)
     manifest = load(area / "manifest.json")
@@ -254,15 +272,23 @@ def export(shared, host, area):
             if anchor in edits:
                 changed.add(block["index"])
                 patcher.patch(paragraph, text, edits[anchor])
+    additions = insert_planned_rows(root, plan, author)
     tracked = {**parts, DOCUMENT: serialized(root)}
     if stories(tracked, False, author) != stories(parts, True):
         raise ValueError("WORD_REJECT_MISMATCH")
-    accepted = resolve_revisions(parse_xml(tracked[DOCUMENT]), True)
+    accepted = parse_xml(tracked[DOCUMENT])
+    # Compare model edits at original row coordinates, not shifted by host insertions.
+    for row in list(accepted.iter(q("tr"))):
+        if row.find(q("trPr") + "/" + q("ins")) is not None:
+            row.getparent().remove(row)
+    resolve_revisions(accepted, True)
     actual = {b["id"] + suffix: paragraph_text(p)
               for b, node in zip(blocks, accepted.find(q("body"))) for suffix, p in paragraphs(node)}
     if actual != expected or not edits.keys() <= actual.keys():
         raise ValueError("WORD_ACCEPT_MISMATCH")
-    report = {"version": VERSION, "chapters": manifest, "edited": list(edits),
+    if additions:
+        accepted = resolve_revisions(parse_xml(tracked[DOCUMENT]), True)
+    report = {"version": VERSION, "chapters": manifest, "edited": list(edits), "inserted": additions,
               "financial": check_finance(plan, accepted.find(q("body")), changed)}
     (area / "chapter-report.json").write_bytes(encode(report))
     with ZipFile(area / "tracked.docx", "x", ZIP_DEFLATED) as output:

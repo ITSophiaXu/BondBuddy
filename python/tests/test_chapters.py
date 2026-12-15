@@ -60,6 +60,9 @@ class Chapters(unittest.TestCase):
         self.plan = finance.build_plan(self.data, [
             {"file": "materials/m0.docx", "financial": False, "blocks": finance.layout_document(doc._element.body)},
             {"file": "materials/m1.docx", "financial": True, "headers": "", "blocks": finance.layout_document(new._element.body)}])
+        self.prepare()
+
+    def prepare(self):
         (self.host / "financial-plan.json").write_bytes(ch.encode(self.plan))
         self.manifest = ch.prepare(self.shared, self.host, self.area)
         self.cards = [ch.load(self.area / (item["id"] + ".json")) for item in self.manifest]
@@ -140,3 +143,26 @@ class Chapters(unittest.TestCase):
         self.source.write_bytes(b"different source")
         with self.assertRaisesRegex(ValueError, "INPUT_REVISION_CONFLICT"):
             self.export()
+
+    def test_only_host_adds_a_frozen_source_row_and_rejection_removes_it(self):
+        fact = {**self.plan["source_facts"][0], "account": "货币资金", "value": "50000",
+                "location": "docx/t/2/2/1", "order": 2}
+        self.plan["source_facts"].append(fact)
+        self.plan["positions"].append({"id": "new:0:货币资金:2025-12-31", "kind": "cell", "table": 0,
+                                       "account": "货币资金", "label": "货币资金", "scope": "consolidated",
+                                       "period": "2025-12-31", "unit": "万元", "precision": 2,
+                                       "expected": fact["value"], "action": "insert", "source": fact, "old": None})
+        self.prepare()
+        report = self.export()
+        self.assertEqual(report["inserted"], ["new:0:货币资金:2025-12-31"])
+        tracked = package(self.area / "tracked.docx")
+        self.assertEqual(stories(tracked, False, self.data["revision_author"]), stories(package(self.source), True))
+        accepted = resolve_revisions(parse_xml(tracked[ch.DOCUMENT]), True)
+        self.assertIn("5.00", [paragraph_text(p) for p in accepted.iter(q("p"))])
+
+    def test_no_chapter_is_not_a_successful_whole_document_fallback(self):
+        doc = Document()
+        doc.add_paragraph("第一节 风险因素 12")
+        doc.add_paragraph("普通段落")
+        with self.assertRaisesRegex(ValueError, "HEADINGS_MISSING"):
+            ch.docir(doc._element, {})
