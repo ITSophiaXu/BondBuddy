@@ -1,7 +1,7 @@
 import { authoringBaselinePin, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
 import { withPerformanceSpan } from '@bondbuddy/api/performance-trace';
 import { chmod,mkdir,writeFile,readFile,copyFile,lstat,realpath,rm } from 'node:fs/promises';
-import { join,resolve,extname } from 'node:path';
+import { join,resolve,extname,dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest } from '@bondbuddy/api/data';
 import { beginRunStage,checkpointStage,recordFileAuthoringCaptureOutcome } from '@bondbuddy/api/queue';
@@ -101,6 +101,14 @@ async function checkedFile(root:string,name:string,max=MAX){
   return readFile(path);
 }
 
+function knowledgeLocalPath(source:string){
+  if(!source || source.length>1024 || /[\\:\x00-\x1f\x7f]/.test(source)
+      || source.split('/').some(part=>!part||part==='.'||part==='..'||/[. ]$/.test(part)))
+    throw Error('INPUT_REVISION_CONFLICT');
+  const path=source.startsWith('knowledge/')?source:`knowledge/${source}`;
+  return path.endsWith('.md')?path:`${path}.md`;
+}
+
 export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:typeof loadUnifiedInput;config?:ReturnType<typeof loadCodexAdapterConfig>;repair?:SizeRepair;directRepair?:DirectRepair;checkpoint?:typeof checkpointStage;capture?:typeof recordFileAuthoringCaptureOutcome;beginStage?:typeof beginRunStage}={}):RunStage{
   return {name:'model_generation',replay:true,run:async ctx=>{
     const recovery=ctx.lease.checkpoint.word_pair_delivery_recovery as {attempt_no?:number}|undefined;
@@ -151,8 +159,9 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       return plan;
     };
     const priorInputRef=options.repair?.previous.files['input.json']??options.directRepair?.previous.files['input.json'];
+    const pinnedInputRef=priorInputRef??savedRecovery?.files.find(file=>file.path==='input.json');
     let priorInput:Promise<Buffer>|undefined;
-    const readPriorInput=()=>priorInput??=readAuthoringFile(ctx,priorInputRef!);
+    const readPriorInput=()=>priorInput??=readAuthoringFile(ctx,pinnedInputRef!);
     // Originals, knowledge and the locked input. In a leased run this runs once per
     // lease with cwd=shared/ (agent-readable) and host=host/ (host-only). Standalone
     // callers without a run workspace pass the attempt cwd itself.
@@ -178,9 +187,18 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         materials.push({...m.pin,filename:m.filename,path,source_information:input.manifest.authoring.source_prospectuses.find(s=>s.material_id===m.pin.material_id)??null,editing_baseline:m===source});
       }
       const knowledge=[];
+      const pinnedKnowledge=pinnedInputRef?(JSON.parse((await readPriorInput()).toString('utf8')) as {
+        knowledge?:{local_path?:string}[];
+      }).knowledge:undefined;
       for(const [i,k] of input.manifest.authoring.knowledge.entries()){
         if(digest(k.markdown)!==k.sha256)throw Error('INPUT_REVISION_CONFLICT');
-        const path=`knowledge/k${i}.md`;await writeFile(join(cwd,path),k.markdown,{mode:0o400});originals.set(path,k.sha256);
+        const namedPath=knowledgeLocalPath(k.path);
+        // Existing repairs and resumptions must retain their locked input paths.
+        const legacyPath=`knowledge/k${i}.md`;
+        const path=pinnedKnowledge?.[i]?.local_path===legacyPath?legacyPath:namedPath;
+        if(originals.has(path))throw Error('INPUT_REVISION_CONFLICT');
+        await mkdir(dirname(join(cwd,path)),{recursive:true,mode:0o700});
+        await writeFile(join(cwd,path),k.markdown,{mode:0o400,flag:'wx'});originals.set(path,k.sha256);
         knowledge.push({...k,markdown:undefined,local_path:path});
       }
       const data={version:'codex-file-input-v1',...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),revision_author:`BondBuddy-${ctx.run.input_hash.trim().slice(0,12)}`,input_hash:ctx.run.input_hash.trim(),...qualityContext(input,source),

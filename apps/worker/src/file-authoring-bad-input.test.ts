@@ -83,3 +83,108 @@ test('stage never disguises IO, cancellation or unexpected errors as a bad sourc
   const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{throw aborted;}})});
   await assert.rejects(stage.run(ctx),error=>error===aborted);
 });
+
+test('knowledge preparation preserves source names, directories and pinned bytes',async()=>{
+  const {input,ctx}=fixture(makeWorkerDocxFixture({externalLink:false}));
+  delete input.manifest.authoring.format_policy;
+  const paths=['knowledge/exchange-bonds/drafts/sse-private/README.md',
+    'knowledge/nafmii/drafts/ppn/README.md','knowledge/exchange-bonds/共通方法与差异.md',
+    'packages/domain/src/nafmii-mtn.ts'];
+  input.manifest.authoring.knowledge=paths.map(path=>({path,markdown:`Synthetic ${path}`,sha256:digest(`Synthetic ${path}`)}));
+  const root=await mkdtemp(join(tmpdir(),'bb-named-knowledge-'));
+  try{
+    const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),
+      model:options=>({name:'model_generation',run:async()=>{
+        await options.fileWorkspace!.prepare(root);
+        const locked=JSON.parse(await readFile(join(root,'input.json'),'utf8'));
+        for(const [i,k] of input.manifest.authoring.knowledge.entries()){
+          const expected=k.path.startsWith('knowledge/')?k.path:`knowledge/${k.path}.md`;
+          assert.equal(locked.knowledge[i].path,k.path);
+          assert.equal(locked.knowledge[i].local_path,expected);
+          assert.equal(await readFile(join(root,expected),'utf8'),k.markdown);
+          assert.equal(locked.knowledge[i].sha256,digest(await readFile(join(root,expected))));
+        }
+        await assert.rejects(readFile(join(root,'knowledge/k0.md')),{code:'ENOENT'});
+        return {kind:'done',value:'synthetic knowledge prepared'};
+      }})});
+    assert.equal((await stage.run(ctx)).kind,'done');
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('knowledge source paths cannot escape or collide in the workspace',async()=>{
+  for(const path of ['../outside.md','/outside.md','knowledge/../outside.md',
+    'knowledge//guide.md','C:/outside.md','knowledge\\guide.md','knowledge/guide.md\n','knowledge/guide./test.md']){
+    const {input,ctx}=fixture(makeWorkerDocxFixture({externalLink:false}));
+    delete input.manifest.authoring.format_policy;
+    const markdown='Synthetic unsafe knowledge path';
+    input.manifest.authoring.knowledge=[{path,markdown,sha256:digest(markdown)}];
+    const root=await mkdtemp(join(tmpdir(),'bb-unsafe-knowledge-'));
+    try{
+      const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),
+        model:options=>({name:'model_generation',run:async()=>{
+          await options.fileWorkspace!.prepare(root);
+          assert.fail(`Accepted unsafe source path: ${JSON.stringify(path)}`);
+        }})});
+      await assert.rejects(stage.run(ctx),/INPUT_REVISION_CONFLICT/);
+    }finally{await rm(root,{recursive:true,force:true});}
+  }
+  const {input,ctx}=fixture(makeWorkerDocxFixture({externalLink:false}));
+  delete input.manifest.authoring.format_policy;
+  const markdown='Synthetic duplicate knowledge';
+  input.manifest.authoring.knowledge=['guide.md','knowledge/guide.md'].map(path=>({path,markdown,sha256:digest(markdown)}));
+  const root=await mkdtemp(join(tmpdir(),'bb-duplicate-knowledge-'));
+  try{
+    const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),
+      model:options=>({name:'model_generation',run:async()=>{
+        await options.fileWorkspace!.prepare(root);assert.fail('Duplicate knowledge destination accepted');
+      }})});
+    await assert.rejects(stage.run(ctx),/INPUT_REVISION_CONFLICT/);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('knowledge recovery keeps pinned legacy and named paths without accepting changed inputs',async()=>{
+  const {input,ctx}=fixture(makeWorkerDocxFixture({externalLink:false}));
+  delete input.manifest.authoring.format_policy;
+  const markdown='Synthetic recovery knowledge',path='knowledge/exchange-bonds/drafts/sse-private/README.md';
+  input.manifest.authoring.knowledge=[{path,markdown,sha256:digest(markdown)}];
+  const root=await mkdtemp(join(tmpdir(),'bb-knowledge-recovery-'));
+  let initial:Buffer|undefined;
+  const prepare=(directory:string)=>fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),
+    model:options=>({name:'model_generation',run:async()=>{
+      await options.fileWorkspace!.prepare(directory);
+      initial=await readFile(join(directory,'input.json'));
+      return {kind:'done',value:'synthetic recovery prepared'};
+    }})});
+  try{
+    await prepare(root).run(ctx);
+    const original=initial!;
+    const get=ctx.blobs.getIfExistsBounded.bind(ctx.blobs);
+    for(const mode of ['legacy','named','changed'] as const){
+      const locked=JSON.parse(original.toString('utf8'));
+      const localPath=mode==='named'?path:'knowledge/k0.md';
+      locked.knowledge[0].local_path=localPath;
+      if(mode==='changed')locked.knowledge[0].sha256='b'.repeat(64);
+      const bytes=Buffer.from(JSON.stringify(locked)),sha256=digest(bytes),attempt='saved-attempt',logical='file-authoring-v1';
+      const key=`owners/owner/projects/project/runs/synthetic-run/file-authoring/recovery/${attempt}/${sha256}/input.json`;
+      const deadline='2030-01-01T00:00:00.000Z';
+      ctx.blobs.getIfExistsBounded=async(objectKey,max)=>objectKey===key?bytes:get(objectKey,max);
+      ctx.lease.checkpoint={
+        stages:{file_authoring_recovery:{version:'file-authoring-recovery-v1',input_hash:ctx.run.input_hash,
+          attempt_id:attempt,logical_call_id:logical,deadline_at:deadline,
+          files:[{path:'input.json',key,sha256,byte_size:bytes.length}]}},
+        operator_reconciliations:{[attempt]:{decision:'retry_unknown_usage',reason_code:'file_authoring_context_rotation',
+          attempt_id:attempt,logical_call_id:logical,deadline_at:deadline}},
+      };
+      const directory=await mkdtemp(join(tmpdir(),'bb-knowledge-resumed-'));
+      try{
+        const result=await prepare(directory).run(ctx);
+        if(mode==='changed')assert.deepEqual(result,{kind:'fail',code:'INPUT_REVISION_CONFLICT'});
+        else{
+          assert.equal(result.kind,'done');
+          assert.deepEqual(await readFile(join(directory,'input.json')),bytes);
+          assert.equal(await readFile(join(directory,localPath),'utf8'),markdown);
+        }
+      }finally{await rm(directory,{recursive:true,force:true});}
+    }
+  }finally{await rm(root,{recursive:true,force:true});}
+});

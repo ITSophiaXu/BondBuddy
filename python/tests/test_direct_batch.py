@@ -69,12 +69,19 @@ class DirectBatchTests(unittest.TestCase):
         shared.mkdir()
         for name in ('materials', 'knowledge'):
             (self.root / name).rename(shared / name)
+        named_knowledge = ['knowledge/exchange-bonds/drafts/sse-private/README.md',
+                           'knowledge/exchange-bonds/共通方法与差异.md']
+        for path in named_knowledge:
+            target = shared / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('Synthetic named knowledge', encoding='utf-8')
         writer = PdfWriter()
         writer.add_blank_page(width=200, height=200)
         writer.write(shared / 'materials/m2.pdf')
         files = {p.relative_to(shared).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in shared.glob('*/*')}
+                 for p in shared.rglob('*') if p.is_file()}
         data = json.loads((self.root / 'input.json').read_bytes())
+        data['knowledge'].extend({'local_path': path} for path in named_knowledge)
         data.update(input_hash='a'*64, version='codex-file-input-v1', baseline_sha256=files[data['baseline_path']])
         data['materials'].append({'path': 'materials/m2.pdf'})
         for item in data['materials'] + data['knowledge']:
@@ -109,6 +116,9 @@ class DirectBatchTests(unittest.TestCase):
             self.assertEqual(fixed_edit.load_input(task / 'input.json')[1], (shared / data['baseline_path']).resolve())
             ref = {'path': 'knowledge/k0.md', 'sha256': files['knowledge/k0.md']}
             self.assertEqual(continuation.reference_status(task, ref, data), 'current')
+            for path in named_knowledge:
+                self.assertEqual(shared_input(task, path), shared / path)
+                self.assertEqual(continuation.reference_status(task, {'path': path, 'sha256': files[path]}, data), 'current')
             (task / 'scratch/edit-plan.json').write_text(json.dumps({'version': 'direct-batch-v1', 'operations': [
                 {'location': 'docx/p/0', 'old': '2023年末资产总额100万元', 'new': '2025年末资产总额120万元'}]}))
             apply(task, 'scratch/edit-plan.json')
@@ -116,7 +126,9 @@ class DirectBatchTests(unittest.TestCase):
         self.assertFalse((task / 'scratch/direct-material-index.jsonl').exists())
         self.assertFalse((task / 'scratch/.host-financial-occurrences.json').exists())
         self.assertEqual((shared / name).stat().st_ino, before.st_ino)
-        for path in ('../host/financial-plan.json', 'materials/m99.docx', 'materials/../knowledge/k0.md'):
+        for path in ('../host/financial-plan.json', 'materials/m99.docx', 'materials/../knowledge/k0.md',
+                     'knowledge/exchange-bonds/../k0.md', 'knowledge//k0.md', 'knowledge/not-pinned.md',
+                     'knowledge/exchange-bonds/drafts/sse-private/./README.md'):
             with self.assertRaises(ValueError):
                 shared_input(task, path)
         # A link redirected elsewhere is refused even when the bytes are identical.

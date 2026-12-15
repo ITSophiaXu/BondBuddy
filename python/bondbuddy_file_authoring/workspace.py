@@ -23,7 +23,7 @@ from pathlib import Path
 
 BINDING_FILE = 'shared-inputs.json'
 LINKS = ('materials', 'knowledge', 'data')
-NAME = re.compile(r'materials/m\d+\.[a-z0-9]+|knowledge/k\d+\.md|data/direct-material-index\.jsonl')
+NAME = re.compile(r'materials/m\d+\.[a-z0-9]+|knowledge/[^\\:\x00-\x1f\x7f]+\.md|data/direct-material-index\.jsonl')
 
 
 def _regular(path, limit):
@@ -52,7 +52,9 @@ def shared_input(root, logical):
     if not manifest.exists() and not manifest.is_symlink():
         return None  # Flat workspace: the caller's own checks apply.
     if (not (root.parent.parent.name == 'tasks' and root.name.startswith('attempt-'))
-            or root != root.resolve() or not isinstance(logical, str) or not NAME.fullmatch(logical)):
+            or root != root.resolve() or not isinstance(logical, str) or len(logical) > 1040
+            or not NAME.fullmatch(logical)
+            or any(not part or part in ('.', '..') or part.endswith(('.', ' ')) for part in logical.split('/'))):
         raise ValueError('AUTHORING_SHARED_INPUT_UNSAFE')
     mapping = json.loads(_regular(manifest, 2 << 20).read_bytes())
     locked = _regular(root / 'input.json', 32 << 20).read_bytes()

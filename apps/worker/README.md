@@ -13,6 +13,10 @@ that could not be measured after a failed subprocess remain `null`; price remain
 
 当前目录（`<work_root>/file-authoring/runs/run-*/`，租约内首次使用时创建，租约结束时删除）：
 
+新建工作区的目录名为 `run-<真实 Run ID>-<6位随机后缀>`，可直接关联数据库 Run。
+随机后缀仍由 `mkdtemp` 创建，确保同一个 Run 的不同租约不复用物理工作区。
+容量统计和遗留回收兼容旧的 `run-<6位随机值>`；已有目录不改名。
+
 | 路径 | 内容 | 模型权限 |
 | --- | --- | --- |
 | `shared/materials`、`shared/knowledge`、`shared/data` | 原件、知识、直编索引，每租约准备一次 | 只读 |
@@ -20,7 +24,33 @@ that could not be measured after a failed subprocess remain `null`; price remain
 | `tasks/<任务>/attempt-*/` | 单次尝试的 cwd；其中 `materials/`、`knowledge/`、`data/` 是指向 `shared/` 的目录链接 | 仅 `scratch/`、`output/` 可写 |
 
 提示词和工具继续使用 `materials/m0.docx` 等相对路径，不需要路径映射。
+新 File Authoring 任务保留知识文件的原名及仓库相对目录，例如
+`knowledge/exchange-bonds/drafts/sse-private/README.md`，不再编号为 `k0.md`。
+非 Markdown 源生成的知识正文保留源路径并追加 `.md`，放在 `knowledge/` 下。
+正文及 SHA256 仍取自锁定输入，不会补入链接指向的其他知识文件；
+已有修复或续跑保留其输入快照中的旧编号路径，正在运行及已保留的目录不改名。
 设计、安全约束和容量参数见 [File Authoring 工作区](../../docs/architecture/file-authoring-workspace.md)。
+
+### 本地测试保留工作区
+
+仅测试环境支持显式设置 worker 环境变量：
+
+```text
+NODE_ENV=test
+BB_TEST_KEEP_AUTHORING_WORKSPACE=1
+```
+
+未设置、空值或 `0` 保持原来的自动清理；`1` 必须同时设置 `NODE_ENV=test`，
+其他值或非测试环境启用会抛出 `AUTHORING_WORKSPACE_CONFIG_INVALID`。
+开关在租约工作区创建时读取，保留该 Run 的共享输入、宿主文件和各次 Attempt（含失败、取消时已写入的内容），
+不改变沙箱读写权限；Adapter 私有的 `home/`、`codex-home/` 和认证链接仍按原逻辑删除。
+结束时输出 `authoring_workspace_retained_for_test` 日志及真实目录路径，并正常释放锁。
+
+保留目录不改名，确保其中指向共享输入的绝对链接仍有效。
+`.owner.lock` 中的 `retained_for_test` 标记使后续孤儿回收跳过该目录，即使之后关闭开关；
+目录仍占用磁盘及工作区容量配额。检查完成后须确认任务已结束，再手动删除日志指出的那个 Run 目录，
+不要删除整个工作区卷。保留内容包含客户材料，只在受控本地环境查看，不公开或提交到 Git。
+该开关不能恢复此前已经清理的目录；源码修改也不会自动更新已经构建的测试镜像。
 
 ## Running the tests
 

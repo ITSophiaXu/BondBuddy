@@ -19,7 +19,7 @@ ${BB_PARSE_STAGING_DIR 或 config.work_root}/file-authoring/
 │   └── codex-home/
 └── runs/
     ├── .admission.lock                仅串行化准入、过期清理和根删除
-    └── run-<随机值>/                  仅宿主持有，名称不是可恢复标识
+    └── run-<真实Run ID>-<随机值>/     仅宿主持有，随机后缀隔离各次租约
         ├── .owner.lock
         ├── shared/                    只能包含下面三个目录（SHARED_DIRECTORIES），整体授予沙箱只读
         │   ├── materials/m0.docx …    原始文件，含授权续改成果
@@ -149,7 +149,7 @@ flowchart TB
 
 | 函数 | 作用 |
 | --- | --- |
-| `FileAuthoringWorkspace`（`load` / `open` / `close`） | 绑定本次租约；输入只加载一次；`open` 首次准入并准备 `shared/`，之后每次核对指纹、检查 `shared/` 白名单并发放空的尝试目录；`close` 等待尝试释放后删除整个 Run 根。 |
+| `FileAuthoringWorkspace`（`load` / `open` / `close`） | 绑定本次租约；输入只加载一次；`open` 首次准入并准备 `shared/`，之后每次核对指纹、检查 `shared/` 白名单并发放空的尝试目录；`close` 等待尝试释放后默认删除整个 Run 根，显式测试保留开关例外，锁仍正常释放。 |
 | `admit` · `reserveBytes` · `workspaceLimits` | 在 `.admission.lock` 下统计活跃根与预留、清理过期遗留根，按可配置的上限、预留和最低空闲判断是否准入。 |
 | `openAttempt` · `prepareInputs` | 编制阶段交给 Adapter 的回调：前者向工作区申请尝试，后者在首次准入时把原件、知识、直编索引写入 `shared/`，锁定输入与财务清单写入 `host/`。 |
 | `prepare(cwd)` · `attempt.link()` · `writeSharedBinding` | 每次尝试：建立三个目录链接，写入 `input.json`、`shared-inputs.json`（共享文件摘要）、提示词、辅助脚本和模板清单。 |
@@ -157,6 +157,9 @@ flowchart TB
 | `sharedImage` · `shared_input` | Agent 侧读取共享文件的唯一例外入口：名称须在绑定文件和锁定输入中登记，链接须仍指向本 Run 的 `shared/`。 |
 | `verifyInputs` · `collect` · `saveFileAuthoringRecovery` | 收集前核对共享文件与每轮写入的只读文件未变；失败快照保留宿主财务清单，不保存可写索引。 |
 | `removeAttempt` | 先解除目录链接再删除尝试目录，避免删除时进入 `shared/`。 |
+
+新建工作区的物理根名称包含真实 Run ID 和独立随机后缀，用于关联业务记录但不作为恢复标识。
+同一个 Run 换租约时仍创建新根，不复用旧目录；准入和遗留回收同时识别旧的纯随机名称与新名称。
 
 ## 输入、路径和权限
 

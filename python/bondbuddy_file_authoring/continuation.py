@@ -283,7 +283,7 @@ def reference_root(root, path):
         except ValueError:
             fail('PATH_UNSAFE')
         if shared:
-            return shared.parent.parent
+            return shared.parents[len(Path(path).parts) - 1]
     return root
 
 

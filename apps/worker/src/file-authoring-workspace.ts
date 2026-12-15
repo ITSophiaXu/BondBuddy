@@ -1,9 +1,9 @@
 /**
  * Run workspace for File Authoring model attempts. It exists for one claimed
- * lease (created on first use, removed when the lease ends) and is never stored
- * in a checkpoint.
+ * lease (created on first use, normally removed when the lease ends) and is never
+ * stored in a checkpoint. Explicit local tests may retain it for inspection.
  *
- *   <work_root>/file-authoring/runs/run-XXXXXX/
+ *   <work_root>/file-authoring/runs/run-<run-id>-XXXXXX/
  *     .owner.lock            held (kernel lock) while the lease is alive
  *     shared/                prepared once per lease; agents may only read it
  *       materials/ knowledge/ data/          exactly SHARED_DIRECTORIES
@@ -35,6 +35,11 @@ export const SHARED_DIRECTORIES=['materials','knowledge','data'] as const;
 export const SHARED_BINDING_FILE='shared-inputs.json';
 const ownerFile='.owner.lock';
 const MiB=1024*1024;
+const managedRoot=/^run-(?:[a-zA-Z0-9_-]{1,128}-)?[A-Za-z0-9]{6}$/;
+
+function safeSegment(value:string){
+  return value.length>0 && value.length<=128 && !/[^a-zA-Z0-9_-]/.test(value);
+}
 
 /**
  * Capacity limits for concurrent run workspaces on one worker volume. Defaults
@@ -119,7 +124,8 @@ export function reserveBytes(sizes:(number|undefined)[],unknown:number,limits:Wo
 
 // Serialize admission and orphan collection only. A live root holds a separate
 // kernel lock even during a long pause in the host process.
-async function admit(base:string,reserve:number,limits:WorkspaceLimits) {
+async function admit(base:string,runId:string,reserve:number,limits:WorkspaceLimits,keepForTest:boolean) {
+  if(!safeSegment(runId))throw Error('AUTHORING_WORKSPACE_UNSAFE');
   await mkdir(base,{recursive:true,mode:0o700});
   await privateDirectory(base);
   const admission=await lockFile(join(base,'.admission.lock'),true,true);
@@ -127,7 +133,7 @@ async function admit(base:string,reserve:number,limits:WorkspaceLimits) {
   try {
     let count=0,outstanding=0;
     for(const name of await readdir(base)){
-      if(!/^run-[A-Za-z0-9]{6}$/.test(name))continue;
+      if(managedRoot.exec(name)?.[0]!==name)continue;
       const root=join(base,name);
       await privateDirectory(root);
       const marker=join(root,ownerFile);
@@ -142,16 +148,17 @@ async function admit(base:string,reserve:number,limits:WorkspaceLimits) {
       try {
         const owner=JSON.parse(await readFile(marker,'utf8'));
         if(owner.name!==name||!Number.isSafeInteger(owner.reserve)||owner.reserve<0)throw Error('AUTHORING_WORKSPACE_UNSAFE');
-        if(lock)await rm(root,{recursive:true});
+        if(lock && owner.retained_for_test!==true)await rm(root,{recursive:true});
         else {count++;outstanding+=owner.reserve;}
       } finally {await lock?.release();}
     }
     const disk=await statfs(base);
     if(count>=limits.maxRuns || disk.bavail*disk.bsize-outstanding<limits.minimumFreeBytes+reserve)throw Error('AUTHORING_WORKSPACE_CAPACITY');
-    const root=await mkdtemp(join(base,'run-'));
+    const root=await mkdtemp(join(base,`run-${runId}-`));
     try {
       const marker=join(root,ownerFile);
-      await writeFile(marker,JSON.stringify({name:basename(root),reserve}),{flag:'wx',mode:0o600});
+      await writeFile(marker,JSON.stringify({name:basename(root),reserve,
+        ...(keepForTest?{retained_for_test:true}:{})}),{flag:'wx',mode:0o600});
       const owner=await lockFile(marker,true);
       if(!owner)throw Error('AUTHORING_WORKSPACE_UNAVAILABLE');
       return {root,owner};
@@ -171,6 +178,7 @@ async function removeAttempt(cwd:string){
 export class FileAuthoringWorkspace {
   private readonly key:string;
   private readonly signal:AbortSignal;
+  private readonly keepForTest:boolean;
   private allocation?:ReturnType<typeof admit>;
   private preparation?:Promise<PreparedInputs>;
   private readonly identities=new Map<string,string>();
@@ -178,9 +186,13 @@ export class FileAuthoringWorkspace {
   private readonly pending=new Set<Promise<void>>();
   private closing?:Promise<void>;
 
-  constructor(ctx:Context,private readonly limits?:WorkspaceLimits){
+  constructor(ctx:Context,private readonly limits?:WorkspaceLimits,env:NodeJS.ProcessEnv=process.env){
     this.key=binding(ctx);
     this.signal=ctx.signal;
+    const keep=env.BB_TEST_KEEP_AUTHORING_WORKSPACE;
+    if(keep!==undefined && keep!=='' && keep!=='0' && (keep!=='1' || env.NODE_ENV!=='test'))
+      throw Error('AUTHORING_WORKSPACE_CONFIG_INVALID');
+    this.keepForTest=keep==='1';
   }
 
   /** Reject use from another lease, a changed run input, or after close(). */
@@ -205,19 +217,19 @@ export class FileAuthoringWorkspace {
   async open(ctx:Context,options:OpenAttemptOptions):Promise<IssuedAttempt>{
     this.check(ctx);
     const {base,task,materialBytes,prepare}=options;
-    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(task))throw Error('AUTHORING_WORKSPACE_UNSAFE');
+    if(!safeSegment(task))throw Error('AUTHORING_WORKSPACE_UNSAFE');
     let finish!:()=>void;
     const done=new Promise<void>(resolve=>{finish=resolve;});
     this.pending.add(done);
     let cwd:string|undefined,cleanup:Promise<void>|undefined;
     const release=()=>cleanup??=(async()=>{
-      try {if(cwd)await removeAttempt(cwd);}
+      try {if(cwd && !this.keepForTest)await removeAttempt(cwd);}
       finally {this.pending.delete(done);finish();}
     })();
     try {
       const limits=this.limits??workspaceLimits();
       const reserve=reserveBytes(materialBytes,100*MiB,limits);
-      const {root}=await (this.allocation??=admit(join(base,'runs'),reserve,limits));
+      const {root}=await (this.allocation??=admit(join(base,'runs'),ctx.run.id,reserve,limits,this.keepForTest));
       this.check(ctx);
       const shared=join(root,'shared'),host=join(root,'host');
       const inputs=await (this.preparation??=(async()=>{
@@ -252,7 +264,7 @@ export class FileAuthoringWorkspace {
     } catch(error){await release();throw error;}
   }
 
-  /** Wait for open attempts to be released, then remove the run root. */
+  /** Drain attempts and release locks; explicit local tests retain the run root. */
   close(){
     return this.closing??=(async()=>{
       await Promise.all(this.pending);
@@ -261,6 +273,10 @@ export class FileAuthoringWorkspace {
       if(!allocation)return;
       const {root,owner}=allocation;
       try {
+        if(this.keepForTest){
+          console.warn(JSON.stringify({event:'authoring_workspace_retained_for_test',path:root}));
+          return;
+        }
         const admission=await lockFile(join(root,'..','.admission.lock'),true);
         if(!admission)throw Error('AUTHORING_WORKSPACE_UNAVAILABLE');
         try {await rm(root,{recursive:true,force:true});} finally {await admission.release();}

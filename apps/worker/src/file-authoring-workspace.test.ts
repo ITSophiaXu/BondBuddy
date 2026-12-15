@@ -2,20 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,readdir,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {basename,join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {FileAuthoringWorkspace,SHARED_DIRECTORIES,workspaceLimits,type OpenAttemptOptions,type WorkspaceLimits} from './file-authoring-workspace.js';
+import {fileURLToPath} from 'node:url';
+import {FileAuthoringWorkspace,SHARED_DIRECTORIES,workspaceLimits,type IssuedAttempt,type OpenAttemptOptions,type WorkspaceLimits} from './file-authoring-workspace.js';
 import {filePermissionArgs} from './codex-file-permissions.js';
+import {lockFile} from './parse-staging.js';
+import {loadCodexAdapterConfig,runContainedModelCall} from './codex-adapter.js';
+import {MemoryCodexJournal} from './codex-memory-journal.js';
 import type {StageContext} from './run-pipeline.js';
 
 const limits:WorkspaceLimits={maxRuns:64,minimumFreeBytes:1024*1024,headroomBytes:1024,staleMs:30*60*1000};
+const runId='11111111-1111-4111-8111-111111111111';
 
-function lease(overrides:Partial<WorkspaceLimits>={}){
+function lease(overrides:Partial<WorkspaceLimits>={},env:NodeJS.ProcessEnv={},id=runId){
   const controller=new AbortController();
-  const ctx={run:{id:'run',owner_user_id:'owner',project_id:'project',input_revision:1,input_hash:'a'.repeat(64)},
-    lease:{owner:'owner',runId:'run',jobId:'job',token:'lease'},signal:controller.signal} as StageContext;
-  const workspace=new FileAuthoringWorkspace(ctx,{...limits,...overrides});
+  const ctx={run:{id,owner_user_id:'owner',project_id:'project',input_revision:1,input_hash:'a'.repeat(64)},
+    lease:{owner:'owner',runId:id,jobId:'job',token:'lease'},signal:controller.signal} as StageContext;
+  const workspace=new FileAuthoringWorkspace(ctx,{...limits,...overrides},env);
   const open=(base:string,task:string,prepare:OpenAttemptOptions['prepare'],materialBytes:(number|undefined)[]=[])=>
     workspace.open(ctx,{base,task,materialBytes,prepare});
   return {ctx,controller,workspace,open};
@@ -27,6 +32,156 @@ test('capacity limits default to 64 runs and 384 MiB, and reject invalid overrid
   assert.deepEqual([custom.maxRuns,custom.minimumFreeBytes,custom.headroomBytes],[8,1024*1024*1024,16*1024*1024]);
   for(const value of ['0','-1','1.5','many'])
     assert.throws(()=>workspaceLimits({BB_AUTHORING_WORKSPACE_MAX_RUNS:value}),/AUTHORING_WORKSPACE_CONFIG_INVALID/);
+});
+
+test('workspace retention requires an explicit test environment and a valid switch',()=>{
+  for(const env of [
+    {BB_TEST_KEEP_AUTHORING_WORKSPACE:'1'},
+    {NODE_ENV:'production',BB_TEST_KEEP_AUTHORING_WORKSPACE:'1'},
+    {NODE_ENV:'test',BB_TEST_KEEP_AUTHORING_WORKSPACE:'true'}
+  ])assert.throws(()=>lease({},env),/AUTHORING_WORKSPACE_CONFIG_INVALID/);
+});
+
+test('workspace names expose the real Run ID without sharing roots between leases',
+  {skip:process.platform!=='linux'},async()=>{
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+  const first=lease(),second=lease();
+  const attempts:IssuedAttempt[]=[];
+  const prepare=async()=>({lockedInput:Buffer.from('{}'),hashes:new Map<string,string>()});
+  try{
+    const a=await first.open(base,'test',prepare);attempts.push(a);
+    const b=await second.open(base,'test',prepare);attempts.push(b);
+    for(const attempt of [a,b]){
+      const name=basename(resolve(attempt.shared,'..'));
+      assert.equal(name.slice(0,-6),`run-${runId}-`);
+      assert.match(name.slice(-6),/^[A-Za-z0-9]{6}$/);
+      assert.equal(JSON.parse(await readFile(join(attempt.shared,'../.owner.lock'),'utf8')).name,name);
+    }
+    assert.notEqual(a.shared,b.shared);
+  }finally{
+    await Promise.all(attempts.map(attempt=>attempt.release()));
+    await Promise.all([first.workspace.close(),second.workspace.close()]);
+    await rm(base,{recursive:true,force:true});
+  }
+});
+
+test('unsafe Run IDs cannot create workspace paths',{skip:process.platform!=='linux'},async()=>{
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+  try{
+    for(const id of ['', '../outside', '..\\outside', '/absolute', 'x/y', 'x\\y', 'x\n', 'x\r', 'x'.repeat(129)]){
+      const {workspace,open}=lease({},{},id);
+      try{
+        await assert.rejects(open(base,'test',
+          async()=>({lockedInput:Buffer.from('{}'),hashes:new Map<string,string>()})),/AUTHORING_WORKSPACE_UNSAFE/);
+      }finally{await workspace.close();}
+    }
+    assert.deepEqual(await readdir(base),[]);
+  }finally{await rm(base,{recursive:true,force:true});}
+});
+
+test('test retention preserves attempts and links, releases locks and prevents stale collection',
+  {skip:process.platform!=='linux'},async()=>{
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+  const {workspace,open}=lease({},{NODE_ENV:'test',BB_TEST_KEEP_AUTHORING_WORKSPACE:'1'});
+  const capped=lease({maxRuns:1}),next=lease();
+  const attempts:Awaited<ReturnType<typeof open>>[]=[];
+  let builds=0;
+  const prepare=async(shared:string)=>{
+    builds++;
+    await writeFile(join(shared,'materials/m0.txt'),'synthetic',{mode:0o400});
+    return {lockedInput:Buffer.from('{}'),hashes:new Map<string,string>()};
+  };
+  try{
+    const a=await open(base,'test',prepare);attempts.push(a);
+    await a.link();
+    await mkdir(join(a.cwd,'scratch'));
+    await writeFile(join(a.cwd,'scratch/progress.txt'),'kept');
+    await a.release();
+    assert.equal(await readFile(join(a.cwd,'scratch/progress.txt'),'utf8'),'kept');
+    const b=await open(base,'test',prepare);attempts.push(b);
+    await b.link();
+    assert.notEqual(a.cwd,b.cwd);
+    assert.equal(builds,1);
+    await b.release();
+    await workspace.close();
+    const marker=join(a.shared,'../.owner.lock');
+    assert.equal(JSON.parse(await readFile(marker,'utf8')).retained_for_test,true);
+    const owner=await lockFile(marker,false);
+    assert.ok(owner);
+    await owner.release();
+    await utimes(marker,0,0);
+    await assert.rejects(capped.open(base,'test',prepare),/AUTHORING_WORKSPACE_CAPACITY/);
+    const ordinary=await next.open(base,'test',prepare);attempts.push(ordinary);
+    assert.equal(await readFile(join(a.cwd,'materials/m0.txt'),'utf8'),'synthetic');
+    assert.equal((await stat(join(a.shared,'materials/m0.txt'))).mode&0o777,0o400);
+    assert.equal(await readFile(join(b.cwd,'materials/m0.txt'),'utf8'),'synthetic');
+    await ordinary.release();
+    await next.workspace.close();
+    await assert.rejects(stat(ordinary.shared),{code:'ENOENT'});
+  }finally{
+    await Promise.all(attempts.map(attempt=>attempt.release()));
+    await Promise.all([workspace.close(),capped.workspace.close(),next.workspace.close()]);
+    await rm(base,{recursive:true,force:true});
+  }
+});
+
+test('test retention also preserves failed and cancelled preparation for inspection',
+  {skip:process.platform!=='linux'},async()=>{
+  for(const cancel of [false,true]){
+    const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+    const {controller,workspace,open}=lease({},{NODE_ENV:'test',BB_TEST_KEEP_AUTHORING_WORKSPACE:'1'});
+    try{
+      await assert.rejects(open(base,'test',async shared=>{
+        await writeFile(join(shared,'materials/incomplete'),'partial');
+        if(!cancel)throw Error('DATA_UNAVAILABLE');
+        controller.abort();
+        return {lockedInput:Buffer.from('{}'),hashes:new Map<string,string>()};
+      }),cancel?/abort/i:/DATA_UNAVAILABLE/);
+      await workspace.close();
+      const name=(await readdir(join(base,'runs'))).find(name=>name.startsWith('run-'));
+      assert.ok(name);
+      assert.equal(await readFile(join(base,'runs',name,'shared/materials/incomplete'),'utf8'),'partial');
+    }finally{await workspace.close();await rm(base,{recursive:true,force:true});}
+  }
+});
+
+test('the adapter removes private homes and its auth link while retaining the document workspace',
+  {skip:process.platform!=='linux'},async()=>{
+  const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
+  const {workspace,open}=lease({},{NODE_ENV:'test',BB_TEST_KEEP_AUTHORING_WORKSPACE:'1'});
+  const issued:{attempt?:IssuedAttempt}={};
+  const auth=join(base,'synthetic-auth.json');
+  try{
+    await writeFile(auth,'{"synthetic":true}',{mode:0o600});
+    const config={...loadCodexAdapterConfig({BB_CODEX_AUTH_FILE:auth}),
+      command:[process.execPath,fileURLToPath(new URL('../test-fixtures/codex/fake-file-authoring.mjs',import.meta.url))],
+      work_root:base,authoring_timeout_ms:5000};
+    const result=await runContainedModelCall({
+      owner_user_id:'owner',project_id:'project',job_id:'job',run_id:runId,trace_id:runId,
+      logical_call_id:'file-authoring-v1',prompt_snapshot_ref:'synthetic-prompt',
+      prompt:'SCENARIO:file_done',output:{kind:'text'},result_schema_version:'synthetic-file-v1',
+      fileWorkspace:{
+        openAttempt:async()=>issued.attempt=await open(base,'test',
+          async()=>({lockedInput:Buffer.from('{}'),hashes:new Map<string,string>()})),
+        prepare:async cwd=>{
+          assert.ok(issued.attempt);
+          await issued.attempt.link();
+          for(const dir of ['scratch','output'])await mkdir(join(cwd,dir));
+          await writeFile(join(cwd,'input.json'),'{}');
+          const privateRoot=(await readdir(base)).find(name=>name.startsWith('attempt-'));
+          assert.ok(privateRoot);
+          assert.ok((await stat(join(base,privateRoot,'home'))).isDirectory());
+          assert.equal(await readFile(join(base,privateRoot,'codex-home/auth.json'),'utf8'),'{"synthetic":true}');
+        },
+        collect:async cwd=>({file:await readFile(join(cwd,'output/fixture.txt'),'utf8')})
+      }
+    },new MemoryCodexJournal(),config);
+    assert.equal(result.status,'completed');
+    await workspace.close();
+    assert.ok(issued.attempt);
+    assert.equal(await readFile(join(issued.attempt.cwd,'output/fixture.txt'),'utf8'),'synthetic file');
+    assert.deepEqual((await readdir(base)).sort(),['runs','synthetic-auth.json']);
+  }finally{await issued.attempt?.release();await workspace.close();await rm(base,{recursive:true,force:true});}
 });
 
 test('the sandbox may read only the shared/ of the run that owns the attempt',()=>{
@@ -118,19 +273,21 @@ test('admission honours the configured run limit',{skip:process.platform!=='linu
 test('admission removes an abandoned root but a changed original cannot be lent to a retry',{skip:process.platform!=='linux'},async()=>{
   const {workspace,open}=lease();
   const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
-  const orphan=join(base,'runs/run-old123');
+  const orphans=['run-old123',`run-${runId}-old456`].map(name=>join(base,'runs',name));
   try{
-    await mkdir(orphan,{mode:0o700,recursive:true});
-    const marker=join(orphan,'.owner.lock');
-    await writeFile(marker,JSON.stringify({name:'run-old123',reserve:1024}),{mode:0o600});
-    await utimes(marker,0,0);
+    for(const orphan of orphans){
+      await mkdir(orphan,{mode:0o700,recursive:true});
+      const marker=join(orphan,'.owner.lock');
+      await writeFile(marker,JSON.stringify({name:basename(orphan),reserve:1024}),{mode:0o600});
+      await utimes(marker,0,0);
+    }
     const prepare=async(shared:string)=>{
       await writeFile(join(shared,'materials/m0.txt'),'synthetic');
       return {lockedInput:Buffer.from('{}'),hashes:new Map([['materials/m0.txt','synthetic']])};
     };
     const task=await open(base,'test',prepare);
     await task.release();
-    await assert.rejects(stat(orphan),{code:'ENOENT'});
+    for(const orphan of orphans)await assert.rejects(stat(orphan),{code:'ENOENT'});
     await writeFile(join(task.shared,'materials/m0.txt'),'changed');
     await assert.rejects(open(base,'test',prepare),/INPUT_REVISION_CONFLICT/);
   }finally{await workspace.close();await rm(base,{recursive:true,force:true});}
@@ -158,10 +315,11 @@ test('failed or cancelled preparation never publishes a partial attempt',{skip:p
 });
 
 const sandbox=process.env.BONDBUDDY_TEST_CODEX_SANDBOX;
-test('real Linux sandbox reads one inode through the links but cannot open host or peer files',
+for(const keep of [false,true])
+test(`real Linux sandbox reads shared inputs but denies host/peer access (retention ${keep?'on':'off'})`,
   {skip:process.platform!=='linux'||!sandbox},async()=>{
   const base=await mkdtemp(join(tmpdir(),'bb-workspace-'));
-  const {workspace,open}=lease();
+  const {workspace,open}=lease({},keep?{NODE_ENV:'test',BB_TEST_KEEP_AUTHORING_WORKSPACE:'1'}:{});
   const prepare=async(shared:string,host:string)=>{
     await writeFile(join(shared,'materials/m0.txt'),'synthetic');
     await writeFile(join(host,'financial-plan.json'),'host');
