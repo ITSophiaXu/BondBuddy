@@ -52,7 +52,7 @@ jobs:
       - name: Signup, topup and historical rights regression
         run: |
           set -o pipefail
-          node --test apps/api/dist/signup-trial-topup.pg.test.js apps/api/dist/account.test.js apps/api/dist/payments.pg.test.js apps/api/dist/payment-refunds.pg.test.js apps/api/dist/payment-reconciliation.pg.test.js apps/api/dist/subscriptions.pg.test.js apps/api/dist/subscriptions-annual.pg.test.js apps/api/dist/subscription-changes.pg.test.js | tee "$RUNNER_TEMP/signup-trial.tap"
+          node --test apps/api/dist/m4-task-intent.test.js apps/api/dist/signup-trial-topup.pg.test.js apps/api/dist/account.test.js apps/api/dist/payments.pg.test.js apps/api/dist/payment-refunds.pg.test.js apps/api/dist/payment-reconciliation.pg.test.js apps/api/dist/subscriptions.pg.test.js apps/api/dist/subscriptions-annual.pg.test.js apps/api/dist/subscription-changes.pg.test.js | tee "$RUNNER_TEMP/signup-trial.tap"
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import {readFileSync} from 'node:fs';
