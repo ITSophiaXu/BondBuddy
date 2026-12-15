@@ -5,11 +5,12 @@ import type {IntegritySite} from '@bondbuddy/contracts';
 
 // Both local and upstream proxies must outlive the browser's 90-second response wait.
 export const INTEGRITY_NETWORK_IDLE_MS=120000;
-const searchProviderHost=(site:IntegritySite,host:string)=>['transport','agriculture','official-directory'].includes(site.id)&&(['p.so-gov.cn','file.so-gov.cn','api.so-gov.cn'].includes(host)||host==='cdn.bootcss.com'&&['agriculture','official-directory'].includes(site.id));
+const searchProviderHost=(site:IntegritySite,host:string)=>['transport','agriculture','statistics','official-directory'].includes(site.id)&&(['p.so-gov.cn','file.so-gov.cn','api.so-gov.cn'].includes(host)||host==='cdn.bootcss.com'&&['agriculture','official-directory'].includes(site.id));
 const providerTenant=(site:IntegritySite,path:string)=>{
  const mot=/^\/custom\/(?:bm19000004_zck|BM19000004)\//.test(path)||path==='/custom/35000000494/image/pc-no-result.png'||/^\/cps\/pro\/(?:bm19000004|bm19000004new)\//.test(path);
  const moa=/^\/custom\/(?:bm21000007|bm21000007zw)\//.test(path)||/^\/cps\/pro\/(?:bgt_moa|bm21000007|zwbm21000007)\//.test(path);
- return site.id==='transport'?mot:site.id==='agriculture'?moa:site.id==='official-directory'&&(mot||moa);
+ const stats=/^\/+custom\/bm36000002(?:-ai)?\//.test(path)||/^\/cps\/pro\/bm36000002(?:-ai)?\//.test(path);
+ return site.id==='transport'?mot:site.id==='agriculture'?moa:site.id==='statistics'?stats:site.id==='official-directory'&&(mot||moa||stats);
 };
 
 // Pin the validated public IPv4 address at the TCP connection, including CONNECT.
