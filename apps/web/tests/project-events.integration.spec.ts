@@ -17,7 +17,7 @@ test('real PostgreSQL/Azurite material survives browser close and same-account r
   expect(registration.status()).toBe(201);
 
   await page.goto('/');
-  await page.getByLabel('用户名').fill(username);
+  await page.getByLabel('手机号或用户名').fill(username);
   await page.getByLabel('密码').fill(password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByRole('link', { name: '任务进度与结果', exact: true }).first().click();
@@ -47,7 +47,7 @@ test('real PostgreSQL/Azurite material survives browser close and same-account r
   try {
     const reopened = await reopenedContext.newPage();
     await reopened.goto('/');
-    await reopened.getByLabel('用户名').fill(username);
+    await reopened.getByLabel('手机号或用户名').fill(username);
     await reopened.getByLabel('密码').fill(password);
     await reopened.getByRole('button', { name: '登录', exact: true }).click();
     await reopened.getByRole('link', { name: '任务进度与结果', exact: true }).first().click();

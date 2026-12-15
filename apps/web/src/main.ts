@@ -48,7 +48,7 @@ import { bindUpdateForm, readUpdateForm, updateFormFields, revealUpdateFormError
 import { renderAccount, renderClosed, type AccountContext } from './account';
 import { bindDeletionActions, renderDataPolicyPage, renderUploadPolicyNote } from './data-policy';
 import { date, esc, icon } from './ui';
-import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister } from './register';
+import { agreementHref, PASSWORD_HELP, PHONE_PATTERN, registerErrorMessage, validPhone, validateRegister } from './register';
 import { referenceSnapshotResolver } from './reference';
 import { MaterialProcessing, materialProcessingKey } from './material-processing';
 import './material-processing.css';
@@ -232,15 +232,16 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   signedOutView = true;
   const registering = mode === 'register';
   const form = registering
-    ? `<form id="register-form" novalidate><label for="reg-username">用户名</label><input id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
-      <p id="reg-username-help" class="settings-note">${esc(USERNAME_HELP)}</p>
+    ? `<form id="register-form" novalidate><label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" required maxlength="14" pattern="${PHONE_PATTERN}" aria-describedby="reg-phone-help"/>
+      <p id="reg-phone-help" class="settings-note">使用中国大陆手机号验证注册，每个手机号只能注册一个账号。</p>
+      <label for="reg-code">短信验证码</label><div class="phone-code-row"><input id="reg-code" name="code" autocomplete="one-time-code" inputmode="numeric" required minlength="6" maxlength="6" pattern="[0-9]{6}"/><button class="button secondary" id="send-phone-code" type="button">获取验证码</button></div>
       <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
       <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"/>
       <div id="agreement" class="check-row agreement-row"><span class="muted">正在读取用户协议…</span></div>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
       <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
-    : `<form id="login-form"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
+    : `<form id="login-form"><label for="username">手机号或用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
       <label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512"/>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit">登录</button></form>
       <p class="switch-note">没有账号？<a id="to-register" href="#/register">注册</a></p><p id="login-recovery" class="switch-note"></p>`;
@@ -249,8 +250,8 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
       <div><p class="eyebrow">债券项目工作空间</p><h1>把每一次准备，<br/>接着做下去。</h1><p>项目资料按账号保存。重新登录，<br/>继续上次的工作。</p></div>
       <p class="intro-foot">有据可查 · 有序协作</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
-      ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">设置用户名和密码，注册后直接进入工作区。</p>'
-      : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
+      ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">验证手机号并设置密码，注册后直接进入工作区。</p>'
+      : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用手机号和密码登录，老账号可继续使用用户名。</p>'}
       ${form}
       <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;
   if (registering) bindRegister(); else {
@@ -278,7 +279,7 @@ function bindLogin() {
       await renderRoute();
     } catch (error) {
       if (token !== epoch) return;
-      feedback.textContent = error instanceof ApiError && error.status === 401 ? '用户名或密码不正确，请重试。' : friendlyError(error,'action');
+      feedback.textContent = error instanceof ApiError && error.status === 401 ? '手机号、用户名或密码不正确，请重试。' : friendlyError(error,'action');
     } finally { button.disabled = false; button.textContent = '登录'; }
   });
 }
@@ -288,6 +289,33 @@ function bindRegister() {
   const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   const feedback = form.querySelector<HTMLElement>('#login-message')!;
   const agreementBox = form.querySelector<HTMLElement>('#agreement')!;
+  const phoneField = form.querySelector<HTMLInputElement>('#reg-phone')!;
+  const codeButton = form.querySelector<HTMLButtonElement>('#send-phone-code')!;
+  let challengeId = '', challengePhone = '', pendingSms = false, retryAt = 0;
+  const currentPhone = () => phoneField.value.trim().replace(/^\+86/, '');
+  const paintSms = () => {
+    const seconds = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+    codeButton.disabled = pendingSms || seconds > 0;
+    codeButton.textContent = pendingSms ? '正在发送…' : seconds ? `${seconds} 秒后重发` : '获取验证码';
+    if (seconds && form.isConnected) setTimeout(paintSms, 1000);
+  };
+  phoneField.addEventListener('input', () => {
+    if (currentPhone() !== challengePhone) { challengeId = ''; (form.elements.namedItem('code') as HTMLInputElement).value = ''; }
+  });
+  codeButton.addEventListener('click', async () => {
+    if (pendingSms || Date.now() < retryAt) return;
+    const phone = phoneField.value.trim();
+    if (!validPhone(phone)) { feedback.textContent = '请输入正确的中国大陆手机号。'; return; }
+    pendingSms = true; paintSms(); feedback.textContent = '';
+    try {
+      const result = await api.phoneChallenge(phone);
+      if (!form.isConnected) return;
+      retryAt = Date.now() + result.retry_after_seconds * 1000;
+      if (currentPhone() === phone.replace(/^\+86/, '')) { challengeId = result.challenge_id; challengePhone = currentPhone(); }
+      feedback.textContent = '验证码已发送，5 分钟内有效。';
+    } catch (error) { if (form.isConnected) feedback.textContent = registerErrorMessage(error); }
+    finally { pendingSms = false; if (form.isConnected) paintSms(); }
+  });
   let termsVersion: string | undefined;
   const token = ++epoch;
   api.agreement().then(agreement => {
@@ -303,14 +331,14 @@ function bindRegister() {
     event.preventDefault();
     if (!termsVersion) return;
     const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-    const input = { username: value('username').trim(), password: value('password'), confirm: value('confirm'), agreed: (form.elements.namedItem('agree') as HTMLInputElement).checked };
+    const input = { phone: value('phone').trim(), code: value('code').trim(), challenge_id: currentPhone() === challengePhone ? challengeId : '', password: value('password'), confirm: value('confirm'), agreed: (form.elements.namedItem('agree') as HTMLInputElement).checked };
     const invalid = validateRegister(input);
     if (invalid) { feedback.textContent = invalid; return; }
     button.disabled = true; button.textContent = '正在注册…'; feedback.textContent = '';
     api.reset();
     const submit = ++epoch;
     try {
-      const result = await api.register({ username: input.username, password: input.password, accepted_terms_version: termsVersion });
+      const result = await api.register({ phone: input.phone, code: input.code, challenge_id: input.challenge_id, password: input.password, accepted_terms_version: termsVersion });
       if (submit !== epoch) return;
       identity = result.user_id; signedOutView = false; sessionChannel?.postMessage('changed');
       history.replaceState(null, '', `${location.pathname}${location.search}#tasks`);

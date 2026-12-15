@@ -1,3 +1,4 @@
+import { legacyPasswordUser } from './test-legacy-password-user.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Pool } from 'pg';
@@ -24,13 +25,13 @@ test('password change, session revocation and closure keep accounts isolated', {
   const jar=(response:any)=>Object.fromEntries((response.headers['set-cookie'] as string[]).map((v:string)=>v.split(';')[0].split('=')));
   const cookie=(c:Record<string,string>)=>Object.entries(c).map(([k,v])=>`${k}=${v}`).join('; ');
   const send=(method:string,url:string,payload?:unknown,c:Record<string,string>={},extra:Record<string,string>={})=>app.inject({method:method as any,url,headers:{origin,cookie:cookie(c),...(c.bb_csrf?{'x-bb-csrf':c.bb_csrf}:{}),...extra},payload:payload as any});
-  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-v1'});
+  const register=(username:string,password:string)=>legacyPasswordUser(pool,app,origin,username,password);
   const login=(username:string,password:string)=>send('POST','/api/v1/auth/login',{username,password});
   try{
     const alicePwd='synthetic password for Alice 123',aliceNew='synthetic new password Alice 456',bobPwd='synthetic password for Bob 123';
-    const a1=await register('alice_acct',alicePwd);assert.equal(a1.statusCode,201,a1.body);const ca1=jar(a1),alice=a1.json().user_id;
+    const a1=await register('alice_acct',alicePwd);assert.equal(a1.statusCode,200,a1.body);const ca1=jar(a1),alice=a1.json().user_id;
     const a2=await login('alice_acct',alicePwd);assert.equal(a2.statusCode,200,a2.body);const ca2=jar(a2);
-    const b1=await register('bob_acct',bobPwd);assert.equal(b1.statusCode,201,b1.body);const cb1=jar(b1);
+    const b1=await register('bob_acct',bobPwd);assert.equal(b1.statusCode,200,b1.body);const cb1=jar(b1);
 
     const account=await send('GET','/api/v1/account',undefined,ca1);assert.equal(account.statusCode,200,account.body);
     assert.deepEqual({...account.json() as Record<string,unknown>,created_at:null,password_updated_at:null},{user_id:alice,username:'alice_acct',phone_masked:null,status:'active',created_at:null,accepted_terms_version:'synthetic-v1',current_terms_version:'synthetic-v1',password_updated_at:null,self_service_recovery:'unavailable',support_contact:'synthetic-support'});
@@ -107,8 +108,8 @@ test('password change, session revocation and closure keep accounts isolated', {
     assert.ok((closed.headers['set-cookie'] as string[]).some(h=>h.startsWith('bb_session=;')));
     for(const s of [a3,a6])assert.equal((await send('GET','/api/v1/me',undefined,s)).statusCode,401);
     assert.equal((await login('alice_acct',aliceNew)).statusCode,401,'closed account cannot log in');
-    assert.equal((await register('alice_acct','synthetic takeover password 1')).statusCode,409,'closed username is not reusable');
-    assert.equal((await register('Alice_Acct','synthetic takeover password 1')).statusCode,409);
+    assert.equal((await send('POST','/api/v1/auth/register',{username:'alice_acct',password:'synthetic takeover password 1',accepted_terms_version:'synthetic-v1'})).statusCode,422,'username-only signup cannot recreate a closed account');
+    await assert.rejects(register('Alice_Acct','synthetic takeover password 1'),/duplicate key/,'closed legacy identity remains reserved in the database');
     const tomb=await pool.query("SELECT state FROM bb_storage_tombstones WHERE owner_user_id=$1 AND material_id='synthetic-mat'",[alice]);assert.equal(tomb.rows[0].state,'pending');
     assert.equal((await pool.query("SELECT delivery_status FROM bb_artifact_versions WHERE id='synthetic-art'")).rows[0].delivery_status,'revoked');
     assert.equal((await pool.query('SELECT count(*)::int n FROM bb_password_credentials WHERE user_id=$1',[alice])).rows[0].n,0);

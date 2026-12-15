@@ -230,7 +230,7 @@ for (const width of [1440, 390]) test(`optional materials expose examples and pr
 async function login(page: Page, username: string, expectProject = true) {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '登录工作区' })).toBeVisible();
-  await page.getByLabel('用户名').fill(username);
+  await page.getByLabel('手机号或用户名').fill(username);
   await page.getByLabel('密码').fill('Synthetic-password-123');
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();

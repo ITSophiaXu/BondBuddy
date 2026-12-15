@@ -1,5 +1,33 @@
 # M1 persistent API and M1-02 session slice
 
+## 手机号验证码注册（2026-12-15）
+
+新用户：输入中国大陆手机号 → 获取 6 位短信验证码 → 设置 12–128 字符密码并同意当前协议 → 注册进入工作区。之后使用手机号和密码登录；既有用户名账号继续登录、改密和人工找回。旧手机号账号没有密码时不自动接管或迁移。手机号仅证明号码控制权，不表示自然人实名认证。
+
+`POST /api/v1/auth/phone/challenges` 接收 `{phone}`；`POST /api/v1/auth/register` 必须提交 `{phone,challenge_id,code,password,accepted_terms_version}`。用户名注册请求直接拒绝。号码统一为 `+86`，同一手机号只有一个账号；账号注销仍保留号码唯一占用。只有校验成功才在同一事务中创建账号、协议记录和一次 `user.registered` 事件；本改动不新增或追补赠分规则。
+
+验证码有效 5 分钟，每条挑战最多错误 5 次，成功后只能消费一次。重发使旧挑战失效。发送前以数据库锁预占次数：同号 60 秒间隔、5 次/滚动小时、10 次/滚动 24 小时；同来源 20 次/小时、50 次/24 小时；全站 500 次/24 小时。失败和超时也计数，不自动重试。API 重启不清除限额，代理地址只使用 Fastify 配置的可信来源。挑战仅保存带独立服务端密钥的 HMAC，不保存或回显验证码；后续发送时清理超过 30 天的挑战记录。
+
+先应用追加迁移 `0181_phone_registration.sql`。它兼容旧账号且不回填虚假的手机号验证时间；回滚时可回退应用，保留追加表和列。旧应用回退会重新开放用户名注册，因此发布回滚必须同时在入口关闭注册，不能将旧版注册作为安全降级。
+
+API 环境变量（Compose 已透传，默认全部关闭）：
+
+| 变量 | 内容 |
+| --- | --- |
+| `BB_SMS_PROVIDER` | `tencent` |
+| `BB_SMS_SECRET_ID` / `BB_SMS_SECRET_KEY` | 已授权的服务端凭据；不入 Git、不发给浏览器 |
+| `BB_SMS_TOKEN` | 使用临时凭据时的 Token，可空 |
+| `BB_SMS_SDK_APP_ID` | 短信应用 SDKAppID |
+| `BB_SMS_SIGN_NAME` | 审核通过的签名原文 |
+| `BB_SMS_TEMPLATE_ID` | 审核通过的验证码模板 ID |
+| `BB_SMS_REGION` | 默认 `ap-beijing` |
+| `BB_SMS_CODE_SECRET` | 独立随机值，至少 32 字节；所有 API 实例保持一致 |
+| `BB_SMS_TEMPLATE_INCLUDE_MINUTES` | 默认 `0`：模板参数 `[验证码]`；`1`：`[验证码,"5"]`，须与审核模板对应 |
+
+缺失必要配置时发送和注册均关闭，既有账号登录继续可用。腾讯云官方接口：[SendSms（2021-01-11）](https://cloud.tencent.com/document/api/382/55981)、[TC3 签名方法 v3](https://cloud.tencent.com/document/api/213/30654)。2026-12-15 已核对官方文档；代码、本地数据库和离线发送器测试不代表腾讯云目标身份权限、签名模板或真实到达已验证。云端参数仍待登录控制台核对；没有创建密钥、修改 CAM 或发送真实短信。
+
+定向验证：编译 contracts/API/web；执行 `tencent-sms.test`、`phone-registration.pg.test`、`account.test`；Web `register.spec.ts` 验证页面模拟 HTTP 状态，`register-live.spec.ts` 使用真实 API/数据库和显式 `BB_E2E_SMS_INBOX` 离线收件箱验证注册→退出→登录。没有真实短信传输或模型调用。开发交付尚未部署，待统一集成验收与发布。
+
 ## #34 owner/project Word artifact history
 
 `GET /api/v1/projects/{project_id}/artifacts?limit=20&cursor=...` returns at most 50 currently checked Word results per page. `items` contain the successful run ID, input revision, completion time, explicit production/test channel and state, primary artifact ID/version, and an optional **complete** revision/clean/effective-baseline group. Older single-file deliveries have `word_delivery: null`; a failed or paused newer run is not a result. The opaque keyset cursor is bound to owner/project and the first-page upper bound, so later successes appear on a fresh traversal rather than shifting subsequent pages. Revocation/expiry can remove entries during traversal. Unknown/foreign/deleted projects return 404; malformed cursors or page sizes 422; a Blob that fails the bounded size/hash read returns 503 instead of advertising a downloadable result.

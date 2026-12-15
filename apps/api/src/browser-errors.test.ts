@@ -1,3 +1,4 @@
+import { legacyPasswordUser } from './test-legacy-password-user.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -50,7 +51,7 @@ test('browser diagnostics are owned, bounded, redacted, deduplicated, audited an
   const send = (method: 'GET' | 'POST', url: string, payload?: unknown) => app.inject({ method, url,
     headers: { origin: ORIGIN }, payload: payload as never });
   try {
-    const project = await send('POST', '/api/v1/projects', { name: 'Synthetic', kind: 'update', issuer_name: null, market: null, offering: null });
+    const project = await send('POST', '/api/v1/projects', { name: 'Synthetic', kind: 'generation', issuer_name: null, market: null, offering: null });
     assert.equal(project.statusCode, 201, project.body);
     const projectId = project.json().project_id as string;
     const revision = await send('POST', `/api/v1/projects/${projectId}/input-revisions`,
@@ -128,9 +129,8 @@ test('no session receives 401 and committed account/project actions are searchab
     const unauth = await app.inject({ method: 'POST', url: '/api/v1/browser-errors', headers: { origin: ORIGIN }, payload: report() });
     assert.equal(unauth.statusCode, 401, unauth.body);
     const username = `u${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const register = await app.inject({ method: 'POST', url: '/api/v1/auth/register', headers: { origin: ORIGIN },
-      payload: { username, password: 'synthetic-password-123', accepted_terms_version: 'synthetic-v1' } });
-    assert.equal(register.statusCode, 201, register.body);
+    const register = await legacyPasswordUser(pool,app,ORIGIN,username,'synthetic-password-123');
+    assert.equal(register.statusCode, 200, register.body);
     const cookies = (register.headers['set-cookie'] as string[]).map(value => value.split(';')[0]);
     const csrf = cookies.find(value => value.startsWith('bb_csrf='))!.slice('bb_csrf='.length);
     const owner = register.json().user_id as string;
@@ -142,7 +142,8 @@ test('no session receives 401 and committed account/project actions are searchab
     const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', headers: { origin: ORIGIN }, payload: { username, password: 'synthetic-password-123' } });
     assert.equal(login.statusCode, 200, login.body);
     const actions = (await pool.query('SELECT operation_kind FROM bb_operations WHERE owner_user_id=$1 ORDER BY created_at,id', [owner])).rows.map(r => r.operation_kind);
-    for (const kind of ['auth_register', 'auth_login', 'auth_logout', 'browser_error_report']) assert.ok(actions.includes(kind), kind);
+    // This fixture represents an existing account; real registration auditing is covered by phone-registration.pg.test.
+    for (const kind of ['auth_login', 'auth_logout', 'browser_error_report']) assert.ok(actions.includes(kind), kind);
     const events = (await pool.query("SELECT kind FROM bb_observability_events WHERE owner_user_id=$1 AND kind='operation.submitted'", [owner])).rows;
     assert.ok(events.length >= 4);
   } finally { await app.close(); await pool.end(); }

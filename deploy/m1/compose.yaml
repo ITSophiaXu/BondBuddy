@@ -135,6 +135,16 @@ services:
       no_proxy: ${BB_NO_PROXY:-postgres,azurite,api,localhost,127.0.0.1}
       BB_TERMS_VERSION: ${BB_TERMS_VERSION:?set in .env}
       BB_SUPPORT_CONTACT: ${BB_SUPPORT_CONTACT:-}
+      BB_SMS_PROVIDER: ${BB_SMS_PROVIDER:-}
+      BB_SMS_SECRET_ID: ${BB_SMS_SECRET_ID:-}
+      BB_SMS_SECRET_KEY: ${BB_SMS_SECRET_KEY:-}
+      BB_SMS_TOKEN: ${BB_SMS_TOKEN:-}
+      BB_SMS_SDK_APP_ID: ${BB_SMS_SDK_APP_ID:-}
+      BB_SMS_SIGN_NAME: ${BB_SMS_SIGN_NAME:-}
+      BB_SMS_TEMPLATE_ID: ${BB_SMS_TEMPLATE_ID:-}
+      BB_SMS_REGION: ${BB_SMS_REGION:-ap-beijing}
+      BB_SMS_CODE_SECRET: ${BB_SMS_CODE_SECRET:-}
+      BB_SMS_TEMPLATE_INCLUDE_MINUTES: ${BB_SMS_TEMPLATE_INCLUDE_MINUTES:-0}
       BB_TRUSTED_PROXY_CIDR: ${BB_WEB_IP:-10.231.0.10}/32
       # Uploads are spooled to this disk-backed volume, never to the memory-backed /tmp tmpfs.
       # The API caps in-flight spool bytes and deletes each file after the request.

@@ -5,8 +5,11 @@ import type { Pool, PoolClient } from 'pg';
 import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, RUN_STATES, schemas } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
+import { loginIdentity, normalizePhone } from './phone-identity.js';
+import { consumePhoneChallenge, issuePhoneChallenge } from './phone-registration.js';
+import type { PhoneRegistration } from './tencent-sms.js';
 
-export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string };
+export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string; phoneRegistration?: PhoneRegistration | null };
 export const passwordOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
 const dummyHash = argon2.hash(randomBytes(32), passwordOptions);
 const loginError = () => new Problem(401,'UNAUTHENTICATED','Invalid username or password');
@@ -14,11 +17,6 @@ const loginError = () => new Problem(401,'UNAUTHENTICATED','Invalid username or 
 const passwordError = () => new Problem(403,'PASSWORD_INVALID','Current password is incorrect');
 const terminalRunStates = ['succeeded','test_completed','failed','cancelled','rejected'];
 const activeRunStates = RUN_STATES.filter(state => !terminalRunStates.includes(state));
-function username(raw: string) {
-  const value=raw.toLowerCase();
-  if(!/^[a-z][a-z0-9_]{2,31}$/.test(value)) throw new Problem(422,'VALIDATION_FAILED','Username must be 3–32 ASCII letters, digits or underscores and start with a letter');
-  return value;
-}
 export function passwordValid(value: string) {
   return typeof value==='string' && value.length>=12 && value.length<=128 && Buffer.byteLength(value,'utf8')<=512 && !/[\u0000-\u001f\u007f]/.test(value);
 }
@@ -117,16 +115,19 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
   });
   app.post('/api/v1/auth/register',{schema:{body:schemas.RegisterRequest}},async(request,reply)=>{
     origin(request,config.allowedOrigin);json(request);
-    if(!config.termsVersion)throw unavailable();
-    const b=request.body as {username:string;password:string;accepted_terms_version:string};
-    const name=username(b.username);
+    if(!config.termsVersion || !config.phoneRegistration)throw unavailable();
+    const b=request.body as {phone:string;challenge_id:string;code:string;password:string;accepted_terms_version:string};
+    const phone=normalizePhone(b.phone),name=phone.slice(3);
     if(!passwordValid(b.password))throw new Problem(422,'VALIDATION_FAILED','Password must be 12–128 characters without control characters');
     if(b.accepted_terms_version!==config.termsVersion)throw new Problem(422,'AGREEMENT_REQUIRED','Current agreement version required');
-    const hash=await argon2.hash(b.password,passwordOptions);
     const result=await transaction(db,async client=>{
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`phone-register:${phone}`]);
+      const failure=await consumePhoneChallenge(client,config.phoneRegistration!,{...b,phone});
+      if(failure)return failure;
+      const hash=await argon2.hash(b.password,passwordOptions);
       const userId=uid(), eventId=uid();
-      const inserted=await client.query('INSERT INTO bb_users(id,username) VALUES($1,$2) ON CONFLICT(username) DO NOTHING RETURNING id',[userId,name]);
-      if(!inserted.rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Username unavailable');
+      const inserted=await client.query('INSERT INTO bb_users(id,username,phone_e164,phone_verified_at) VALUES($1,$2,$3,now()) ON CONFLICT DO NOTHING RETURNING id',[userId,name,phone]);
+      if(!inserted.rowCount)return new Problem(409,'IDEMPOTENCY_CONFLICT','Phone number already belongs to an account; sign in or contact support');
       await client.query('INSERT INTO bb_password_credentials(user_id,password_hash) VALUES($1,$2)',[userId,hash]);
       await client.query('INSERT INTO bb_registration_events(user_id,event_id) VALUES($1,$2)',[userId,eventId]);
       await client.query('INSERT INTO bb_agreement_acceptances(user_id,terms_version,registration_event_id) VALUES($1,$2,$3)',[userId,b.accepted_terms_version,eventId]);
@@ -135,13 +136,20 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
       await recordOperation(client,{owner:userId,requestId:request.id,traceId:request.id,kind:'auth_register',status:'submitted'});
       return created;
     });
+    if(result instanceof Problem)throw result;
     issueCookies(reply,result.access,result.refresh,result.csrfToken,result.refreshExpiry);
     return reply.code(201).send({user_id:result.userId,expires_at:result.accessExpiry.toISOString(),session_status:'active'});
+  });
+  app.post('/api/v1/auth/phone/challenges',{schema:{body:schemas.PhoneChallengeRequest,response:{201:schemas.PhoneChallengeResponse}}},async(request,reply)=>{
+    origin(request,config.allowedOrigin);json(request);
+    if(!config.termsVersion || !config.phoneRegistration)throw new Problem(503,'CAPABILITY_NOT_READY','Phone registration is not configured');
+    const result=await issuePhoneChallenge(db,config.phoneRegistration,(request.body as {phone:string}).phone,request.ip);
+    return reply.header('cache-control','no-store').code(201).send(result);
   });
   app.post('/api/v1/auth/login',{schema:{body:schemas.LoginRequest}},async(request,reply)=>{
     origin(request,config.allowedOrigin);json(request);
     const b=request.body as {username:string;password:string};
-    const name=username(b.username);
+    const name=loginIdentity(b.username);
     if(Buffer.byteLength(b.password,'utf8')>512)throw loginError();
     const source=request.ip; // Fastify's trusted remote address; never trust an arbitrary forwarded header.
     const result=await transaction(db,async client=>{

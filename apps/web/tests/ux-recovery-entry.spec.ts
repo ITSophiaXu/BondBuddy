@@ -8,7 +8,7 @@ for(const enabled of [false,true])test(`recovery help stays reachable after fail
     return route.fulfill({status:401,json:{code:'UNAUTHENTICATED'}});
   });
   await page.goto('/');
-  await page.getByLabel('用户名').fill('synthetic_ux');await page.getByLabel('密码').fill('Synthetic-password-123');
+  await page.getByLabel('手机号或用户名').fill('synthetic_ux');await page.getByLabel('密码').fill('Synthetic-password-123');
   await page.getByRole('button',{name:'登录',exact:true}).click();
   const help=page.getByRole('link',{name:'忘记密码？查看找回方式'});await help.focus();await page.keyboard.press('Enter');
   await expect(page.getByRole('button',{name:'重新读取找回方式'})).toBeVisible();

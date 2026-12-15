@@ -91,7 +91,7 @@ export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'re
     return;
   }
   if(mode==='request'){
-    body.innerHTML=`<p>客服：${esc(info.support_contact!)}</p><form id="recovery-request-form"><label for="recover-username">账号用户名</label><input id="recover-username" required pattern="${USERNAME_PATTERN}" maxlength="32" autocomplete="username"/><div class="form-actions"><button class="button primary">获取找回工单号</button></div></form>`;
+    body.innerHTML=`<p>客服：${esc(info.support_contact!)}</p><form id="recovery-request-form"><label for="recover-username">手机号或用户名</label><input id="recover-username" required pattern="(?:${USERNAME_PATTERN}|1[3-9][0-9]{9})" maxlength="32" autocomplete="username"/><div class="form-actions"><button class="button primary">获取找回工单号</button></div></form>`;
     body.querySelector('form')!.addEventListener('submit',async event=>{
       event.preventDefault();const button=body.querySelector('button')!;button.disabled=true;
       try{const result=await api.recoveryRequest(body.querySelector<HTMLInputElement>('input')!.value.trim());if(live())body.innerHTML=`<p>已收到申请，需要核验原账号归属。</p><p>请把工单号 <code>${esc(result.ticket_id)}</code> 交给客服 ${esc(info.support_contact!)}，说明遇到的问题。请勿发送密码、验证码、身份证或客户材料。</p><p>${policy}</p>`;}

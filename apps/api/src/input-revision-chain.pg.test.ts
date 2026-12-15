@@ -1,3 +1,4 @@
+import { legacyPasswordUser } from './test-legacy-password-user.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -59,8 +60,7 @@ function makeHarness(pool: Pool, containerName = `bb-chain-${randomUUID().replac
   });
   const register = async (prefix: string, suffix: string): Promise<Session> => {
     const password = `synthetic chain password ${suffix}`;
-    const response = await app.inject({ method: 'POST', url: '/api/v1/auth/register', headers: { origin },
-      payload: { username: `${prefix}${suffix}`, password, accepted_terms_version: termsVersion } });
+    const response = await legacyPasswordUser(pool,app,origin,`${prefix}${suffix}`,password,termsVersion);
     assert.equal(response.statusCode, 201, response.body);
     return { userId: response.json().user_id as string, cookies: parseJar(response) };
   };

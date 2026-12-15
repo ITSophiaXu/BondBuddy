@@ -81,7 +81,7 @@ test('real local API saves the selected material and cutoff, then recovers the s
     await bridgeApi(page, apiTarget);
 
     await page.goto('/');
-    await page.getByLabel('用户名').fill(username);
+    await page.getByLabel('手机号或用户名').fill(username);
     await page.getByLabel('密码').fill(password);
     await page.getByRole('button', { name: '登录', exact: true }).click();
     await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();
@@ -165,7 +165,7 @@ test('real local API saves the selected material and cutoff, then recovers the s
     const reopened = await reopenedContext.newPage();
     await bridgeApi(reopened, apiTarget);
     await reopened.goto('/');
-    await reopened.getByLabel('用户名').fill(username);
+    await reopened.getByLabel('手机号或用户名').fill(username);
     await reopened.getByLabel('密码').fill(password);
     await reopened.getByRole('button', { name: '登录', exact: true }).click();
     await expect(reopened.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();

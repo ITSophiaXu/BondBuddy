@@ -29,7 +29,7 @@
       "name": "register-valid-synthetic",
       "schema": "RegisterRequest",
       "valid": true,
-      "value": { "username": "Synthetic_Alice", "password": "synthetic-password-123", "accepted_terms_version": "synthetic-v1" }
+      "value": { "phone": "+8613800000001", "challenge_id": "synthetic-challenge", "code": "123456", "password": "synthetic-password-123", "accepted_terms_version": "synthetic-v1" }
     },
     {
       "name": "register-short-password",

@@ -1,99 +1,83 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
 
-// Synthetic /api/v1 fixture: exercises the registration UI against the public contract, not a live API.
-const origin = process.env.BB_E2E_BASE_URL ?? 'http://127.0.0.1:5173';
-const now = '2026-09-25T12:00:00Z';
-const terms = 'synthetic-terms-2026-09';
-const policy = {"policy_version": "data_policy_m1_v1", "storage_location": "platform_private_cloud", "server_side_processing": true, "model_provider_processing": true, "active_retention": "until_user_deletes", "purge_enabled": true, "deleted_content_purge_days": 30, "orphan_upload_purge_hours": 24, "log_content_retention_days": 180, "backup_retention_days": 30, "pinned_by_active_run": "retained_until_run_ends", "purged_content": ["material_bytes", "parse_evidence_text", "ocr_objects", "parse_cache_objects", "word_artifacts", "prompt_snapshots", "provider_results"], "retained_metadata": ["hashes_and_sizes", "run_and_job_states", "model_call_attempts_and_usage", "audit_and_purge_receipts"]};
-type Fixture = { owner: string | null; agreement: 'ok' | 'unset'; next: number | 'network' | null; registered: unknown[] };
-const json = (route: Route, status: number, value?: unknown) => route.fulfill({ status, contentType: 'application/json', body: value === undefined ? '' : JSON.stringify(value) });
-
-async function installApi(context: BrowserContext, state: Fixture) {
-  await context.route('**/api/v1/**', async route => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname.replace('/api/v1', '');
-    const method = request.method();
-    if (path === '/auth/agreement') return state.agreement === 'ok'
-      ? json(route, 200, { terms_version: terms, title: 'BondBuddy 用户协议与数据保存说明', summary_url_or_path: '/#/data-policy', support_contact: null })
-      : json(route, 503, { code: 'CAPABILITY_NOT_READY' });
-    if (path === '/auth/register' && method === 'POST') {
-      state.registered.push(request.postDataJSON());
-      const next = state.next; state.next = null;
-      if (next === 'network') return route.abort('failed');
-      if (next === 409) return json(route, 409, { code: 'IDEMPOTENCY_CONFLICT' });
-      if (next === 422) return json(route, 422, { code: 'AGREEMENT_REQUIRED' });
-      if (next === 429) return json(route, 429, { code: 'RATE_LIMITED' });
-      state.owner = 'user-new';
-      await context.addCookies([{ name: 'bb_session', value: 'synthetic', url: origin, httpOnly: true }, { name: 'bb_csrf', value: 'synthetic-csrf', url: origin }]);
-      return json(route, 201, { user_id: state.owner, session_status: 'active', expires_at: now });
+const origin=process.env.BB_E2E_BASE_URL ?? 'http://127.0.0.1:5173',terms='synthetic-phone-v1';
+type State={owner:string|null;next:number|'network'|null;registered:unknown[];phones:string[];agreement?:'unset';sms?:number};
+const json=(r:Route,status:number,value:unknown)=>r.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
+// UI-only fixtures; phone-registration.pg.test.ts verifies real database gates.
+async function installApi(context:BrowserContext,s:State){
+  await context.route('**/api/v1/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname.replace('/api/v1','');
+    if(path==='/auth/agreement')return s.agreement==='unset'?json(route,503,{code:'CAPABILITY_NOT_READY'}):json(route,200,{terms_version:terms,title:'BondBuddy 用户协议与数据保存说明',summary_url_or_path:'/#/data-policy',support_contact:null});
+    if(path==='/auth/phone/challenges'){
+      s.phones.push(req.postDataJSON().phone);
+      if(s.sms)return json(route,s.sms,{code:s.sms===503?'CAPABILITY_NOT_READY':'RATE_LIMITED'});
+      return json(route,201,{challenge_id:'synthetic-challenge',expires_at:'2026-12-15T12:05:00Z',retry_after_seconds:60});
     }
-    if (path === '/data-policy') return json(route, 200, policy);
-    if (!state.owner) return json(route, 401, { code: 'UNAUTHENTICATED' });
-    if (path === '/me') return json(route, 200, { user_id: state.owner, session_status: 'active' });
-    if (path === '/projects') return json(route, 200, { items: [], page: { next_cursor: null, has_more: false } });
-    return json(route, 404, { code: 'NOT_FOUND' });
+    if(path==='/auth/register'){
+      s.registered.push(req.postDataJSON());const next=s.next;s.next=null;
+      if(next==='network')return route.abort('failed');
+      if(next)return json(route,next,{code:next===409?'IDEMPOTENCY_CONFLICT':next===429?'RATE_LIMITED':next===400?'CHALLENGE_INVALID':'AGREEMENT_REQUIRED'});
+      s.owner='synthetic-phone-user';
+      await context.addCookies([{name:'bb_session',value:'synthetic',url:origin,httpOnly:true},{name:'bb_csrf',value:'synthetic-csrf',url:origin}]);
+      return json(route,201,{user_id:s.owner,session_status:'active',expires_at:'2026-12-15T12:15:00Z'});
+    }
+    if(!s.owner)return json(route,401,{code:'UNAUTHENTICATED'});
+    if(path==='/me')return json(route,200,{user_id:s.owner,session_status:'active'});
+    if(path==='/projects')return json(route,200,{items:[],page:{next_cursor:null,has_more:false}});
+    return json(route,404,{code:'NOT_FOUND'});
   });
 }
-async function fill(page: Page, username = 'Synthetic_New1', password = 'Synthetic-password-123', confirm = password) {
-  await page.getByLabel('用户名', { exact: true }).fill(username);
-  await page.getByLabel('密码', { exact: true }).fill(password);
-  await page.getByLabel('确认密码', { exact: true }).fill(confirm);
+const state=():State=>({owner:null,next:null,registered:[],phones:[]});
+async function fill(page:Page){
+  await page.getByLabel('手机号',{exact:true}).fill('13800000001');
+  await page.getByRole('button',{name:'获取验证码',exact:true}).click();
+  await expect(page.locator('#login-message')).toContainText('验证码已发送');
+  await page.getByLabel('短信验证码',{exact:true}).fill('123456');
+  await page.getByLabel('密码',{exact:true}).fill('Synthetic-password-123');
+  await page.getByLabel('确认密码',{exact:true}).fill('Synthetic-password-123');
 }
-const submit = (page: Page) => page.getByRole('button', { name: '注册并进入工作区' }).click();
+const submit=(page:Page)=>page.getByRole('button',{name:'注册并进入工作区'}).click();
 
-test('login page switches to registration, validates locally and lands logged in with the agreement version', async ({ page, context }) => {
-  const state: Fixture = { owner: null, agreement: 'ok', next: null, registered: [] };
-  await installApi(context, state);
-  await page.goto('/');
-  await page.getByRole('link', { name: '注册', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '注册工作区账号' })).toBeVisible();
-  await expect(page.getByText('3–32 位，以字母开头，只能包含字母、数字和下划线，不区分大小写。')).toBeVisible();
+test('phone registration verifies code and agreement before entering workspace',async({page,context})=>{
+  const s=state();await installApi(context,s);await page.goto('/');
+  await expect(page.getByLabel('手机号或用户名',{exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'注册',exact:true}).click();
   await expect(page.locator('#terms-version')).toHaveText(terms);
-  await expect(page.getByRole('link', { name: /用户协议/ })).toHaveAttribute('href', '/#/data-policy');
-  await fill(page, '1bad');
-  await page.getByRole('checkbox').check();
-  await submit(page);
-  await expect(page.locator('#login-message')).toContainText('用户名格式不正确');
-  await fill(page, 'Synthetic_New1', 'Synthetic-password-123', 'Synthetic-password-124');
-  await submit(page);
-  await expect(page.locator('#login-message')).toHaveText('两次输入的密码不一致。');
-  await fill(page);
-  await page.getByRole('checkbox').uncheck();
-  await submit(page);
-  await expect(page.locator('#login-message')).toContainText('勾选');
-  expect(state.registered).toHaveLength(0);
-  await page.getByRole('checkbox').check();
-  await submit(page);
-  await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();
-  expect(state.registered).toEqual([{ username: 'Synthetic_New1', password: 'Synthetic-password-123', accepted_terms_version: terms }]);
+  await page.getByLabel('手机号',{exact:true}).fill('12800000001');
+  await page.getByRole('button',{name:'获取验证码',exact:true}).click();
+  await expect(page.locator('#login-message')).toContainText('正确的中国大陆手机号');expect(s.phones).toHaveLength(0);
+  await fill(page);await expect(page.locator('#send-phone-code')).toBeDisabled();
+  await submit(page);await expect(page.locator('#login-message')).toContainText('勾选');expect(s.registered).toHaveLength(0);
+  await page.getByRole('checkbox').check();await submit(page);
+  await expect(page.getByRole('heading',{name:'任务进度与结果',exact:true})).toBeVisible();
+  expect(s.registered).toEqual([{phone:'13800000001',challenge_id:'synthetic-challenge',code:'123456',password:'Synthetic-password-123',accepted_terms_version:terms}]);
 });
-
-test('409, 422, 429 and network failures show friendly messages and keep the form', async ({ page, context }) => {
-  const state: Fixture = { owner: null, agreement: 'ok', next: null, registered: [] };
-  await installApi(context, state);
-  await page.goto('/#/register');
-  await fill(page); await page.getByRole('checkbox').check();
-  for (const [next, text] of [[409, '该用户名已被使用，请换一个用户名。'], [422, '用户协议已更新'], [429, '尝试次数过多'], ['network', '网络连接中断']] as const) {
-    state.next = next;
-    await submit(page);
-    await expect(page.locator('#login-message')).toContainText(text);
-    await expect(page.getByLabel('用户名', { exact: true })).toHaveValue('Synthetic_New1');
+test('changing phone discards the old challenge',async({page,context})=>{
+  const s=state();await installApi(context,s);await page.goto('/#/register');await fill(page);
+  await page.getByLabel('手机号',{exact:true}).fill('13800000002');
+  await expect(page.getByLabel('短信验证码',{exact:true})).toHaveValue('');
+  await page.getByLabel('短信验证码',{exact:true}).fill('123456');await page.getByRole('checkbox').check();await submit(page);
+  await expect(page.locator('#login-message')).toContainText('先获取短信验证码');expect(s.registered).toHaveLength(0);
+});
+test('friendly errors preserve phone input',async({page,context})=>{
+  const s=state();await installApi(context,s);await page.goto('/#/register');await fill(page);await page.getByRole('checkbox').check();
+  for(const [next,text] of [[409,'该手机号已有账号'],[422,'用户协议已更新'],[429,'尝试次数过多'],[400,'验证码错误'],['network','网络连接中断']] as const){
+    s.next=next;await submit(page);await expect(page.locator('#login-message')).toContainText(text);
+    await expect(page.getByLabel('手机号',{exact:true})).toHaveValue('13800000001');
   }
-  await page.getByRole('link', { name: '登录', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '登录工作区' })).toBeVisible();
 });
-
-test('registration stays closed when no agreement version is configured', async ({ page, context }) => {
-  await installApi(context, { owner: null, agreement: 'unset', next: null, registered: [] });
-  await page.goto('/#/register');
-  await expect(page.locator('#agreement')).toContainText('注册暂未开放');
-  await expect(page.getByRole('button', { name: '注册并进入工作区' })).toBeDisabled();
+test('missing agreement or SMS configuration cannot create an account',async({page,context})=>{
+  const s=state();s.agreement='unset';await installApi(context,s);await page.goto('/#/register');
+  await expect(page.getByRole('button',{name:'注册并进入工作区'})).toBeDisabled();
+  s.agreement=undefined;s.sms=503;await page.reload();await page.getByLabel('手机号',{exact:true}).fill('13800000001');
+  await page.getByRole('button',{name:'获取验证码',exact:true}).click();await expect(page.locator('#login-message')).toContainText('注册暂未开放');expect(s.registered).toHaveLength(0);
 });
-
-test('the agreement link opens the data-policy page without an account', async ({ page, context }) => {
-  await installApi(context, { owner: null, agreement: 'ok', next: null, registered: [] });
-  await page.goto('/#/data-policy');
-  await expect(page.getByRole('heading', { name: '数据保存与删除说明' })).toBeVisible();
-  await page.getByRole('link', { name: '← 返回登录' }).click();
-  await expect(page.getByRole('heading', { name: '登录工作区' })).toBeVisible();
+for(const width of [1440,390])test('phone form fits '+width+'px',async({page,context})=>{
+  await page.setViewportSize({width,height:1000});await installApi(context,state());await page.goto('/#/register');
+  await expect(page.locator('#terms-version')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await expect(page.getByRole('button',{name:'获取验证码',exact:true})).toBeVisible();
+  mkdirSync('test-evidence/phone-registration',{recursive:true});
+  await page.screenshot({path:'test-evidence/phone-registration/register-'+width+'.png',fullPage:true});
 });

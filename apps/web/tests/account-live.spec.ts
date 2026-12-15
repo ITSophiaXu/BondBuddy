@@ -44,7 +44,7 @@ test('real settings: revoked sessions stop working, password change revokes othe
   expect((await page.request.get('/api/v1/me')).status()).toBe(401);
 
   await page.getByRole('button', { name: '返回登录页' }).click();
-  await page.getByLabel('用户名', { exact: true }).fill(a.username);
+  await page.getByLabel('手机号或用户名', { exact: true }).fill(a.username);
   await page.getByLabel('密码', { exact: true }).fill(newPassword);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page.getByText('用户名或密码不正确，请重试。')).toBeVisible();

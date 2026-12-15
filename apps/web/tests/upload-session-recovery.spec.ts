@@ -172,7 +172,7 @@ test('a late original-owner complete cannot expose the filename or result in a n
   const documentOrigin = await page.evaluate(() => performance.timeOrigin); state.owner = null;
   await page.evaluate(() => { const channel = new BroadcastChannel('bondbuddy-session'); channel.postMessage('changed'); channel.close(); });
   await expect(page.getByRole('heading', { name: '登录工作区', exact: true })).toBeVisible();
-  await page.getByLabel('用户名', { exact: true }).fill('recovery_owner_b');
+  await page.getByLabel('手机号或用户名', { exact: true }).fill('recovery_owner_b');
   await page.getByLabel('密码', { exact: true }).fill('Synthetic-recovery-owner-b');
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();

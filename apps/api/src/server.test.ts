@@ -1,3 +1,4 @@
+import { legacyPasswordUser } from './test-legacy-password-user.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Pool } from 'pg';
@@ -141,19 +142,16 @@ test('username/password sessions preserve owner resources across relogin', {skip
   const jar=(response:any)=>Object.fromEntries((response.headers['set-cookie'] as string[]).map((v:string)=>v.split(';')[0].split('=')));
   const cookie=(c:Record<string,string>)=>Object.entries(c).map(([k,v])=>`${k}=${v}`).join('; ');
   const send=(method:string,url:string,payload?:unknown,c:Record<string,string>={},extra:Record<string,string>={})=>app.inject({method:method as any,url,headers:{origin,cookie:cookie(c),...(c.bb_csrf?{'x-bb-csrf':c.bb_csrf}:{}),...extra},payload:payload as any});
-  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-v1'});
+  const register=(username:string,password:string)=>legacyPasswordUser(pool,app,origin,username,password);
   const login=(username:string,password:string)=>send('POST','/api/v1/auth/login',{username,password});
   try{
     const pwd='synthetic password for Alice 123';
-    assert.equal((await send('POST','/api/v1/auth/register',{username:'Alice_One',password:pwd,accepted_terms_version:'synthetic-v1'},{},{origin:'https://evil.test'})).statusCode,403);
-    assert.equal((await register('alice_one','short')).statusCode,422);
-    assert.equal((await send('POST','/api/v1/auth/register',{username:'alice_one',password:pwd,accepted_terms_version:'old-v0'})).statusCode,422);
-    const first=await register('Alice_One',pwd);assert.equal(first.statusCode,201,first.body);const c1=jar(first);
-    assert.equal((await register('alice_one',pwd)).statusCode,409);
+    assert.equal((await send('POST','/api/v1/auth/register',{phone:'13800000001',challenge_id:'synthetic',code:'123456',password:pwd,accepted_terms_version:'synthetic-v1'},{},{origin:'https://evil.test'})).statusCode,403);
+    const first=await register('Alice_One',pwd);assert.equal(first.statusCode,200,first.body);const c1=jar(first);
     await pool.query("INSERT INTO bb_users(id,phone_e164) VALUES('synthetic-legacy-phone','+8613800000009')");
     assert.equal((await login('synthetic_legacy','wrong password 123')).statusCode,401,'legacy phone account has no password path');
     assert.equal((await pool.query("SELECT username FROM bb_users WHERE id='synthetic-legacy-phone'")).rows[0].username,null);
-    const bob=await register('bob_two','synthetic password for Bob 123');assert.equal(bob.statusCode,201,bob.body);const c2=jar(bob);
+    const bob=await register('bob_two','synthetic password for Bob 123');assert.equal(bob.statusCode,200,bob.body);const c2=jar(bob);
     const unknown=await login('unknown_user','wrong password 123');const wrong=await login('ALICE_ONE','wrong password 123');
     assert.equal(unknown.statusCode,401);assert.equal(wrong.statusCode,401);assert.equal(unknown.json().message,wrong.json().message);assert.equal(unknown.json().code,wrong.json().code);
     for(let i=0;i<4;i++)assert.equal((await login('alice_one','wrong password 123')).statusCode,401);

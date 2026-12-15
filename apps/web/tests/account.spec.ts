@@ -98,7 +98,7 @@ async function installApi(context: BrowserContext, state: Fixture) {
 
 async function openSettings(page: Page, state: Fixture) {
   await page.goto('/');
-  await page.getByLabel('用户名').fill('owner_a');
+  await page.getByLabel('手机号或用户名').fill('owner_a');
   await page.getByLabel('密码').fill(state.password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByRole('link', { name: '任务进度与结果', exact: true }).first().click();
@@ -243,7 +243,7 @@ test('closure lists blockers and retained records, needs confirmation, then leav
   await expect(other.getByRole('heading', { name: '登录工作区' })).toBeVisible();
 
   await page.getByRole('button', { name: '返回登录页' }).click();
-  await page.getByLabel('用户名').fill('owner_a'); await page.getByLabel('密码').fill(state.password);
+  await page.getByLabel('手机号或用户名').fill('owner_a'); await page.getByLabel('密码').fill(state.password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page.getByText('用户名或密码不正确，请重试。')).toBeVisible();
   expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length }))).toEqual({ local: 0, session: 0 });

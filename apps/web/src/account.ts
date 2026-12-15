@@ -103,7 +103,7 @@ export async function renderAccount(ctx: AccountContext) {
 
   const paintInfo = () => {
     document.querySelector('#account-info')!.innerHTML = [
-      ['账户名', esc(account.username ?? '未设置（旧手机号账号）')],
+      [/^1[3-9][0-9]{9}$/.test(account.username ?? '') ? '登录手机号' : '账户名', esc(account.username ?? '未设置（旧手机号账号）')],
       ['绑定手机号', esc(account.phone_masked ?? '未绑定')]
     ].map(([term, value]) => `<div><dt>${term}</dt><dd>${value}</dd></div>`).join('');
   };
@@ -181,7 +181,7 @@ export async function renderAccount(ctx: AccountContext) {
       <h3>将被删除或停止访问</h3><ul><li>${preview.projects} 个项目</li><li>${preview.material_versions} 个材料版本</li><li>${preview.available_artifacts} 份可下载成果（下载权限同时撤销）</li><li>全部登录会话，包括当前页面</li></ul><p>${purgeNote}</p>
       <h3>依规保留的记录</h3><ul>${preview.retained_records.map(record => `<li>${esc(labelOf(retainedLabels, record))}</li>`).join('')}</ul>
       <h3>本机文件与余额</h3><p>${exportsNote}积分余额不提供现金退款，注销后无法继续使用账号内积分。</p></div>
-      ${preview.can_close ? `<form id="closure-form" novalidate><label for="closure-username">输入用户名 <strong>${esc(username)}</strong> 以确认</label><input id="closure-username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required/>
+      ${preview.can_close ? `<form id="closure-form" novalidate><label for="closure-username">输入登录手机号或用户名 <strong>${esc(username)}</strong> 以确认</label><input id="closure-username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required/>
       <label for="closure-password">输入密码以确认</label><input id="closure-password" type="password" autocomplete="current-password" maxlength="512" required/>
       <label class="check-row" for="closure-ack"><input id="closure-ack" type="checkbox"/><span>我了解注销后无法恢复：项目、材料和成果将无法访问，用户名也不能再次注册。</span></label>
       <p id="closure-message" class="form-message" role="status" hidden></p><div class="form-actions"><button class="button danger" type="submit">永久注销账号</button><button class="button secondary" id="closure-cancel" type="button">暂不注销</button></div></form>`
@@ -206,7 +206,7 @@ export async function renderAccount(ctx: AccountContext) {
     const form = event.target as HTMLFormElement;
     const confirmName = form.querySelector<HTMLInputElement>('#closure-username')!.value.trim();
     const passwordField = form.querySelector<HTMLInputElement>('#closure-password')!;
-    if (confirmName.toLowerCase() !== username!.toLowerCase()) { say('#closure-message', '输入的用户名与当前账号不一致。'); return; }
+    if (confirmName.toLowerCase() !== username!.toLowerCase()) { say('#closure-message', '输入的手机号或用户名与当前账号不一致。'); return; }
     if (!passwordField.value) { say('#closure-message', '请输入密码。'); return; }
     if (!form.querySelector<HTMLInputElement>('#closure-ack')!.checked) { say('#closure-message', '请先勾选确认已了解注销影响。'); return; }
     const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;

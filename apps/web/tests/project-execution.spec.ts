@@ -1287,7 +1287,7 @@ test('account switch ignores an in-flight execute result', async ({ page }) => {
   const state=fixture(); state.checkStatus='ready'; await setup(page,state); state.holdExecute=true;
   await page.locator('#execute-input').click(); await expect.poll(()=>!!state.releaseExecute).toBe(true);
   await page.evaluate(()=>{const channel=new BroadcastChannel('bondbuddy-session');channel.postMessage('changed');channel.close();});
-  await expect(page.getByLabel('用户名',{exact:true})).toBeVisible(); state.releaseExecute!();
+  await expect(page.getByLabel('手机号或用户名',{exact:true})).toBeVisible(); state.releaseExecute!();
   await expect(page.locator('#execution-progress')).toHaveCount(0); await expect(page.locator('.project-cowork')).toHaveCount(0);
 });
 
