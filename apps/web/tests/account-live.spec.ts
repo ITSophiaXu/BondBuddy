@@ -14,7 +14,7 @@ test('real settings: revoked sessions stop working, password change revokes othe
   };
   const laptop = await device();
   await login(page, a);
-  await page.getByRole('link', { name: '我的账号' }).click();
+  await page.goto('/account.html');
   await expect(page.locator('#account-info')).toContainText(a.username);
   await expect(page.locator('.session-row').filter({ hasText: '当前会话' })).toHaveCount(1);
   await page.getByRole('button', { name: '账号设置', exact: true }).click();
@@ -55,6 +55,6 @@ test('real settings: revoked sessions stop working, password change revokes othe
   await Promise.all([laptop.dispose(), phone.dispose(), again.dispose()]);
 
   await login(page, b);
-  await page.getByRole('link', { name: '我的账号' }).click();
+  await page.goto('/account.html');
   await expect(page.locator('#account-info')).toContainText(b.username);
 });

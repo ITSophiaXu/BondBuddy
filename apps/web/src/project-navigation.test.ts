@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {navigationProjectContext,projectWorkHref,rechargeHref,workReturnTo} from './project-navigation.js';
+import {navigationProjectContext,projectWorkHref,rechargeHref,workReturnTo,accountLoginReturn} from './project-navigation.js';
 
 test('work links keep the original project across execution workspace remapping',()=>{
   for(const work of ['update','review','generate','integrity','qa','consistency'] as const){
@@ -52,4 +52,15 @@ test('recharge return destinations reject external, account, unknown and malform
   for(const value of ['https://example.com','#//example.com','#/account?project=old','#unknown?project=p','#qa?project=%0A','#qa?project=%5c','#qa?project=%E0%A4%A','#qa?project=p\n','#qa?project='+'a'.repeat(2049)])assert.equal(workReturnTo(value),null);
   for(const value of ['#consistency?project=p&run=check-1','#qa?project=p&run=answer-1','#integrity?project=p&run=check-2','#generate?project=p&step=documents','#/projects/p/files?folder=4.2'])assert.equal(workReturnTo(value),value);
   assert.equal(new URLSearchParams(rechargeHref(undefined,'#/account?return_to=https%3A%2F%2Fexample.com').split('?')[1]).get('return_to'),null);
+});
+
+
+test('standalone account login preserves only the same-document account destination',()=>{
+  const hash='#/account?order=original&return_to='+encodeURIComponent('#qa?project=source');
+  assert.equal(accountLoginReturn(hash,'/account.html'),hash);
+  for(const other of ['#/accounting','#//example.com','#/register','#qa?project=source','https://example.com']){
+    assert.equal(accountLoginReturn(other,'/account.html'),undefined);
+  }
+  assert.equal(accountLoginReturn(hash,'/'),undefined);
+  assert.equal(accountLoginReturn(hash,'/admin/'),undefined);
 });
