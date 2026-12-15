@@ -97,7 +97,7 @@ flowchart LR
 
 **本阶段边界：** 宿主在授权真实案例上验证拆分、验章、合并和修订导出。缺章、重复、越界或关键事实冲突不能作为成功成果交付。使用现有 Runtime 做验收，不提前启用正式分章路由。
 
-**实际实现（2026-12-15）：** 四个接口对应 `bondbuddy_docir.host` 的 `prepare`、`check`、`assemble` 命令；各章作为 Phase 2 的 `part` 任务顺序执行，仅在 `NODE_ENV=test` 且 `BB_TEST_DOCIR_CHAPTERS=1` 时替换直编首个候选，合并结果交原 `word_delivery`。详见[专题文档](./file-authoring-docir.md)。
+**实际实现（2026-12-15）：** 四个接口对应 `bondbuddy_docir.host` 的 `prepare`、`check`、`assemble` 命令；各章作为 Phase 2 的 `part` 任务顺序执行，Phase 3 落地时仅由测试开关 `BB_TEST_DOCIR_CHAPTERS` 替换直编首个候选（Phase 4 已改为正式开关 `BB_PROSPECTUS_ENGINE` 并删除该测试开关），合并结果交原 `word_delivery`。详见[专题文档](./file-authoring-docir.md)。
 
 ## Phase 4：分章执行正式接入
 
@@ -149,6 +149,8 @@ flowchart TD
 ```
 
 **本阶段边界：** 未配置时默认 `whole`。宿主在执行前锁定实际模式；已有任务恢复时沿用原选择，不因配置变更或章节失败而静默切换。两种模式最终交付同一份募集书的修订版。
+
+**实际实现（2026-12-15）：** `BB_PROSPECTUS_ENGINE=whole|multi-chapter`，worker 启动时校验。`multi-chapter` 的选择写入 Run 检查点，`whole` 以整篇提示快照检查点为准。章节最多 4 个并发；模型超时等单章失败只消耗该章一次尝试，3 次未过保留原文；作业剩余时间扣除 20 分钟交付预留后才开始新尝试；暂停时不领取新章节，恢复时已完成章节从调用日志重放。详见[专题文档](./file-authoring-docir.md)。
 
 ## 实施及验收顺序
 

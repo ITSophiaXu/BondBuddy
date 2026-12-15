@@ -31,7 +31,8 @@ flowchart TD
 
 ## 开关与范围
 
-- `NODE_ENV=test` 且 `BB_TEST_DOCIR_CHAPTERS=1` 时生效；`1` 以外的非空值或非测试环境报 `AUTHORING_WORKSPACE_CONFIG_INVALID`。未设置时与 Phase 2 完全相同。
+- `[Phase 4/4]` 唯一开关 `BB_PROSPECTUS_ENGINE`：`whole`（默认，未设置或为空同此）或 `multi-chapter`。其他值报 `PROSPECTUS_ENGINE_CONFIG_INVALID`，worker 启动时即校验。Phase 3 的测试开关 `BB_TEST_DOCIR_CHAPTERS` 已删除。
+- 模式按 Run 锁定：`multi-chapter` 在首个章节开始前写入检查点 `stages.prospectus_engine`；`whole` 由整篇首次调用前固定的 `file_authoring_v1_prompt` 检查点锁定。已有任务恢复时沿用原选择，配置变更或章节失败都不会静默切换；检查点中的未知值按 `INPUT_REVISION_CONFLICT` 失败。
 - 只替换直编（`direct-docx-v1`）的首个候选。篇幅、财务与逐表修复仍是整篇任务，直接修改合并后的修订稿；`word_delivery` 的渲染、财务核对、逐表审计与交付不改。
 
 ## 章节工作区
@@ -46,15 +47,20 @@ POC 工作区原样放在尝试目录的可写区 `output/docir/`，工具与 `A
 
 尝试目录的其余部分与整篇相同：`materials/`、`knowledge/`、`data/` 为指向 `shared/` 的只读链接。只读只是便利，宿主始终用 `host/` 私有目录中的副本重新校验。
 
-## 重试、失败与重放
+## 并发、预算、重试与重放
 
+- `[Phase 4/4]` 同一 Run 内最多 `DOCIR_CHAPTER_CONCURRENCY`（4）章同时执行；各章的尝试目录、调用日志与提示快照互相独立，检查点按阶段名合并写入。提示快照版本号并发冲突时最多重试 16 次。
 - 每章最多 3 次尝试，逻辑调用 ID 为 `docir-<章>-a<n>`；重试是新的 Codex 会话，可编辑章节以被拒稿为起点，任务卡带上宿主错误（POC 在同一会话中重试）。
-- 任一章暂停、失败或停止即结束本次计划，不产出半成品；连续 3 次未通过的章节保留原文，写入候选的待确认与 `summary.docir.failed_chapters`。
-- `model_generation` 阶段重启时各章按逻辑调用 ID 重放，不重复调用模型；准备与合并是确定性的。
+- 单章失败隔离：模型超时、回合失败、输出格式无效或过大、流中断、进程异常退出、需轮换上下文、工具调用被拦截，只记为该章一次失败尝试；3 次仍未通过的章节保留原文，写入 `summary.docir.failed_chapters` 与待确认。输入冲突、数据不可用、作业时长用尽、取消、调用状态未定等仍结束整个 Run。
+- 总预算：每次尝试开始前读取作业剩余执行时间（`update_direct` 默认 2.5 小时），先扣除 `DOCIR_DELIVERY_RESERVE_MS`（20 分钟）留给合并与 `word_delivery`；余量不足 5 分钟则不再开始，该章保留原文并计入 `summary.docir.skipped_chapters`。每次调用的截止时间也不超过该余量（`AuthoringTask.timeLimitMs`）。
+- 任一章暂停、停止或发生 Run 级失败：不再领取新章节，已在执行的章节完成后返回，不产出半成品。各章进度写入非完成检查点 `stages.docir_chapters`（状态与尝试次数）。
+- 恢复：`model_generation` 阶段重启时按相同顺序规划相同的逻辑调用 ID，已完成的章节从调用日志重放，不重复调用模型；准备与合并是确定性的。
 
 ## 已知限制
 
-- 章节顺序执行，单章不能续跑（`part` 任务没有恢复快照）；“仅恢复交付”路径固定读取 `file-authoring-v1`，章节模式不支持。均在 Phase 4 处理。
+- 单章不能从中途续跑：`part` 任务没有恢复快照，暂停或中断的章节恢复后重新开始该次尝试（已完成章节不受影响）。
+- “仅恢复交付”路径固定读取 `file-authoring-v1`，章节模式的候选不走该路径。
+- 并发数与交付预留是代码常量，不提供额外环境变量（路线图要求只用一个开关）。
 - 规划章节时在宿主私有目录再准备一次锁定输入（多一次原件读取与直编索引，任丘06 约 5 秒）。
 - 章节 Agent 使用移植的品种撰写要点与指标公式；指标口径仍有 13 项待业务确认（POC Q1–Q8 同源）。
 - 财务抽取只读 XLSX 报表与 DOCX 附注；PDF 报表仍只能通过 `read_material.py` 读取。
