@@ -553,7 +553,10 @@ export function codexModelStage(options: {
         return !!envelope && options.validate(envelope.output);
       }
         : options.materialToolsTrace ? (value:unknown) => isMaterialModelEnvelope(value,options.materialTools!) && options.validate(value.model_output) : options.validate;
-      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId),fileAuthoringDeadlineAt:()=>options.fileWorkspace?.deadlineAt });
+      // Part tasks still have an adapter deadline, but no resumable Word capture to persist it on.
+      const capture=!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId);
+      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:capture,
+        fileAuthoringDeadlineAt:capture?()=>options.fileWorkspace?.deadlineAt:undefined });
       const journal = options.wrapJournal ? options.wrapJournal(durable) : durable;
       const callGate = await ctx.validateBeforeModelCall?.();
       if (callGate) return callGate;
