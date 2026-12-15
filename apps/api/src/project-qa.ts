@@ -2,8 +2,7 @@ import {isAutomaticPriceVersion} from '@bondbuddy/contracts';
 import type {Pool,PoolClient} from 'pg';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Static} from '@sinclair/typebox';
-import {QA_HISTORY_CAPABILITY,PROJECT_QA_LIST_PRICE,LEGACY_PROJECT_QA_PRICE,OUTCOME_PRICE_VERSION,isOutcomePriceVersion,qaSchemas,qaProspectusIssue,type QaDraft,type QaInput,type QaResult,type QaWorkspace,type QaQuestion} from '@bondbuddy/contracts';
-import {usagePilotSnapshot,usageBillingOffer} from './usage-billing-policy.js';
+import {QA_HISTORY_CAPABILITY,PROJECT_QA_LIST_PRICE,PROJECT_QA_PRICE,LEGACY_PROJECT_QA_PRICE,OUTCOME_PRICE_VERSION,isOutcomePriceVersion,qaSchemas,qaProspectusIssue,type QaDraft,type QaInput,type QaResult,type QaWorkspace,type QaQuestion} from '@bondbuddy/contracts';
 import {digest} from './data.js';
 import type {UsageBillingSnapshot} from '@bondbuddy/contracts';
 import {usageBillingSummary,createUsageReservation} from './usage-billing.js';
@@ -89,9 +88,9 @@ export async function reserveQaCredits(c:PoolClient,owner:string,run:any,input:Q
   ?await assertScopeQuote(c,input.scope_quote_id,owner,run.project_id,'project_qa_answer',inputManifestHash(qaAnswerScope(input)),points):null;
  if(scope&&scope.price_version!==input.price_version)throw conflict('QUOTE_CHANGED','人民币问题报价规则版本已变化。');
  const quote=uid();
- await c.query('INSERT INTO bb_project_qa_quotes(id,owner_user_id,run_id,input_hash,question_count,unit_points,points,price_version,scope_quote_id,scope_lines,scope_work_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[quote,owner,run.id,run.input_hash,input.questions.length,commercial?0:input.price_version===PROJECT_QA_LIST_PRICE.version?PROJECT_QA_LIST_PRICE.points:LEGACY_PROJECT_QA_PRICE.points,points,input.price_version,scope?.scope_quote_id??null,JSON.stringify(scope?.scope_lines??[]),scope?inputManifestHash(qaAnswerScope(input)):null]);
+ await c.query('INSERT INTO bb_project_qa_quotes(id,owner_user_id,run_id,input_hash,question_count,unit_points,points,price_version,scope_quote_id,scope_lines,scope_work_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[quote,owner,run.id,run.input_hash,input.questions.length,commercial?0:input.price_version===PROJECT_QA_LIST_PRICE.version?PROJECT_QA_LIST_PRICE.points:input.price_version===PROJECT_QA_PRICE.version?PROJECT_QA_PRICE.points:LEGACY_PROJECT_QA_PRICE.points,points,input.price_version,scope?.scope_quote_id??null,JSON.stringify(scope?.scope_lines??[]),scope?inputManifestHash(qaAnswerScope(input)):null]);
  if(input.included_followup_of&&points===0)return;
- if(usage&&(!commercial||isAutomaticPriceVersion(input.price_version))&&points>0){await createUsageReservation(c,run,quote,usage);if(scope)await bindCommerceScopeRun(c,owner,scope.scope_quote_id,run.id);return;}
+ if(usage)throw conflict('QUOTE_CHANGED','项目问答已改为每次固定12,000积分，请重新确认。');
  if(commercial&&points===0){await bindCommerceScopeRun(c,owner,scope!.scope_quote_id,run.id);return;}
  await lockCreditAccount(c,owner);
  const balance=await creditBalanceExact(c,owner);
@@ -136,21 +135,12 @@ export async function readQa(db:Pool,owner:string,id:string,requested?:string,an
  LEFT JOIN answers a ON a.run_id=q.run_id
  WHERE q.owner_user_id=$1 AND q.project_id=$2 AND q.run_id IN(SELECT run_id FROM included)
  ORDER BY (q.run_id=$3) DESC NULLS LAST,q.sequence DESC`,[owner,id,requested??null,d?.draft?.preparation_id??null])).rows;
- return {...(process.env.BB_USAGE_BILLING_QA_ENABLED==='1'&&process.env.BB_USAGE_BILLING_ENABLED==='1'&&process.env.BB_USAGE_BILLING_OWNERS?.split(',').map(x=>x.trim()).includes(owner)?{usage_billing_available:true}:{}),draft:d?.draft??empty(),revision:d?.revision??0,materials,prospectus:await projectFileSource(db,owner,id),price:d?.draft?.preparation_id?(commercial?{points:0,version:OUTCOME_PRICE_VERSION,...outcomeMetadata(0),quote_status:'pending_scope',scope_lines:[]}:LEGACY_PROJECT_QA_PRICE):PROJECT_QA_LIST_PRICE,runs:await Promise.all(rows.map(async r=>({...(r.billing_policy==='llm_usage_markup_v1'?{usage:(await usageBillingSummary(db,owner,r.run_id))!}:{}),run_id:r.run_id,sequence:r.sequence,...(answerSequence&&r.operation==='answer'?{answer_sequence:Number(r.answer_sequence)}:{}),operation:r.operation,state:r.state,stage:r.stage??null,error_code:r.error_code??null,created_at:date(r.created_at),manifest:r.manifest,...(r.manifest.pricing_mode==='outcome_cny_v1'?{...outcomeMetadata(r.manifest.points,r.manifest.points,1,r.manifest.price_version),scope_quote_id:r.manifest.scope_quote_id,quote_status:'ready' as const,scope_lines:r.manifest.scope_lines??[]}:{}),result:r.result??null,artifact_id:r.state==='succeeded'&&r.operation==='answer'?r.artifact_id:null,reserved_points:r.billing_policy==='llm_usage_markup_v1'?0:r.reservation_state==='held'?Number(r.points):0,charged_points:r.reservation_state==='settled'?Number(r.charged_points??r.points):0}))) };
+ return {draft:d?.draft??empty(),revision:d?.revision??0,materials,prospectus:await projectFileSource(db,owner,id),price:d?.draft?.preparation_id?PROJECT_QA_PRICE:PROJECT_QA_LIST_PRICE,runs:await Promise.all(rows.map(async r=>({...(r.billing_policy==='llm_usage_markup_v1'?{usage:(await usageBillingSummary(db,owner,r.run_id))!}:{}),run_id:r.run_id,sequence:r.sequence,...(answerSequence&&r.operation==='answer'?{answer_sequence:Number(r.answer_sequence)}:{}),operation:r.operation,state:r.state,stage:r.stage??null,error_code:r.error_code??null,created_at:date(r.created_at),manifest:r.manifest,...(r.manifest.pricing_mode==='outcome_cny_v1'?{...outcomeMetadata(r.manifest.points,r.manifest.points,1,r.manifest.price_version),scope_quote_id:r.manifest.scope_quote_id,quote_status:'ready' as const,scope_lines:r.manifest.scope_lines??[]}:{}),result:r.result??null,artifact_id:r.state==='succeeded'&&r.operation==='answer'?r.artifact_id:null,reserved_points:r.billing_policy==='llm_usage_markup_v1'?0:r.reservation_state==='held'?Number(r.points):0,charged_points:r.reservation_state==='settled'?Number(r.charged_points??r.points):0}))) };
 }
-async function qaUsageOffer(c:PoolClient,owner:string,projectId:string,points:number){
- if(process.env.BB_USAGE_BILLING_QA_ENABLED!=='1')return {};
- const s=usagePilotSnapshot(owner,String(points));if(!s)return {};
- s.version=digest(JSON.stringify(s));
- await c.query('UPDATE bb_project_qa_drafts SET usage_snapshot=$3 WHERE owner_user_id=$1 AND project_id=$2',[owner,projectId,s]);
- return {usage_offer:usageBillingOffer(s)};
-}
-function acceptedQaUsage(owner:string,row:any,version:string|undefined,points:number){
- if(!version)return undefined;
- const s=row.usage_snapshot as UsageBillingSnapshot;
- const current=process.env.BB_USAGE_BILLING_QA_ENABLED==='1'?usagePilotSnapshot(owner,String(points)):undefined;if(current)current.version=digest(JSON.stringify(current));
- if(!s||!current||current.version!==version||s.version!==version||s.cap_points!==null&&BigInt(s.cap_points)>BigInt(points))throw conflict('QUOTE_CHANGED','用量计费方案已变化，请重新核对。');
- return s;
+// New QA tasks are fixed-price; historical usage receipts remain readable/settleable.
+function acceptedQaUsage(_owner:string,_row:any,version:string|undefined,_points:number):UsageBillingSnapshot|undefined{
+ if(version)throw conflict('QUOTE_CHANGED','项目问答已改为每次固定12,000积分，请重新确认。');
+ return undefined;
 }
 export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:FastifyRequest)=>Promise<string>,commercial=false){
  const base='/api/v1/projects/:project_id/qa',id=(r:FastifyRequest)=>(r.params as {project_id:string}).project_id;
@@ -180,17 +170,13 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    const row=(await c.query('SELECT * FROM bb_project_qa_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,pid])).rows[0];
    if(!row||row.revision!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','问题或材料已变化，请重新确认。');
    const d=row.draft as QaDraft;
-   if(d.source&&!d.preparation_id){await validateDirectDraft(c,user,pid,d,true);return {points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version,...await qaUsageOffer(c,user,pid,PROJECT_QA_LIST_PRICE.points)};}
+   if(d.source&&!d.preparation_id){await validateDirectDraft(c,user,pid,d,true);return {points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version};}
    const {p:prepared,materials}=await validateDraft(c,user,pid,d,true);
    if(b.included_followup_of){
-    if(!commercial)throw conflict('QUOTE_CHANGED','请使用原任务服务入口核实续做范围。');
     const priceVersion=await validateIncludedQaFollowup(c,user,pid,b.included_followup_of,d.questions,d.requirements,prepared.manifest.source);
     return {points:0,price_version:priceVersion,...outcomeMetadata(0,0,1,priceVersion),quote_status:'ready',scope_lines:[]};
    }
-   if(!commercial)return {points:d.questions.length*LEGACY_PROJECT_QA_PRICE.points,price_version:LEGACY_PROJECT_QA_PRICE.version,...await qaUsageOffer(c,user,pid,d.questions.length*LEGACY_PROJECT_QA_PRICE.points)};
-   const snapshot=qaAnswerScope({source:prepared.manifest.source,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements});
-   const scope=await requestScope(c,user,pid,'project_qa_answer',inputManifestHash(snapshot),snapshot);
-   return {points:scope.amount_fen,price_version:scope.price_version,...scopePriceMetadata(scope),...(isAutomaticPriceVersion(scope.price_version)?await qaUsageOffer(c,user,pid,scope.amount_fen):{})};
+   return {points:PROJECT_QA_PRICE.points,price_version:PROJECT_QA_PRICE.version};
   });
  });
  app.post(base+'/runs',{schema:{body:qaSchemas.QaAnswerRequest,response:{200:qaSchemas.QaRunResponse}}},async r=>{
@@ -204,15 +190,13 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
     return createRun(c,user,p,key,hash,{version:'project-qa-v1',operation:'answer',project_name:p.name,source,prospectus:prospectus!,preparation_id:null,questions:[],materials,requirements:d.requirements,use_knowledge:d.use_knowledge,cases:[],points:PROJECT_QA_LIST_PRICE.points,price_version:PROJECT_QA_LIST_PRICE.version},acceptedQaUsage(user,row,b.usage_policy_version,PROJECT_QA_LIST_PRICE.points));
    }
    const {p:prepared,materials,prospectus}=await validateDraft(c,user,pid,d,true);
-   if(b.included_followup_of&&!commercial)throw conflict('QUOTE_CHANGED','请使用原任务服务入口核实续做范围。');
    const includedVersion=b.included_followup_of?await validateIncludedQaFollowup(c,user,pid,b.included_followup_of,d.questions,d.requirements,prepared.manifest.source):undefined;
-   const snapshot=qaAnswerScope({source:prepared.manifest.source,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements});
-   const scope=commercial&&!b.included_followup_of?await assertScopeQuote(c,b.scope_quote_id,user,pid,'project_qa_answer',inputManifestHash(snapshot),b.expected_points):null;
-   const points=b.included_followup_of?0:commercial?scope!.amount_fen:d.questions.length*LEGACY_PROJECT_QA_PRICE.points;
-   const priceVersion=commercial?(scope?.price_version??includedVersion):LEGACY_PROJECT_QA_PRICE.version;
-   if(points!==b.expected_points||b.price_version!==priceVersion||commercial&&!isOutcomePriceVersion(priceVersion))throw conflict('QUOTE_CHANGED','实际处理范围与费用已变化，请重新确认。');
+   if(b.scope_quote_id)throw conflict('QUOTE_CHANGED','项目问答已改为固定积分，请重新确认。');
+   const points=b.included_followup_of?0:PROJECT_QA_PRICE.points;
+   const priceVersion=includedVersion??PROJECT_QA_PRICE.version;
+   if(points!==b.expected_points||b.price_version!==priceVersion)throw conflict('QUOTE_CHANGED','本次任务固定12,000积分，请重新确认。');
    const cases:QaInput['cases']=[];if(d.use_knowledge)for(const q of d.questions){for(const item of await qaCaseSearch(c,q.question,3))if(!cases.some(x=>x.id===item.id)&&cases.length<40)cases.push(item);}
-   return createRun(c,user,p,key,hash,{...prepared.manifest,operation:'answer',prospectus:prospectus!,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements,cases,points,price_version:priceVersion!,...(scope?scopePriceMetadata(scope):commercial?{...outcomeMetadata(0,0,1,includedVersion!),quote_status:'ready' as const,scope_lines:[]}:{}),...(b.included_followup_of?{included_followup_of:b.included_followup_of}:{})},(!commercial||isAutomaticPriceVersion(priceVersion))&&!b.included_followup_of?acceptedQaUsage(user,row,b.usage_policy_version,points):undefined);
+   return createRun(c,user,p,key,hash,{...prepared.manifest,operation:'answer',prospectus:prospectus!,preparation_id:d.preparation_id,questions:d.questions,materials,requirements:d.requirements,cases,points,price_version:priceVersion!,...(includedVersion?{...outcomeMetadata(0,0,1,includedVersion),quote_status:'ready' as const,scope_lines:[]}:{}),...(b.included_followup_of?{included_followup_of:b.included_followup_of}:{})},acceptedQaUsage(user,row,b.usage_policy_version,points));
   });return {run_id};
  });
 }

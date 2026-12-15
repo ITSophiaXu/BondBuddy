@@ -56,7 +56,7 @@ jobs:
       - name: Local synthetic wallet, safety and proxy TLS tests
         run: |
           openssl version
-          suites=(packages/contracts/dist/usage-pricing.test.js apps/web/dist-test/usage-billing.test.js packages/contracts/dist/usage-billing.test.js apps/api/dist/usage-billing.pg.test.js apps/api/dist/billing-safety.pg.test.js apps/api/dist/billing-safety-integration.pg.test.js apps/api/dist/authoring-progress.pg.test.js apps/worker/dist/model-gateway.test.js)
+          suites=(packages/contracts/dist/usage-pricing.test.js apps/web/dist-test/usage-billing.test.js packages/contracts/dist/usage-billing.test.js apps/api/dist/usage-billing.pg.test.js apps/api/dist/billing-safety.pg.test.js apps/api/dist/billing-safety-integration.pg.test.js apps/api/dist/authoring-progress.pg.test.js apps/api/dist/integrity-scope.pg.test.js apps/api/dist/task-fixed-prices.pg.test.js apps/worker/dist/model-gateway.test.js)
           for suite in apps/worker/dist/usage-billing.pg.test.js apps/worker/dist/usage-billing.test.js apps/api/dist/usage-billing-policy.test.js; do
             if [ -f "$suite" ]; then suites+=("$suite"); fi
           done
