@@ -13,9 +13,7 @@
 .legal-tabs a{padding:10px 0;color:var(--muted);font-size:14px;text-decoration:none}
 .legal-tabs a[aria-current]{color:#25594c;border-bottom:2px solid #25594c;font-weight:600}
 .legal-heading h1{font-size:30px;margin:8px 0 12px}.legal-heading .muted{line-height:1.8;font-size:14px}
-.privacy-summary{margin:26px 0;padding:20px;background:#edf3ee;border:1px solid #dce7df;border-radius:12px;color:#234e42}
-.privacy-summary strong{font-size:16px}.privacy-summary p{margin:8px 0 0;font-size:14px;line-height:1.8}
 .legal-document .data-policy-section{margin-top:28px;padding-top:24px;border-top:1px solid var(--line)}
 .legal-document .data-policy-section h2{font-size:17px;margin-bottom:12px}.legal-document .data-policy-section p{font-size:14px;line-height:1.95;color:#53645c;overflow-wrap:anywhere}
 .legal-unavailable{padding:20px;margin-top:24px;background:#f7f3e8;border-radius:8px;font-size:14px;line-height:1.8}
-@media(max-width:480px){.login-panel .agreement-card{padding:14px 12px}.login-panel .agreement-row{gap:8px}.login-panel .agreement-hint{margin-left:26px}.legal-heading h1{font-size:26px}.legal-tabs{margin-top:18px}.privacy-summary{padding:16px}}
+@media(max-width:480px){.login-panel .agreement-card{padding:14px 12px}.login-panel .agreement-row{gap:8px}.login-panel .agreement-hint{margin-left:26px}.legal-heading h1{font-size:26px}.legal-tabs{margin-top:18px}}
