@@ -875,7 +875,7 @@ test('annual renewal shows the next whole-year charge and cancelling preserves t
 
 
 for(const width of [1440,900,768,650,390,320])test(`topup-only account aligns controls at ${width}px without subscription sales`,async({page})=>{
-  const {calls}=await setup(page,{payment:true});await page.setViewportSize({width,height:960});await page.goto('/#/account');
+  const {calls}=await setup(page,{payment:true});await page.setViewportSize({width,height:width===390?844:960});await page.goto('/#/account');
   await expect(page.getByRole('heading',{name:'按需充值',exact:true})).toBeVisible();
   await expect(page.locator('.subscription-plans,[data-subscribe],[data-billing-cycle],#subscription-upgrade')).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'订阅',exact:true})).toHaveCount(0);
