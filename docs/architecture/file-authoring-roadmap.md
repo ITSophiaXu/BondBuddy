@@ -1,8 +1,10 @@
 # BondBuddy File Authoring 四阶段实施与验收总纲
 
-**当前阶段：Phase 1/4 · Workspace 重构**　｜　**状态：重新开发中，真实案例 E2E 尚未通过**　｜　2026-12-14
+**当前阶段：Phase 2/4 · 统一 Agent Runtime**　｜　**状态：基于 Phase 1 独立推进，两个阶段真实案例 E2E 均未放行**　｜　2026-12-15
 
-本总纲用于募集书更新的 File Authoring 大文件任务。阶段编号以本文为准。每次实现都要标注所属阶段并附上本总纲；当前阶段的真实案例端到端验收通过后，才能开始下一阶段的开发和 PR。
+本总纲用于募集书更新的 File Authoring 大文件任务。阶段编号以本文为准。每次实现都要标注所属阶段并附上本总纲；原则上当前阶段的真实案例端到端验收通过后，才能开始下一阶段的开发和 PR。
+
+**本次例外（2026-12-15 用户确认）：** 允许以 [#2016](https://github.com/ITSophiaXu/BondBuddy/pull/2016) 的固定提交 `f19841c5f6adb9740f36a1623173a3b78e368aad` 为基线，独立开发 Phase 2 并提交 PR。只调整开发顺序，不豁免验收。Phase 1 仍需单独核对工作区专项与真实案例，Phase 2 的合成结果不替代任何阶段的真实验收。Phase 3、4 暂停。
 
 ## 四阶段总览
 
@@ -10,8 +12,8 @@
 
 | 阶段 | 名称 | 核心目标 | 当前状态 |
 | --- | --- | --- | --- |
-| **Phase 1** | Workspace 重构 | 一个 Run 一个工作区，共享只读输入，独立任务输出 | 🟡 重新开发中 |
-| **Phase 2** | 统一 Agent Runtime | 整篇与分章共用一套 Agent 执行代码 | ⏸️ 等待 |
+| **Phase 1** | [Workspace 重构](./file-authoring-workspace.md) | 一个 Run 一个工作区，共享只读输入，独立任务输出 | 🟡 真实验收未通过 |
+| **Phase 2** | [统一 Agent Runtime](./file-authoring-task-runtime.md) | 整篇与分章共用一套 Agent 执行代码 | 🟡 整篇与修复已接入，合成 E2E 通过，真实验收待办 |
 | **Phase 3** | 文档拆分及合并 | 引入 DocIR、财务抽取、章节校验和 Word 合并 | ⏸️ 等待 |
 | **Phase 4** | 分章执行正式接入 | 单变量切换、章节并发、独立重试及统一交付 | ⏸️ 等待 |
 
@@ -159,11 +161,12 @@ flowchart TD
     I["完成整体架构优化"]
 
     A --> B
+    A -.->|本次仅允许独立开发和 PR| C
     B -->|失败| A
     B -->|通过| C
     C --> D
     D -->|失败| C
-    D -->|通过| E
+    D -->|Phase 1 和 2 均通过后| E
     E --> F
     F -->|失败| E
     F -->|通过| G
@@ -175,7 +178,7 @@ flowchart TD
     style I fill:#e8f6e8,stroke:#43a047
 ```
 
-每个阶段独立开发、小步 Commit、独立 PR、对应架构文档，真实案例端到端验收通过后才能进入下一阶段。
+每个阶段独立开发、小步 Commit、独立 PR、对应架构文档。虚线仅代表本次开发例外，不是验收通过路径。
 
 | 阶段 | 在真实案例全链路之外，还需证明 |
 | --- | --- |
@@ -197,13 +200,13 @@ flowchart TD
 | 阶段架构文档 | 开头写明阶段、状态，并用同目录相对链接引用总纲。区分目标设计与实际实现 |
 | 实现交接与验收报告 | 首行注明阶段并附总纲，列明对应 SHA、验证结果及是否放行。公开说明只用脱敏汇总，不附客户原件和私有运行数据 |
 
-**Phase 1 示例（格式示意，非验收凭据）：**
+**Phase 2 示例（格式示意，非验收凭据）：**
 
 ```markdown
-[Phase 1/4] Workspace 重构 · 重新开发中
+[Phase 2/4] 统一 Agent Runtime · 独立推进
 阶段总纲：[四阶段实施与验收](./file-authoring-roadmap.md)
-专题设计：[Workspace 重构](./file-authoring-workspace.md)
-验收结论：真实案例 E2E 尚未通过，Phase 2–4 等待。
+专题设计：[统一 Agent Task Runtime](./file-authoring-task-runtime.md)
+验收结论：Phase 1、2 分别验收；Phase 3、4 暂停。
 ```
 
 ## 四阶段以外的优化
