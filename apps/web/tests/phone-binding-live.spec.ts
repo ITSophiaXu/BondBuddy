@@ -9,7 +9,7 @@ test('username login stays SMS-free; phone binding unlocks eligibility and forgo
  const database=process.env.BB_E2E_PHONE_DATABASE_URL!,url=new URL(database);
  expect(['127.0.0.1','localhost']).toContain(url.hostname);
  const pool=new Pool({connectionString:database});
- const username='phone_'+randomUUID().replaceAll('-','').slice(0,12),password='Synthetic-'+randomUUID(),replacement='Synthetic-new-'+randomUUID();
+ const username='phone_'+randomUUID().replaceAll('-','').slice(0,12),password='Synthetic-'+randomUUID().replaceAll('-','').slice(0,20),replacement='Newphone-'+randomUUID().replaceAll('-','').slice(0,20);
  const phone='139'+String(randomInt(0,100_000_000)).padStart(8,'0');
  const inbox=()=>JSON.parse(readFileSync(process.env.BB_E2E_SMS_INBOX!,'utf8')) as Record<string,{phone:string;code:string;purpose:string}>;
  const messages=()=>Object.values(inbox()).filter(m=>m.phone==='+86'+phone);
@@ -19,6 +19,7 @@ test('username login stays SMS-free; phone binding unlocks eligibility and forgo
   await page.getByLabel('用户名',{exact:true}).fill(username);await page.getByLabel('密码',{exact:true}).fill(password);await page.getByLabel('确认密码',{exact:true}).fill(password);await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'注册并进入工作区'}).click();await expect(page.getByRole('heading',{name:'任务进度与结果',exact:true})).toBeVisible();
   expect(messages()).toHaveLength(0);
+  const owner=(await pool.query('SELECT id FROM bb_users WHERE username=$1',[username])).rows[0].id;expect(Number((await pool.query('SELECT coalesce(sum(remaining),0) n FROM bb_credit_lots WHERE owner_user_id=$1',[owner])).rows[0].n)).toBe(0);
   await page.goto('/#/account');const binding=page.locator('#phone-binding');
   await expect(binding.getByRole('heading',{name:'绑定手机号'})).toBeVisible();
   await expect(binding).toContainText('新用户赠分需验证并绑定唯一手机号后才能领取');
@@ -32,7 +33,7 @@ test('username login stays SMS-free; phone binding unlocks eligibility and forgo
   const response=await sent;expect(response.status()).toBe(201);const message=inbox()[(await response.json()).challenge_id];expect(message.purpose).toBe('bind_phone');
   await binding.getByLabel('短信验证码',{exact:true}).fill(message.code);await binding.getByRole('button',{name:'验证并绑定手机号'}).click();
   await expect(binding).toContainText('手机号已绑定');
-  const eligibility=await pool.query("SELECT count(*)::int n FROM bb_outbox o JOIN bb_users u ON u.id=o.owner_user_id WHERE u.username=$1 AND o.event_type='user.registered'",[username]);expect(eligibility.rows[0].n).toBe(1);
+  const eligibility=await pool.query("SELECT count(*)::int n FROM bb_outbox o JOIN bb_users u ON u.id=o.owner_user_id WHERE u.username=$1 AND o.event_type='user.registered'",[username]);expect(eligibility.rows[0].n).toBe(1);expect(Number((await pool.query('SELECT sum(remaining) n FROM bb_credit_lots WHERE owner_user_id=$1',[owner])).rows[0].n)).toBe(50000);
   await page.getByRole('button',{name:'退出',exact:true}).click();
   await page.getByLabel('用户名',{exact:true}).fill(username);await page.getByLabel('密码',{exact:true}).fill(password);await page.getByRole('button',{name:'登录',exact:true}).click();
   await expect(page.getByRole('heading',{name:'任务进度与结果',exact:true})).toBeVisible();expect(messages()).toHaveLength(1);
