@@ -2,7 +2,7 @@ import { Type, type Static } from '@sinclair/typebox';
 
 // #7 registration UI: the public, unauthenticated agreement the browser shows before POST /auth/register.
 // terms_version is the exact value register requires as accepted_terms_version.
-export const AGREEMENT_TITLE = 'BondBuddy 用户协议与数据保存说明' as const;
+export const AGREEMENT_TITLE = 'BondBuddy 用户协议' as const;
 export const AGREEMENT_SUMMARY_PATH = '/#/data-policy' as const;
 export const agreementSchemas = {
   AgreementResponse: Type.Object({

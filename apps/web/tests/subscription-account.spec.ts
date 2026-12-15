@@ -5,7 +5,7 @@ import {expect,test,type Page,type Route} from '@playwright/test';
 import Fastify from 'fastify';
 import type {Pool} from 'pg';
 import {installSubscriptions} from '../../api/dist/subscriptions.js';
-import {AUTOMATIC_PRICE_VERSION,LEGACY_AUTOMATIC_PRICE_VERSION,automaticTaskTariff,DATA_POLICY_VERSION,DELETION_PURGED_CONTENT,DELETION_RETAINED_METADATA,type AutomaticPriceVersion,type DataPolicy,type SubscriptionCatalog,encodeBillingDto,type BillingWireDtoName,AUTOMATIC_TASK_TERMS,type AutomaticTaskSku} from '@bondbuddy/contracts';
+import {AGREEMENT_TITLE,AGREEMENT_SUMMARY_PATH,AUTOMATIC_PRICE_VERSION,LEGACY_AUTOMATIC_PRICE_VERSION,automaticTaskTariff,DATA_POLICY_VERSION,DELETION_PURGED_CONTENT,DELETION_RETAINED_METADATA,type AutomaticPriceVersion,type DataPolicy,type SubscriptionCatalog,encodeBillingDto,type BillingWireDtoName,AUTOMATIC_TASK_TERMS,type AutomaticTaskSku} from '@bondbuddy/contracts';
 
 // Synthetic HTTP and UI evidence. No merchant, mandate, cash transfer or professional task is executed.
 const now='2026-10-29T04:00:00Z',end='2026-11-29T04:00:00Z',expiry='2027-01-27T04:00:00Z';
@@ -364,7 +364,7 @@ test('subscription account shows point rights and disables unavailable payment c
   // Use the real API route response here: a mocked enabled:true formerly hid
   // the API's provider-dependent fallback to the old cash-balance page.
   const app=Fastify();
-  installSubscriptions(app,{} as Pool,async()=> 'subscription-owner',true,[]);
+  installSubscriptions(app,{} as Pool,async()=> 'subscription-owner',true,[],true); // explicit legacy catalog fixture
   let subscriptionCatalog:SubscriptionCatalog;
   try{const response=await app.inject({method:'GET',url:'/api/v1/subscriptions/catalog'});expect(response.statusCode).toBe(200);subscriptionCatalog=response.json();}finally{await app.close();}
   expect(subscriptionCatalog).toMatchObject({enabled:true,providers:[],auto_renew_available:false});
@@ -951,4 +951,64 @@ for(const failure of ['unknown','mandatePending'] as const)test(`${failure} subs
   await expect(page.getByRole('dialog')).toHaveCount(0);await page.reload();await expect(page.getByRole('button',{name:'继续原付款',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'继续原付款',exact:true}).click();await expect(page.locator('.payment-amount')).toHaveText('¥4,890.20');
   const checkouts=fixture.calls.filter(c=>c.path==='/subscriptions/change-checkouts');expect(checkouts).toHaveLength(2);expect(checkouts[0].body).toEqual(checkouts[1].body);expect(fixture.calls.filter(c=>c.path==='/subscriptions/change-quotes')).toHaveLength(1);
+});
+
+
+test('signup trial policy: empty sales catalog shows trial points and direct topup without monthly plans',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const {calls}=await setup(page,{payment:true,subscriptionCatalog:{enabled:true,version:'bb-subscriptions-20261030-v2',plans:[],providers:['wechat'],auto_renew_available:false}});
+ await page.route('**/api/v1/subscriptions/account',route=>json(route,200,{subscription:null,available_points:50000,held_points:0,task_held_points:0,refund_held_points:0,subscription_available_points:0,topup_available_points:0,other_available_points:50000,periods:[]}));
+ await page.goto('/#/account');
+ await expect(page.getByRole('heading',{name:'按需充值',exact:true})).toBeVisible();
+ await expect(page.locator('.account-balance-value')).toContainText('50,000');
+ await expect(page.locator('.subscription-plan-note')).toContainText('新注册账号赠送 50,000 积分');
+ await expect(page.locator('[data-subscribe],#subscription-plans-title,#subscription-upgrade')).toHaveCount(0);
+ await expect(page.locator('.subscription-balance-sources')).not.toContainText('订阅额度');
+ await expect(page.locator('.account-page-heading')).not.toContainText('订阅');
+ await page.locator('#subscription-topup-amount').fill('50');
+ await expect(page.locator('#subscription-topup-preview')).toContainText('5,000 积分');
+ await evidence(page,'trial-topup-1440.png');
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+ await evidence(page,'trial-topup-390.png');
+ expect(calls.filter(c=>c.method==='POST')).toHaveLength(0);
+});
+
+test('signup trial policy: registration explains the one-time grant without promising a fixed task count',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ await page.route('**/api/v1/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:null});
+  return json(route,401,{code:'UNAUTHENTICATED',message:'Synthetic signed-out fixture'});
+ });
+ await page.goto('/#/register');
+ await expect(page.getByRole('heading',{name:'免费注册，领取5万积分',exact:true})).toBeVisible();
+ await expect(page.locator('.login-panel')).toContainText('创建账号，开启你的第一个债券项目。');
+ await expect(page.locator('.login-panel')).toContainText('实际可完成次数随任务消耗变化');
+ await evidence(page,'trial-register-1440.png');
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+ await evidence(page,'trial-register-390.png');
+});
+
+
+test('signup trial policy: login prominently promotes the gift and its claim link opens registration',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ await page.route('**/api/v1/**',route=>{
+  if(new URL(route.request().url()).pathname==='/api/v1/auth/agreement')return json(route,200,{terms_version:'synthetic-trial-v1',title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:null});
+  return json(route,401,{code:'UNAUTHENTICATED',message:'Synthetic signed-out fixture'});
+ });
+ await page.goto('/#/');
+ await expect(page.locator('.signup-offer-title')).toContainText('注册即送');
+ await expect(page.locator('.signup-offer-number')).toHaveText('50,000');
+ expect(await page.locator('.signup-offer-number').evaluate(e=>parseFloat(getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(72);
+ await evidence(page,'trial-login-1440.png');
+ await page.setViewportSize({width:390,height:844});
+ await expect(page.locator('.signup-offer-cta')).toBeVisible();
+ const box=await page.locator('.signup-offer-number').boundingBox();expect(box!.y+box!.height).toBeLessThan(844);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+ await evidence(page,'trial-login-390.png');
+ await page.locator('.signup-offer-cta').click();
+ await expect(page.locator('#register-form')).toBeVisible();
+ await expect(page.getByRole('button',{name:'免费注册，领取5万积分',exact:true})).toBeVisible();
 });

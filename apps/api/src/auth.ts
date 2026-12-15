@@ -6,6 +6,8 @@ import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, NewP
 export { passwordValid } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
+import {grantCredits} from './billing.js';
+import {SIGNUP_TRIAL_POINTS} from '@bondbuddy/contracts';
 
 export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string };
 export const passwordOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
@@ -129,6 +131,8 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
       await client.query('INSERT INTO bb_registration_events(user_id,event_id) VALUES($1,$2)',[userId,eventId]);
       await client.query('INSERT INTO bb_agreement_acceptances(user_id,terms_version,registration_event_id) VALUES($1,$2,$3)',[userId,b.accepted_terms_version,eventId]);
       await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[eventId,userId,'user',userId,'user.registered',{user_id:userId,registration_event_id:eventId}]);
+      // Issuance and registration commit together: login/retry cannot grant again.
+      await grantCredits(client,{owner:userId,source:'existing_grant',key:'signup-trial:'+userId,points:SIGNUP_TRIAL_POINTS,expiresAt:null,actor:'registration',reason:'one_time_signup_trial'});
       const created=await newSession(client,userId);
       await recordOperation(client,{owner:userId,requestId:request.id,traceId:request.id,kind:'auth_register',status:'submitted'});
       return created;

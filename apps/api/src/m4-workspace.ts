@@ -1,4 +1,4 @@
-import {encodeBillingDto,type BillingWireDto} from '@bondbuddy/contracts';
+import {encodeBillingDto,SIGNUP_TRIAL_POINTS,type BillingWireDto} from '@bondbuddy/contracts';
 import { artifactNameColumns, artifactNameJoins, artifactDownloadName } from './artifact-filename.js';
 import { contentDisposition } from './material-download.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -249,10 +249,10 @@ export function constrainFreeM4Reply(reply:M4AssistantReply,manifest:M4QaManifes
   const {assistant_action,...base}=reply,plain={...base,citations:[],requirements:[],fields:{},document_type:null,target_business:null} as M4AssistantReply;
   if(manifest.billing_task==='m4_Q00'){
     const content=/退款/.test(manifest.content)?'请在账户的购买记录中打开原订单，查看可退款额度、退款资格和处理进度，再按该订单发起退款。此处尚未查询或提交退款。'
-      :/过期|到期|失效|有效期/.test(manifest.content)?'可在账户中查看各批积分的有效期。当前订阅积分每批到账后90天有效，新充值积分永久有效；旧批次按原约定显示。取消续费不会提前清除已付积分。'
-      :/订阅|续费|月付|年付|档位/.test(manifest.content)?'请打开账户中的“管理订阅”，查看当前方案、下次续费日期和金额，并操作续费开关、允许的月付升档或转年付。本条帮助不会修改订阅或发起付款。'
+      :/过期|到期|失效|有效期/.test(manifest.content)?'新注册赠送积分和按需充值积分长期有效；历史已付订阅按原批次有效期保留，可在账户查看。停止续费不会提前清除原已付权益。'
+      :/订阅|续费|月付|年付|档位/.test(manifest.content)?'月度和年度订阅已停止新购、续费及升级。请直接充值积分，人民币1元=100积分，永久有效。历史已付权益保留，原支付授权和退款仍可在账户原订单中管理。本条帮助不会发起付款。'
       :/下载|成果|清洁版|修订版/.test(manifest.content)?'已生成的成果可在原任务结果中查看和下载；请先打开对应项目及任务，选择需要的文件版本。'
-      :/积分|余额|充值|消费记录|账单|付款记录|购买记录|扣费/.test(manifest.content)?'请在账户中查看积分余额、充值、购买记录和消费记录。独立业务任务开始时预留积分，交付后结算；可打开对应记录核对实际扣费，充值状态以原订单为准。'
+      :/积分|余额|充值|消费记录|账单|付款记录|购买记录|扣费/.test(manifest.content)?`新注册账号一次性赠送 ${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')} 积分，用完按需充值，人民币1元=100积分，永久有效。请在账户查看余额、购买及消费记录；任务按执行时确认的规则结算，充值状态以原订单为准。`
       :/取消|停止|进度|状态/.test(manifest.content)?'请打开对应项目的任务记录查看进度或停止正在执行的任务。已生成的文件会保留，具体扣费和返还可在任务记录中查看。'
       :/上传/.test(manifest.content)?'请在当前项目的材料区上传文件，等待保存完成后选择要使用的材料，再提出具体业务任务。'
       :'BondBuddy 可以帮助编制和更新募集说明书、生成关联文件、核查一致性、独立复核及回复问题。请说明要处理的项目、材料和业务目标。';

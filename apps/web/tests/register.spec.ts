@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { AGREEMENT_TITLE } from '@bondbuddy/contracts';
 
 // Synthetic /api/v1 fixture: exercises the registration UI against the public contract, not a live API.
 const origin = process.env.BB_E2E_BASE_URL ?? 'http://127.0.0.1:5173';
@@ -14,7 +15,7 @@ async function installApi(context: BrowserContext, state: Fixture) {
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
     const method = request.method();
     if (path === '/auth/agreement') return state.agreement === 'ok'
-      ? json(route, 200, { terms_version: terms, title: 'BondBuddy 用户协议与数据保存说明', summary_url_or_path: '/#/data-policy', support_contact: null })
+      ? json(route, 200, { terms_version: terms, title: AGREEMENT_TITLE, summary_url_or_path: '/#/data-policy', support_contact: null })
       : json(route, 503, { code: 'CAPABILITY_NOT_READY' });
     if (path === '/auth/register' && method === 'POST') {
       state.registered.push(request.postDataJSON());
@@ -44,19 +45,19 @@ async function fill(page: Page, username = 'Synthetic_New1', password = 'Synthet
   await page.getByLabel('密码', { exact: true }).fill(password);
   await page.getByLabel('确认密码', { exact: true }).fill(confirm);
 }
-const submit = (page: Page) => page.getByRole('button', { name: '注册并进入工作区' }).click();
+const submit = (page: Page) => page.getByRole('button', { name: '免费注册，领取5万积分' }).click();
 
 test('login page switches to registration, validates locally and lands logged in with the agreement version', async ({ page, context }) => {
   const state: Fixture = { owner: null, agreement: 'ok', next: null, registered: [] };
   await installApi(context, state);
   await page.goto('/');
-  await page.getByRole('link', { name: '注册', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '注册工作区账号' })).toBeVisible();
+  await page.locator('#to-register').click();
+  await expect(page.getByRole('heading', { name: '免费注册，领取5万积分' })).toBeVisible();
   await expect(page.getByText('3–32 位，以字母开头，只能包含字母、数字和下划线，不区分大小写。')).toBeVisible();
   await expect(page.locator('body')).not.toContainText(terms);
   await expect(page.locator('#agreement')).not.toContainText('版本');
   await expect(page.getByRole('checkbox')).not.toBeChecked();
-  await expect(page.getByRole('link', { name: '《用户协议》', exact: true })).toHaveAttribute('href', '/#/terms');
+  await expect(page.getByRole('link', { name: '《BondBuddy 用户协议》', exact: true })).toHaveAttribute('href', '/#/terms');
   await expect(page.getByRole('link', { name: '《隐私政策》', exact: true })).toHaveAttribute('href', '/#/data-policy');
   await expect(page.locator('#reg-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
   if (process.env.BB_PASSWORD_EVIDENCE_DIR) {
@@ -111,7 +112,7 @@ test('registration stays closed when no agreement version is configured', async 
   await installApi(context, { owner: null, agreement: 'unset', next: null, registered: [] });
   await page.goto('/#/register');
   await expect(page.locator('#agreement')).toContainText('注册暂未开放');
-  await expect(page.getByRole('button', { name: '注册并进入工作区' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '免费注册，领取5万积分' })).toBeDisabled();
 });
 
 test('the agreement link opens the data-policy page without an account', async ({ page, context }) => {

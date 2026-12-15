@@ -47,3 +47,14 @@ test('free reply constraints remove business answers and invented requirements',
  }
  const help=constrainFreeM4Reply(raw,manifest('如何上传材料','m4_Q00'));assert.equal(help.intent,'answer');assert.match(help.content,/材料区上传/);assert.deepEqual(help.requirements,[]);assert.doesNotMatch(help.content,/客户流失|42%/);
 });
+
+
+test('trial and topup help no longer sells subscriptions or expires new registration credits',()=>{
+ const raw:M4AssistantReply={content:'旧帮助',citations:[],requirements:[],fields:{},intent:'answer',document_type:null,target_business:null,retrieval:'not_performed'};
+ const help=(content:string)=>constrainFreeM4Reply(raw,{version:'m4-qa-input-v1',kind:'qa',topic_id:'topic',message_id:'message',content,context:emptyM4Context(),context_snapshot:{draft:null,messages:[]},materials:[],billing_task:'m4_Q00'}).content;
+ assert.match(help('月付如何升级到年付'),/停止新购、续费及升级/);
+ assert.doesNotMatch(help('月付如何升级到年付'),/允许的月付升档/);
+ assert.match(help('我的积分为什么过期'),/新注册赠送积分和按需充值积分长期有效/);
+ assert.match(help('怎么查看积分'),/50,000/);
+ assert.match(help('怎么查看积分'),/1元=100积分/);
+});
