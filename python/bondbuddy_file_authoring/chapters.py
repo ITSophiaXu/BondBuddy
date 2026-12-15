@@ -1,15 +1,18 @@
 """[Phase 3/4] Host-only DocIR over the locked direct-authoring workspace."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
 from collections import defaultdict
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from . import financial_occurrences as finance
-from .check import package, parse_xml, resolve_revisions
+from .check import package, parse_xml, resolve_revisions, stories
 from .source_outline import CHAPTER, heading_role, style_map
-from .word_patch import paragraph_text, q
+from .word_patch import Patcher, paragraph_text, q, serialized
 
 DOCUMENT = "word/document.xml"
 VERSION = "chapter-edits-v1"
@@ -167,3 +170,116 @@ def merge(cards, results):
     if not ordered:
         raise ValueError("WORD_NO_REVISIONS")
     return ordered
+
+
+def check_finance(plan, body, changed):
+    blocks = finance.layout_document(body)
+    audit = finance.audit(plan, blocks)
+    # A rewritten sentence cannot make a known conflict disappear by losing its match.
+    verified = set()
+    for item in audit["positions"]:
+        if item["verdict"] in {"wrong", "missing"} or (
+                item["expected"] is not None and item["verdict"] != "correct"):
+            raise ValueError("CHAPTER_FINANCIAL_MISMATCH:" + item["verdict"])
+        target = item.get("target")
+        if target and item["verdict"] == "correct":
+            verified.add((target["block"], target.get("row"), target.get("cell"), tuple(target.get("span", []))))
+
+    # The frozen denominator alone cannot see a newly written reference elsewhere.
+    facts = defaultdict(list)
+    for fact in plan["source_facts"]:
+        facts[fact["scope"], fact["period"], fact["account"]].append(fact)
+    accounts = {key[2] for key in facts}
+    for block in blocks:
+        if block["block"] not in changed or block["external"] or not accounts:
+            continue
+        if block["kind"] == "t":
+            refs = finance.fields(block, default_scope=block["scope"] or "consolidated",
+                                  default_unit=block["unit"])
+        else:
+            refs = finance.narrative_references(block["text"], accounts)
+        for ref in refs:
+            span = tuple(ref["span"]) if block["kind"] == "p" else ()
+            if (block["block"], ref.get("row"), ref.get("cell"), span) in verified:
+                continue
+            key = (ref.get("scope") or block["scope"] or "consolidated", ref["period"], ref["account"])
+            if key not in facts or ref["value"] is None or ref["unit"] not in {"元", "万元", "亿元"}:
+                continue
+            source = finance.unique_fact(facts, (*key, ref["start"]) if ref.get("start") else key)
+            if not source:
+                raise ValueError("CHAPTER_FINANCIAL_SOURCE_CONFLICT")
+            if block["kind"] == "t":
+                actual, precision = finance.decimal(ref["text"]), ref["precision"]
+            else:
+                actual = ref["value"]
+                precision = max(0, -actual.as_tuple().exponent)
+            wanted = finance.display(source["value"], ref["unit"], precision)
+            if actual != finance.decimal(wanted):
+                raise ValueError("CHAPTER_FINANCIAL_CONFLICT")
+    return finance.summary(audit)
+
+
+def export(shared, host, area):
+    data, plan, parts = locked_source(shared, host)
+    manifest = load(area / "manifest.json")
+    cards, results = [], []
+    plan_hash = digest(encode(plan))
+    for item in manifest:
+        key = item["id"]
+        if not re.fullmatch(r"ch\d+", key):
+            raise ValueError("CHAPTER_MANIFEST_INVALID")
+        card = load(area / (key + ".json"))
+        if (card["id"] != key or digest(encode(card)) != item["sha256"] or card["plan_sha256"] != plan_hash
+                or card["baseline_sha256"] != data["baseline_sha256"] or card["input_hash"] != data["input_hash"]):
+            raise ValueError("INPUT_REVISION_CONFLICT")
+        cards.append(card)
+        result = load(area / (key + ".result.json"))
+        if not isinstance(result, dict) or result.get("id") != key:
+            raise ValueError("CHAPTER_RESULT_INVALID")
+        results.append(result)
+    edits = merge(cards, results)
+    root = resolve_revisions(parse_xml(parts[DOCUMENT]), True)
+    body = root.find(q("body"))
+    blocks = [b for card in cards for b in card["blocks"]]
+    if [b["index"] for b in blocks] != list(range(len(body))):
+        raise ValueError("CHAPTER_COVERAGE_INVALID")
+    author = data["revision_author"]
+    patcher = Patcher(root, True, author)
+    expected, changed = {}, set()
+    for block, node in zip(blocks, body):
+        for suffix, paragraph in paragraphs(node):
+            anchor = block["id"] + suffix
+            text = paragraph_text(paragraph)
+            expected[anchor] = edits.get(anchor, text)
+            if anchor in edits:
+                changed.add(block["index"])
+                patcher.patch(paragraph, text, edits[anchor])
+    tracked = {**parts, DOCUMENT: serialized(root)}
+    if stories(tracked, False, author) != stories(parts, True):
+        raise ValueError("WORD_REJECT_MISMATCH")
+    accepted = resolve_revisions(parse_xml(tracked[DOCUMENT]), True)
+    actual = {b["id"] + suffix: paragraph_text(p)
+              for b, node in zip(blocks, accepted.find(q("body"))) for suffix, p in paragraphs(node)}
+    if actual != expected or not edits.keys() <= actual.keys():
+        raise ValueError("WORD_ACCEPT_MISMATCH")
+    report = {"version": VERSION, "chapters": manifest, "edited": list(edits),
+              "financial": check_finance(plan, accepted.find(q("body")), changed)}
+    (area / "chapter-report.json").write_bytes(encode(report))
+    with ZipFile(area / "tracked.docx", "x", ZIP_DEFLATED) as output:
+        for name, raw in tracked.items():
+            output.writestr(name, raw)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["prepare", "export"])
+    parser.add_argument("--shared", type=Path, required=True)
+    parser.add_argument("--area", type=Path, required=True)
+    args = parser.parse_args()
+    action = prepare if args.action == "prepare" else export
+    action(args.shared, args.shared.parent / "host", args.area)
+
+
+if __name__ == "__main__":
+    main()

@@ -6,6 +6,8 @@ from docx import Document
 
 from bondbuddy_file_authoring import chapters as ch
 from bondbuddy_file_authoring import financial_occurrences as finance
+from bondbuddy_file_authoring.check import package, parse_xml, resolve_revisions, stories
+from bondbuddy_file_authoring.word_patch import paragraph_text, q
 
 
 def result(card, *edits):
@@ -95,3 +97,46 @@ class Chapters(unittest.TestCase):
                 ch.validate(self.risk, edit)
         with self.assertRaisesRegex(ValueError, "NO_REVISIONS"):
             ch.merge(self.cards, [result(c) for c in self.cards])
+
+    def export(self):
+        for item in self.results:
+            (self.area / (item["id"] + ".result.json")).write_bytes(ch.encode(item))
+        return ch.export(self.shared, self.host, self.area)
+
+    def test_tracked_output_rejects_to_source_accepts_exact_text_and_cell(self):
+        report = self.export()
+        self.assertEqual(report["financial"]["coverage"]["correct"], 2)
+        source, tracked = package(self.source), package(self.area / "tracked.docx")
+        self.assertEqual(stories(tracked, False, self.data["revision_author"]), stories(source, True))
+        self.assertEqual({k: v for k, v in source.items() if k != ch.DOCUMENT},
+                         {k: v for k, v in tracked.items() if k != ch.DOCUMENT})
+        root = parse_xml(tracked[ch.DOCUMENT])
+        self.assertTrue(list(root.iter(q("ins"))))
+        self.assertTrue(list(root.iter(q("del"))))
+        body = resolve_revisions(root, True).find(q("body"))
+        self.assertEqual(paragraph_text(body[3]), self.results[1]["edits"][0]["after"])
+        self.assertEqual([paragraph_text(p) for p in body[7].iter(q("p"))],
+                         ["项目", "2025年末", "资产总计", "100.00"])
+
+    def test_conflicting_known_or_new_references_never_export(self):
+        valid = self.results[1]
+        for text in ("截至2025年末，发行人合并资产总计为88.00万元。", "数字已移除。"):
+            self.results[1] = result(self.risk, (self.prose, text))
+            with self.assertRaisesRegex(ValueError, "FINANCIAL_MISMATCH"):
+                self.export()
+        self.results[1] = valid
+        self.results[0] = result(self.front, (self.front["blocks"][0]["paragraphs"][0],
+                                             "截至2025年末，发行人合并资产总计为99.00万元。"))
+        with self.assertRaisesRegex(ValueError, "FINANCIAL_CONFLICT"):
+            self.export()
+        self.assertFalse((self.area / "tracked.docx").exists())
+
+    def test_pinned_source_and_financial_plan_cannot_be_substituted(self):
+        plan = self.host / "financial-plan.json"
+        plan.write_bytes(ch.encode({**self.plan, "positions": []}))
+        with self.assertRaisesRegex(ValueError, "INPUT_REVISION_CONFLICT"):
+            self.export()
+        plan.write_bytes(ch.encode(self.plan))
+        self.source.write_bytes(b"different source")
+        with self.assertRaisesRegex(ValueError, "INPUT_REVISION_CONFLICT"):
+            self.export()
