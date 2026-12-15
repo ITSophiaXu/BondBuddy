@@ -103,12 +103,10 @@ def extract_pdf_layout(path, relative, role, expected_sha256=None):
                 if not title:
                     title=next((line.strip() for line in reversed(above.splitlines())
                                 if re.search(r"(?:[、.．]|[）)])\s*[^。]{1,30}$",line.strip())),"")
-                # Standard unqualified issuer main statements denote the legal-entity scope.
+                # A plain statement title alone does not establish legal-entity scope.
                 sc=scope(title)
-                if not sc and re.fullmatch(r"(?:资产负债表|利润表|现金流量表|所有者权益变动表)(?:[（(]续[）)])?",compact(title)):
-                    sc="parent"
                 block={"kind":"t","block":len(blocks),"title":title,"context":above[-6000:],"family":family(title),
-                       "unit":unit(above),"scope":sc,"scope_evidence":"explicit" if scope(title) else "unqualified_issuer_statement" if sc else "unresolved",
+                       "unit":unit(above),"scope":sc,"scope_evidence":"explicit" if sc else "unresolved",
                        "inventory_only":bool(re.search(r"所有者权益变动表|股东权益变动表",title)),
                        "external":False,"rows":rows,"pdf_page":page_number,"pdf_table":table_number,"raw_cell_inventory":True}
                 blocks.append(block);indexed+=1
