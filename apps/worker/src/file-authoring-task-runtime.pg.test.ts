@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
@@ -11,15 +12,38 @@ import {recordWorkerHeartbeat} from '@bondbuddy/api/trial-guard';
 import {emptyUpdateDetails,reportingWindow,type SourceProspectus} from '@bondbuddy/contracts';
 import {loadCodexAdapterConfig} from './codex-adapter.js';
 import {fileAuthoringStage,fileAuthoringDeliveryStage,validFileResult} from './file-authoring-stage.js';
+import {chapterAcceptanceStages} from './file-authoring-chapters.js';
 import {inputLockStage,materialsReadyStage,runPipelineOnce} from './run-pipeline.js';
 import {isolatedTestDatabase} from './test-database.js';
 
 const connection=process.env.BB_TEST_AZURITE_CONNECTION_STRING;
 const enabled=process.platform==='linux'&&!!connection&&!!process.env.BONDBUDDY_TEST_CODEX_SANDBOX&&!!process.env.BB_TEST_DATABASE_URL;
 
-test('synthetic direct update: API → leased task → measured fake CLI → host-rendered revision → authorized download',
+function syntheticChapterDocument(kind:'audit'|'reference'){
+  return execFileSync(process.env.BONDBUDDY_TEST_PYTHON??'python3',['-c',`
+from docx import Document
+import sys
+d=Document()
+audit=sys.argv[1]=='audit'
+if audit:
+    d.add_paragraph('合成目标发行人')
+else:
+    d.add_paragraph('第一节 风险提示')
+    d.add_paragraph('截至2024年末，发行人合并资产总计为50.00万元。')
+    d.add_paragraph('第二节 财务信息')
+d.add_paragraph('发行人合并资产负债表 单位：万元')
+t=d.add_table(rows=2,cols=2)
+t.cell(0,0).text='项目'
+t.cell(0,1).text='2025年末' if audit else '2024年末'
+t.cell(1,0).text='资产总计'
+t.cell(1,1).text='100.00' if audit else '50.00'
+d.save(sys.stdout.buffer)
+`,kind]);
+}
+
+for(const chapters of [false,true])test(`synthetic ${chapters?'chapter':'direct'} update: API → leased task → measured fake CLI → host-rendered revision → authorized download`,
   {skip:!enabled,timeout:180000},async t=>{
-    const pool=new Pool({connectionString:await isolatedTestDatabase(undefined,'task-runtime')});
+    const pool=new Pool({connectionString:await isolatedTestDatabase(undefined,chapters?'chapter-runtime':'task-runtime')});
     const container=`bb-task-${randomUUID()}`,blobs=azureBlobs(connection!,container);
     const origin='http://bondbuddy.test',owner=randomUUID(),issuer='合成目标发行人';
     let active=owner;
@@ -39,7 +63,8 @@ test('synthetic direct update: API → leased task → measured fake CLI → hos
       update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1',target_reporting_periods:reportingWindow('sse','private','2025-12-31')}});
     assert.equal(project.statusCode,201,project.body);
     const id=project.json().project_id,path=`/api/v1/projects/${id}`;
-    const audit=await uploadSyntheticAudit(app,id),reference=await uploadSyntheticReference(app,id);
+    const audit=await uploadSyntheticAudit(app,id,chapters?syntheticChapterDocument('audit'):undefined);
+    const reference=await uploadSyntheticReference(app,id,chapters?syntheticChapterDocument('reference'):undefined);
     const current=(await get(path)).json();
     const aligned=await app.inject({method:'PATCH',url:path,headers:{origin,'if-match':String(current.draft_revision)},
       payload:{update_details:{...current.update_details,source_prospectuses:current.update_details.source_prospectuses.map((source:SourceProspectus)=>({
@@ -60,8 +85,8 @@ test('synthetic direct update: API → leased task → measured fake CLI → hos
     assert.equal(started.statusCode,202,started.body);
     const runId=started.json().run_id;
     const config={...loadCodexAdapterConfig({}),command:[process.execPath,fileURLToPath(new URL('../test-fixtures/codex/fake-file-authoring.mjs',import.meta.url))]};
-    const generation=fileAuthoringStage({config});
-    const delivery=fileAuthoringDeliveryStage({model:()=>assert.fail('Unexpected repair in synthetic single-call update')});
+    const [generation,delivery]=chapters?chapterAcceptanceStages({config,runId}):
+      [fileAuthoringStage({config}),fileAuthoringDeliveryStage({model:()=>assert.fail('Unexpected repair in synthetic single-call update')})];
     let replays=0;
     const status=await runPipelineOnce({pool,blobs,runKinds:['update_direct'],stages:[inputLockStage,materialsReadyStage,generation,
       {...delivery,run:async ctx=>{
@@ -70,6 +95,12 @@ test('synthetic direct update: API → leased task → measured fake CLI → hos
         assert.equal(saved.summary.format_execution,'direct-docx-v1');
         assert.ok(saved.files['financial-plan.json']);
         assert.equal(saved.files['clean.docx'],undefined);
+        if(chapters){
+          const report=JSON.parse((await blobs.get(saved.files['chapter-report.json'].key)).toString());
+          assert.deepEqual(report.chapters.map((c:{id:string})=>c.id),['ch0001','ch0003']);
+          assert.deepEqual(report.edited,['p00002','t00005/r0/c1/p0','t00005/r1/c1/p0']);
+          assert.equal(report.financial.coverage.correct,2);
+        }
         const replay=await generation.run(ctx);
         assert.equal(replay.kind,'done');
         assert.deepEqual(replay.value,saved);
@@ -84,11 +115,13 @@ test('synthetic direct update: API → leased task → measured fake CLI → hos
     assert.equal(status,'succeeded');
     assert.equal(replays,1);
     const calls=await pool.query('SELECT logical_call_id,outcome,usage_status,total_tokens FROM bb_provider_call_observations WHERE run_id=$1',[runId]);
-    assert.equal(calls.rowCount,1);
-    assert.equal(calls.rows[0].logical_call_id,'file-authoring-v1');
-    assert.equal(calls.rows[0].outcome,'completed');
-    assert.equal(calls.rows[0].usage_status,'measured');
-    assert.equal(Number(calls.rows[0].total_tokens),150);
+    assert.deepEqual(calls.rows.map(row=>row.logical_call_id).sort(),
+      chapters?['chapter-ch0001-v1','chapter-ch0003-v1']:['file-authoring-v1']);
+    for(const call of calls.rows){
+      assert.equal(call.outcome,'completed');
+      assert.equal(call.usage_status,'measured');
+      assert.equal(Number(call.total_tokens),150);
+    }
     const run=(await get(`/api/v1/runs/${runId}`)).json();
     assert.equal(run.state,'succeeded');
     const artifactPath=`/api/v1/artifacts/${run.artifact_id}`;

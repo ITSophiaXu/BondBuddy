@@ -37,7 +37,20 @@ assert d['target']['issuer_name']=='合成目标发行人'
 assert d['requirements'] and d['knowledge']
 for m in d['materials']:assert (r/m['path']).is_file()
 source=d['baseline_path']
-if d.get('format_tools'):
+if (r/'chapter.json').exists():
+ import hashlib
+ raw=(r/'chapter.json').read_bytes();card=json.loads(raw)
+ assert (r/'data/direct-material-index.jsonl').is_file()
+ assert card['input_hash']==d['input_hash'] and card['baseline_sha256']==d['baseline_sha256']
+ assert len(card['positions'])==1 and float(card['positions'][0]['expected'])==1000000
+ edits=[]
+ for b in card['blocks']:
+  for p in b['paragraphs']:
+   text=p['text'].replace('2024年末','2025年末').replace('50.00','100.00')
+   if p['editable'] and p['text']!=text:edits.append({'id':p['id'],'before':p['text'],'after':text})
+ assert edits
+ (o/'chapter.json').write_text(json.dumps({'version':card['version'],'id':card['id'],'card_sha256':hashlib.sha256(raw).hexdigest(),'edits':edits}))
+elif d.get('format_tools'):
  from bondbuddy_file_authoring.fixed_edit import load_editor,write_json
  data,base,raw,log,editor=load_editor(r/'input.json')
  node=next(n for n in editor.nodes if editor.nodes[n][1].tag==q('p'))
