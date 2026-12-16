@@ -94,3 +94,20 @@ Windows / Node 22.14 / Edge Playwright。浏览器材料与 HTTP 为 synthetic�
 |---|---|
 |![原型桌面](docx-prototype-1440.png)|![实现桌面](docx-implementation-1440.png)|
 |![原型手机](docx-prototype-390.png)|![实现手机](docx-implementation-390.png)|
+
+
+### 本次测试站部署核验
+
+2026-12-16 16:43（北京时间）已部署腾讯测试站 https://82.157.56.228/ ，16:46真实核验完成。PR #2054 /需求 #2055；开发运行源码30e2322f6d486f6a181324b1336b76d815c57325，测试实际集成be152a40b560beb056a78237f72ad32125146014。
+
+问题清单及募集书仅DOCX，补料DOCX/XLSX/PDF；页面选择/拖入、募集书弹窗和历史版本限制一致，API按实际文件名及媒体类型阻断核心PDF/DOC/伪装DOCX，历史文件和成果保留。空/已上传/混合状态左对齐，长文件名共享行，移动端同序单列。
+
+候选48浏览器+2契约+1真实隔离PostgreSQL/API通过，0 fail/skip；contracts/API/web构建通过。备份COS读回和隔离恢复、16静态SHA、ready及镜像中2运行文件核验通过；其他API/契约文件一致。API镜像sha256:bc38258971eb5700b682c3cd14a158d092bce568d8c94df59f9936e18e377433，web镜像sha256:841ae866b25979b3c0825dbc5e4ea8ba26429e17ad248c77778228cb805f4dc3；其他容器ID均未变，usage billing仍0。195迁移无变化。
+
+真实测试账号在1440/390核验PDF选择/拖入拒绝且0上传请求，混合状态对齐且无溢出；真实DOCX募集书、DOCX清单及含文字PDF补料上传/后台解析均成功，保存刷新后仍可开始。真实API把该已保存补料PDF当source保存时422 MATERIAL_FORMAT_UNSUPPORTED，草稿未变化。测试项目d4be80a8-9506-46e4-90e0-0f3f11f97788，仅合成材料，未修改客户文件。首轮验收脚本在保存回执结束前刷新导致恢复控件临时禁用，增加等待保存结束后复验通过，无产品代码为此修改。
+
+生成尝试0、QA run0、DeepSeek新增0（总24）、积分变化0。未验证真实回答质量；PDF补料解析的扫描/表格局限仍保留，Word内容也需核对。PR仍Open，用户整批验收待进行，生产未部署。
+
+![测试站混合状态桌面](docx-deployed-1440.png)
+
+![测试站混合状态手机](docx-deployed-390.png)
