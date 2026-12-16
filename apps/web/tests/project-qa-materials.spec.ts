@@ -75,6 +75,6 @@ test('choosing a saved prospectus inside QA also includes it in the editable ans
 
 test('unreadable mandatory prospectus gives a specific replacement request and no download',async({page})=>{
  const s=fixture(),run=historical(s);run.manifest.prospectus=prospectus;run.state='failed';run.error_code='MATERIAL_UNREADABLE';run.result=null;run.artifact_id=null;run.charged_points=0;
- await install(page,s);await page.goto(route());await expect(page.getByRole('region',{name:'需要补充可读募集说明书'})).toContainText('可检索 PDF 或 Word');
+ await install(page,s);await page.goto(route());await expect(page.getByRole('region',{name:'需要补充可读募集说明书'})).toContainText('Word（.docx）');
  await expect(page.getByRole('region',{name:'需要补充可读募集说明书'})).toContainText(prospectus.filename);await expect(page.locator('#qa-download')).toHaveCount(0);
 });

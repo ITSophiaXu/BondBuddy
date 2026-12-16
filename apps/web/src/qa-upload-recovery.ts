@@ -1,4 +1,4 @@
-import {legacyOfficeUploadFormat,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
+import {qaCoreDocumentIssue,legacyOfficeUploadFormat,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
 import {UserFacingError} from './user-facing-error.js';
 import {schemas,type ProjectFileAsset} from './billing-types.js';
 import {Value} from '@sinclair/typebox/value';
@@ -28,14 +28,15 @@ function normalizedBase(value:unknown,owner:string,project:string):QaRecoveryVal
 // Preserve legacy DOC declarations in v1 journals so existing records can be read and cancelled.
 const media={doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pdf:'application/pdf',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'} as const;
 function storedUploadMedia(filename:string,kind:QaUploadKind){const ext=filename.split('.').at(-1)?.toLowerCase() as keyof typeof media;return kind==='source'&&!['doc','docx','pdf'].includes(ext)?undefined:media[ext];}
-export function qaUploadMedia(filename:string,kind:QaUploadKind){return legacyOfficeUploadFormat(filename)?undefined:storedUploadMedia(filename,kind);}
-export const qaUploadAccept=(kind:QaUploadKind)=>kind==='source'?'.docx,.pdf':'.docx,.pdf,.xlsx';
-export const qaUploadFormats=(kind:QaUploadKind)=>kind==='source'?'支持 Word（.docx）和 PDF，每份不超过 100 MB。':'支持 Word（.docx）、Excel（.xlsx）和 PDF，每份不超过 100 MB。';
+export function qaUploadMedia(filename:string,kind:QaUploadKind){return legacyOfficeUploadFormat(filename)||kind==='source'&&qaCoreDocumentIssue(filename,'source')?undefined:storedUploadMedia(filename,kind);}
+export const qaUploadAccept=(kind:QaUploadKind)=>kind==='source'?'.docx':'.docx,.pdf,.xlsx';
+export const qaUploadFormats=(kind:QaUploadKind)=>kind==='source'?'仅支持 Word（.docx），每份不超过 100 MB。':'支持 Word（.docx）、Excel（.xlsx）和 PDF，每份不超过 100 MB。';
 export function qaUploadIssue(file:{name:string;size:number},kind:QaUploadKind):string {
  const legacy=legacyOfficeUploadFormat(file.name);
- if(legacy==='xls'&&kind==='source')return '暂不支持旧版 Excel（.xls）作为问题清单。问题清单仅支持 Word（.docx）和 PDF；如需补充表格资料，请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再从“补充项目材料”上传。请勿仅修改文件名后缀。';
+ if(legacy==='xls'&&kind==='source')return '暂不支持旧版 Excel（.xls）作为问题清单。问题清单仅支持 Word（.docx）；如需补充表格资料，请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再从“补充项目材料”上传。请勿仅修改文件名后缀。';
  if(legacy)return legacyOfficeUploadMessage(legacy);
- if(!qaUploadMedia(file.name,kind))return kind==='source'?'问题清单仅支持 Word（.docx）和 PDF，请重新选择文件。':'补充材料仅支持 Word（.docx）、Excel（.xlsx）和 PDF，请重新选择文件。';
+ if(kind==='source'){const issue=qaCoreDocumentIssue(file.name,'source');if(issue)return issue;}
+ if(!qaUploadMedia(file.name,kind))return kind==='source'?'问题清单仅支持 Word（.docx），请重新选择文件。':'补充材料仅支持 Word（.docx）、Excel（.xlsx）和 PDF，请重新选择文件。';
  if(!file.size)return '文件为空，请检查后重新选择文件。';
  if(file.size>100*1024*1024)return '文件超过 100 MB，请拆分或压缩后重新上传。';
  return '';
