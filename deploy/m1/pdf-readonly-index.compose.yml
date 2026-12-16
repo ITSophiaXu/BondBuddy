@@ -1,0 +1,21 @@
+# Explicit diagnostic profile only; never started by the authoring stack.
+services:
+  pdf-readonly-index:
+    profiles: [pdf-diagnostic]
+    image: ${BB_PDF_INDEX_IMAGE:?Set a fixed candidate image}
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 768m
+    cpus: 1.0
+    environment:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONPATH: /app/python
+    tmpfs: [/tmp:size=64m,noexec,nosuid]
+    volumes:
+      - ${BB_PDF_INDEX_INPUT:?Set immutable job directory}:/input:ro
+      - ${BB_PDF_INDEX_OUTPUT:?Set diagnostic output directory}:/index:rw
+    entrypoint: [/opt/venv/bin/python, -m, bondbuddy_file_authoring.pdf_readonly_index]
+    command: [--manifest, /input/manifest.json, --root, /input, --output-dir, /index]
