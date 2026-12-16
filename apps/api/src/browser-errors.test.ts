@@ -50,7 +50,7 @@ test('browser diagnostics are owned, bounded, redacted, deduplicated, audited an
   const send = (method: 'GET' | 'POST', url: string, payload?: unknown) => app.inject({ method, url,
     headers: { origin: ORIGIN }, payload: payload as never });
   try {
-    const project = await send('POST', '/api/v1/projects', { name: 'Synthetic', kind: 'update', issuer_name: null, market: null, offering: null });
+    const project = await send('POST', '/api/v1/projects', { name: 'Synthetic', kind: 'generation', issuer_name: null, market: null, offering: null });
     assert.equal(project.statusCode, 201, project.body);
     const projectId = project.json().project_id as string;
     const revision = await send('POST', `/api/v1/projects/${projectId}/input-revisions`,
@@ -129,7 +129,7 @@ test('no session receives 401 and committed account/project actions are searchab
     assert.equal(unauth.statusCode, 401, unauth.body);
     const username = `u${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const register = await app.inject({ method: 'POST', url: '/api/v1/auth/register', headers: { origin: ORIGIN },
-      payload: { username, password: 'synthetic-password-123', accepted_terms_version: 'synthetic-v1' } });
+      payload: { username, password: 'synthetic-password-123', phone:'13800000009',accepted_terms_version: 'synthetic-v1' } });
     assert.equal(register.statusCode, 201, register.body);
     const cookies = (register.headers['set-cookie'] as string[]).map(value => value.split(';')[0]);
     const csrf = cookies.find(value => value.startsWith('bb_csrf='))!.slice('bb_csrf='.length);

@@ -1,8 +1,9 @@
-import { RECOVERY_CHANNEL_KINDS, RECOVERY_POLICY } from '@bondbuddy/contracts';
+import { RECOVERY_CHANNEL_KINDS, RECOVERY_POLICY, PASSWORD_POLICY, passwordValid } from '@bondbuddy/contracts';
 import { ApiClient, ApiError, friendlyError, type Dto } from './api';
 import type { ErrorOperation } from './user-facing-error';
 import { date, esc } from './ui';
 import { PASSWORD_HELP, USERNAME_PATTERN } from './register';
+import { renderPhonePasswordReset } from './phone-verification';
 const labels:Record<typeof RECOVERY_CHANNEL_KINDS[number],string>={email:'邮箱',support_chat:'原客服会话（如微信号）'};
 const errorText=(error:unknown,operation:ErrorOperation)=>error instanceof ApiError && error.code==='CHALLENGE_INVALID'?'确认码或链接无效、已使用或已过期，请联系原客服重新核验。':error instanceof ApiError && error.status===404?'记录不可用，或当前账号没有处理权限。':friendlyError(error,operation);
 const policy='只能通过事先绑定的联系方式核验账号归属。没有可靠旧记录时不能重置，原账号资料仍保留。';
@@ -75,13 +76,20 @@ function mountSupport(api:ApiClient,root:HTMLElement,live:()=>boolean) {
 }
 
 export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'request'|'reset',token:string|undefined,live:()=>boolean,done:()=>void) {
+  if(mode==='request'){
+    try{const info=await api.agreement();if(!live())return;if(info.phone_verification_available)return renderPhonePasswordReset(api,root,live,()=>void renderManualRecoveryPage(api,root,mode,token,live,done));}catch{/* Unavailable SMS information leaves the existing manual route available. */}
+    if(!live())return;
+  }
+  return renderManualRecoveryPage(api,root,mode,token,live,done);
+}
+async function renderManualRecoveryPage(api:ApiClient,root:HTMLElement,mode:'request'|'reset',token:string|undefined,live:()=>boolean,done:()=>void) {
   root.innerHTML=`<main id="main" class="closed-layout" tabindex="-1"><section class="panel form-panel"><a class="brand" href="#/">BondBuddy</a><h1>${mode==='reset'?'设置新密码':'人工找回账号'}</h1><p class="muted">${mode==='reset'?'新密码设置成功后，所有旧会话将退出。':policy}</p><div id="recovery-public-body"><p role="status">正在读取找回信息…</p></div><p id="recovery-public-message" class="form-message" role="status"></p><a class="back-link" href="#/">返回登录</a></section></main>`;
   const body=root.querySelector<HTMLElement>('#recovery-public-body')!,message=root.querySelector<HTMLElement>('#recovery-public-message')!;
   let info:Dto<'RecoveryInfoResponse'>;
   try{info=await api.recoveryInfo();}catch(error){
     if(live()){
       body.innerHTML=`<p role="status">找回服务信息暂时无法读取。${esc(errorText(error,'read'))}</p><p>可先检查浏览器密码管理器中是否保存了本账号密码；注册新账号不会恢复原账号项目。</p><button class="button secondary" id="recovery-retry">重新读取找回方式</button>`;
-      body.querySelector('#recovery-retry')!.addEventListener('click',()=>void renderRecoveryPage(api,root,mode,token,live,done));
+      body.querySelector('#recovery-retry')!.addEventListener('click',()=>void renderManualRecoveryPage(api,root,mode,token,live,done));
     }
     return;
   }
@@ -99,9 +107,10 @@ export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'re
     });
   }else{
     if(!token){body.textContent='请重新打开客服发送的完整重置链接。';return;}
-    body.innerHTML=`<form id="recovery-reset-form"><label for="reset-password">新密码</label><input id="reset-password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"/><p class="settings-note">${esc(PASSWORD_HELP)}</p><label for="reset-confirm">再次输入新密码</label><input id="reset-confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password"/><div class="form-actions"><button class="button primary">设置新密码并退出旧会话</button></div></form>`;
+    body.innerHTML=`<form id="recovery-reset-form" novalidate><label for="reset-password">新密码</label><input id="reset-password" aria-describedby="reset-password-help" type="password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" autocomplete="new-password"/><p id="reset-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p><label for="reset-confirm">再次输入新密码</label><input id="reset-confirm" type="password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" autocomplete="new-password"/><div class="form-actions"><button class="button primary">设置新密码并退出旧会话</button></div></form>`;
     body.querySelector('form')!.addEventListener('submit',async event=>{
       event.preventDefault();const button=body.querySelector('button')!,password=body.querySelector<HTMLInputElement>('#reset-password')!,confirm=body.querySelector<HTMLInputElement>('#reset-confirm')!;
+      if(!passwordValid(password.value)){message.textContent=`新密码不符合要求：${PASSWORD_HELP}`;return;}
       if(password.value!==confirm.value){message.textContent='两次输入的新密码不一致。';return;}
       button.disabled=true;
       try{await api.recoveryReset(token!,password.value);token=undefined;if(live())done();}

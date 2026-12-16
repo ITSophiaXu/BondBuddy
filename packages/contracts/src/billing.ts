@@ -1,3 +1,4 @@
+export const SIGNUP_TRIAL_POINTS = 50_000;
 import { Type, type Static } from '@sinclair/typebox';
 import { AuthoringProgressSchema } from './authoring-progress.js';
 import {CommerceMetadataFields} from './commerce.js';

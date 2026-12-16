@@ -1,3 +1,5 @@
+import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS } from '@bondbuddy/contracts';
+import './register-privacy.css';
 import {paymentLoginReturn} from './payment-return-route';
 import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
 import './coming-soon.css';
@@ -48,7 +50,7 @@ import { bindUpdateForm, readUpdateForm, updateFormFields, revealUpdateFormError
 import { renderAccount, renderClosed, type AccountContext } from './account';
 import { bindDeletionActions, renderDataPolicyPage, renderUploadPolicyNote } from './data-policy';
 import { date, esc, icon } from './ui';
-import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister } from './register';
+import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister, validatePhoneChallenge, phoneChallengeErrorMessage } from './register';
 import { referenceSnapshotResolver } from './reference';
 import { MaterialProcessing, materialProcessingKey } from './material-processing';
 import './material-processing.css';
@@ -209,23 +211,23 @@ function publicRecovery(mode: 'request' | 'reset') {
 function routeSignedOut(hash = location.hash) {
   epoch++;
   const paymentReturn=paymentLoginReturn(hash);
-  const route = paymentReturn??(['#/data-policy', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
+  const route = paymentReturn??(['#/data-policy', '#/terms', '#/register', '#/recover', '#/reset'].includes(hash) ? hash : '#/');
   if(route!=='#/reset')recoveryToken=undefined;
   if (location.hash !== route) history.replaceState(null, '', `${location.pathname}${location.search}${route}`);
   if (route === '#/recover') publicRecovery('request');
   else if (route === '#/reset') publicRecovery('reset');
-  else if (route === '#/data-policy') renderPublicPolicy();
+  else if (route === '#/data-policy' || route === '#/terms') renderPublicPolicy(route === '#/terms' ? 'terms' : 'privacy');
   else if (route === '#/register') renderLogin('', 'register');
   else renderLogin(paymentReturn?'请登录下单时使用的 BondBuddy 账号，登录后将继续核对本次付款。':'');
 }
 
 // The agreement links here, so the data-policy page is also readable before an account exists.
-function renderPublicPolicy() {
+function renderPublicPolicy(kind: 'terms' | 'privacy') {
   signedOutView = true;
   const token = ++epoch;
   void renderDataPolicyPage(api, content => {
     root.innerHTML = `<main id="main" class="closed-layout" tabindex="-1"><div class="panel closed-panel"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>${content.replace('← 返回我的项目', '← 返回登录')}</div></main>`;
-  }, () => token === epoch && !identity);
+  }, () => token === epoch && !identity, kind);
 }
 
 function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
@@ -234,25 +236,27 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   const form = registering
     ? `<form id="register-form" novalidate><label for="reg-username">用户名</label><input id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
       <p id="reg-username-help" class="settings-note">${esc(USERNAME_HELP)}</p>
-      <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="reg-password-help"/>
+      <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
-      <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"/>
-      <div id="agreement" class="check-row agreement-row"><span class="muted">正在读取用户协议…</span></div>
+      <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}"/>
+      <label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">正在读取手机号验证方式…</p>
+      <div id="reg-code-fields" hidden><label for="reg-code">短信验证码</label><div class="phone-code-row"><input id="reg-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="reg-code-message"/><button id="reg-send-code" class="button secondary" type="button" disabled>获取验证码</button></div><p id="reg-code-message" class="form-message" role="status" aria-live="polite"></p></div>
+      <div id="agreement" class="agreement-card"><span class="muted">正在读取用户协议…</span></div>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
       <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
     : `<form id="login-form"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
       <label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512"/>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit">登录</button></form>
-      <p class="switch-note">没有账号？<a id="to-register" href="#/register">注册</a></p><p id="login-recovery" class="switch-note"></p>`;
+      <p class="switch-note">没有账号？<a id="to-register" href="#/register">免费注册</a></p><p id="login-recovery" class="switch-note"></p>`;
   root.innerHTML = `<main id="main" class="login-layout" tabindex="-1">
     <div class="login-intro"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>
-      <div><p class="eyebrow">债券项目工作空间</p><h1>把每一次准备，<br/>接着做下去。</h1><p>项目资料按账号保存。重新登录，<br/>继续上次的工作。</p></div>
-      <p class="intro-foot">有据可查 · 有序协作</p></div>
+      <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>新用户可领</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能</p>${registering?'<p class="signup-offer-note">新用户赠分在完成手机号验证后发放</p>':'<a class="button primary signup-offer-cta" href="#/register">免费注册 <span aria-hidden="true">→</span></a>'}</div>
+      <p class="intro-foot">你的债券项目 AI 助手</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
-      ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">设置用户名和密码，注册后直接进入工作区。</p>'
+      ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">填写账号、密码和手机号完成注册。日常使用账号密码登录。</p>'
       : '<p class="eyebrow">欢迎回来</p><h2 id="login-title">登录工作区</h2><p class="muted">使用已有的用户名和密码登录。</p>'}
       ${form}
-      <p class="privacy-note">项目资料保存在平台工作区，仅限当前账号访问。</p></section></main>`;
+      </section></main>`;
   if (registering) bindRegister(); else {
     bindLogin();
     const link=document.querySelector<HTMLElement>('#login-recovery');
@@ -284,42 +288,51 @@ function bindLogin() {
 }
 
 function bindRegister() {
-  const form = document.querySelector<HTMLFormElement>('#register-form')!;
-  const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const feedback = form.querySelector<HTMLElement>('#login-message')!;
-  const agreementBox = form.querySelector<HTMLElement>('#agreement')!;
-  let termsVersion: string | undefined;
-  const token = ++epoch;
-  api.agreement().then(agreement => {
-    if (token !== epoch) return;
-    termsVersion = agreement.terms_version;
-    agreementBox.innerHTML = `<input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>（版本 <span id="terms-version">${esc(agreement.terms_version)}</span>）${agreement.support_contact ? `，如有疑问请联系 ${esc(agreement.support_contact)}` : ''}。</label>`;
-    button.disabled = false;
-  }, error => {
-    if (token !== epoch) return;
-    agreementBox.innerHTML = `<span class="form-message">${esc(registerErrorMessage(error instanceof ApiError ? error : new ApiError(0, 'DATA_UNAVAILABLE')))}</span>`;
+  const form=document.querySelector<HTMLFormElement>('#register-form')!;
+  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]')!,send=form.querySelector<HTMLButtonElement>('#reg-send-code')!;
+  const feedback=form.querySelector<HTMLElement>('#login-message')!,phoneFeedback=form.querySelector<HTMLElement>('#reg-code-message')!,agreementBox=form.querySelector<HTMLElement>('#agreement')!;
+  const value=(name:string)=>(form.elements.namedItem(name) as HTMLInputElement).value;
+  const input=()=>({username:value('username').trim(),phone:value('phone').trim(),password:value('password'),confirm:value('confirm'),agreed:(form.elements.namedItem('agree') as HTMLInputElement)?.checked??false});
+  const key=()=>`${value('username').trim().toLowerCase()}:${value('phone').trim().replace(/^\+86/,'')}`;
+  let termsVersion:string|undefined,verification=false,challenge='',sentKey='',retryAt=0,sending=false,submitting=false,token=++epoch;
+  const current=()=>token===epoch&&form.isConnected;
+  const paint=()=>{
+    if(!current())return;const seconds=Math.max(0,Math.ceil((retryAt-Date.now())/1000));
+    send.disabled=!termsVersion||sending||submitting||seconds>0;send.textContent=sending?'正在发送…':seconds?`${seconds} 秒后重发`:'获取验证码';
+    button.disabled=!termsVersion||sending||submitting;
+    if(seconds)setTimeout(paint,1000);
+  };
+  for(const name of ['username','phone'])(form.elements.namedItem(name) as HTMLInputElement).addEventListener('input',()=>{if(key()!==sentKey){challenge='';(form.elements.namedItem('code') as HTMLInputElement).value='';}});
+  api.agreement().then(agreement=>{
+    if(!current())return;termsVersion=agreement.terms_version;verification=agreement.phone_verification_available===true;
+    form.querySelector<HTMLElement>('#reg-code-fields')!.hidden=!verification;
+    form.querySelector<HTMLElement>('#reg-phone-help')!.textContent=verification?'使用中国大陆手机号，验证码验证后绑定账号。每个手机号只能绑定一个账号。':'注册时登记手机号。短信验证暂未开放，验证前不能领取新用户赠分或使用手机号找回密码。';
+    agreementBox.innerHTML=`<div class="check-row agreement-row"><input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="/#/terms" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>和<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a>。</label></div>`;paint();
+  },error=>{if(current())agreementBox.innerHTML=`<span class="form-message">${esc(registerErrorMessage(error))}</span>`;});
+  send.addEventListener('click',async()=>{
+    if(!verification||!termsVersion||sending||submitting||Date.now()<retryAt)return;
+    const data=input(),invalid=validatePhoneChallenge(data);if(invalid){phoneFeedback.textContent=invalid;return;}
+    const requestedKey=key();challenge='';sending=true;paint();phoneFeedback.textContent='';feedback.textContent='';
+    try{
+      const result=await api.phoneRegistrationChallenge({username:data.username,phone:data.phone,accepted_terms_version:termsVersion});
+      if(!current())return;retryAt=Date.now()+result.retry_after_seconds*1000;
+      if(key()===requestedKey){challenge=result.challenge_id;sentKey=requestedKey;phoneFeedback.textContent='验证码已发送，5 分钟内有效。';}
+      else phoneFeedback.textContent='账号或手机号已修改，请获取对应的验证码。';
+    }catch(error){if(current())phoneFeedback.textContent=phoneChallengeErrorMessage(error);}
+    finally{sending=false;paint();}
   });
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!termsVersion) return;
-    const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-    const input = { username: value('username').trim(), password: value('password'), confirm: value('confirm'), agreed: (form.elements.namedItem('agree') as HTMLInputElement).checked };
-    const invalid = validateRegister(input);
-    if (invalid) { feedback.textContent = invalid; return; }
-    button.disabled = true; button.textContent = '正在注册…'; feedback.textContent = '';
-    api.reset();
-    const submit = ++epoch;
-    try {
-      const result = await api.register({ username: input.username, password: input.password, accepted_terms_version: termsVersion });
-      if (submit !== epoch) return;
-      identity = result.user_id; signedOutView = false; sessionChannel?.postMessage('changed');
-      history.replaceState(null, '', `${location.pathname}${location.search}#tasks`);
-      await renderRoute();
-    } catch (error) {
-      if (submit !== epoch) return;
-      feedback.textContent = registerErrorMessage(error);
-      button.disabled = false; button.textContent = '注册并进入工作区';
-    }
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();if(!termsVersion||sending||submitting)return;
+    const data=input(),invalid=validateRegister(data);if(invalid){feedback.textContent=invalid;return;}
+    if(verification&&(!challenge||key()!==sentKey)){feedback.textContent='请先获取当前账号与手机号的验证码。';return;}
+    const code=value('code').trim();if(verification&&!/^[0-9]{6}$/.test(code)){feedback.textContent='请输入 6 位短信验证码。';return;}
+    submitting=true;token=++epoch;paint();button.textContent='正在注册…';feedback.textContent='';api.reset();
+    try{
+      const result=await api.register({username:data.username,password:data.password,phone:data.phone,accepted_terms_version:termsVersion,...(verification?{challenge_id:challenge,code}:{})});
+      if(!current())return;identity=result.user_id;signedOutView=false;sessionChannel?.postMessage('changed');
+      history.replaceState(null,'',`${location.pathname}${location.search}#tasks`);await renderRoute();
+    }catch(error){if(current())feedback.textContent=registerErrorMessage(error);}
+    finally{submitting=false;if(current()){button.textContent='注册并进入工作区';paint();}}
   });
 }
 
@@ -499,10 +512,11 @@ async function renderRoute() {
   }
   if (!raw || legacyDashboard) history.replaceState(null,'',location.pathname+location.search+'#tasks'+(raw.includes('?')?'?'+raw.split('?')[1]:''));
   if (/^review(\?|$)/.test(requested)) { const query=new URLSearchParams(requested.split('?')[1]??''); if(query.has('new'))renderNewReview(api,shell,()=>token===epoch,query);else{reviewEntry=new ReviewEntry(api,shell,()=>token===epoch);await reviewEntry.render(query.get('project')??undefined);}return; }
+  if(requested==='/terms'||requested==='/data-policy'){await renderDataPolicyPage(api,shell,()=>token===epoch,requested==='/terms'?'terms':'privacy');return;}
   if(requested==='/billing/prices'){billingPriceAdmin=new BillingPriceAdminPage(api,shell,()=>token===epoch,identity);await billingPriceAdmin.render();return;}
   if(requested==='/billing/task-refunds'){taskRefundAdmin=new TaskRefundAdminPage(api,shell,()=>token===epoch,identity);await taskRefundAdmin.render();return;}
   if(requested==='/admin/dashboard'){adminDashboard=new AdminDashboardPage(api,adminShell,()=>token===epoch);await adminDashboard.render();return;}
-  if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/')||requested==='/data-policy'){
+  if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/') ){
     const query=new URLSearchParams(requested.split('?')[1]??'');
     const project=query.get('project')??undefined;
     const order=requested.startsWith('payment/')?decodeURIComponent(requested.slice(8)):query.get('order')??undefined;

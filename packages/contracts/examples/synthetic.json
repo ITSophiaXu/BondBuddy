@@ -29,13 +29,13 @@
       "name": "register-valid-synthetic",
       "schema": "RegisterRequest",
       "valid": true,
-      "value": { "username": "Synthetic_Alice", "password": "synthetic-password-123", "accepted_terms_version": "synthetic-v1" }
+      "value": { "username": "Synthetic_Alice", "password": "synthetic-password-123", "phone": "13800000009", "accepted_terms_version": "synthetic-v1" }
     },
     {
       "name": "register-short-password",
       "schema": "RegisterRequest",
       "valid": false,
-      "value": { "username": "synthetic_alice", "password": "short", "accepted_terms_version": "synthetic-v1" }
+      "value": { "username": "synthetic_alice", "password": "short", "phone": "13800000009", "accepted_terms_version": "synthetic-v1" }
     },
     {
       "name": "login-valid-synthetic",

@@ -208,7 +208,7 @@ export class ApiClient {
   private async response(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, signalOverride?: AbortSignal, upload?:RequestUploadProgress): Promise<Response> {
     const signal = signalOverride ?? this.controller.signal;
     let response = await this.send(method, path, body, headers, signal, upload);
-    const authenticated = !path.startsWith('/auth/recovery/') && !['/auth/login', '/auth/register', '/auth/agreement'].includes(path);
+    const authenticated = !path.startsWith('/auth/recovery/') && !path.startsWith('/auth/phone/recovery/') && !path.startsWith('/auth/phone/registration/') && !['/auth/login', '/auth/register', '/auth/agreement'].includes(path);
     if (response.status === 401 && authenticated && document.cookie.includes('bb_csrf=')) {
       if (!this.refresh) {
         const pending = this.send('POST', '/auth/refresh', undefined, {}, signal).then(async res => {
@@ -316,7 +316,12 @@ export class ApiClient {
 
   me() { return this.request<Dto<'MeResponse'>>('GET', '/me'); }
   login(input: Dto<'LoginRequest'>) { return this.request<Dto<'SessionResponse'>>('POST', '/auth/login', input); }
+  phoneRegistrationChallenge(input:Dto<'PhoneRegistrationChallengeRequest'>){return this.request<Dto<'PhoneCodeChallengeResponse'>>('POST','/auth/phone/registration/challenges',input);}
   register(input: Dto<'RegisterRequest'>) { return this.request<Dto<'SessionResponse'>>('POST', '/auth/register', input); }
+  phoneBindChallenge(input: Dto<'PhoneBindChallengeRequest'>) { return this.request<Dto<'PhoneCodeChallengeResponse'>>('POST','/account/phone/challenges',input); }
+  bindPhone(input: Dto<'PhoneBindRequest'>) { return this.request<Dto<'PhoneBindingResponse'>>('POST','/account/phone',input); }
+  phoneRecoveryChallenge(input: Dto<'PhoneRecoveryChallengeRequest'>) { return this.request<Dto<'PhoneCodeChallengeResponse'>>('POST','/auth/phone/recovery/challenges',input); }
+  phonePasswordReset(input: Dto<'PhonePasswordResetRequest'>) { return this.request<Dto<'RecoveryResetResponse'>>('POST','/auth/phone/recovery/reset',input); }
   agreement() { return this.request<AgreementResponse>('GET', '/auth/agreement'); }
   logout() { return this.request<void>('POST', '/auth/logout'); }
   recoveryInfo() { return this.request<Dto<'RecoveryInfoResponse'>>('GET', '/auth/recovery/info'); }
