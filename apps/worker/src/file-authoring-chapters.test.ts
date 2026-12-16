@@ -291,6 +291,33 @@ test('[Phase 4] a failed model call costs only that chapter attempt; a run-level
   assert.equal([...objects.keys()].filter(k=>k.includes('/docir-merge/')).length,before);
 });
 
+test('[Phase 4] a chapter that keeps hitting the output limit keeps its original text with the reason; others finish',linux,async t=>{
+  const {ctx,objects,whole,original,config,checkpoint,deps}=await fixture(t);
+  const calls:string[]=[],retryErrors:string[]=[];
+  const good=chapterModel(async(ws,id)=>{
+    if(id==='docir-c02-a2')retryErrors.push(JSON.stringify(JSON.parse(await readFile(join(ws,'task.json'),'utf8')).previous_errors));
+    return report(ws,taskOf(id),false);},calls);
+  const model:typeof codexModelStage=options=>options.logicalCallId.startsWith('docir-c02-')
+    ?{name:options.name,run:async c=>{
+      // Let the workspace be built (so the retry's task card is visible), then fail like a provider output cap.
+      if(options.logicalCallId==='docir-c02-a2')await good(options).run(c).catch(()=>undefined);
+      else calls.push(options.logicalCallId);
+      return {kind:'fail',code:'MODEL_PROVIDER_OUTPUT_LIMIT'};}}
+    :good(options);
+  const outcome=await runDocirChapters(ctx,whole,{model,config,checkpoint},(_files,notes)=>({authoring_summary:notes}),deps(2));
+  assert.equal(outcome.kind,'done');
+  if(outcome.kind!=='done')return;
+  // Two unknown-usage failures per chapter at most (the API's per-chapter disposition limit): no third attempt.
+  assert.deepEqual(calls.filter(c=>c.startsWith('docir-c02-')),['docir-c02-a1','docir-c02-a2']);
+  assert.match(retryErrors[0]??'',/每步只改一个小节/);
+  const value=outcome.value as {files:Record<string,{key:string}>;summary:Record<string,any>};
+  assert.deepEqual(value.summary.docir.failed_chapters,['c02']);
+  assert.match(value.summary.docir.failure_reasons.c02,/模型单次输出或请求超出上限.*保留原文/);
+  assert.match(value.summary.authoring_summary[0],/\[chapter_kept_original\] c02 .*：模型单次输出或请求超出上限/);
+  assert.deepEqual(value.summary.docir.counts,{committed:0,no_change:3,failed:1});
+  assert.deepEqual(paragraphs(documentXml(objects.get(value.files['tracked.docx'].key)!),'plain'),paragraphs(documentXml(original),'plain'));
+});
+
 test('[Phase 4] the run-wide budget keeps the delivery reserve and caps each chapter deadline',linux,async t=>{
   const {ctx,objects,whole,original,config,checkpoint,deps}=await fixture(t);
   // Not enough time for one attempt after the reserve: no model call, every chapter keeps its text.

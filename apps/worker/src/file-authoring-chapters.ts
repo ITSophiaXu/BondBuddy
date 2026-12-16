@@ -25,6 +25,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {digest} from '@bondbuddy/api/data';
+import {FILE_AUTHORING_CHAPTER_DISPOSITIONS} from '@bondbuddy/contracts';
 import {checkpointStage,remainingRunExecutionMs} from '@bondbuddy/api/queue';
 import {readFormatFile,type FormatFileRef} from './file-authoring-format.js';
 import {authoringPrefix,type AuthoringOutput,type AuthoringTaskResult} from './file-authoring-task-output.js';
@@ -55,7 +56,16 @@ type Assembled={counts:Record<string,number>;consistency:unknown[];pending:{kind
 /** Model failures that only cost the chapter this attempt; anything else ends the run as before. */
 const CHAPTER_FAILURES=new Set(['MODEL_TIMEOUT','MODEL_TURN_FAILED','MODEL_OUTPUT_SCHEMA_INVALID','MODEL_STREAM_BROKEN',
   'MODEL_PROCESS_EXIT_NONZERO','MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_CONTEXT_ROTATION_REQUIRED',
-  'MODEL_TOOL_ATTEMPT_BLOCKED']);
+  'MODEL_TOOL_ATTEMPT_BLOCKED','MODEL_PROVIDER_PAYLOAD_TOO_LARGE']);
+/**
+ * Failures whose usage may be unknown: the API settles each with an unknown-usage disposition, at most
+ * FILE_AUTHORING_CHAPTER_DISPOSITIONS.perChapter per chapter, so the plan stops retrying that chapter first.
+ */
+const UNKNOWN_USAGE_FAILURES=new Set(['MODEL_TIMEOUT','MODEL_TURN_FAILED','MODEL_STREAM_BROKEN','MODEL_PROCESS_EXIT_NONZERO',
+  'MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_PROVIDER_PAYLOAD_TOO_LARGE']);
+const OUTPUT_SIZE_FAILURES=new Set(['MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_PROVIDER_PAYLOAD_TOO_LARGE']);
+const failureReason=(code:string)=>OUTPUT_SIZE_FAILURES.has(code)?'模型单次输出或请求超出上限'
+  :code==='MODEL_TIMEOUT'?'模型调用超时':'模型调用中断';
 /** Shortest attempt worth starting; a smaller budget keeps the chapter's original text. */
 export const DOCIR_MIN_ATTEMPT_MS=5*60_000;
 
@@ -193,7 +203,8 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
       {version:'docir-progress-v1',chapters:structuredClone(progress)},false));
     let stopWith:Exclude<StageOutcome,{kind:'done'}>|undefined;
     const runChapter=async(plan:ChapterPlan)=>{
-      let errors:Check['errors']=[],previous:string|undefined,accepted:Check|undefined,skipped=false;
+      let errors:Check['errors']=[],previous:string|undefined,accepted:Check|undefined,skipped=false,unknownUsage=0;
+      let lastFailure:string|undefined;
       progress[plan.task_id]={status:'running',attempts:0};
       for(let attempt=1;attempt<=DOCIR_MAX_ATTEMPTS&&!accepted&&!stopWith;attempt++){
         // Run-wide budget: never start an attempt that would eat the merge and delivery reserve.
@@ -228,8 +239,12 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
         };
         const outcome=await executeAuthoringTask(ctx,task,options);
         if(outcome.kind==='fail'&&CHAPTER_FAILURES.has(outcome.code)){
-          // Only this attempt is lost; the next one starts from the last rejected draft, if any.
-          errors=[{rule:'A01',block_id:null,message:`上一次执行未完成（${outcome.code}），请重新完成本章`}];
+          // Only this attempt is lost (the API settled the call; siblings keep running). The next one starts
+          // from the last rejected draft, if any; after an output-size failure it is told to work in small steps.
+          lastFailure=`${failureReason(outcome.code)}（${outcome.code}）`;
+          errors=[{rule:'A01',block_id:null,message:`上一次执行未完成：${lastFailure}，请重新完成本章`
+            +(OUTPUT_SIZE_FAILURES.has(outcome.code)?'。上一次在单次工具调用中输出过多：本次每步只改一个小节或一小批块，改完即保存，不要一次重写整章。':'')}];
+          if(UNKNOWN_USAGE_FAILURES.has(outcome.code)&&++unknownUsage>=FILE_AUTHORING_CHAPTER_DISPOSITIONS.perChapter)break;
           continue;
         }
         // Pause, stop or a run-level failure: start nothing new; finished chapters replay on resume.
@@ -249,7 +264,8 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
       }
       if(stopWith&&!accepted)return;
       if(!accepted)results.set(plan.task_id,{task_id:plan.task_id,status:'failed',chapter:null,report:null,
-        errors:skipped?[{rule:'B00',block_id:null,message:'总时间预算不足，未执行，保留原文'}]:errors.slice(0,20)});
+        errors:skipped?[{rule:'B00',block_id:null,message:'总时间预算不足，未执行，保留原文'}]
+          :lastFailure&&!previous?[{rule:'A01',block_id:null,message:`${lastFailure}，保留原文`}]:errors.slice(0,20)});
       progress[plan.task_id].status=accepted?accepted.status as ChapterState['status']:skipped?'skipped':'failed';
       await saveProgress();
     };
@@ -289,10 +305,16 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
       +`未通过宿主校验 ${failed.length}${failed.length?`（${failed.join('、')}，保留原文）`:''}`
       +`${skipped.length?`，其中因总时间预算不足未执行 ${skipped.length}（${skipped.join('、')}）`:''}；待确认 ${assembled.pending.length} 项，`
       +`全文一致性问题 ${assembled.consistency.length} 项。报告期 ${prepared.report_period}（原稿 ${prepared.base_report_period}）。`,
+      // Every chapter that kept its original text says why.
+      ...ordered.filter(r=>r.status==='failed').map(r=>{
+        const title=prepared.tasks.find(t=>t.task_id===r.task_id)?.title??r.task_id;
+        return `- [chapter_kept_original] ${r.task_id} ${title}：${(r.errors[0]?.message??'未通过宿主校验').slice(0,200)}`;
+      }),
       ...assembled.pending.slice(0,60).map(p=>`- [${p.kind}] ${p.chapter_key??'全文'}：${p.description}`.slice(0,400))];
     return {kind:'done',value:{version:'codex-file-word-v1',input_hash:ctx.run.input_hash.trim(),files,
       summary:{...summarize(files,[notes.join('\n').slice(0,12000)]),authoring_engine:'docir-chapters-v1',
         docir:{chapters:prepared.tasks.length,counts:assembled.counts,failed_chapters:failed,skipped_chapters:skipped,
+          failure_reasons:Object.fromEntries(ordered.filter(r=>r.status==='failed').map(r=>[r.task_id,(r.errors[0]?.message??'').slice(0,200)])),
           concurrency,attempts:Object.fromEntries(Object.entries(progress).map(([id,p])=>[id,p.attempts])),pending:assembled.pending.length,
           consistency_issues:assembled.consistency.length,revisions:assembled.export.revisions,
           fallbacks:assembled.export.fallbacks,warnings:prepared.warnings.slice(0,20)}}}};

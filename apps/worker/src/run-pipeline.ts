@@ -11,7 +11,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 // `succeeded` only via queue.finish after the Word artifact passed inspection and Blob readback.
 // A stage the pipeline needs but that is not implemented pauses the run (`capability_not_ready`).
 import type { Pool } from 'pg';
-import { isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
+import { isFileAuthoringChapterCallId, isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
 import { hasM4Manifest,m4InputGate } from './m4-input.js';
 import { isProjectQaInput,projectQaInputGate } from './project-qa-input.js';
 import { isIntegrityInput,integrityInputGate } from './integrity-input.js';
@@ -593,6 +593,11 @@ export function codexModelStage(options: {
       // The observation may already have paused or failed the job; otherwise park it ourselves.
       const job = (await pool.query('SELECT state,lease_token FROM bb_jobs WHERE id=$1', [lease.jobId])).rows[0];
       if (job?.state !== 'running' || job.lease_token !== lease.token) return { kind: 'stopped' };
+      // [Phase 4/4] A chapter call is settled per call (provider-results.ts): the job keeps running and the
+      // chapter plan retries the chapter or keeps its original text.
+      if (result.status === 'needs_reconcile' && isFileAuthoringChapterCallId(options.logicalCallId)
+        && (await durable.latestAttempt(options.logicalCallId))?.status === 'failed')
+        return { kind: 'fail', code: result.error_code ?? 'MODEL_TURN_FAILED' };
       if (result.status === 'needs_reconcile') return { kind: 'pause', stage: 'provider_reconcile', reason: 'provider_result_pending' };
       if(result.error_code==='MODEL_TIMEOUT' && await remainingRunExecutionMs(pool,lease)===0)
         return {kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'};
