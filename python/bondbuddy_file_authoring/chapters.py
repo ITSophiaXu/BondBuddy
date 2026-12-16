@@ -304,10 +304,16 @@ def export(shared, host, area):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["prepare", "export"])
+    parser.add_argument("action", choices=["prepare", "validate", "export"])
     parser.add_argument("--shared", type=Path, required=True)
     parser.add_argument("--area", type=Path, required=True)
+    parser.add_argument("--chapter")
     args = parser.parse_args()
+    if args.action == "validate":
+        if not re.fullmatch(r"ch\d+", args.chapter or ""):
+            raise ValueError("CHAPTER_RESULT_INVALID")
+        validate(load(args.area / (args.chapter + ".json")), load(args.area / (args.chapter + ".result.json")))
+        return
     action = prepare if args.action == "prepare" else export
     action(args.shared, args.shared.parent / "host", args.area)
 
