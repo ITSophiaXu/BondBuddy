@@ -5,7 +5,7 @@ import { DIRECT_UPLOAD_TRANSPORT, M1_UPLOAD_LIMITS, type SignatureAssessment } f
 import { conflict, missing, Problem, project, materialDto, readBlobToFile, transaction, uid, verifiedMediaFileDetailed, type PrivateBlobs, type BlobDigest } from './data.js';
 import { assertUploadVersion, cachedUploadVersion, recordUploadIntegrity, boundedVersion } from './upload-integrity.js';
 import { registerUploadedProspectus } from './prospectus-versions.js';
-import { assertProspectusUploadFormat } from './prospectus-upload.js';
+import { assertProjectUploadFormat } from './prospectus-upload.js';
 import { enqueueAuditPdfQuality, enqueueMaterialParse } from './material-jobs.js';
 import { appendProjectMaterialEvent } from './project-material-events.js';
 import { recordOperation } from './observability.js';
@@ -81,7 +81,7 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
       }
       if(u.state==='completed'){const existing=await client.query('SELECT * FROM bb_material_versions WHERE owner_user_id=$1 AND upload_id=$2 AND deleted_at IS NULL',[user,uploadId]);return checkedMaterial(existing.rows[0],true);}
       if(u.state==='deleting'||u.state==='purged')throw missing();
-      assertProspectusUploadFormat(uploadProject.kind,u.role,u.filename,u.declared_media_type);
+      assertProjectUploadFormat(uploadProject.kind,u.role,u.filename,u.declared_media_type);
       if(u.state==='deleting'||u.state==='purged')throw missing();
   if(u.state!=='received'&&!(u.state==='uploading'&&u.upload_transport===DIRECT_UPLOAD_TRANSPORT))throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});
       // Re-verify the stored object from a disk copy: hash while streaming, then inspect the file.
@@ -154,7 +154,7 @@ export async function prepareStoredUpload(pool:Pool,blobs:PrivateBlobs,user:stri
   }
   if(u.state==='deleting'||u.state==='purged')throw missing();
   if(u.state!=='received'&&!(u.state==='uploading'&&u.upload_transport===DIRECT_UPLOAD_TRANSPORT))throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});
-  assertProspectusUploadFormat(p.kind,u.role,u.filename,u.declared_media_type);
+  assertProjectUploadFormat(p.kind,u.role,u.filename,u.declared_media_type);
   const direct=u.upload_transport===DIRECT_UPLOAD_TRANSPORT;
   const version=direct&&blobs.headVersion?await boundedVersion(blobs,u.object_key):null;
   if(direct&&!version)throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});

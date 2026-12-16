@@ -12,7 +12,7 @@ for(const width of [1440,390])test(`document QA: upload and delivery at ${width}
   await install(page,s);await page.setViewportSize({width,height:width===390?844:960});
   await page.goto(route(null));
   await expect(page.getByRole('heading',{name:'上传问题清单',exact:true})).toBeVisible();
-  await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx,.doc,.pdf');
+  await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx,.pdf');
   await expect(page.locator('.qa-document')).toHaveCount(0);
   await expect(page.locator('#qa-history')).toBeHidden();
   await expect(page.locator('#qa-history option')).toHaveCount(1);

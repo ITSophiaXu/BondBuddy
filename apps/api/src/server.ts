@@ -18,7 +18,8 @@ import { registerProjectFileWorkspace } from './project-file-workspace.js';
 import { registerWorkpapers } from './workpapers.js';
 import { registerFileGeneration } from './file-generation.js';
 import { registerProjectFileConsistency } from './project-file-consistency.js';
-import { assertProspectusUploadFormat } from './prospectus-upload.js';
+import { assertProjectUploadFormat, assertQaOfficeUploadFormat } from './prospectus-upload.js';
+import { legacyOfficeUploadFormat } from '@bondbuddy/contracts';
 import { registerProspectusRoutes, registerUploadedProspectus, prospectusVersions, assertProspectusRemovable, reselectAfterProspectusRemoval } from './prospectus-versions.js';
 import { requiresProspectusSelection } from '@bondbuddy/contracts';
 import { prospectusSelectionRequired } from './data.js';
@@ -1092,7 +1093,17 @@ export function createServer(settings: Settings = {}) {
         throw error;
       }
     });
-  app.post('/api/v1/projects/:project_id/materials/uploads',{schema:{body:schemas.UploadCreateRequest}},async (request,reply)=>{
+  app.post('/api/v1/projects/:project_id/materials/uploads',{
+    schema:{body:schemas.UploadCreateRequest},
+    // Reject legacy Office before MIME schema validation (XLS is not an allowed MIME).
+    // Authorize the project before disclosing its format policy; reserve no upload.
+    preValidation:async request=>{
+      const b=request.body as {filename?:unknown;media_type?:unknown}|null;
+      if(!b||typeof b.filename!=='string'||typeof b.media_type!=='string'||!legacyOfficeUploadFormat(b.filename,b.media_type))return;
+      const user=await owner(request),p=await project(db(),user,param(request,'project_id'));
+      assertQaOfficeUploadFormat(p.kind,b.filename,b.media_type);
+    },
+  },async (request,reply)=>{
     const user=await owner(request),id=param(request,'project_id'),b=body<{filename:string;media_type:string;byte_size:number;sha256:string;role:string}>(request);
     await project(db(),user,id);blob();
     if(b.byte_size>MAX_BYTES)throw new Problem(422,'VALIDATION_FAILED','Upload exceeds limit');
@@ -1103,7 +1114,7 @@ export function createServer(settings: Settings = {}) {
     const transport=(settings.directBlobUploads??process.env.BB_DIRECT_BLOB_UPLOADS==='1')&&request.headers[UPLOAD_TRANSPORT_HEADER.toLowerCase()]===DIRECT_UPLOAD_TRANSPORT?DIRECT_UPLOAD_TRANSPORT:'same_origin';
     const ticket=await transaction(db(),async client=>{
       const uploadProject=await project(client,user,id,true);
-      assertProspectusUploadFormat(uploadProject.kind,b.role,b.filename,b.media_type);
+      assertProjectUploadFormat(uploadProject.kind,b.role,b.filename,b.media_type);
       if(b.role==='historical'){
         const converted=await client.query('SELECT 1 FROM bb_project_kind_conversions WHERE owner_user_id=$1 AND project_id=$2',[user,id]);
         if(converted.rowCount)throw conflict('INPUT_REVISION_CONFLICT','Converted no-history project cannot accept historical prospectus material');
@@ -1152,7 +1163,7 @@ export function createServer(settings: Settings = {}) {
         source.sha256.trim()!==b.source_sha256||source.media_type!==b.source_media_type||
         !Number.isSafeInteger(Number(source.byte_size))||Number(source.byte_size)>MAX_BYTES)
         throw conflict('MATERIAL_CONTENT_MISMATCH','Source identity, format or bytes differ');
-      assertProspectusUploadFormat(p.kind,'historical',source.filename,source.media_type);
+      assertProjectUploadFormat(p.kind,'historical',source.filename,source.media_type);
       const capacity=(await client.query(`SELECT count(*)::int files,COALESCE(sum(byte_size),0)::bigint bytes
         FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2 AND deleted_at IS NULL AND NOT internal_template`,[user,id])).rows[0];
       if(capacity.files>=M1_UPLOAD_LIMITS.projectFiles||Number(capacity.bytes)+Number(source.byte_size)>M1_UPLOAD_LIMITS.projectBytes)
@@ -1181,7 +1192,7 @@ export function createServer(settings: Settings = {}) {
       const source=(await client.query(`SELECT * FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2
         AND id=$3 AND version=$4 AND deleted_at IS NULL AND NOT internal_template FOR UPDATE`,[user,id,b.source_material_id,b.source_material_version])).rows[0];
       if(!source||source.role!=='reference'||source.sha256.trim()!==b.source_sha256||source.media_type!==b.source_media_type)throw missing();
-      assertProspectusUploadFormat(copyProject.kind,'historical',source.filename,source.media_type);
+      assertProjectUploadFormat(copyProject.kind,'historical',source.filename,source.media_type);
       let upload=(await client.query('SELECT * FROM bb_uploads WHERE owner_user_id=$1 AND id=$2 FOR UPDATE',[user,receipt.upload_id])).rows[0];
       if(upload.state==='deleting'||upload.state==='purged'){
         const replacement=await freshUpload(client,source);
@@ -1243,7 +1254,7 @@ export function createServer(settings: Settings = {}) {
     if(pre.state==='completed')throw conflict('IDEMPOTENCY_CONFLICT','Upload already completed');
     if(pre.state!=='uploading'&&pre.state!=='received')throw missing();
     if(new Date(pre.expires_at).getTime()<Date.now())throw new Problem(422,'VALIDATION_FAILED','Upload expired');
-    assertProspectusUploadFormat(uploadProject.kind,pre.role,pre.filename,pre.declared_media_type);
+    assertProjectUploadFormat(uploadProject.kind,pre.role,pre.filename,pre.declared_media_type);
     const declared=Number(pre.byte_size),length=request.headers['content-length'];
     const mismatch=()=>new Problem(422,'MATERIAL_CONTENT_MISMATCH','Bytes or hash mismatch');
     if(length!==undefined&&Number(length)!==declared)throw mismatch();
@@ -1259,7 +1270,7 @@ export function createServer(settings: Settings = {}) {
         if(u.state==='completed')throw conflict('IDEMPOTENCY_CONFLICT','Upload already completed');
         if(u.state!=='uploading'&&u.state!=='received')throw missing();
         if(new Date(u.expires_at).getTime()<Date.now())throw new Problem(422,'VALIDATION_FAILED','Upload expired');
-        assertProspectusUploadFormat(currentProject.kind,u.role,u.filename,u.declared_media_type);
+        assertProjectUploadFormat(currentProject.kind,u.role,u.filename,u.declared_media_type);
         if(bytes.byteSize!==Number(u.byte_size)||bytes.sha256!==u.sha256.trim())throw mismatch();
         const excepted=uploadInspectionExceptionMatches(uploadInspectionException,{
           ownerUserId:user,projectId:id,role:u.role,byteSize:bytes.byteSize,sha256:bytes.sha256,mediaType:u.declared_media_type
