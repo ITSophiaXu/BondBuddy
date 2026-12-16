@@ -30,7 +30,7 @@ const media={doc:'application/msword',docx:'application/vnd.openxmlformats-offic
 function storedUploadMedia(filename:string,kind:QaUploadKind){const ext=filename.split('.').at(-1)?.toLowerCase() as keyof typeof media;return kind==='source'&&!['doc','docx','pdf'].includes(ext)?undefined:media[ext];}
 export function qaUploadMedia(filename:string,kind:QaUploadKind){return legacyOfficeUploadFormat(filename)||kind==='source'&&qaCoreDocumentIssue(filename,'source')?undefined:storedUploadMedia(filename,kind);}
 export const qaUploadAccept=(kind:QaUploadKind)=>kind==='source'?'.docx':'.docx,.pdf,.xlsx';
-export const qaUploadFormats=(kind:QaUploadKind)=>kind==='source'?'仅支持 Word（.docx），每份不超过 100 MB。':'支持 Word（.docx）、Excel（.xlsx）和 PDF，每份不超过 100 MB。';
+export const qaUploadFormats=(kind:QaUploadKind)=>kind==='source'?'仅支持 Word（.docx），每份不超过 100 MB。':'支持 Word（.docx）、Excel（.xlsx）和 PDF（含扫描件），每份不超过 100 MB。扫描页将在回答时识别，无法辨认的内容会提示待核对。';
 export function qaUploadIssue(file:{name:string;size:number},kind:QaUploadKind):string {
  const legacy=legacyOfficeUploadFormat(file.name);
  if(legacy==='xls'&&kind==='source')return '暂不支持旧版 Excel（.xls）作为问题清单。问题清单仅支持 Word（.docx）；如需补充表格资料，请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再从“补充项目材料”上传。请勿仅修改文件名后缀。';
