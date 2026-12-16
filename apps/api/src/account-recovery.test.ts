@@ -8,7 +8,7 @@ import { isolatedTestDatabase } from './test-database.js';
 const connection=await isolatedTestDatabase();
 const origin='https://recovery.test';
 const password='Synthetic-old-password-2026';
-const replacement='Synthetic-recovered-password-2026';
+const replacement='Synthetic-recovered-2026';
 const enabled={skip:!connection};
 async function setup(supportContact:string|undefined='synthetic-support') {
   const pool=new Pool({connectionString:connection});
@@ -19,7 +19,7 @@ async function setup(supportContact:string|undefined='synthetic-support') {
     const cookies=res.cookies as Array<{name:string;value:string}>;
     return {cookie:cookies.map(c=>`${c.name}=${c.value}`).join('; '),'x-bb-csrf':cookies.find(c=>c.name==='bb_csrf')!.value,origin};
   };
-  async function register(){const username=`r_${randomUUID().replaceAll('-','').slice(0,20)}`;const r=await publicPost('/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-recovery-v1'});assert.equal(r.statusCode,201,r.body);return {id:r.json().user_id,username,headers:credentials(r)};}
+  async function register(){const username=`r_${randomUUID().replaceAll('-','').slice(0,20)}`;const r=await publicPost('/api/v1/auth/register',{username,password,phone:'13800000009',accepted_terms_version:'synthetic-recovery-v1'});assert.equal(r.statusCode,201,r.body);return {id:r.json().user_id,username,headers:credentials(r)};}
   const a=await register(),b=await register(),op=await register();
   await pool.query("INSERT INTO bb_operator_grants(id,user_id,role,granted_by,reason_code) VALUES($1,$2,'account_recovery','synthetic-test','synthetic_test')",[randomUUID(),op.id]);
   const send=(who:typeof a,method:string,url:string,payload?:any)=>app.inject({method:method as any,url,headers:who.headers,payload,remoteAddress});
@@ -38,10 +38,10 @@ async function setup(supportContact:string|undefined='synthetic-support') {
 
 test('#9 real sessions: binding, manual grant and single-use reset preserve data/tasks and revoke all old sessions',enabled,async()=>{
   const s=await setup();try{
-    const p=await s.send(s.a,'POST','/api/v1/projects',{name:'Synthetic recovery data',kind:'update',issuer_name:null,market:null,offering:null});assert.equal(p.statusCode,201,p.body);
+    const p=await s.send(s.a,'POST','/api/v1/projects',{name:'Synthetic recovery data',kind:'generation',issuer_name:null,market:null,offering:null});assert.equal(p.statusCode,201,p.body);
     const project=p.json().project_id;
     const input=await s.send(s.a,'POST',`/api/v1/projects/${project}/input-revisions`,{draft_revision:1,material_versions:[],requirement_message_ids:[]});assert.equal(input.statusCode,201,input.body);
-    const run=await s.send(s.a,'POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:project,input_revision:1,input_hash:input.json().input_hash,task_kind:'update',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'});assert.equal(run.statusCode,202,run.body);
+    const run=await s.send(s.a,'POST','/api/v1/runs/execute',{execution_request_id:randomUUID(),project_id:project,input_revision:1,input_hash:input.json().input_hash,task_kind:'generation',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'});assert.equal(run.statusCode,202,run.body);
     const second=s.credentials(await s.login());
     const binding=await s.bind(),ticket=await s.ticket(),token=await s.issue(ticket,binding);
     assert.equal((await s.send(s.a,'GET','/api/v1/me')).statusCode,200,'request/issuance do not log out the user');

@@ -1,5 +1,23 @@
 # M1 persistent API and M1-02 session slice
 
+## 账号密码登录、绑定手机号与短信重置（2026-12-15 用户最新决定）
+
+用户名密码注册、登录保持原流程，日常登录不发短信；没有手机号验证码登录接口。用户登录后在“我的账号”输入当前密码并验证短信后绑定手机号。每个中国大陆手机号只能绑定一个账号，注销后保留唯一占用，不能换账号重复领取新用户权益。手机号验证只证明号码控制权，不表示自然人实名认证。
+
+新建用户名只产生 `user.account_created`，不触发新用户赠分消费者。`bb_registration_events.phone_reward_pending` 对本迁移前账号默认 `false`，对本次新注册账号设为 `true`。绑定成功后，在同一事务中记录号码验证、将 pending 改为 false，并且仅一次发布原 registration event ID 对应的 `user.registered`。旧账号后来绑定不会补发历史资格；本改动不新增或追补赠分数额。后续赠分消费者必须以此验证后的事件为入口，不能以“创建用户名”发积分。
+
+“忘记密码”输入用户名与事先绑定的手机号，验证码校验通过后只修改密码、撤销全部旧会话及旧恢复票据；不会创建登录会话，用户仍需用账号密码重新登录。未知、未绑定或不匹配的账号请求得到相同挑战响应，但不发送短信。原人工核验找回仍作为备用入口，旧手机号身份不自动迁移或接管。
+
+接口：`POST /account/phone/challenges` 和 `POST /account/phone` 要求会话、CSRF、可信 Origin 与当前密码；公开找回接口为 `POST /auth/phone/recovery/challenges`、`POST /auth/phone/recovery/reset`。验证码绑定用途、用户及号码，5 分钟有效、最多错误 5 次、成功后单次消费；重发使旧挑战失效。仅保存独立密钥保护的 HMAC，不保存/回显验证码。后续发送时清理超过 30 天的临时挑战。
+
+短信发送前以数据库锁预占次数：同号 60 秒间隔、5 次/滚动小时、10 次/滚动 24 小时；同来源 20 次/小时、50 次/24 小时；同目标账号 5 次/小时；全站 500 次/24 小时。失败、超时及未知账号请求仍计数，API 重启不清除限额，供应商请求不自动重试。绑定与重置使用不同模板，两者都只传一个 6 位数字验证码参数。
+
+部署先应用尚未部署的追加迁移 `0181_phone_verification.sql`。它不改变用户名格式，不回填虚假的手机号验证时间，不给旧账号重新发放资格。若回滚旧应用，应同时关闭新用户注册/赠分入口，避免旧注册事件绕过手机验证；不要删除或回退已应用迁移。
+
+API 配置：`BB_SMS_PROVIDER=tencent`，`BB_SMS_SECRET_ID`、`BB_SMS_SECRET_KEY`（临时凭据另配 `BB_SMS_TOKEN`），`BB_SMS_SDK_APP_ID`、`BB_SMS_SIGN_NAME`、`BB_SMS_BIND_TEMPLATE_ID`、`BB_SMS_RESET_TEMPLATE_ID`，独立随机 `BB_SMS_CODE_SECRET` 至少 32 字节，各 API 实例保持一致；`BB_SMS_REGION` 默认 `ap-beijing`。Compose 已透传，默认关闭。缺失必要配置时仅关闭短信绑定/重置，用户名注册和密码登录继续可用，新用户赠分资格继续等待绑定。发布前同步新的协议版本。
+
+官方接口：[SendSms（2021-01-11）](https://cloud.tencent.com/document/api/382/55981)、[TC3 签名方法 v3](https://cloud.tencent.com/document/api/213/30654)。2026-12-15 已只读核对控制台：现有默认应用、正常签名及生效的密码重置模板；绑定模板已获用户明确同意并提交腾讯云，最新复核已生效（2803950）。没有发送真实短信、购买套餐、创建密钥或修改权限，目标身份实际发送权限和短信到达仍未验证。真实 Web/API/PostgreSQL 验证使用离线测试发送器，不能替代腾讯云发送验收。
+
 ## #34 owner/project Word artifact history
 
 `GET /api/v1/projects/{project_id}/artifacts?limit=20&cursor=...` returns at most 50 currently checked Word results per page. `items` contain the successful run ID, input revision, completion time, explicit production/test channel and state, primary artifact ID/version, and an optional **complete** revision/clean/effective-baseline group. Older single-file deliveries have `word_delivery: null`; a failed or paused newer run is not a result. The opaque keyset cursor is bound to owner/project and the first-page upper bound, so later successes appear on a fresh traversal rather than shifting subsequent pages. Revocation/expiry can remove entries during traversal. Unknown/foreign/deleted projects return 404; malformed cursors or page sizes 422; a Blob that fails the bounded size/hash read returns 503 instead of advertising a downloadable result.
@@ -160,7 +178,7 @@ The PostgreSQL/Azurite tests cover snapshot/run/artifact pins, owner-safe 404s a
 
 ## M1 username/password auth (#7, migration 0008)
 
-Set `BB_ALLOWED_ORIGIN` to the exact HTTPS browser origin and `BB_TERMS_VERSION` to the published required agreement version. `POST /api/v1/auth/register` accepts normalized username, password and agreement version; `POST /api/v1/auth/login` accepts username and password. Both set Secure/HttpOnly access and refresh Cookies and a readable CSRF Cookie. The browser must send the CSRF Cookie value as `X-BB-CSRF` on authenticated mutations and use the exact Origin. Do not log request bodies, Cookie headers or response Set-Cookie. Argon2id uses 19 MiB, 2 iterations and one lane. A single normalized account gets at most 10 failures per 15 minutes; one account/source pair gets at most 5. Sources use Fastify's trusted remote address, not arbitrary forwarded headers. No IP-only lockout is applied. Passwords must have 12–128 characters (max 512 UTF-8 bytes) and no control characters. Usernames are 3–32 ASCII letters/digits/underscores starting with a letter, then lowercased.
+Set `BB_ALLOWED_ORIGIN` to the exact HTTPS browser origin and `BB_TERMS_VERSION` to the published required agreement version. `POST /api/v1/auth/register` accepts normalized username, password and agreement version; `POST /api/v1/auth/login` accepts username and password. Both set Secure/HttpOnly access and refresh Cookies and a readable CSRF Cookie. The browser must send the CSRF Cookie value as `X-BB-CSRF` on authenticated mutations and use the exact Origin. Do not log request bodies, Cookie headers or response Set-Cookie. Argon2id uses 19 MiB, 2 iterations and one lane. A single normalized account gets at most 10 failures per 15 minutes; one account/source pair gets at most 5. Sources use Fastify's trusted remote address, not arbitrary forwarded headers. No IP-only lockout is applied. New passwords must have 8–32 characters, contain at least one ASCII letter and one digit, and have no control characters; symbols are allowed. The same shared policy applies to registration, password changes and recovery resets; existing passwords remain valid for login. Usernames are 3–32 ASCII letters/digits/underscores starting with a letter, then lowercased.
 
 Behind Nginx, set `BB_TRUSTED_PROXY_CIDR` to the controlled proxy address or CIDR so source limits use the actual client address. Leave it unset without a trusted proxy; arbitrary forwarded headers are then ignored. Size this setting to the deployment network, never an open client range. Expired login-limit rows require periodic retention cleanup in release operations.
 
@@ -195,3 +213,10 @@ The reviewer reads the server-derived context at `GET /api/v1/projects/{project_
 An active, server granted `issuer_identity_reviewer` for the exact owner and project can read current native parse anchors at `GET /api/v1/reviewer/projects/{project_id}/materials/{material_id}/versions/{v}/issuer-parse-evidence`, propose a `needs_review` source observation at `POST .../issuer-identity/observations`, and use the existing source review route to verify or reject it. The reviewer can append a pending combination at `POST /api/v1/reviewer/projects/{project_id}/generation-issuer-bindings` against a prior immutable input revision and review its exact ref at `POST .../{binding_id}/review`. These calls require a session and the normal Origin/CSRF check. Grant creation remains an operator controlled operation; no request field grants review authority. The issuer evidence reader uses the issuer grant, independently of the rule applicability reviewer grant. Reviewer reads audit anchor IDs and hashes without recording quotes. Proposal, binding and review mutations use the existing append only ledgers and transactional outbox; migrations 0035 and 0075 are sufficient.
 
 The owner can read only review status from the existing observation status route, and can read an approved exact ref at `GET /api/v1/projects/{project_id}/generation-issuer-bindings/{binding_id}/versions/{version}/approved-ref`. That response contains no original quote, locator or reviewer basis. In the prototype material/start flow, unresolved source content still needs independent identity review. Approval does not change an earlier input lock: the owner must create a successor input revision with the exact approved `generation_issuer_binding_ref`, then preflight that revision. Generation requires issuer financial material but no historical manuscript. Reference suitability, rules and provider admission remain separate gates. The browser UI is unchanged; its existing submission path still needs to expose the reviewed ref in its material/start flow before a normal user can complete this path.
+
+
+## Registration phone staging (2026-12-16)
+
+`POST /api/v1/auth/register` requires `phone` (China +86 or local 11 digits). Apply additive `0185_registration_phone.sql` before the new API. The submitted number is stored separately as `registration_phone_e164`, not as verified identity. Registration creates no welcome grant; unverified contact cannot reset passwords. Account responses expose only `registration_phone_masked` and explicit `phone_verification_available`.
+
+SMS is off unless `BB_SMS_VERIFICATION_ENABLED=1` is deliberately configured along with the provider credentials. Having credentials is insufficient to enable the capability. The stage-one registration UI collects a required phone but no OTP; enabling this switch does not implement a registration OTP gate. See `docs/runbooks/sms-activation-todo-20261216.md` for the deferred activation and registration-gate work. Never pass an unverified registration contact off as phone ownership.

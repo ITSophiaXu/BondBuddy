@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { passwordValid } from '@bondbuddy/contracts';
 import { fixtureJson } from './billing-fixture-wire';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -69,7 +70,7 @@ async function installApi(context: BrowserContext, state: Fixture) {
     if (path === '/account/password') {
       const change = body as { current_password: string; new_password: string };
       if (state.rateLimitNext) { state.rateLimitNext = false; return json(route, 429, { code: 'RATE_LIMITED' }); }
-      if (change.new_password.length < 12) return json(route, 422, { code: 'VALIDATION_FAILED' });
+      if (!passwordValid(change.new_password)) return json(route, 422, { code: 'VALIDATION_FAILED' });
       if (change.current_password !== state.password) return json(route, 403, { code: 'PASSWORD_INVALID' });
       const revoked = state.sessions.filter(item => !item.current).length;
       state.password = change.new_password; state.passwordUpdatedAt = now; state.sessions = state.sessions.filter(item => item.current);
@@ -103,7 +104,9 @@ async function openSettings(page: Page, state: Fixture) {
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByRole('link', { name: '任务进度与结果', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: '任务进度与结果', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: '我的账号' }).locator('[data-account-name]').click();
+  const accountEntry = page.getByRole('link', { name: '我的账号' });
+  await expect(accountEntry).toHaveAttribute('target', '_blank');
+  await page.goto((await accountEntry.getAttribute('href'))!);
   await expect(page.getByRole('heading', { name: '我的账号', exact: true })).toBeVisible();
 }
 async function openSecurity(page: Page) {
@@ -155,14 +158,31 @@ test('password change checks input locally, keeps the session on a wrong passwor
   const state = fixture(); await installApi(context, state);
   await openSettings(page, state);
   await openSecurity(page);
+  const evidence = process.env.BB_PASSWORD_EVIDENCE_DIR;
+  if(evidence) {
+    for (const name of ['登录会话','注销账号']) await page.locator('summary').filter({hasText:name}).click();
+    await mkdir(evidence,{recursive:true});
+    for (const viewport of [{width:1280,height:900},{width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      await expect(page.locator('#new-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
+      await page.locator('#account-settings').evaluate(element=>{element.scrollTop=0;});
+      await page.screenshot({path:join(evidence,'implementation-password-'+viewport.width+'.png')});
+      const prototype=await context.newPage();await prototype.setViewportSize(viewport);
+      await prototype.goto('/@fs/'+resolve('../../product-prototype/public/account-credits.html').replaceAll('\\','/'));
+      await prototype.getByRole('button',{name:'账号设置',exact:true}).click();
+      await prototype.locator('summary').filter({hasText:'修改密码'}).click();
+      await expect(prototype.locator('#new-password-help')).toHaveText('8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
+      await prototype.screenshot({path:join(evidence,'prototype-password-'+viewport.width+'.png')});await prototype.close();
+    }
+  }
   const current = page.getByLabel('当前密码', { exact: true });
-  const next = page.getByLabel('新密码 12–128 个字符', { exact: true });
+  const next = page.getByLabel('新密码', { exact: true });
   const repeat = page.getByLabel('再次输入新密码', { exact: true });
   const submit = page.getByRole('button', { name: '修改密码' });
   const message = page.locator('#password-message');
 
   await current.fill(state.password); await next.fill('short'); await repeat.fill('short'); await submit.click();
-  await expect(message).toHaveText('新密码需为 12–128 个字符，且不能包含控制字符。');
+  await expect(message).toHaveText('新密码不符合要求：8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
   await next.fill('Synthetic-new-password-456'); await repeat.fill('Synthetic-new-password-789'); await submit.click();
   await expect(message).toHaveText('两次输入的新密码不一致。');
   expect(calls(state, '/account/password')).toHaveLength(0);
@@ -295,7 +315,7 @@ test('unified account keeps two basic fields and opens security settings only on
    await settingsButton.click();await page.screenshot({path:output+'/settings-mobile.png'});await page.keyboard.press('Escape');
  }
  await context.route('**/api/v1/credits/balance',route=>json(route,200,{enabled:true,available:5300,frozen:0}));
- await page.goto('/#billing');await expect(page.getByRole('heading',{name:'我的账号',exact:true})).toBeVisible();
+ await page.goto('/account.html#billing');await expect(page.getByRole('heading',{name:'我的账号',exact:true})).toBeVisible();
  await expect(page.locator('#account-credits')).toContainText('5,300');
  await expect(page.locator('.credit-reservation')).toHaveCount(0);
  await page.setViewportSize({width:1366,height:768});
@@ -426,4 +446,55 @@ test('credit history matches updated account prototype at desktop and narrow wid
    await page.setContent(await readFile('../../product-prototype/public/account-credits.html','utf8'));if(kind==='recharge')await page.locator('[data-prototype-tab=recharge]').click();await page.locator('.credit-history').evaluate(el=>el.scrollIntoView({block:'start'}));await page.screenshot({path:join(evidence!,`prototype-${kind}-${viewport.width}.png`)});
   }
  }
+});
+
+
+test('my account opens a separate document without leaving the working tab', async ({page,context}) => {
+  const state=fixture();state.owner='user-owner-a';await installApi(context,state);
+  for(const kind of ['consumption','recharge'])await context.route('**/api/v1/credits/'+kind+'-history*',route=>json(route,200,{items:[],page:{has_more:false,next_cursor:null}}));
+  await page.goto('/#tasks');
+  const entry=page.getByRole('link',{name:'我的账号',exact:true});
+  await expect(entry).toHaveAttribute('href','/account.html#/account');
+  await expect(entry).toHaveAttribute('rel','noopener');
+  const originalUrl=page.url();
+  const [accountPage]=await Promise.all([page.waitForEvent('popup'),entry.click()]);
+  await expect(accountPage).toHaveURL(/\/account\.html#\/account$/);
+  await expect(accountPage.getByRole('heading',{name:'我的账号',exact:true})).toBeVisible();
+  await expect(accountPage.locator('#account-info')).toContainText('owner_a');
+  await expect(accountPage.locator('.account-balance-value')).toContainText('5,000');
+  await expect(page).toHaveURL(originalUrl);
+  await expect(page.getByRole('heading',{name:'任务进度与结果',exact:true})).toBeVisible();
+  expect(await accountPage.evaluate(()=>window.opener)).toBeNull();
+  const evidence=process.env.BB_ACCOUNT_PAGE_EVIDENCE;
+  if(evidence){
+    await mkdir(evidence,{recursive:true});
+    for(const width of [1360,390]){
+      await accountPage.setViewportSize({width,height:900});
+      expect(await accountPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      await accountPage.screenshot({path:join(evidence,`account-${width}.png`),fullPage:true});
+    }
+  }
+  await accountPage.goto('/account.html');
+  await expect(accountPage).toHaveURL(/\/account\.html#\/account$/);
+  await expect(accountPage.getByRole('heading',{name:'我的账号',exact:true})).toBeVisible();
+  await accountPage.close();
+  expect(state.mutations).toEqual([]);
+});
+
+test('standalone account still requires login and keeps the original order after login', async ({page,context}) => {
+  const state=fixture();await installApi(context,state);
+  await context.route('**/api/v1/credits/recharge-orders/standalone-original-order',route=>json(route,200,{
+    order_id:'standalone-original-order',provider:'alipay',state:'pending',amount_fen:100,points:100,
+    currency:'CNY',checkout_url:null,project_id:null,expires_at:'2030-01-01T00:00:00Z',credited_at:null
+  }));
+  await page.goto('/account.html#/account?order=standalone-original-order');
+  await expect(page.getByRole('heading',{name:'登录工作区'})).toBeVisible();
+  await expect(page.locator('#account-info')).toHaveCount(0);
+  await page.getByLabel('用户名',{exact:true}).fill('owner_a');
+  await page.getByLabel('密码',{exact:true}).fill(state.password);
+  await page.getByRole('button',{name:'登录',exact:true}).click();
+  await expect(page).toHaveURL(/\/account\.html#\/account\?order=standalone-original-order$/);
+  await expect(page.getByRole('heading',{name:'等待支付确认',exact:true})).toBeVisible();
+  await expect(page.locator('#account-info')).toContainText('owner_a');
+  expect(state.mutations.map(m=>m.path)).toEqual(['/auth/login']);
 });

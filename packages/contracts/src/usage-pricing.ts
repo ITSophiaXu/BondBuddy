@@ -52,12 +52,12 @@ export function priceUsage(card:UsageRateCard,identity:{provider:string;model_id
     return {status:'priced',cost_units:cost.toString(),slot,rate_version:card.version};
   }catch{return {status:'unknown',reason:'usage_or_rate_invalid'};}
 }
-export function usagePoints(costUnits:string,multiplierBps:string,capPoints:string):bigint {
+export function usagePoints(costUnits:string,multiplierBps:string,capPoints:string|null=null):bigint {
   if(!/^(0|[1-9][0-9]{0,79})$/.test(costUnits))throw Error('USAGE_COST_INVALID');
-  const k=usageInteger(multiplierBps),cap=usageInteger(capPoints);
+  const k=usageInteger(multiplierBps),cap=capPoints===null?null:usageInteger(capPoints);
   if(k===0n)throw Error('USAGE_MULTIPLIER_REQUIRED');
   const n=BigInt(costUnits)*k*100n,d=USAGE_COST_SCALE*10000n,points=(n+d-1n)/d;
-  return points<cap?points:cap;
+  return cap===null||points<cap?points:cap;
 }
 export function usageCostCny(costUnits:string):string {
   if(!/^(0|[1-9][0-9]{0,79})$/.test(costUnits))throw Error('USAGE_COST_INVALID');

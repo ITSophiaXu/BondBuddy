@@ -6,7 +6,7 @@ import { createServer } from './server.js';
 import { isolatedTestDatabase } from './test-database.js';
 import { creditBalance } from './billing.js';
 import { auditCredits } from './billing-ops.js';
-import {applyVerifiedPayment,type PaymentProvider,type VerifiedPayment} from './payments.js';
+import {createRecharge,applyVerifiedPayment,type PaymentProvider,type VerifiedPayment} from './payments.js';
 
 const connection=await isolatedTestDatabase(undefined,'m2-payments');
 test('synthetic signed provider: forged/mismatched/replayed callbacks and query-based credit repair', {skip:!connection,timeout:60000},async()=>{
@@ -25,6 +25,8 @@ test('synthetic signed provider: forged/mismatched/replayed callbacks and query-
   try{
     await pool.query("INSERT INTO bb_users(id,username) VALUES($1,'synthetic_payments')",[actor]);
     const request={request_id:'synthetic-order-1',provider:'alipay',pack_id:'cny500'};
+    // Seed an order accepted before the policy change; HTTP can only replay it.
+    await createRecharge(pool,actor,{...request,provider:'alipay',pack_id:'cny500'},[provider]);
     const first=await send('POST','/api/v1/credits/recharge-orders',request);assert.equal(first.statusCode,201,first.body);
     const historyPending=await send('GET','/api/v1/credits/recharge-history');assert.equal(historyPending.statusCode,200,historyPending.body);assert.equal(historyPending.json().items[0].state,'pending');assert.ok(historyPending.json().items[0].created_at);
     const order=first.json();assert.equal(order.amount_fen,"50000");assert.equal(order.points,"52500");
@@ -32,7 +34,7 @@ test('synthetic signed provider: forged/mismatched/replayed callbacks and query-
     assert.equal((await send('POST','/api/v1/credits/recharge-orders',request)).json().order_id,order.order_id);assert.equal(creates,1);
     assert.equal((await send('POST','/api/v1/credits/recharge-orders',{...request,pack_id:'cny200'})).statusCode,409);
     const config=(await send('GET','/api/v1/credits/recharge-config')).json();
-    assert.deepEqual(config.packs[0],{id:'cny200',amount_fen:'20000',points:'20000'});
+    assert.equal(config.enabled,false);assert.deepEqual(config.packs,[]);
     assert.equal(config.pack_version,'recharge-20261006-v2');
     assert.equal((await send('POST','/api/v1/credits/recharge-orders',{...request,request_id:'retired-pack',pack_id:'cny50'})).statusCode,422);
     assert.equal(creates,1);
@@ -45,6 +47,7 @@ test('synthetic signed provider: forged/mismatched/replayed callbacks and query-
     assert.deepEqual(await creditBalance(pool,actor),{available:52500,frozen:0});
     await callback({...paid,state:'expired'});
     assert.equal((await send('GET',`/api/v1/credits/recharge-orders/${order.order_id}`)).json().state,'paid');
+    await createRecharge(pool,actor,{...request,request_id:'synthetic-order-2',provider:'alipay',pack_id:'cny200'},[provider]);
     const second=(await send('POST','/api/v1/credits/recharge-orders',{...request,request_id:'synthetic-order-2',pack_id:'cny200'})).json();
     assert.equal(second.amount_fen,"20000");assert.equal(second.points,"20000");
     const paid2={...receipts.get(second.order_id)!,state:'paid' as const,transactionId:'synthetic-txn-2'};
@@ -71,7 +74,7 @@ test('synthetic signed provider: forged/mismatched/replayed callbacks and query-
   }finally{await app.close();await pool.end();}
 });
 
-test('subscription mode closes legacy bonus-pack sales while replaying original paid and pending orders unchanged',{skip:!connection,timeout:60000},async()=>{
+test('topup-only mode closes legacy bonus-pack sales while replaying original paid and pending orders unchanged',{skip:!connection,timeout:60000},async()=>{
   const pool=new Pool({connectionString:connection}),actor=randomUUID(),receipts=new Map<string,VerifiedPayment>();let creates=0;
   const provider:PaymentProvider={name:'alipay',merchantId:'synthetic-legacy-transition',acknowledgement:'success',
     create:async order=>{creates++;receipts.set(order.id,{orderId:order.id,merchantId:order.merchant_id,amountFen:order.amount_fen,currency:'CNY',transactionId:null,state:'pending'});return{checkoutUrl:'https://synthetic.invalid/transition/'+order.id};},
@@ -82,6 +85,8 @@ test('subscription mode closes legacy bonus-pack sales while replaying original 
   try{
     await pool.query('INSERT INTO bb_users(id,username) VALUES($1,$2)',[actor,'synthetic_transition_'+actor.slice(0,8)]);
     const paidRequest={request_id:randomUUID(),provider:'alipay',pack_id:'cny500'},pendingRequest={...paidRequest,request_id:randomUUID(),pack_id:'cny2000'};
+    await createRecharge(pool,actor,{...paidRequest,provider:'alipay',pack_id:'cny500'},[provider]);
+    await createRecharge(pool,actor,{...pendingRequest,provider:'alipay',pack_id:'cny2000'},[provider]);
     const paidResponse=await send('POST','/api/v1/credits/recharge-orders',paidRequest);assert.equal(paidResponse.statusCode,201,paidResponse.body);
     const pendingResponse=await send('POST','/api/v1/credits/recharge-orders',pendingRequest);assert.equal(pendingResponse.statusCode,201,pendingResponse.body);
     const paid=paidResponse.json(),pending=pendingResponse.json();

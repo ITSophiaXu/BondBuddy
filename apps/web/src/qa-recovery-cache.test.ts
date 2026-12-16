@@ -285,3 +285,9 @@ test('QA recovery defaults to local storage and tolerates a blocked browser stor
     if(session)Object.defineProperty(globalThis,'sessionStorage',session);else Reflect.deleteProperty(globalThis,'sessionStorage');
   }
 });
+
+test('opt-in usage policy version survives uncertain whole-list request recovery',()=>{
+ const cache=new QaRecoveryCache('owner','project',new MemoryStorage());
+ const value:QaRecoveryValue={revision:8,draft:{source:source(),preparation_id:null,questions:[],materials:[],requirements:'synthetic',use_knowledge:false},pending:{kind:'answer',request:{request_id:'usage-list',expected_revision:8,expected_points:12000,price_version:PROJECT_QA_LIST_PRICE.version,usage_policy_version:'synthetic-usage-version'}}};
+ assert.equal(cache.save(value).status,'valid');assert.deepEqual(cache.read(),{status:'valid',value});
+});

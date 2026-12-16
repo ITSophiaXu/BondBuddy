@@ -21,3 +21,29 @@ progress{accent-color:var(--green)}
 #account-recovery select,#recovery-public-body select{font:inherit;width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}
 #account-recovery code,#recovery-public-body code{overflow-wrap:anywhere}
 #account-recovery h3{margin-top:20px}#support-record{margin-top:16px}#support-secret{font-family:monospace}
+
+/* Registration gift is the primary acquisition message on signed-out screens. */
+.login-layout .login-intro{background:linear-gradient(145deg,#edf3df 0%,#e1ebd2 100%)}
+.login-layout .signup-offer-badge{display:inline-flex;padding:7px 13px;border:1px solid #c1d0aa;border-radius:999px;background:#f8fbed;color:#385a32;font-size:13px;font-weight:650;letter-spacing:1px;margin:0 0 25px}
+.login-layout .login-intro .signup-offer-title{font-size:38px;line-height:1.2;font-weight:650;letter-spacing:-1px}
+.signup-offer-title>span:first-child{display:block;margin-bottom:12px}
+.signup-offer-amount{display:flex;align-items:baseline;gap:12px;white-space:nowrap}
+.login-layout .signup-offer-number{font-size:clamp(72px,7vw,104px);font-weight:800;letter-spacing:-.05em;line-height:1.08;font-variant-numeric:tabular-nums;color:#183f33}
+.signup-offer-amount>span{font-size:26px;font-weight:600;letter-spacing:0}
+.login-layout .login-intro .signup-offer-description{margin-top:24px;color:#365c40;font-size:18px;line-height:1.85}
+.login-layout .signup-offer-cta{margin-top:28px;min-height:56px;padding:15px 23px;font-size:16px;font-weight:650;border-radius:9px;max-width:100%;box-shadow:0 7px 18px #204a331a}
+.login-layout .login-intro .signup-offer-note{margin-top:28px;font-size:14px;color:#40633c}
+.login-panel .signup-offer-terms{margin-top:8px;font-size:12px;line-height:1.7;color:#62735d}
+.subscription-account .signup-trial-banner{padding:18px 20px;border:1px solid #cbd9b8;border-left:4px solid #5b7c42;border-radius:10px;background:#f1f6e8;color:#284f35;font-size:15px;font-weight:550;line-height:1.85}
+@media(max-width:760px){
+ .login-layout .login-intro{padding:24px 26px;gap:28px}
+ .login-layout .signup-offer-badge{margin-bottom:16px;padding:5px 10px;font-size:12px}
+ .login-layout .login-intro .signup-offer-title{font-size:27px}
+ .signup-offer-title>span:first-child{margin-bottom:7px}
+ .login-layout .signup-offer-number{font-size:clamp(54px,17vw,72px)}
+ .signup-offer-amount>span{font-size:22px}
+ .login-layout .login-intro .signup-offer-description{font-size:15px;line-height:1.7;margin-top:14px}
+ .login-layout .signup-offer-cta{margin-top:18px;width:100%;min-height:50px;font-size:15px}
+ .login-layout .login-intro .signup-offer-note{margin-top:14px;font-size:13px}
+ .login-panel .signup-offer-terms{font-size:12px}
+}

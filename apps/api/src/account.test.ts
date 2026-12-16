@@ -24,7 +24,7 @@ test('password change, session revocation and closure keep accounts isolated', {
   const jar=(response:any)=>Object.fromEntries((response.headers['set-cookie'] as string[]).map((v:string)=>v.split(';')[0].split('=')));
   const cookie=(c:Record<string,string>)=>Object.entries(c).map(([k,v])=>`${k}=${v}`).join('; ');
   const send=(method:string,url:string,payload?:unknown,c:Record<string,string>={},extra:Record<string,string>={})=>app.inject({method:method as any,url,headers:{origin,cookie:cookie(c),...(c.bb_csrf?{'x-bb-csrf':c.bb_csrf}:{}),...extra},payload:payload as any});
-  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-v1'});
+  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,phone:'13800000009',accepted_terms_version:'synthetic-v1'});
   const login=(username:string,password:string)=>send('POST','/api/v1/auth/login',{username,password});
   try{
     const alicePwd='synthetic password for Alice 123',aliceNew='synthetic new password Alice 456',bobPwd='synthetic password for Bob 123';
@@ -33,7 +33,7 @@ test('password change, session revocation and closure keep accounts isolated', {
     const b1=await register('bob_acct',bobPwd);assert.equal(b1.statusCode,201,b1.body);const cb1=jar(b1);
 
     const account=await send('GET','/api/v1/account',undefined,ca1);assert.equal(account.statusCode,200,account.body);
-    assert.deepEqual({...account.json() as Record<string,unknown>,created_at:null,password_updated_at:null},{user_id:alice,username:'alice_acct',phone_masked:null,status:'active',created_at:null,accepted_terms_version:'synthetic-v1',current_terms_version:'synthetic-v1',password_updated_at:null,self_service_recovery:'unavailable',support_contact:'synthetic-support'});
+    assert.deepEqual({...account.json() as Record<string,unknown>,created_at:null,password_updated_at:null},{user_id:alice,username:'alice_acct',phone_masked:null,phone_verified:false,status:'active',created_at:null,registration_phone_masked:'+86138****0009',phone_verification_available:false,accepted_terms_version:'synthetic-v1',current_terms_version:'synthetic-v1',password_updated_at:null,self_service_recovery:'unavailable',support_contact:'synthetic-support'});
     await pool.query("INSERT INTO bb_users(id,phone_e164) VALUES('synthetic-legacy-phone','+8613800000009')");
     await pool.query("INSERT INTO bb_auth_sessions(id,user_id,access_hash,refresh_hash,csrf_hash,access_expires_at,refresh_expires_at) VALUES('synthetic-legacy-session','synthetic-legacy-phone',$1,$2,$3,now()+interval '15 minutes',now()+interval '1 day')",['1'.repeat(64),'2'.repeat(64),'3'.repeat(64)]);
 
@@ -125,4 +125,21 @@ test('password change, session revocation and closure keep accounts isolated', {
     const dump=JSON.stringify((await pool.query('SELECT payload FROM bb_outbox WHERE owner_user_id=$1',[alice])).rows);
     for(const secret of [alicePwd,aliceNew,a3.bb_session])assert.equal(dump.includes(secret),false);
   }finally{await app.close();await pool.end();}
+});
+
+
+test('all password-setting endpoints reject invalid new passwords before database access', async () => {
+  const app = createServer({allowedOrigin:origin});
+  try {
+    for (const password of ['Abc1234', '12345678', 'abcdefgh', 'a'.repeat(32)+'1', 'Abc1234\n']) {
+      for (const [url, payload] of [
+        ['/api/v1/auth/register', {username:'synthetic_user', password, phone:'13800000009',accepted_terms_version:'test-v1'}],
+        ['/api/v1/account/password', {current_password:'legacy-password', new_password:password}],
+        ['/api/v1/auth/recovery/reset', {token:'A'.repeat(43), new_password:password}]
+      ] as const) {
+        const result = await app.inject({method:'POST', url, headers:{origin}, payload});
+        assert.equal(result.statusCode, 422, JSON.stringify({url,password,body:result.body}));
+      }
+    }
+  } finally { await app.close(); }
 });
