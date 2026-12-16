@@ -8,6 +8,8 @@ This switch does not establish that the frozen financial expectations or model o
 
 The Python entry point also accepts `--financial-writeback 0` or `1`; the worker passes its resolved setting explicitly. Direct Python callers without that argument use the environment setting.
 
+With writeback enabled, an unresolved neighbouring ratio is not by itself a reason to add a period list to a series already introduced by relative reporting language. A retained historical series can still require explicit dates to distinguish it from updated amounts. Unverified ratios remain unresolved; leaving a date implicit does not certify its period or count as a correction.
+
 ## Offline validation
 
 Use saved inputs only. No provider credentials or running API/database are needed:

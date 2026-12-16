@@ -120,6 +120,11 @@ class DirectBatchTests(unittest.TestCase):
         self.assertEqual([(e['i'], e['code']) for e in report['errors']], [(0, 'ADDED_PERIOD_PARENTHETICAL')])
         self.assertFalse((self.root / 'output/tracked.docx').exists())
 
+    def test_standalone_date_is_not_a_repeated_reporting_period(self):
+        run = self._apply_plan([{'location':'docx/p/0', 'old':'2023年末资产总额100万元',
+                                 'new':'报告期内经营稳定。资产总额（2025年6月末）为120万元。'}])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_existing_or_non_period_parentheticals_still_apply(self):
         source = self.root / 'materials/m0.docx'
         document = Document()
