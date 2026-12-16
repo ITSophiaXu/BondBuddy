@@ -243,7 +243,8 @@ test('[Phase 4] chapters run concurrently up to the limit and merge like a seque
   const model=chapterModel(async(ws,id,file)=>{
     active++;peak=Math.max(peak,active);
     try{
-      await new Promise(resolve=>setTimeout(resolve,150));
+      // Barrier: hold until the limit is reached (workspace preparation time varies), at most 5 s.
+      for(const until=Date.now()+5000;peak<3&&Date.now()<until;)await new Promise(resolve=>setTimeout(resolve,20));
       if(taskOf(id)==='c03'){
         const path=join(ws,file);
         await writeFile(path,(await readFile(path,'utf8')).replace('发行人成立于2001年。','发行人成立于2001年，主营业务未发生变化。'));
