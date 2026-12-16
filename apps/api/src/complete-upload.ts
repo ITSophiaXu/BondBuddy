@@ -16,7 +16,7 @@ const XLSX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.spreadshe
 export type UploadDeclaration = { byte_size:number; sha256:string };
 export type PreparedUpload = {
   proofs:Record<string,BlobDigest>;
-  source?:{ objectKey:string; mediaType:string; signatureAssessment:SignatureAssessment|null; excepted:boolean };
+  source?:{ objectKey:string; mediaType:string; signatureAssessment:SignatureAssessment|null; excepted:boolean; scannedPdfAllowed?:boolean };
 };
 export type CompletionOptions = {
   traceId?:string; inspectionException?:ReturnType<typeof configuredUploadInspectionException>;
@@ -56,7 +56,8 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
           await enqueueAuditPdfQuality(client,{owner:user,projectId:id,materialId:m.id,materialVersion:m.version,sha256:m.sha256.trim(),traceId});
         // Unified authoring reads the original in the Codex task. Do not start an
         // independent parsing/OCR pass simply because the original has been stored.
-        if (uploadProject.update_details?.authoring_mode !== 'unified_v1')
+        if (uploadProject.update_details?.authoring_mode !== 'unified_v1' &&
+            !(uploadProject.kind === 'qa' && m.role === 'other' && m.media_type === 'application/pdf'))
           await enqueueMaterialParse(client,{owner:user,projectId:id,materialId:m.id,materialVersion:m.version,sha256:m.sha256.trim(),traceId});
         await recordOperation(client,{owner:user,projectId:id,requestId:requestId,traceId,kind:'material_complete',status:'submitted'});
         if(excepted)await recordOperation(client,{owner:user,projectId:id,requestId:requestId,traceId,kind:'material_upload_exception_complete',status:'submitted'});
@@ -91,6 +92,7 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
       {
         const source=prepared.source,proof=prepared.proofs[u.object_key];
         if(!source||source.objectKey!==u.object_key||!proof)throw new Problem(503,'DATA_UNAVAILABLE','UPLOAD_REVERIFY_REQUIRED');
+        if(source.scannedPdfAllowed&&!(uploadProject.kind==='qa'&&u.role==='other'))throw new Problem(503,'DATA_UNAVAILABLE','UPLOAD_REVERIFY_REQUIRED');
         await assertUploadVersion(blobs,u,proof);
         verifiedBlob=proof;media=source.mediaType;signatureAssessment=source.signatureAssessment;excepted=source.excepted;
       }
@@ -180,9 +182,10 @@ export async function prepareStoredUpload(pool:Pool,blobs:PrivateBlobs,user:stri
     if(direct&&proof.etag!==version!.etag)throw new Problem(503,'DATA_UNAVAILABLE','UPLOAD_REVERIFY_REQUIRED');
     if(proof.byteSize!==b.byte_size||proof.sha256!==b.sha256)throw new Problem(422,'MATERIAL_CONTENT_MISMATCH','Stored bytes or hash mismatch');
     const excepted=uploadInspectionExceptionMatches(inspectionException,{ownerUserId:user,projectId:id,role:u.role,byteSize:proof.byteSize,sha256:proof.sha256,mediaType:u.declared_media_type});
-    const inspection=excepted?{mediaType:XLSX_MEDIA_TYPE,signatureAssessment:null}:await verifiedMediaFileDetailed(copy,proof.byteSize,u.declared_media_type);
+    const inspection=excepted?{mediaType:XLSX_MEDIA_TYPE,signatureAssessment:null}:await verifiedMediaFileDetailed(copy,proof.byteSize,u.declared_media_type,{projectKind:p.kind,role:u.role});
     result.proofs[u.object_key]=proof;
-    result.source={objectKey:u.object_key,mediaType:inspection.mediaType,signatureAssessment:inspection.signatureAssessment,excepted};
+    result.source={objectKey:u.object_key,mediaType:inspection.mediaType,signatureAssessment:inspection.signatureAssessment,excepted,
+      scannedPdfAllowed:p.kind==='qa'&&u.role==='other'&&inspection.mediaType==='application/pdf'};
     const m=(await pool.query(`SELECT * FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2 AND role=$3 AND sha256=$4 AND byte_size=$5 AND media_type=$6 AND deleted_at IS NULL ORDER BY persisted_at,id,version LIMIT 1`,[user,id,u.role,b.sha256,b.byte_size,inspection.mediaType])).rows[0];
     if(m){await beforeMaterialRead?.(m);result.proofs[m.object_key]=await cachedUploadVersion(pool,blobs,m)??await fullMaterialProof(blobs,m);}
     return result;

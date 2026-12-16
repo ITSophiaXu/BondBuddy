@@ -365,9 +365,9 @@ export async function verifiedMediaFile(path: string, byteSize: number, declared
     throw new Problem(422,'MATERIAL_UNREADABLE','Material could not be safely inspected','inspection_worker_failed');
   }
 }
-export async function verifiedMediaFileDetailed(path: string, byteSize: number, declared: string): Promise<UploadInspectionResult> {
+export async function verifiedMediaFileDetailed(path: string, byteSize: number, declared: string, context?: import('./original-material-upload.js').MaterialUploadContext): Promise<UploadInspectionResult> {
   try {
-    return await inspectMaterialUploadFileDetailed(path, byteSize, declared);
+    return await inspectMaterialUploadFileDetailed(path, byteSize, declared, context);
   } catch (error) {
     if (error instanceof UploadSafetyError) throw new Problem(error.status, error.code, error.message, error.reason, error.detail);
     throw new Problem(422,'MATERIAL_UNREADABLE','Material could not be safely inspected','inspection_worker_failed');

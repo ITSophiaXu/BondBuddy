@@ -26,6 +26,20 @@ async function sample(kind: 'scan' | 'margin-scan' | 'ocr' | 'electronic' | 'log
   return Buffer.from(await document.save());
 }
 
+test('only QA supplementary PDFs admit scans; malformed PDFs still fail inspection', async () => {
+  const directory=await mkdtemp(join(tmpdir(),'bb-qa-scan-')),path=join(directory,'material.pdf');
+  try {
+    for(const kind of ['scan','margin-scan','ocr','mixed'] as const){
+      const bytes=await sample(kind);await writeFile(path,bytes);
+      assert.equal((await inspectMaterialUploadFileDetailed(path,bytes.length,PDF,{projectKind:'qa',role:'other'})).mediaType,PDF);
+      for(const context of [{projectKind:'update',role:'other'},{projectKind:'qa',role:'historical'},{projectKind:'review',role:'other'}])
+        await assert.rejects(inspectMaterialUploadFileDetailed(path,bytes.length,PDF,context),(e:any)=>e.reason==='scanned_pdf');
+    }
+    const bytes=Buffer.from('not a PDF');await writeFile(path,bytes);
+    await assert.rejects(inspectMaterialUploadFileDetailed(path,bytes.length,PDF,{projectKind:'qa',role:'other'}),(e:any)=>e.reason==='structure_invalid');
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
+
 for (const kind of ['scan', 'margin-scan', 'ocr', 'electronic', 'logo', 'chart', 'mixed'] as const) {
   test(`project material PDF upload gate: ${kind}`, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'bb-scanned-pdf-'));
