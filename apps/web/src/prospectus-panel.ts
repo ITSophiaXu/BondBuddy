@@ -1,6 +1,6 @@
 import {uploadPickerContent} from './upload-picker';
 import './upload-progress.css';
-import {uploadActivity,uploadTransfer,uploadProgressHtml,type FileUploadProgress} from './upload-progress';
+import {uploadActivity,uploadTransfer,uploadProgressHtml,uploadFileRowHtml,type FileUploadProgress} from './upload-progress';
 import { qaCoreDocumentIssue, PROSPECTUS_DOCX_ONLY_MESSAGE, M1_UPLOAD_LIMITS, M1_UPLOAD_MIME_TYPES, requiresProspectusSelection, PROSPECTUS_SELECTION_REQUIRED_MESSAGE, type ProspectusVersions } from '@bondbuddy/contracts';
 import { ApiClient, friendlyError, ApiError } from './api';
 import { UserFacingError } from './user-facing-error';
@@ -20,7 +20,16 @@ const referenceUploadHint='仅支持 Word（.docx） · 每次一份，单份不
 
 export class ProspectusPanel {
   private uploadProgress?:FileUploadProgress; private uploadProgressError?:string;
+  private inlineUpload=false;
+  private inlineFile?:File;
+  setInlineUpload(file:File){this.inlineUpload=true;this.inlineFile=file;}
   private paintUploadProgress(){
+    if(this.inlineUpload){
+      const slot=this.host.querySelector<HTMLElement>('[data-file-upload-progress]'),filename=this.pendingUpload?.file?.name??this.inlineFile?.name??'募集说明书';
+      if(slot)slot.innerHTML=this.uploadProgress?uploadProgressHtml(this.uploadProgress,filename,{showMessage:false,error:this.uploadProgressError,paused:!this.busy&&!this.uploadProgressError}):'';
+      const status=this.host.querySelector<HTMLElement>('#prospectus-status');if(status)status.hidden=false;
+      return;
+    }
     const showProgress=!!this.uploadProgress&&(this.purpose!=='generation'||this.busy);
     for(const slot of this.host.querySelectorAll<HTMLElement>("[data-file-upload-progress]"))slot.innerHTML=showProgress?uploadProgressHtml(this.uploadProgress!,this.pendingUpload?.file?.name??this.host.querySelector<HTMLInputElement>("#prospectus-version-file")?.files?.[0]?.name??"募集说明书",{error:this.uploadProgressError,paused:!this.busy&&!this.uploadProgressError}):"";
     const status=this.host.querySelector<HTMLElement>('#prospectus-status');if(status)status.hidden=showProgress;
@@ -173,8 +182,25 @@ export class ProspectusPanel {
       <section class="reference-files" aria-label="已上传文件" data-prospectus-files><h3>已上传文件 <span class="reference-file-count">${uploads.length}</span></h3>${uploads.length?uploads.map(row).join(''):`<p class="reference-empty">${current?.origin==='generated'?'本次更新沿用已选用的生成稿。':'请上传一份历史／参考募集书，填写原稿信息后再开始更新。'}</p>`}</section>
       <details class="prospectus-history reference-generated-history" data-prospectus-history ${generated.length?'':'hidden'} ${historyOpen?'open':''}><summary tabindex="0" data-prospectus-history-summary>${icon('clock')}历史生成稿（${generated.length}）${icon('down')}</summary>${generated.map(row).join('')}</details>`;
   }
+  private renderInlineUpload(preserveUpload=true){
+    const selected=preserveUpload?this.host.querySelector<HTMLInputElement>('#prospectus-version-file'):null;
+    const rows=this.uploadRows(),file=selected?.files?.[0]??this.pendingUpload?.file??this.inlineFile;
+    const name=file?.name??rows[0]?.declaration.filename??'募集说明书';
+    const actions=`<button type="button" class="bb-upload-action bb-upload-action--primary text-button" id="save-prospectus-version" hidden>重试上传</button><button type="button" class="bb-upload-action text-button" id="choose-prospectus-version" hidden>重新选择原文件</button>${rows.filter(r=>r.id!==this.pendingUpload?.id).map(r=>`<button type="button" class="bb-upload-action text-button" data-resume-prospectus="${esc(r.id)}">确认原上传：${esc(r.declaration.filename)}</button>`).join('')}${this.pendingSelection?.attempted?'<button type="button" class="bb-upload-action bb-upload-action--primary text-button" id="retry-prospectus-selection">重试确认采用结果</button>':''}${this.qaSyncPending?'<button type="button" class="bb-upload-action bb-upload-action--primary text-button" id="retry-qa-prospectus-sync">重试同步问答资料</button>':''}`;
+    this.host.innerHTML=uploadFileRowHtml({filename:name,metadata:'募集说明书 · '+this.fileSize(file?.size??rows[0]?.declaration.byte_size??0),status:this.message||'正在准备文件…',progress:this.uploadProgress,error:this.uploadProgressError,actions,statusId:'prospectus-status',attributes:'data-qa-prospectus-upload-row'})+`<input id="prospectus-version-file" type="file" accept=".docx" aria-label="募集书新版本文件" hidden>`;
+    if(selected)this.host.querySelector('#prospectus-version-file')!.replaceWith(selected);
+    const input=this.host.querySelector<HTMLInputElement>('#prospectus-version-file')!;
+    input.onchange=()=>{if(this.busy||!input.files?.[0])return;this.inlineFile=input.files[0];this.render();const error=this.fileError();if(error){this.status(error,true);return;}if(this.pendingUpload||rows.length){this.status('已重新选择原文件，请重试原上传。');return;}void this.upload();};
+    this.host.querySelector('#choose-prospectus-version')!.addEventListener('click',()=>input.click());
+    this.host.querySelector('#save-prospectus-version')!.addEventListener('click',()=>void this.upload());
+    this.host.querySelectorAll<HTMLElement>('[data-resume-prospectus]').forEach(b=>b.onclick=()=>void this.upload(b.dataset.resumeProspectus));
+    this.host.querySelector('#retry-prospectus-selection')?.addEventListener('click',()=>this.confirmSelection(this.pendingSelection!.request.version_id));
+    this.host.querySelector('#retry-qa-prospectus-sync')?.addEventListener('click',()=>void this.action(()=>this.notifyChanged()));
+    this.disableControls();this.paintUploadProgress();
+  }
   private render(preserveUpload=true){
     if(!this.state||this.controller.signal.aborted)return;
+    if(this.inlineUpload){this.renderInlineUpload(preserveUpload);return;}
     if(this.purpose==='generation'){this.renderGeneration(preserveUpload);return;}
     const selected=preserveUpload?this.host.querySelector<HTMLInputElement>('#prospectus-version-file'):null;
     const selectedFile=selected?.files?.length?selected:null;
@@ -346,6 +372,7 @@ export class ProspectusPanel {
     for(const root of [this.host,this.dialog])root?.querySelectorAll<HTMLButtonElement|HTMLInputElement>('button,input').forEach(b=>b.disabled=this.busy||this.readOnly&&!b.matches('[data-download-version],[data-download-revision]'));
     const save=this.host.querySelector<HTMLButtonElement>('#save-prospectus-version');if(save&&((!this.host.querySelector<HTMLInputElement>('#prospectus-version-file')?.files?.length&&!this.pendingUpload)||this.fileError())){save.disabled=true;if(this.fileError())this.status(this.fileError(),true);}
     this.host.querySelector('.prospectus-panel')?.setAttribute('aria-busy',String(this.busy));
+    if(this.inlineUpload){const choose=this.host.querySelector<HTMLButtonElement>('#choose-prospectus-version');if(choose)choose.hidden=this.busy||!this.pendingUpload;}
     {
       if(save)save.hidden=this.busy||!!this.fileError()||!this.host.querySelector<HTMLInputElement>('#prospectus-version-file')?.files?.length&&!this.pendingUpload;
       const label=this.host.querySelector('.prospectus-upload-label');if(label&&!this.fileError())label.textContent=this.uploadProgress?'':this.busy?'正在处理':'等待重试';
