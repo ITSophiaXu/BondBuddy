@@ -37,7 +37,7 @@ test('QA upload uses a new strict v1 envelope and leaves the existing QA cache s
   const bad={...e,...change};store.values.set(original[0],JSON.stringify(bad));assert.notEqual(journal.readAll().status,'valid');assert.equal(journal.save(e,null).status==='valid',false);assert.equal(store.values.get(original[0]),JSON.stringify(bad));
  }store.values.set(original[0],original[1]);assert.equal(journal.readAll().status,'valid');
 });
-test('QA upload declarations preserve DOC and reject unsupported source types or non-other roles',()=>{
+test('legacy QA upload journal declarations preserve DOC and reject unrelated source types or non-other roles',()=>{
  assert.equal(qaUploadEnvelope('owner','project','source',base(),[declaration()]).items[0].declaration.media_type,'application/msword');
  assert.equal(qaUploadEnvelope('owner','project','source',base(),[{...declaration(),filename:'questions.PDF',media_type:'application/pdf'}]).items[0].declaration.media_type,'application/pdf');
  for(const d of [{...declaration(),role:'audit'},{...declaration(),filename:'questions.xlsx',media_type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},{...declaration(),filename:'questions.docx'},{...declaration(),byte_size:0}])assert.throws(()=>qaUploadEnvelope('owner','project','source',base(),[d as Dto<'UploadCreateRequest'>]));

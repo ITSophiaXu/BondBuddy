@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { legacyOfficeUploadFieldError, type LegacyOfficeUploadFormat } from '@bondbuddy/contracts';
 import { createWriteStream } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
@@ -43,6 +44,7 @@ export class Problem extends Error {
   prospectusSelectionRequired?: boolean;
   sourceProspectusRequired?: boolean;
   prospectusDocxOnly?: boolean;
+  legacyOfficeUpload?: LegacyOfficeUploadFormat;
   uploadBytesPending?: boolean;
   constructor(public status: number, public code: string, message: string, public readonly uploadReason?: UploadRejectionReason, public readonly uploadDetail?: UploadStructureDetail) { super(message); }
 }
@@ -55,7 +57,7 @@ export function publicProblem(error: Problem, correlationId: string) {
     code: error.code, message: inspection === 'scanned_pdf' ? 'Scanned PDF is not accepted; upload an electronic document' : inspection ? 'Material inspection was not completed' : error.message,
     retryable: error.status === 503 || error.uploadBytesPending === true || inspection === 'inspection_queue_timeout' ||
       inspection === 'inspection_timeout' || inspection === 'inspection_worker_failed',
-    field_errors: inspection ? [{ field: 'material_upload', code: inspection, message: inspection === 'scanned_pdf' ? 'Upload an electronic document instead of a scanned PDF' : 'File inspection was not completed' }]
+    field_errors: error.code === 'MATERIAL_FORMAT_UNSUPPORTED' && error.legacyOfficeUpload ? [legacyOfficeUploadFieldError(error.legacyOfficeUpload)] : inspection ? [{ field: 'material_upload', code: inspection, message: inspection === 'scanned_pdf' ? 'Upload an electronic document instead of a scanned PDF' : 'File inspection was not completed' }]
       : error.status === 422 && error.code === 'MATERIAL_UNREADABLE' && error.uploadBytesPending
         ? [UPLOAD_BYTES_PENDING_FIELD_ERROR]
       : error.code === 'TRIAL_QUOTA_EXCEEDED' && error.trialLimit && TRIAL_LIMIT_KINDS.includes(error.trialLimit)

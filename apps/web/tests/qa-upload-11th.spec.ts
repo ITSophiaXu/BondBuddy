@@ -8,7 +8,7 @@ const confirm=(page:Page)=>row(page).locator('[data-qa-upload-action="resume"]')
 async function open(page:Page,state=qaUploadFixture()){await installQaUpload11th(page,state);await page.goto(qaUploadUrl);await expect(page.locator('#qa-supplement')).toBeAttached();return state;}
 async function capture(page:Page,name:string){const out=process.env.BB_QA_UPLOAD_11TH_EVIDENCE_DIR;if(out){await mkdir(out,{recursive:true});await page.screenshot({path:join(out,`qa-upload-11th-${name}.png`)});}}
 async function local(page:Page){const entries=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage.getItem(k)!])));return new QaRecoveryCache('synthetic-qa-owner-a',projectId,{getItem:k=>entries[k]??null,setItem:()=>{throw Error('read only');},removeItem:()=>{throw Error('read only');}}).read();}
-async function pending(page:Page,state:QaUploadState,source=false,file=qaUploadFile(source?'合成原问题清单.doc':'合成原补充材料.pdf')){
+async function pending(page:Page,state:QaUploadState,source=false,file=qaUploadFile(source?'合成原问题清单.docx':'合成原补充材料.pdf')){
  await page.locator(source?'#qa-upload':'#qa-supplement').setInputFiles(file);await expect(confirm(page)).toBeEnabled();await expect(row(page).locator('[role=alert]').first()).toBeVisible();await expect(row(page)).toContainText(file.name);expect(state.qa.prepares).toEqual([]);
  const writes=qaTransportWrites(state).length;await page.reload();await expect(confirm(page)).toBeVisible();expect(qaTransportWrites(state)).toHaveLength(writes);expect(state.qa.prepares).toEqual([]);return file;
 }
@@ -30,11 +30,11 @@ for(const width of [1440,390]){
   await row(page).getByRole('button',{name:'继续免费识别',exact:true}).click();await expect.poll(()=>state.qa.prepares.length).toBe(1);await expect(page.locator('#qa-retry-pending')).toBeVisible();const body=structuredClone(state.qa.prepares[0]);
   const writes=qaTransportWrites(state).length;await page.reload();await expect(page.locator('#qa-retry-pending')).toBeVisible();expect(state.qa.prepares).toEqual([body]);expect(qaTransportWrites(state)).toHaveLength(writes);
   await page.locator('#qa-retry-pending').click();await expect.poll(()=>state.qa.prepares.length).toBe(2);expect(state.qa.prepares).toEqual([body,body]);expect(state.qa.accepted.size).toBe(1);
-  expect(state.uploads.size).toBe(1);expect(state.calls.filter(c=>c.method==='PUT')).toHaveLength(1);expect([...state.uploads.values()][0].declaration.media_type).toBe('application/msword');await assertQaUpload11th(page,state);
+  expect(state.uploads.size).toBe(1);expect(state.calls.filter(c=>c.method==='PUT')).toHaveLength(1);expect([...state.uploads.values()][0].declaration.media_type).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');await assertQaUpload11th(page,state);
  });
 }
 test('QA initial uninterrupted Word selection retains the existing free identification path',async({page})=>{
- const state=qaUploadFixture();state.lostPut=false;state.completeUnavailable=false;await open(page,state);await page.locator('#qa-upload').setInputFiles(qaUploadFile('合成正常问题清单.doc'));
+ const state=qaUploadFixture();state.lostPut=false;state.completeUnavailable=false;await open(page,state);await page.locator('#qa-upload').setInputFiles(qaUploadFile('合成正常问题清单.docx'));
  await expect.poll(()=>state.qa.prepares.length).toBe(1);expect(state.qa.accepted.size).toBe(1);await expect(row(page)).toHaveCount(0);await assertQaUpload11th(page,state);
 });
 test('QA refuses changed original bytes before replacing a missing upload and keeps renamed equal content',async({page})=>{
