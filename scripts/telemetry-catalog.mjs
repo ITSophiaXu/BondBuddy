@@ -319,7 +319,7 @@ const output =
 const dest = path.join(root, "packages/contracts/src/behavior-catalog.ts");
 if (failures.length) throw Error(failures.join("\n"));
 if (check) {
-  if (fs.readFileSync(dest, "utf8") !== output)
+  if (fs.readFileSync(dest, "utf8").replaceAll("\r\n", "\n") !== output)
     throw Error(
       "Telemetry catalog changed. Run node scripts/telemetry-catalog.mjs, review labels, and commit it.",
     );
