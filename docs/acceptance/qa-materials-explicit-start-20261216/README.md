@@ -111,3 +111,21 @@ Windows / Node 22.14 / Edge Playwright。浏览器材料与 HTTP 为 synthetic�
 ![测试站混合状态桌面](docx-deployed-1440.png)
 
 ![测试站混合状态手机](docx-deployed-390.png)
+
+
+### 统一上传进度与简化开始确认
+
+固定实现/原型源码2d4de6ccd；Refs #2056。更新材料与QA三入口共用uploadFileRowHtml。主页面募集书在原卡片内展示文件、大小及进度，历史版本管理仍由独立入口打开；保存阶段不假造百分比，出错沿用原上传重试，不自动开始回答。确认框删除预留积分金额，后台账务不变。
+
+42项QA浏览器通过；最终进度/提示对齐调整后相关5项通过；募集书更新页面选择、独立文件、保存等待、失败重试、回执丢失、取消/重登恢复5项通过；2项原型对应行的padding/border/字号/字重比较通过。web构建通过。两项文件生成入口测试被基线“即将上线”开关阻断，未计为通过，不为此打开无关产品功能。测试文件/HTTP均合成，无模型调用。
+
+|原型进度行|实际进度行|
+|---|---|
+|![原型桌面](progress-prototype-row-1440.png)|![实现桌面](progress-inline-row-1440.png)|
+|![原型手机](progress-prototype-row-390.png)|![实现手机](progress-inline-row-390.png)|
+
+![桌面上传中](progress-inline-saving-1440.png)
+
+![手机上传中](progress-inline-saving-390.png)
+
+此前另行获用户明确授权的合成QA测试已成功：固定运行be152a40b，任务1a02a356-3380-4ae0-bf39-66e0dd3a23fd，3题/3次DeepSeek调用/3请求/无重跑。收入3000万元及25%、PDF资金3400万元及113.33%均正确，缺担保材料逐项列明。Word内3原题各一次，1张表，全部引用逐条匹配；实际结果SHA c3d3df0d4d9cefdb822e92f4b809ccb21e8f3143924fe2a5529f98abaec07f80。结算12,000测试积分；官方共享余额窗口减少0.07元，不能当作精确本任务模型费用。本测试不冒充本次新UI代码的模型验证，详见共享work/qa-user-trial-20261216。
