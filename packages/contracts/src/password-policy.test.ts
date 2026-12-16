@@ -14,7 +14,7 @@ for (const name of ['RegisterRequest', 'PasswordChangeRequest', 'RecoveryResetRe
   test(name+' enforces the shared new-password policy', () => {
     const validate = ajv.compile(schemas[name]);
     for (const [password, expected] of cases) {
-      const body = name === 'RegisterRequest' ? {username:'Synthetic_user1', password, accepted_terms_version:'test-v1'}
+      const body = name === 'RegisterRequest' ? {username:'Synthetic_user1', phone:'13800000009', password, accepted_terms_version:'test-v1'}
         : name === 'PasswordChangeRequest' ? {current_password:'legacy-password', new_password:password}
         : {token:'A'.repeat(43), new_password:password};
       assert.equal(passwordValid(password), expected);
