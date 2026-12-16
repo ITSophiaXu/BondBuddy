@@ -2,7 +2,7 @@
 
 [四阶段实施与验收总纲](./file-authoring-roadmap.md) · [Phase 1 工作区](./file-authoring-workspace.md) · [Worker](../../apps/worker/README.md)
 
-**状态（2026-12-15）：整篇、篇幅修复及直编财务／逐表修复已接入；合成 E2E 通过，真实案例未验收。**
+**Phase 2 历史状态（2026-12-15）：整篇、篇幅修复及直编财务／逐表修复已接入；合成 E2E 通过，真实案例未验收。** 下文记录当时版本；`part` 的后续接入与并发限制见 [Phase 3/4 + 4/4 专题](./file-authoring-parallel.md)。
 本次按用户确认从 [#2016](https://github.com/ITSophiaXu/BondBuddy/pull/2016) 的 `f19841c5f6adb9740f36a1623173a3b78e368aad` 独立开发。Phase 1 仍须单独验收，Phase 3、4 未启动。本文所称“候选”是模型尝试的持久结果，不是已发布成果。
 
 ## 谁决定做什么，谁负责执行

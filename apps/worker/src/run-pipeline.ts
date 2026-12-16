@@ -12,6 +12,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 // A stage the pipeline needs but that is not implemented pauses the run (`capability_not_ready`).
 import type { Pool } from 'pg';
 import { isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
+import {lockProspectusEngine} from './prospectus-engine.js';
 import { hasM4Manifest,m4InputGate } from './m4-input.js';
 import { isProjectQaInput,projectQaInputGate } from './project-qa-input.js';
 import { isIntegrityInput,integrityInputGate } from './integrity-input.js';
@@ -24,6 +25,7 @@ import { digest, Problem, transaction, type PrivateBlobs } from '@bondbuddy/api/
 import { registerM4Artifacts,settleM4Metering,type M4ArtifactRegistration } from '@bondbuddy/api/m4-workspace';
 import { documentParserVersion } from '@bondbuddy/api/material-jobs';
 import { savePromptSnapshot } from '@bondbuddy/api/log-ops';
+import {latestProviderAttempt} from '@bondbuddy/api/provider-results';
 import { loadVerifiedIssuerIdentitySourceRecord } from '@bondbuddy/api/issuer-identity-source';
 import { isVerifiedIssuerIdentityBinding, issuerIdentityBindingMatches } from '@bondbuddy/api/issuer-identity-binding';
 import { isTestIssuerCandidate, testIssuerCandidateMatches } from '@bondbuddy/api/test-issuer-candidate';
@@ -61,7 +63,7 @@ export type LoadGenerationIssuerBinding = (scope: GenerationIssuerBindingScope) 
 /** #76 target-period candidate producer call site; injected by the runtime only when enabled. */
 export type TargetPeriodCandidateProducer = (request: ProduceTargetPeriodCandidateSnapshotRequest) => Promise<void>;
 
-export type RunRow = { billing_mode?: (typeof import('@bondbuddy/contracts').RUN_BILLING_MODES)[number]; covered_zero_outcome?:boolean; id: string; owner_user_id: string; project_id: string; input_revision: number; input_hash: string; task_kind: string; channel?: 'production'|'non_production_test'; test_grant_id?: string|null };
+export type RunRow = { job_type?:RunKind; billing_mode?: (typeof import('@bondbuddy/contracts').RUN_BILLING_MODES)[number]; covered_zero_outcome?:boolean; id: string; owner_user_id: string; project_id: string; input_revision: number; input_hash: string; task_kind: string; channel?: 'production'|'non_production_test'; test_grant_id?: string|null };
 export type StageContext = {
   pool: Pool; blobs: PrivateBlobs; lease: Lease; run: RunRow; signal: AbortSignal;
   authoringWorkspace?: FileAuthoringWorkspace;
@@ -317,7 +319,7 @@ export const inputLockStage: RunStage = {
   name: 'input_lock',
   // Recovery must re-check the production rule pin before any later stage can run.
   replay: true,
-  run: async ({ pool, run, reviewedContextLoader, testRuleCapabilityLoader, loadGenerationIssuerBinding, produceTargetPeriodCandidates }) => {
+  run: async ({ pool, run, checkpoint, reviewedContextLoader, testRuleCapabilityLoader, loadGenerationIssuerBinding, produceTargetPeriodCandidates }) => {
     const q = await pool.query(`SELECT i.input_hash,i.draft_revision,i.material_versions,i.rule_pack_version,i.manifest,i.template_version,i.reference_release FROM bb_input_revisions i
       JOIN bb_projects p ON p.owner_user_id=i.owner_user_id AND p.id=i.project_id AND p.deleted_at IS NULL
       WHERE i.owner_user_id=$1 AND i.project_id=$2 AND i.revision=$3`, [run.owner_user_id, run.project_id, run.input_revision]);
@@ -331,8 +333,15 @@ export const inputLockStage: RunStage = {
     if(isIntegrityInput(manifest))return (await integrityInputGate(pool,run,input))??{kind:'done',value:{integrity_mode:manifest.operation}};
     if(isProjectFileInput(manifest))return (await projectFileInputGate(pool,run,input))??{kind:'done',value:{project_file_mode:manifest.operation}};
     if (hasM4Manifest(manifest)) return (await m4InputGate(pool,run,input)) ?? {kind:'done',value:{m4_mode:manifest?.kind}};
-    if (isUnifiedInput(manifest)) return (await unifiedInputGate(pool, run, input)) ?? { kind: 'done', value: {
-      authoring_mode: 'unified_v1', review_revision: !!(manifest as {authoring?:{review_revision?:unknown}}).authoring?.review_revision } };
+    if (isUnifiedInput(manifest)) {
+      const gate=await unifiedInputGate(pool,run,input);
+      if(gate)return gate;
+      const hash=run.input_hash.trim();
+      const engine=lockProspectusEngine(manifest.authoring,run.job_type,checkpoint.input_lock,hash);
+      const pin=engine?{prospectus_engine:engine,input_hash:hash}:undefined;
+      return {kind:'done',...(pin?{checkpoint:pin}:{}),value:{
+        authoring_mode:'unified_v1',review_revision:!!manifest.authoring.review_revision,...pin}};
+    }
     if (isReviewInput(manifest)) return (await reviewInputGate(pool, run, input)) ?? { kind: 'done', value: { review_mode: 'review_v1', ...(manifest.review.file_delivery ? { file_delivery: manifest.review.file_delivery.version } : {}) } };
     const identityGate = await verifyUpdateIssuerIdentityBinding(pool, run, manifest);
     if (identityGate) return identityGate;
@@ -496,6 +505,25 @@ async function nextSnapshotVersion(pool: Pool, owner: string, projectId: string)
   return Number(q.rows[0].v);
 }
 
+// Snapshot versions are project-wide MAX+1. Serialize just this short section
+// within one plan, keeping the existing collision retry for other runs.
+const promptQueues=new WeakMap<StageContext,Promise<void>>();
+async function withPromptSlot(ctx:StageContext,prepare:()=>Promise<void>){
+  if(ctx.checkpoint.input_lock?.prospectus_engine!=='multi-chapter')return prepare();
+  const previous=promptQueues.get(ctx);
+  let release!:()=>void;
+  const current=new Promise<void>(resolve=>{release=resolve;});
+  promptQueues.set(ctx,current);
+  try{
+    await previous;
+    ctx.signal.throwIfAborted();
+    await prepare();
+  }finally{
+    release();
+    if(promptQueues.get(ctx)===current)promptQueues.delete(ctx);
+  }
+}
+
 /**
  * A model stage on the contained Codex adapter. The prompt is saved (scrubbed) as a #79 snapshot
  * and checkpointed before any call; the text actually sent is always read back from that snapshot.
@@ -526,7 +554,7 @@ export function codexModelStage(options: {
       if (initialGate) return initialGate;
       let snapshotId = ctx.checkpoint[promptStage]?.snapshot_id as string | undefined;
       let imageRef=ctx.checkpoint[promptStage]?.image_input as ModelImageRef|undefined;
-      if (!snapshotId) {
+      if (!snapshotId) await withPromptSlot(ctx,async()=>{
         imageRef=options.imageInput?await saveModelImage(blobs,run,options.imageInput):undefined;
         const body = await options.buildPrompt(ctx)+(imageRef?'\nAttached PNG SHA-256: '+imageRef.sha256:'');
         for (let tries = 0; !snapshotId; tries++) {
@@ -538,7 +566,8 @@ export function codexModelStage(options: {
         const pinned={snapshot_id:snapshotId,...(imageRef?{image_input:imageRef}:{})};
         await checkpointStage(pool, lease, promptStage, pinned);
         ctx.checkpoint[promptStage] = pinned;
-      }
+      });
+      if(!snapshotId)return {kind:'fail',code:'DATA_UNAVAILABLE'};
       const ref = (await pool.query('SELECT object_key,content_sha256 FROM bb_snapshot_refs WHERE id=$1 AND owner_user_id=$2 AND project_id=$3 AND run_id=$4', [snapshotId, run.owner_user_id, run.project_id, run.id])).rows[0];
       if (!ref) return { kind: 'fail', code: 'DATA_UNAVAILABLE' };
       const bytes = await blobs.getIfExists(ref.object_key);
@@ -553,7 +582,10 @@ export function codexModelStage(options: {
         return !!envelope && options.validate(envelope.output);
       }
         : options.materialToolsTrace ? (value:unknown) => isMaterialModelEnvelope(value,options.materialTools!) && options.validate(value.model_output) : options.validate;
-      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId),fileAuthoringDeadlineAt:()=>options.fileWorkspace?.deadlineAt });
+      // Part tasks still have an adapter deadline, but no resumable Word capture to persist it on.
+      const capture=!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId);
+      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:capture,
+        fileAuthoringDeadlineAt:capture?()=>options.fileWorkspace?.deadlineAt:undefined });
       const journal = options.wrapJournal ? options.wrapJournal(durable) : durable;
       const callGate = await ctx.validateBeforeModelCall?.();
       if (callGate) return callGate;
@@ -571,6 +603,13 @@ export function codexModelStage(options: {
         remainingExecutionMs:()=>remainingRunExecutionMs(pool,lease),
         ...((progress || authoring || options.onActivity)?{onActivity:(event,intent)=>{progress?.onEvent(event,intent);authoring?.onEvent(event,intent);options.onActivity?.(event,intent);}}:{}) }, journal, config);
       } finally { await progress?.drain(); await authoring?.drain(); }
+      if(ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'){
+        // Unlike a single-call task, a deferred observation leaves this lease
+        // running. Use the journal's disposition, not just the CLI exit code.
+        const attempt=await latestProviderAttempt(pool,lease,options.logicalCallId);
+        if(attempt?.status==='pending_reconcile'||(attempt?.status==='failed'&&attempt.usage_status!=='measured'&&!attempt.operator_retry))
+          return {kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'};
+      }
       if (result.status === 'completed' || result.status === 'reused')
         return { kind: 'done', value: options.reviewTools ? { output:result.value,tool_trace:result.reviewToolTrace } : result.value, checkpoint: { logical_call_id: options.logicalCallId, prompt_snapshot_ref: snapshotId } };
       if(result.status==='needs_reconcile'&&(run.covered_zero_outcome===true||['fixed_credits','metered_credits'].includes(run.billing_mode??''))&&!options.reviewTools){
@@ -630,9 +669,10 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
   let authoringWorkspace:FileAuthoringWorkspace|undefined;
   try {
     const run = (await pool.query(`SELECT r.id,r.owner_user_id,r.project_id,r.input_revision,r.input_hash,r.task_kind,r.channel,r.test_grant_id,r.billing_mode,r.created_at,
+      (SELECT job_type FROM bb_jobs WHERE id=$3 AND run_id=r.id) AS job_type,
       EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage JOIN bb_scope_quotations scope ON scope.owner_user_id=coverage.owner_user_id AND scope.id=coverage.scope_quote_id
         WHERE coverage.owner_user_id=r.owner_user_id AND coverage.run_id=r.id AND scope.amount_fen=0) AS covered_zero_outcome
-      FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2`, [lease.runId, lease.owner])).rows[0] as RunRow;
+      FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2`, [lease.runId,lease.owner,lease.jobId])).rows[0] as RunRow;
     const execute=async():Promise<RunPipelineOutcome>=>{
     const checkpoint = { ...((lease.checkpoint.stages ?? {}) as Record<string, Record<string, unknown>>) };
     authoringWorkspace=new FileAuthoringWorkspace({run,lease,signal:abort.signal});

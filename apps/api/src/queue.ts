@@ -55,6 +55,7 @@ async function billingContractRecoverable(client:PoolClient,r:any,j:any){
 }
 export type Lease = { jobId:string; runId:string; owner:string; token:string; checkpoint:Record<string,unknown>; attempts:number };
 export const RUN_ACTIVE_EXECUTION_LIMIT_MS = STANDARD_AUTHORING_LIMIT_MS;
+export const CHAPTER_DELIVERY_RESERVE_MS = 15*60*1000;
 const directExecutionLimitMs = directDocxTimeLimitMs(process.env.BB_DIRECT_DOCX_TIME_LIMIT_MS);
 
 /** Remaining execution time for a leased job; queued and paused time never enters the sum. */
@@ -275,7 +276,10 @@ export async function recordPotentialCall(pool:Pool, lease:Lease, logicalCallId:
     const {r,j}=await lockedLease(client,lease);
     // The limit gates a NEW provider attempt only. Completed results, checkpoints and
     // document delivery remain usable after the job's active execution limit.
-    if(await remainingJobExecutionMs(client,j.id,lease.token)<=0)
+    const chapters=j.job_type==='update_direct'&&j.checkpoint?.stages?.input_lock?.prospectus_engine==='multi-chapter';
+    if(chapters&&(j.user_pause_requested||j.credit_pause_requested))
+      throw new Problem(409,'CAPABILITY_NOT_READY',j.credit_pause_requested?'credits_exhausted':'user_paused');
+    if(await remainingJobExecutionMs(client,j.id,lease.token)<=(chapters?CHAPTER_DELIVERY_RESERVE_MS:0))
       throw new Problem(409,'TASK_EXECUTION_TIME_LIMIT','Active task execution reached its time limit');
     // The first host intent binds this logical call even across ordinary operator
     // retries. A later attempt cannot remove, extend, or replace its deadline.

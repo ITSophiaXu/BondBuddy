@@ -1,8 +1,8 @@
 import { mkdir, writeFile, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { digest } from '@bondbuddy/api/data';
-import { beginRunStage, type checkpointStage, type recordFileAuthoringCaptureOutcome } from '@bondbuddy/api/queue';
+import { digest,Problem } from '@bondbuddy/api/data';
+import { beginRunStage, CHAPTER_DELIVERY_RESERVE_MS, remainingRunExecutionMs, type checkpointStage, type recordFileAuthoringCaptureOutcome } from '@bondbuddy/api/queue';
 import { isFileAuthoringRecoveryCallId, type FileAuthoringCapture } from '@bondbuddy/contracts';
 import { fileAuthoringTimeoutMs, loadCodexAdapterConfig, type ContainedCallInput } from './codex-adapter.js';
 import { restoredDirectDocxTimeBudget, type DirectDocxTimeBudget } from './direct-docx-budget.js';
@@ -62,7 +62,8 @@ function checkTask(task:AuthoringTask){
     throw Error('AUTHORING_TASK_INVALID');
 }
 
-type TaskOutcome<V extends string> = Extract<StageOutcome,{kind:'pause'|'fail'|'stopped'}> |
+type Halt = Extract<StageOutcome,{kind:'pause'|'fail'|'stopped'}>;
+type TaskOutcome<V extends string> = Halt |
   (Extract<StageOutcome,{kind:'done'}> & {value:AuthoringTaskResult<V>});
 
 /** The adapter owns attempt release, provider intents, usage and completed-call replay. */
@@ -100,6 +101,13 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
   const attempts=new Map<string,AttemptState>();
   const openAttempt=workspace?async()=>{
     checkDeadline();
+    // Replays never open a workspace and are allowed even after the send budget.
+    if(task.scope==='part'&&ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'){
+      const remaining=await remainingRunExecutionMs(ctx.pool,ctx.lease)-CHAPTER_DELIVERY_RESERVE_MS;
+      if(remaining<=0)throw Error('AUTHORING_CONTEXT_DEADLINE_EXCEEDED');
+      if(!deadlineAt)throw Error('INPUT_REVISION_CONFLICT');
+      deadlineAt=new Date(Math.min(Date.parse(deadlineAt),Date.now()+remaining)).toISOString();
+    }
     const attempt=await workspace.open(ctx,{base:workRoot,task:logicalCallId,materialBytes:task.materialBytes,
       prepare:(shared,host)=>task.prepareInputs(shared,host,savedRecovery)});
     attempts.set(attempt.cwd,{shared:attempt.shared,inputs:attempt.inputs,originals:new Map(),plan:attempt.inputs.financialPlan,link:attempt.link});
@@ -200,16 +208,78 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
   }
 }
 
-/** One ordered plan. Never expose partial success or start a sibling after a pause. */
-export async function dispatchAuthoringTasks<V extends string>(ctx:StageContext,tasks:readonly AuthoringTask<V>[],options:AuthoringRuntimeOptions={}){
-  if(!tasks.length||new Set(tasks.map(t=>t.id)).size!==tasks.length||new Set(tasks.map(t=>t.stageName)).size!==tasks.length)
+type ChapterPolicy<V extends string>={
+  beforeStart:()=>Promise<Halt|undefined>;
+  retry:(task:AuthoringTask<V>,outcome:TaskOutcome<V>)=>Promise<AuthoringTask<V>|undefined>;
+};
+
+/** Only a chapter plan may fan out. Keep results indexed by the original plan, never completion time. */
+export async function dispatchAuthoringTasks<V extends string>(ctx:StageContext,tasks:readonly AuthoringTask<V>[],
+  options:AuthoringRuntimeOptions={},chapters?:ChapterPolicy<V>){
+  const ids=new Set(tasks.map(t=>t.id)),stages=new Set(tasks.map(t=>t.stageName));
+  if(!tasks.length||ids.size!==tasks.length||stages.size!==tasks.length)
     throw Error('AUTHORING_TASK_INVALID');
   for(const task of tasks)checkTask(task);
-  const results=[];
-  for(const task of tasks){
-    const result=await executeAuthoringTask(ctx,task,options);
-    if(result.kind!=='done')return result;
-    results.push({id:task.id,outcome:result});
+  const results:{id:string;outcome:Extract<TaskOutcome<V>,{kind:'done'}>}[]=[];
+  if(!chapters){
+    for(const task of tasks){
+      const outcome=await executeAuthoringTask(ctx,task,options);
+      if(outcome.kind!=='done')return outcome;
+      results.push({id:task.id,outcome});
+    }
+    return {kind:'done' as const,results};
+  }
+  if(tasks.some(t=>t.scope!=='part'))throw Error('AUTHORING_TASK_INVALID');
+  let cursor=0,halt:Halt|undefined,stopping=false;
+  const stop=(reason:Halt)=>{
+    stopping=true;
+    // An unresolved observation must be reconciled even if another part failed.
+    if(!halt||reason.kind==='stopped'||(halt.kind!=='stopped'&&reason.kind==='pause'&&reason.stage==='provider_reconcile'))
+      halt=reason;
+  };
+  const ready=async()=>{
+    if(stopping)return false;
+    ctx.signal.throwIfAborted();
+    const blocked=await chapters.beforeStart();
+    if(blocked)stop(blocked);
+    return !stopping;
+  };
+  const lane=async()=>{
+    try{
+      while(cursor<tasks.length&&await ready()){
+        if(stopping||cursor>=tasks.length)return;
+        const index=cursor++,task=tasks[index];
+        let result=await executeAuthoringTask(ctx,task,options);
+        if(!stopping&&(result.kind==='fail'||(result.kind==='done'&&result.value.error))){
+          const retry=await chapters.retry(task,result);
+          if(retry&&await ready()&&!stopping){
+            if(retry.scope!=='part'||ids.has(retry.id)||stages.has(retry.stageName))
+              throw Error('AUTHORING_TASK_INVALID');
+            ids.add(retry.id);
+            stages.add(retry.stageName);
+            result=await executeAuthoringTask(ctx,retry,options);
+          }
+        }
+        if(result.kind!=='done')return stop(result);
+        if(result.value.error)return stop({kind:'fail',code:'WORD_QUALITY_REJECTED',
+          checkpoint:{chapter_id:task.id,chapter_error:result.value.summary.reason}});
+        results[index]={id:task.id,outcome:result};
+      }
+    }catch(error){
+      stopping=true;
+      if(error instanceof Problem&&error.code==='CAPABILITY_NOT_READY'&&
+        (error.message==='user_paused'||error.message==='credits_exhausted'))
+        return stop({kind:'pause',stage:error.message,reason:error.message});
+      throw error;
+    }
+  };
+  const settled=await Promise.allSettled(Array.from({length:Math.min(tasks.length,4)},lane));
+  ctx.signal.throwIfAborted();
+  if(halt?.kind==='pause'&&halt.stage==='provider_reconcile')return halt;
+  for(const item of settled)if(item.status==='rejected')throw item.reason;
+  if(halt)return halt;
+  if(cursor!==tasks.length||results.length!==tasks.length){
+    throw Error('AUTHORING_TASK_RESULT_INVALID');
   }
   return {kind:'done' as const,results};
 }

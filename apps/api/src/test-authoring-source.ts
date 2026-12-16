@@ -5,11 +5,11 @@ import { digest } from './data.js';
 import { makeSyntheticDocxFixture } from './docx-fixtures.js';
 
 /** Real upload/adoption/declaration for synthetic authoring tests; starts no work. */
-export async function uploadSyntheticReference(app: FastifyInstance, project: string) {
+export async function uploadSyntheticReference(app: FastifyInstance, project: string,
+  bytes:Buffer=makeSyntheticDocxFixture({text:'Synthetic reference issuer prospectus'})) {
   const origin = 'http://bondbuddy.test', path = `/api/v1/projects/${project}`;
   const send = (method: string, url: string, payload?: unknown, headers: Record<string,string> = {}) =>
     app.inject({method: method as any, url, payload: payload as any, headers: {origin, ...headers}});
-  const bytes = makeSyntheticDocxFixture({text:'Synthetic reference issuer prospectus'});
   const digestFields = {byte_size:bytes.length, sha256:digest(bytes)};
   const upload = await send('POST', path+'/materials/uploads', {...digestFields, filename:'synthetic-reference.docx',
     media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', role:'historical'});
@@ -32,11 +32,12 @@ export async function uploadSyntheticReference(app: FastifyInstance, project: st
 
 
 /** Synthetic non-PDF audit material used by the PDF quality gate test. */
-export async function uploadSyntheticAudit(app: FastifyInstance, project: string) {
+export async function uploadSyntheticAudit(app: FastifyInstance, project: string, docx?:Buffer) {
   const origin='http://bondbuddy.test',path='/api/v1/projects/'+project;
-  const bytes=Buffer.from('Synthetic issuer audit report'),metadata={byte_size:bytes.length,sha256:digest(bytes)};
+  const bytes=docx??Buffer.from('Synthetic issuer audit report'),metadata={byte_size:bytes.length,sha256:digest(bytes)};
   const send=(method:string,url:string,payload:unknown,headers:Record<string,string>={})=>app.inject({method:method as any,url,payload:payload as any,headers:{origin,...headers}});
-  const upload=await send('POST',path+'/materials/uploads',{...metadata,filename:'synthetic-audit.txt',media_type:'text/plain',role:'audit'});
+  const upload=await send('POST',path+'/materials/uploads',{...metadata,filename:docx?'synthetic-audit.docx':'synthetic-audit.txt',
+    media_type:docx?'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'text/plain',role:'audit'});
   assert.equal(upload.statusCode,201,upload.body);
   assert.equal((await send('PUT',upload.json().upload_url,bytes,{'content-type':'application/octet-stream'})).statusCode,204);
   const completed=await send('POST',path+'/materials/uploads/'+upload.json().upload_id+'/complete',metadata);

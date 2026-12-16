@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {Pool} from 'pg';
+import {setTimeout as delay} from 'node:timers/promises';
 import {digest,type PrivateBlobs} from '@bondbuddy/api/data';
 import {emptyUpdateDetails} from '@bondbuddy/contracts';
 import {loadCodexAdapterConfig} from './codex-adapter.js';
@@ -65,6 +66,53 @@ function syntheticModel(run:(cwd:string,id:string,prompt:string)=>Promise<void>)
 }
 
 const linux={skip:process.platform!=='linux'};
+const policy={beforeStart:async()=>undefined,retry:async()=>undefined};
+
+test('chapter lanes run four at a time and return original order even when the first chapter finishes last',async t=>{
+  const {ctx,config}=await fixture(t);
+  const tasks=Array.from({length:9},(_,i)=>part(`p${i}`));
+  let active=0,peak=0;
+  const finished:string[]=[];
+  const model:typeof codexModelStage=o=>({name:o.name,run:async()=>{
+    peak=Math.max(peak,++active);
+    const id=o.logicalCallId;
+    await delay(id==='p0'?60:2);
+    finished.push(id);active--;
+    return {kind:'done',value:{version:'synthetic-v1',input_hash:ctx.run.input_hash,summary:{id},files:{}}};
+  }});
+  const result=await dispatchAuthoringTasks(ctx,tasks,{config,model},policy);
+  assert.equal(result.kind,'done');
+  assert.equal(peak,4);
+  assert.notEqual(finished[0],'p0');
+  assert.deepEqual(result.results.map(r=>r.outcome.value.summary.id),tasks.map(t=>t.id));
+});
+
+for(const stop of ['pause','fail','throw','abort'] as const)test(`chapter ${stop} stops new starts and drains the other lanes`,async t=>{
+  const {ctx,config,controller}=await fixture(t);
+  const tasks=Array.from({length:8},(_,i)=>part(`p${i}`));
+  const started:string[]=[],drained:string[]=[];
+  const model:typeof codexModelStage=o=>({name:o.name,run:async()=>{
+    const id=o.logicalCallId;
+    started.push(id);
+    if(id==='p0'){
+      await delay(1);
+      if(stop==='throw')throw Error('SYNTHETIC_OUTAGE');
+      if(stop==='abort')controller.abort();
+      if(stop==='pause')return {kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'};
+      return {kind:'fail',code:'MODEL_TIMEOUT'};
+    }
+    await delay(25);
+    drained.push(id);
+    return {kind:'done',value:{version:'synthetic-v1',input_hash:ctx.run.input_hash,summary:{id},files:{}}};
+  }});
+  const result=dispatchAuthoringTasks(ctx,tasks,{config,model},policy);
+  if(stop==='throw')await assert.rejects(result,/SYNTHETIC_OUTAGE/);
+  else if(stop==='abort')await assert.rejects(result,{name:'AbortError'});
+  else assert.equal((await result).kind,stop);
+  assert.deepEqual(started,['p0','p1','p2','p3']);
+  assert.deepEqual(drained.sort(),['p1','p2','p3']);
+});
+
 test('task plan shares one fixed input but isolates prompts, writable paths, declared outputs and call keys',linux,async t=>{
   const {ctx,objects,config}=await fixture(t);
   const originals:string[]=[],attempts:string[]=[];

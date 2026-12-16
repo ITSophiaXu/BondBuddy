@@ -35,6 +35,13 @@ that could not be measured after a failed subprocess remain `null`; price remain
 Runtime 管理工作区、模型调用、恢复和回读，`word_delivery` 保留最终验收权。
 见[四阶段总纲](../../docs/architecture/file-authoring-roadmap.md)和[统一 Agent Task Runtime（含合成 E2E）](../../docs/architecture/file-authoring-task-runtime.md)。
 
+### [Phase 3/4 + 4/4] 章节拆分、并行执行与合并
+
+`BB_PROSPECTUS_ENGINE` 未设置时为 `whole`，仅另接受 `multi-chapter`。有 `update_direct` 槽位的 Worker 在 `input_lock` 锁定符合条件的新任务，恢复不重新选引擎。
+正式生成和交付路由复用 [`chapterAcceptanceStages`](src/file-authoring-chapters.ts)：同一 Run 至多四章并行，共享只读输入，逐章独立计量，原序合并。
+留出 15 分钟合并与交付预算；未决调用不得自动重发，缺章或冲突不回退为整篇或原文成功。模式回切只对未锁定的新任务生效。
+见[四阶段总纲](../../docs/architecture/file-authoring-roadmap.md)、[章节专题](../../docs/architecture/file-authoring-chapters.md)和[并行执行与验收](../../docs/architecture/file-authoring-parallel.md)。
+
 ### 本地测试保留工作区
 
 仅测试环境支持显式设置 worker 环境变量：

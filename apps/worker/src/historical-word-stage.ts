@@ -3,6 +3,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 import { projectQaDeliveryStage } from './project-qa-stage.js';
 import { integrityDeliveryStage } from './integrity-stage.js';
 import { fileAuthoringDeliveryStage } from './file-authoring-stage.js';
+import {chapterAcceptanceStages} from './file-authoring-chapters.js';
 import { m4DocumentDeliveryStage } from './m4-document-stage.js';
 import { m4QaDeliveryStage } from './m4-qa-stage.js';
 import { projectFileDeliveryStage } from './project-file-stage.js';
@@ -101,7 +102,13 @@ export function historicalWordDeliveryStage(options: { writer?: typeof writeHist
     if ((ctx.values.get('input_lock') as {m4_mode?:string})?.m4_mode==='qa')return m4QaDeliveryStage().run(ctx);
     if ((ctx.values.get('model_generation') as {version?:string})?.version === 'codex-review-file-v1') return reviewFileDeliveryStage().run(ctx);
     if ((ctx.values.get('model_generation') as {version?:string})?.version===REVIEW_REVISION_CLI_METHOD) return reviewRevisionCliDeliveryStage().run(ctx);
-    if ((ctx.values.get('model_generation') as {version?:string})?.version==='codex-file-word-v1') return fileAuthoringDeliveryStage().run(ctx);
+    if(ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter')
+      return chapterAcceptanceStages({runId:ctx.run.id})[1].run(ctx);
+    const file=ctx.values.get('model_generation') as {version?:string;summary?:{chapter_version?:string}};
+    if(file?.version==='codex-file-word-v1'){
+      if(file.summary?.chapter_version)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      return fileAuthoringDeliveryStage().run(ctx);
+    }
     if ((ctx.values.get('model_generation') as { version?: string })?.version === 'unified-plan-v1') return unifiedWordDeliveryStage().run(ctx);
     if ((ctx.values.get('model_generation') as { version?: string })?.version === 'review-analysis-v1') return reviewWordDeliveryStage().run(ctx);
     if (ctx.run.task_kind !== 'update') return { kind: 'pause', stage: 'capability_not_ready', reason: 'historical_word_task_kind_required' };

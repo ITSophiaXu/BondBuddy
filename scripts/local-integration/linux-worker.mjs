@@ -23,10 +23,14 @@ export function verifyLocalWorkerImage(imageId){
     throw Error('Local worker image does not match the fixed source snapshot; rebuild the worker image');
   // Image labels survive a later overlay build, so also check the actual modules
   // involved in preparing and restoring file-authoring work.
-  const modules=['file-authoring-stage.js','file-authoring-task-runtime.js','file-authoring-task-output.js','file-authoring-recovery.js'];
-  const paths=modules.map(name=>`/app/apps/worker/dist/${name}`);
+  const modules=['file-authoring-stage.js','file-authoring-task-runtime.js','file-authoring-task-output.js',
+    'file-authoring-recovery.js','file-authoring-chapters.js','run-pipeline.js','prospectus-engine.js',
+    'model-generation-router.js','historical-word-stage.js','runtime.js'].map(name=>`apps/worker/dist/${name}`);
+  modules.push('python/bondbuddy_file_authoring/chapters.py','apps/api/dist/queue.js',
+    'apps/api/dist/provider-results.js','apps/api/dist/observability.js');
+  const paths=modules.map(name=>`/app/${name}`);
   const actual=dockerCommand(['run','--rm','--read-only','--network','none','--entrypoint','sha256sum',imageId,...paths]).split(/\r?\n/);
-  const pinned=modules.map((name,index)=>`${createHash('sha256').update(readFileSync(join(repo,'apps/worker/dist',name))).digest('hex')}  ${paths[index]}`);
+  const pinned=modules.map((name,index)=>`${createHash('sha256').update(readFileSync(join(repo,name))).digest('hex')}  ${paths[index]}`);
   if(actual.length!==pinned.length||actual.some((line,index)=>line!==pinned[index]))
     throw Error('Local worker image contains different authoring modules; rebuild the worker image');
 }
@@ -66,6 +70,7 @@ export function workerArgs(config){
     BB_RUN_RUNTIME_ENABLED:'1',BB_PAID_AUTHORING_ENABLED:'1',BB_PAID_REVIEW_ENABLED:'1',
     BB_DEPLOYMENT_TIER:'local',BB_TRIAL_GUARD:'off',BB_WORKER_GROUP:'local-integration-linux',
     ...(directInstance?{BB_WORKER_RUN_KINDS:'update,review,generation,qa,update_direct',BB_WORKER_DIRECT_UPDATE_SLOTS:directSlots,
+      BB_PROSPECTUS_ENGINE:process.env.BB_PROSPECTUS_ENGINE??'whole',
       BB_UPLOAD_CONFIRMATION_ENABLED:'1',BB_UPLOAD_CONFIRMATION_CONCURRENCY:'1',BB_UPLOAD_SPOOL_DIR:'/tmp/bb-upload-confirmation',
       BB_UPLOAD_SPOOL_MAX_BYTES:String(100*1024*1024)}:{}),
     BB_WORKER_CONCURRENCY:directInstance?'2':'1',BB_WORKER_PARSE_SLOTS:'1',BB_PARSE_CACHE_OCR_VERSION:'tesseract-5.3.0-eng-chi_sim-osd-v1',

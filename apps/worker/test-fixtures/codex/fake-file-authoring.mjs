@@ -1,6 +1,6 @@
 // Synthetic provider only. Sandbox preflight is delegated to the real pinned Codex binary.
 import {spawnSync,spawn} from 'node:child_process';
-import {writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 const args=process.argv.slice(2);
 if(args.includes('sandbox')){
@@ -26,6 +26,13 @@ if(measured || input.includes('SCENARIO:file_done')||input.includes('SCENARIO:fi
   await new Promise(resolve=>process.stdout.write(JSON.stringify({type:'turn.completed',usage:{input_tokens:10,output_tokens:5}})+'\n',resolve));
   process.exit(0);
 }
+const chapter=existsSync(cwd+'/chapter.json')?JSON.parse(readFileSync(cwd+'/chapter.json','utf8')):null;
+if(chapter?.title.endsWith('timeout'))await new Promise(resolve=>setTimeout(resolve,30000));
+if(chapter?.title.endsWith('pending')){
+  console.log(JSON.stringify({type:'turn.failed',error:{message:'synthetic unresolved turn'}}));
+  process.exit(1);
+}
+if(chapter)await new Promise(resolve=>setTimeout(resolve,chapter.id==='ch0001'?1000:550));
 const program=`import json,sys,shutil
 from pathlib import Path
 from zipfile import ZipFile,ZIP_DEFLATED
@@ -37,7 +44,23 @@ assert d['target']['issuer_name']=='合成目标发行人'
 assert d['requirements'] and d['knowledge']
 for m in d['materials']:assert (r/m['path']).is_file()
 source=d['baseline_path']
-if d.get('format_tools'):
+if (r/'chapter.json').exists():
+ import hashlib
+ raw=(r/'chapter.json').read_bytes();card=json.loads(raw)
+ assert (r/'data/direct-material-index.jsonl').is_file()
+ assert card['input_hash']==d['input_hash'] and card['baseline_sha256']==d['baseline_sha256']
+ if '附录' not in card['title']:
+  assert len(card['positions'])==1 and float(card['positions'][0]['expected'])==1000000
+ edits=[]
+ for b in card['blocks']:
+  for p in b['paragraphs']:
+   text=p['text'].replace('2024年末','2025年末').replace('50.00','100.00').replace('待更新','已更新')
+   if p['editable'] and p['text']!=text:edits.append({'id':p['id'],'before':p['text'],'after':text})
+ assert edits
+ if card['title'].endswith('invalid') or (card['title'].endswith('retry') and '-retry-' not in r.parent.name):
+  edits[0]['id']='foreign-anchor'
+ (o/'chapter.json').write_text(json.dumps({'version':card['version'],'id':card['id'],'card_sha256':hashlib.sha256(raw).hexdigest(),'edits':edits}))
+elif d.get('format_tools'):
  from bondbuddy_file_authoring.fixed_edit import load_editor,write_json
  data,base,raw,log,editor=load_editor(r/'input.json')
  node=next(n for n in editor.nodes if editor.nodes[n][1].tag==q('p'))
