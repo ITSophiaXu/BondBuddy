@@ -7,8 +7,11 @@ async function drop(page:Page,selector:string,name:string){const data=await page
 async function evidence(page:Page,name:string){const dir=process.env.BB_QA_MATERIALS_EVIDENCE_DIR;if(dir){await mkdir(dir,{recursive:true});await page.screenshot({path:join(dir,name+'.png'),fullPage:true});}}
 for(const width of [1440,390])for(const order of ['materials-first','source-first'])test(`QA explicit start and arbitrary upload order ${order} at ${width}`,async({page})=>{
  const s=initial();await installQaUpload11th(page,s);await page.setViewportSize({width,height:960});await page.goto(qaUploadUrl);
- for(const selector of ['#qa-upload','#qa-supplement']){const host=page.locator('[data-upload-picker]').filter({has:page.locator(selector)});await expect(host).toContainText('或将文件拖到这里');expect((await host.boundingBox())!.height).toBeGreaterThanOrEqual(112);}
- await expect(page.getByRole('heading',{name:'其他项目材料（选填）'})).toBeVisible();await expect(page.locator('#qa-start')).toBeDisabled();
+ for(const selector of ['#qa-upload','#qa-prospectus-upload','#qa-supplement']){const host=page.locator('[data-upload-picker]').filter({has:page.locator(selector)});await expect(host).toContainText('或将文件拖到这里');expect((await host.boundingBox())!.height).toBeGreaterThanOrEqual(112);}
+ const preparation=page.locator('.qa-document');
+ for(const id of ['qa-upload','qa-prospectus-upload','qa-supplement'])await expect(preparation.locator('#'+id)).toBeAttached();
+ const orderOk=await page.evaluate(()=>{const selectors=['#qa-upload','#qa-prospectus-upload','#qa-supplement','[data-qa-reference-panel]','#qa-requirements','#qa-start'];return selectors.slice(1).every((selector,index)=>!!(document.querySelector(selectors[index])!.compareDocumentPosition(document.querySelector(selector)!)&Node.DOCUMENT_POSITION_FOLLOWING));});expect(orderOk).toBe(true);
+ await expect(page.getByRole('heading',{name:'其他项目材料（选填）'})).toBeVisible();await expect(page.locator('#qa-start')).toBeDisabled();await expect(page.locator('.qa-page')).not.toContainText(/¥120|12,000|整份固定/);
  if(order==='materials-first'){
   await drop(page,'#qa-supplement','先上传的财务明细.xlsx');await expect.poll(()=>s.qa.drafts.length).toBe(1);await expect(page.locator('#qa-supplement')).toBeEnabled();
   expect(s.qa.workspace.draft.source).toBeUndefined();expect(s.qa.workspace.draft.materials).toHaveLength(1);
@@ -26,13 +29,13 @@ for(const width of [1440,390])for(const order of ['materials-first','source-firs
  await page.reload();await expect(page.locator('#qa-start')).toBeEnabled();expect(s.qa.workspace.draft.materials).toHaveLength(count+1);
  await expect(page.locator('#qa-requirements')).toHaveValue('请保留完整金额及单位。');await page.locator('#qa-refresh-materials').click();await expect(page.locator('#qa-start')).toBeEnabled();expect(s.qa.answers).toEqual([]);
  await evidence(page,`qa-materials-ready-${order}-${width}`);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
- await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toBeVisible();expect(s.qa.answers).toEqual([]);
+ await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toBeVisible();await expect(page.locator('.qa-modal')).not.toContainText('¥120');await expect(page.locator('.qa-modal')).toContainText('12,000 积分');expect(s.qa.answers).toEqual([]);
  await page.locator('#qa-confirm').click();await expect.poll(()=>s.qa.answers.length).toBe(1);expect(s.qa.prepares).toEqual([]);expect(s.qa.unexpected).toEqual([]);expect(s.qa.errors).toEqual([]);
 });
 test('QA initial page shows both upload zones without a prospectus and rejects legacy formats',async({page})=>{
  const s=initial();delete s.qa.workspace.prospectus;await installQaUpload11th(page,s);await page.goto(qaUploadUrl);
  await expect(page.locator('#qa-upload')).toBeEnabled();await expect(page.locator('#qa-supplement')).toBeEnabled();await expect(page.locator('#qa-start')).toBeDisabled();
- await expect(page.locator('#qa-manage-prospectus')).toHaveText('上传或选择募集说明书');await evidence(page,'qa-materials-initial');
+ await expect(page.locator('#qa-manage-prospectus')).toHaveText('选择已保存版本');await evidence(page,'qa-materials-initial');
  await drop(page,'#qa-supplement','old.xls');await expect(page.getByRole('alert').filter({hasText:'old.xls'})).toContainText('另存为');
  await drop(page,'#qa-upload','old.doc');await expect(page.getByRole('alert').filter({hasText:'old.doc'})).toContainText('.docx');expect(s.uploads.size).toBe(0);
  await page.locator('#qa-upload').setInputFiles(qaUploadFile('清单.docx'));await expect.poll(()=>s.qa.drafts.length).toBe(1);await expect(page.locator('#qa-start')).toBeDisabled();expect(s.qa.answers).toEqual([]);
