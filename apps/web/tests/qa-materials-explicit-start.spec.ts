@@ -18,7 +18,7 @@ for(const width of [1440,390])for(const order of ['materials-first','source-firs
   await page.reload();await expect(page.locator('.qa-reference-panel')).toContainText('1 份');await expect(page.locator('#qa-start')).toBeDisabled();
   await page.locator('#qa-upload').setInputFiles(qaUploadFile('问题清单.docx'));
  }else{
-  await drop(page,'#qa-upload','问题清单.pdf');await expect.poll(()=>s.qa.drafts.length).toBe(1);await expect(page.locator('#qa-supplement')).toBeEnabled();
+  await drop(page,'#qa-upload','问题清单.docx');await expect.poll(()=>s.qa.drafts.length).toBe(1);await expect(page.locator('#qa-supplement')).toBeEnabled();
   expect(s.qa.answers).toEqual([]);await page.reload();await expect(page.locator('#qa-supplement')).toBeEnabled();
   await page.locator('#qa-supplement').setInputFiles([qaUploadFile('财务报告.docx'),qaUploadFile('业务明细.xlsx')]);
  }

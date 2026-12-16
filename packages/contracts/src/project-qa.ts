@@ -39,8 +39,15 @@ export function qaSameAsset(a:ProjectFileAsset,b:ProjectFileAsset):boolean {
   (a.kind==='material'&&b.kind==='material'?a.pin.material_id===b.pin.material_id&&a.pin.material_version===b.pin.material_version:
    a.kind==='artifact'&&b.kind==='artifact'&&a.pin.artifact_id===b.pin.artifact_id&&a.pin.artifact_version===b.pin.artifact_version);
 }
+/** Core QA inputs require DOCX; historical manifests and supplementary PDFs remain readable. */
+export function qaCoreDocumentIssue(filename:string,kind:'source'|'prospectus',mediaType?:string):string|null {
+ const title=kind==='source'?'问题清单':'募集说明书';
+ return /\.docx$/i.test(filename)&&(!mediaType||mediaType==='application/vnd.openxmlformats-officedocument.wordprocessingml.document')?null:
+  title+'仅支持 Word（.docx），暂不支持 PDF、旧版 .doc 或 Excel。请转换为 .docx 后上传，并核对文字、表格和排版；请勿仅修改文件名后缀。';
+}
 export function qaProspectusIssue(prospectus:ProjectFileSource|null|undefined,materials:ProjectFileAsset[],questionSource?:ProjectFileAsset):string|null {
  if(!prospectus)return '请先上传并采用本项目的募集说明书，再开始回答。问题清单已保留。';
+ const format=qaCoreDocumentIssue(prospectus.filename,'prospectus');if(format)return format;
  if(questionSource&&qaSameAsset(prospectus.asset,questionSource))return '问题清单不能同时作为募集说明书，请核对本项目的募集说明书。';
  if(!materials.some(a=>qaSameAsset(a,prospectus.asset)))return '本轮尚未选入项目当前募集说明书。请核对版本并用于本轮回答。';
  return null;

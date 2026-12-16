@@ -10,7 +10,7 @@ import {ownerId,projectId} from './project-qa-continuation-fixtures';
 async function drop(page:any,selector:string,name:string){const transfer=await page.evaluateHandle(({name}:{name:string})=>{const d=new DataTransfer();d.items.add(new File(['synthetic old Office bytes'],name));return d;},{name});await page.locator(selector).evaluate((input:HTMLInputElement,data:DataTransfer)=>{input.closest('[data-upload-picker]')!.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data}));},transfer);await transfer.dispose();}
 for(const width of [1440,390])test(`QA Office rejection, drag/drop and valid replacement at ${width}`,async({page})=>{
  const s=qaUploadFixture();s.lostPut=false;s.completeUnavailable=false;await installQaUpload11th(page,s);await page.setViewportSize({width,height:960});await page.goto(qaUploadUrl);
- await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx,.pdf');await expect(page.locator('#qa-source-formats')).toHaveCount(1);
+ await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx');await expect(page.locator('#qa-source-formats')).toHaveCount(1);
  await expect(page.locator('#qa-supplement')).toHaveAttribute('accept','.docx,.pdf,.xlsx');await expect(page.locator('#qa-supplement-formats')).toHaveCount(1);
  const original=structuredClone(s.qa.workspace.draft);
  for(const selector of ['#qa-upload','#qa-prospectus-upload','#qa-supplement'])for(const name of ['old.doc','OLD.DOC','old.xls','OLD.XLS']){
