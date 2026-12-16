@@ -110,6 +110,15 @@ def prepare(shared, host, area):
         index = tables[item["table"]] if "table" in item else item.get("block")
         if index is not None:
             positions[index].append(item)
+    if plan.get("anchored"):
+        for chapter in chapters:
+            for block in chapter["blocks"]:
+                labels = {(old["label_row"], old["label_cell"]) for p in positions[block["index"]]
+                          if (old := p.get("old")) and "label_row" in old}
+                for p in block["paragraphs"]:
+                    cell = re.search(r"/r(\d+)/c(\d+)/", p["id"])
+                    if cell and tuple(map(int, cell.groups())) in labels:
+                        p["editable"] = False
     manifest = []
     plan_hash = digest(encode(plan))
     for chapter in chapters:
@@ -176,6 +185,40 @@ def merge(cards, results):
     return ordered
 
 
+def direct_references(text, accounts, reporting_periods):
+    """Check new balance assertions, not a prior sentence's account against a delta or a subset."""
+    amounts = finance.prose_amounts(text)
+    indexes = {m["span"][0]: i for i, m in enumerate(amounts)}
+    for ref in finance.narrative_references(text, accounts):
+        start = ref["span"][0]
+        i = indexes[start]
+        first, last = finance.amount_series(text, amounts, i)
+        end = amounts[first]["span"][0]
+        lo = max(finance.clause_span(text,end)[0], amounts[first-1]["span"][1] if first else 0)
+        prefix = finance.compact(text[lo:end])
+        labels = {ref["account"], *(k for k,v in finance.ALIASES.items() if v==ref["account"])}
+        name = max((key for key in labels if key in prefix), key=len, default=None)
+        if not name:
+            continue
+        before, _, after = prefix.rpartition(name)
+        if (re.search(r"受限|前[一二三四五六七八九十\d]+[名大]|账龄|年以上|(?:局|委员会|有限公司|政府性)$|该公司|子公司|部分$", before.split(",")[-1])
+                or re.search(r"增加|减少|变动|增长|下降|较上|同比|环比|同期|其中|扣除|本期发生|受限|计提|转回|所占|利息|融资租赁|回款", after)):
+            continue
+        ref["period"] = finance.series_period(text, amounts, i, reporting_periods)
+        if "分别" in after and last > first:
+            dates = finance.periods(prefix)
+            if len(dates) == 1 and before.endswith("其"):
+                continue
+            if len(dates) == 1 and last == first+1:
+                names = [label for label in accounts if any(before.endswith(label+sep) for sep in "与和及、")]
+                if names:
+                    ref["period"] = dates[0]["end"]
+                    if i == first:
+                        ref["account"] = max(names,key=len)
+        ref["scope"] = finance.scope(prefix)
+        yield ref
+
+
 def check_finance(plan, body, changed):
     blocks = finance.layout_document(body)
     audit = finance.audit(plan, blocks)
@@ -189,8 +232,8 @@ def check_finance(plan, body, changed):
         if target and item["verdict"] == "correct":
             verified.add((target["block"], target.get("row"), target.get("cell"), tuple(target.get("span", []))))
             # Even retained values can disagree across the source's prose and tables.
-            if item.get("period") and item.get("expected") is not None and item["account"] in finance.PRIMARY_ACCOUNTS:
-                key = (item["scope"], item["account"], item.get("start"), item["period"], item["unit"], item["precision"])
+            if item.get("period") and item.get("expected") is not None and not item.get("context_only") and item["account"] in finance.PRIMARY_ACCOUNTS:
+                key = (item["scope"], item["account"], item.get("denominator"), item.get("start"), item["period"], item["unit"], item["precision"])
                 shown = finance.display(item["expected"], item["unit"], item["precision"])
                 if displays.setdefault(key, shown) != shown:
                     raise ValueError("CHAPTER_FINANCIAL_CONFLICT")
@@ -204,8 +247,10 @@ def check_finance(plan, body, changed):
         if block["block"] not in changed or block["external"] or not accounts:
             continue
         if block["kind"] == "t":
-            refs = finance.fields(block, default_scope=block["scope"] or "consolidated",
+            refs = finance.fields({**block, "anchored": plan.get("anchored")}, default_scope=block["scope"] or "consolidated",
                                   default_unit=block["unit"])
+        elif plan.get("anchored"):
+            refs = direct_references(block["text"], accounts, plan["reporting_periods"])
         else:
             refs = finance.narrative_references(block["text"], accounts)
         for ref in refs:
@@ -215,14 +260,14 @@ def check_finance(plan, body, changed):
             key = (ref.get("scope") or block["scope"] or "consolidated", ref["period"], ref["account"])
             if key not in facts or ref["value"] is None or ref["unit"] not in {"元", "万元", "亿元"}:
                 continue
-            source = finance.unique_fact(facts, (*key, ref["start"]) if ref.get("start") else key)
-            if not source:
-                raise ValueError("CHAPTER_FINANCIAL_SOURCE_CONFLICT")
             if block["kind"] == "t":
                 actual, precision = finance.decimal(ref["text"]), ref["precision"]
             else:
                 actual = ref["value"]
                 precision = max(0, -actual.as_tuple().exponent)
+            source = finance.unique_fact(facts, (*key, ref["start"]) if ref.get("start") else key)
+            if not source:
+                raise ValueError("CHAPTER_FINANCIAL_SOURCE_CONFLICT")
             wanted = finance.display(source["value"], ref["unit"], precision)
             if actual != finance.decimal(wanted):
                 raise ValueError("CHAPTER_FINANCIAL_CONFLICT")
@@ -240,6 +285,11 @@ def insert_planned_rows(root, plan, author):
     if not set(report["corrected"]) <= {p["id"] for p in additions}:
         raise ValueError("CHAPTER_INSERT_OUT_OF_SCOPE")
     return report["corrected"]
+
+
+def projection(blocks, body):
+    return {b["id"] + suffix: paragraph_text(p)
+            for b, node in zip(blocks, body, strict=True) for suffix, p in paragraphs(node)}
 
 
 def export(shared, host, area):
@@ -277,23 +327,24 @@ def export(shared, host, area):
             if anchor in edits:
                 changed.add(block["index"])
                 patcher.patch(paragraph, text, edits[anchor])
-    additions = insert_planned_rows(root, plan, author)
-    tracked = {**parts, DOCUMENT: serialized(root)}
+    if projection(blocks, resolve_revisions(parse_xml(serialized(root)), True).find(q("body"))) != expected:
+        raise ValueError("WORD_ACCEPT_MISMATCH")
+    if plan.get("anchored"):
+        corrected = finance.repair_document(root, {**plan, "positions": [
+            p for p in plan["positions"] if p["kind"] == "cell"]}, author)["corrected"]
+        additions = [key for key in corrected if key.startswith("new:")]
+    else:
+        additions = insert_planned_rows(root, plan, author)
+        corrected = additions
+    # Empty text runs in inserted rows must have their canonical serialization
+    # before hashing. Direct delivery parses and serializes the same XML again.
+    tracked = {**parts, DOCUMENT: serialized(parse_xml(serialized(root)))}
     if stories(tracked, False, author) != stories(parts, True):
         raise ValueError("WORD_REJECT_MISMATCH")
-    accepted = parse_xml(tracked[DOCUMENT])
-    # Compare model edits at original row coordinates, not shifted by host insertions.
-    for row in list(accepted.iter(q("tr"))):
-        if row.find(q("trPr") + "/" + q("ins")) is not None:
-            row.getparent().remove(row)
-    resolve_revisions(accepted, True)
-    actual = {b["id"] + suffix: paragraph_text(p)
-              for b, node in zip(blocks, accepted.find(q("body"))) for suffix, p in paragraphs(node)}
-    if actual != expected or not edits.keys() <= actual.keys():
+    accepted = resolve_revisions(parse_xml(tracked[DOCUMENT]), True)
+    if projection(blocks, accepted.find(q("body"))) != projection(blocks, body):
         raise ValueError("WORD_ACCEPT_MISMATCH")
-    if additions:
-        accepted = resolve_revisions(parse_xml(tracked[DOCUMENT]), True)
-    report = {"version": VERSION, "chapters": manifest, "edited": list(edits), "inserted": additions,
+    report = {"version": VERSION, "chapters": manifest, "edited": list(edits), "inserted": additions, "corrected": corrected,
               "financial": check_finance(plan, accepted.find(q("body")), changed)}
     (area / "chapter-report.json").write_bytes(encode(report))
     with ZipFile(area / "tracked.docx", "x", ZIP_DEFLATED) as output:

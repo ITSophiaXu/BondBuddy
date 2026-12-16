@@ -207,6 +207,7 @@ export async function declareWordTask(ctx:StageContext,options:WordTaskOptions):
         knowledge.push({...k,markdown:undefined,local_path:path});
       }
       const data={version:'codex-file-input-v1',...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),revision_author:`BondBuddy-${ctx.run.input_hash.trim().slice(0,12)}`,input_hash:ctx.run.input_hash.trim(),...qualityContext(input,source),
+        ...(ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'?{prospectus_engine:'multi-chapter'}:{}),
         requirements:input.requirements,materials,knowledge,source_review:input.manifest.authoring.review_result??null,previous_output:input.manifest.authoring.previous_output??null,
         baseline_path:materials.find(m=>m.editing_baseline)?.path??null,baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
         ...(source?.mediaType===DOCX?{baseline_sha256:source.pin.sha256}:{}),

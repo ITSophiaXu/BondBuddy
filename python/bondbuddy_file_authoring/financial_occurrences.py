@@ -180,6 +180,11 @@ def financial_heading(text):
 def aggregate_account(table):
     """A whole-account total, not ageing/gross balances or a restricted subset."""
     title=compact(table.get("title", ""))
+    if table.get("anchored"):
+        if "组合" in title and "坏账" in title:
+            return None
+        if "长期应付款" in title and any(row and "融资租赁" in row[0]["text"] for row in table["rows"]):
+            return "长期应付款/明细/长期应付款"
     if "账龄" in title and "应付账款" not in title:return None
     if re.search(r"前[五十大0-9]|受限|账面余额|账面原值|账面净值|原价|折旧|减值|有息|期限|占比",title):return None
     names=list({ALIASES.get(a,a) for a in PRIMARY_ACCOUNTS|set(ALIASES) if a in title and ALIASES.get(a,a) in PRIMARY_ACCOUNTS and ALIASES.get(a,a) not in RATIOS})
@@ -307,7 +312,7 @@ def numeric_columns(table, default_period=None, default_scope=None, default_unit
                     s="parent"
                 if s:
                     dest["scope"] = s
-                if re.search(r"占比|比例|比重|%", cell["text"]):
+                if re.search(r"占比|比例|比重|%", cell["text"]) or (table.get("anchored") and compact(cell["text"])=="毛利率"):
                     dest["unit"] = "%"
                 elif compact(cell["text"]) == "金额":
                     dest["unit"] = default_unit
@@ -542,7 +547,26 @@ def unlocated_financial_cells(table, located, measure):
                    "action":"uncovered","reason":"financial_label_group_unresolved" if gap else "financial_column_period_or_basis_unresolved"}
 
 
+def note_basis(table, field):
+    """Keep note sub-measures distinct from the similarly named statement total."""
+    headers = field.get("header_evidence", [])
+    heading = compact(" ".join(h["text"] for h in headers))
+    title = compact(table["title"])
+    if re.search(r"现金流量表补充|净利润调节为|按性质列示|重大在建工程项目变动|账龄超过|计提坏账准备", title):
+        return title
+    if re.search(r"关联方|产生公允价值变动收益|信用损失率|坏账准备|暂时性差异|本期增加本期减少", heading):
+        return heading
+    if "减值准备" in heading and "账面价值" in heading:
+        column = [h["text"] for h in headers if h["col"] <= field["col"] < h["col"] + h["span"]]
+        if not any("账面价值" in s for s in column):
+            return "减值前余额"
+    if "年初余额" in heading and heading.count("期末余额") > 1 and "减值准备" in heading:
+        return "减值明细"
+    return None
+
+
 def source_facts(layouts, data):
+    anchored = data.get("prospectus_engine") == "multi-chapter"
     issuer = data.get("target", {}).get("issuer_name", "")
     facts = defaultdict(list); unresolved = []; segment_tables=[]
     for layout in layouts:
@@ -564,11 +588,18 @@ def source_facts(layouts, data):
         default_unit = unit(joined)
         ds = scope(heading) or ("consolidated" if "合并财务报表范围" in joined[:20000] else None)
         prior_statement=None
-        for table in (b for b in layout["blocks"] if b["kind"] == "t"):
+        note_scope = None
+        for table in layout["blocks"]:
+            if table["kind"] != "t":
+                if anchored and re.fullmatch(r"(?:[一二三四五六七八九十]+、)?(?:母公司|合并)(?:财务|会计)报表主要项目(?:注释|说明)", compact(table.get("text"))):
+                    note_scope = scope(table["text"])
+                continue
             if table.get("external") or table["family"]=="proforma" or re.search(r"子公司|参股公司|担保人",table["title"]):continue
             if issuer and issuer not in compact(table["title"]) and "发行人" not in table["title"] and re.search(r"[\u4e00-\u9fff]{2,}(?:有限责任公司|有限公司|股份公司)",table["title"]):continue
             leading=" ".join(c["text"] for row in table["rows"][:5] for c in row)
             table=dict(table)
+            if note_scope and not scope(table["title"]):
+                table["scope"]=note_scope
             if re.search(r"资产负债表|利润表|现金流量表",leading):
                 table["family"]=family(leading);table["scope"]=scope(leading) or table.get("scope")
             elif not table["title"] and prior_statement:
@@ -600,7 +631,8 @@ def source_facts(layouts, data):
                 if f["value"] is None or f["unit"] == "%" or not f.get("scope"):
                     continue
                 priority = 100 if is_main else 80 if f["account"] in {"折旧","无形资产摊销","长期待摊费用摊销"} and re.search(r"现金流量.*补充|净利润调节",table["title"]+table["context"]) else 50
-                key = (f["scope"], f["period"], f["account"])
+                basis = note_basis(table,f) if anchored and not is_main and f["account"] in PRIMARY_ACCOUNTS else None
+                key = (f["scope"], f["period"], ("note/"+basis+"/" if basis else "")+f["account"])
                 if layout.get("sheet"):
                     from openpyxl.utils import get_column_letter
                     from urllib.parse import quote
@@ -796,6 +828,7 @@ def requested_periods(data):
     return sorted({p["end"] for p in ps if isinstance(p, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(p.get("end","")))}, reverse=True)
 
 def build_plan(data, layouts):
+    anchored = data.get("prospectus_engine") == "multi-chapter"
     baseline = next((l for l in layouts if l["file"] == data.get("baseline_path")), None)
     if baseline is None:
         return {"version":VERSION,"input_hash":data.get("input_hash"),"positions":[],"unresolved":["baseline_missing"]}
@@ -886,6 +919,8 @@ def build_plan(data, layouts):
         u=unit(t["context"]) or t.get("unit") or default_unit
         if u:
             default_unit=u
+        if anchored:
+            t = {**t, "anchored": True}
         fs=fields(t, default_scope=t["scope"] or "consolidated", default_unit=u)
         unknown=list(unlocated_financial_cells(t,fs,u));positions.extend(unknown)
         if not fs:
@@ -896,6 +931,7 @@ def build_plan(data, layouts):
             continue
         old_periods=sorted({f["period"] for f in fs}, reverse=True)
         active=wanted[:len(old_periods)] if wanted else old_periods
+        debt_subset = anchored and "有息负债" in t["title"]
         # Map a table's periods once. Rows and ratio subcolumns share the period.
         spec={"id":len(table_specs),"family":t["family"],"title":t["title"],"baseline_block":t["block"],"baseline_periods":old_periods,
               "periods":active,"starts":target_starts,"unit":u,"scope":t["scope"] or "consolidated", "scope_evidence":t.get("scope_evidence"), "labels":sorted({f["account"] for f in fs})}
@@ -911,7 +947,10 @@ def build_plan(data, layouts):
                 representative=before or originals[0]
                 expected_start=target_starts.get(p) or p[:4]+"-01-01" if a in FLOW or t["family"] in {"income","cash"} else None
                 fact=resolve_fact((representative["scope"],p,a,expected_start,measure))
-                if measure=="%" and a not in RATIOS:
+                if debt_subset:
+                    # A maturity bucket of interest-bearing debt is not the full balance sheet line.
+                    fact = None
+                if measure=="%" and a not in RATIOS and not debt_subset:
                     fact=None  # A monetary literal is never a composition percentage.
                     denom=account(t["rows"][-1][0]["text"])
                     if t["family"] in {"固定资产","无形资产","存货"}:denom=t["family"]
@@ -920,13 +959,15 @@ def build_plan(data, layouts):
                     fact=({"value":str(Decimal(numerator["value"])/Decimal(denominator["value"])*100),
                            "source":"composition_ratio","priority":100,"location":t["title"]}
                           if numerator and denominator and Decimal(denominator["value"])>0 else None)
-                conflict = bool(facts.get((representative["scope"],p,a))) and fact is None
+                conflict = not debt_subset and bool(facts.get((representative["scope"],p,a))) and fact is None
                 expected = fact["value"] if fact else before["value"] if before and not conflict else None
                 positions.append({"id":f"t:{spec['id']}:{occurrence}:{sc}:{a}:{measure}:{p}","kind":"cell","table":spec["id"],
                     "account":a,"occurrence":occurrence,"label":representative["label"],"scope":representative["scope"],"period":p,"start":expected_start,
                     "unit":measure,"precision":representative["precision"],"expected":expected,
                     "action":"update" if fact else "unresolved" if conflict else "retain" if before else "retain_absence" if representative["value"] is None and all(f["value"] is None for f in originals if f["period"] in active) else "unresolved",
-                    "source":fact,"old":before or representative})
+                    "source":fact,"old":before or representative,
+                    **({"context_only":True} if debt_subset else {}),
+                    **({"denominator":denom} if anchored and measure=="%" and a not in RATIOS and not debt_subset else {})})
         # New nonzero statement accounts also belong to aggregate asset/liability
         # analysis tables. Do not expand ageing, restricted or business subsets.
         asset_accounts={"货币资金","交易性金融资产","应收票据","应收账款","预付款项","其他应收款","存货","合同资产","其他流动资产","长期股权投资","其他权益工具投资","投资性房地产","固定资产","在建工程","无形资产","长期待摊费用","其他非流动资产","使用权资产","开发支出","商誉"}
@@ -983,6 +1024,9 @@ def build_plan(data, layouts):
     for key in facts:
         if key[2].startswith("segment/"):segment_scopes[(key[1],key[2])].add(key[0])
         if "/" in key[2]:qualified_accounts[key[2].split("/")[-1]].add(key[2])
+    if anchored:
+        segment_names.update(segment_name(label) for t in table_specs if "毛利" in t["title"]
+                             for label in t["labels"] if label.endswith("业务"))
     declared=sorted({x.get("end") for x in data.get("source_reporting_periods",[]) if x.get("end")})
     baseline_cutoff=max(declared or [pe for t in table_specs for pe in t["baseline_periods"]],default=None)
     baseline_annual=max((pe for pe in {*declared,*(pe for t in table_specs for pe in t["baseline_periods"])} if pe.endswith("-12-31") and (not baseline_cutoff or pe<=baseline_cutoff)),default=None)
@@ -1027,6 +1071,8 @@ def build_plan(data, layouts):
             prior_ps=[p for p in ps if p["span"][1]<=m["span"][0]]
             op=prior_ps[-1]["end"] if prior_ps else None
             raw_account=account(hits[-1][0])
+            if anchored and a=="长期应付款" and "融资租赁" in prior and "专项应付款" not in prior:
+                a="长期应付款/明细/长期应付款"
             group=grouped.get(amount_groups.get(index),[])
             prefix=txt[:candidates[group[0]]["span"][0]] if group else ""
             group_labels=list(label_rx.finditer(prefix))
@@ -1057,12 +1103,17 @@ def build_plan(data, layouts):
             owners=[h for h in actors if lo<=h.start()<m["span"][0]]
             related=bool(owners and owners[-1][0] in foreign_aliases and not segment)
             if related:other_entity=True
+            if anchored and "该公司" in clause_prior and "发行人" not in clause_prior:
+                other_entity=True
             if other_entity:np=op
             financial_suffix=compact(prior)[hits[-1].end():]
             before_account=compact(prior)[:hits[-1].start()]
             constraint=bool(re.search(r"不(?:得)?超过|不低于|不得低于|高于|低于|超过|达到.*条件",financial_suffix))
             ambiguous=bool(re.search(r"增加|减少|增长|下降|上升|变动额|差额|减幅|增幅|投资额|投资|原值|原价|账面净值|累计折旧|累计摊销|减值准备|不含|扣除|剔除",financial_suffix)
                            or re.search(r"(?:[0-9一二三四五六七八九十]+年(?:以上|以下)|前[0-9一二三四五六七八九十]+大|受限|关联方|其他|长期|短期|经营性|投资性)(?:的)?$|对[^。；;，,]{1,40}(?:的)?$",before_account))
+            if anchored and (re.search(r"前[一二三四五六七八九十\d]+(?:名|大)[^，。；]{0,12}$|政府性$",before_account)
+                             or re.search(r"其中[^，。；]*划拨地",financial_suffix)):
+                ambiguous=True
             if constraint:np=op
             sc=b["scope"] or "consolidated";value=m["value"]
             if a=="实收资本" and wanted and "风险" in str(b.get("section", "")) and "发行人" in clause_prior and re.search(r"尚未|未缴|未到位|不能及时实缴",txt) and not re.search(r"历史|当年|重组|增幅|增长|比较",clause_prior):
@@ -1082,6 +1133,8 @@ def build_plan(data, layouts):
                 mapped=unique_fact(facts,(sc,np,"营业总收入",expected_start))
                 if mapped and mapped.get("mapping")=="explicit_main_statement_revenue_total":fact=mapped
             if other_entity:ambiguous=False
+            if anchored and m["unit"]=="%" and a not in RATIOS:
+                fact=None
             if not ambiguous and not constraint and m["unit"]=="%" and last_amount and a=="资产总计" and re.search(r"占|比重|比例",prior):
                 denominator=unique_fact(facts,(sc,np,a));numerator=unique_fact(facts,(sc,np,last_amount))
                 a=last_amount+"/占资产总计比例"
@@ -1112,7 +1165,8 @@ def build_plan(data, layouts):
                 "period_count":len(group) if series and len(group)>1 and (declared_group or len(group)==len(old_periods)) else None,
                 "implicit_periods":declared_group,"group":amount_groups.get(index),
                 "source_periods":declared if declared_group else old_periods,"target_periods":sorted(wanted) if declared_group else None,
-                "source_starts":{**source_starts,**{dt["end"]:dt["start"] for dt in ps if dt.get("start")}}})
+                "source_starts":{**source_starts,**{dt["end"]:dt["start"] for dt in ps if dt.get("start")}},
+                **({"context_only":True} if anchored and (constraint or other_entity or re.search(r"增资|注册资本",clause_prior)) else {})})
     for auxiliary in baseline.get("auxiliary",[]):
         for amount in prose_amounts(auxiliary["text"]):
             hits=list(label_rx.finditer(compact(auxiliary["text"][:amount["span"][0]])))
@@ -1121,6 +1175,7 @@ def build_plan(data, layouts):
                     "account":account(hits[-1][0]),"scope":scope(auxiliary["text"]),"period":None,
                     "expected":None,"action":"uncovered","reason":"auxiliary_financial_reference_unlocated"})
     return {"version":VERSION,"input_hash":data.get("input_hash"),"baseline_sha256":data.get("baseline_sha256"),
+            **({"anchored":True,"reporting_periods":sorted(wanted)} if anchored else {}),
             "positions":positions,"tables":table_specs,"unresolved":unresolved,
             "source_facts":[{"scope":s,"period":p,"account":a,**r} for (s,p,a),rs in facts.items() for r in rs]}
 
@@ -1139,17 +1194,18 @@ def select_tables(plan, blocks):
         scored=[];expected=set(spec.get("labels",[]))
         identifier=re.search(r"表\s*\d+(?:\s*[-—]\s*\d+)+",spec["title"])
         for t in tables:
+            if plan.get("anchored") and t["block"]!=spec["baseline_block"]:continue
             candidate_id=re.search(r"表\s*\d+(?:\s*[-—]\s*\d+)+",t["title"])
             same_identity=bool(identifier and candidate_id and compact(identifier[0])==compact(candidate_id[0]))
             compatible=t["family"]==spec["family"] or (same_identity and t["family"].startswith("analysis:") and spec["family"].startswith("analysis:"))
             if not compatible or (t["scope"] or "consolidated")!=spec["scope"] or t["external"]:continue
             key=(spec["scope"],spec["unit"])
             parsed=t.setdefault("_field_cache",{})
-            if key not in parsed:parsed[key]=fields(t,default_scope=spec["scope"],default_unit=spec["unit"])
+            if key not in parsed:parsed[key]=fields({**t,"anchored":plan.get("anchored")},default_scope=spec["scope"],default_unit=spec["unit"])
             fs=parsed[key]
             account_set=t.setdefault("_account_cache",{}).get(key)
             if account_set is None:account_set={f["account"] for f in fs};t["_account_cache"][key]=account_set
-            score=len(expected & account_set)/max(1,len(expected))
+            score=1 if plan.get("anchored") else len(expected & account_set)/max(1,len(expected))
             scored.append((score,t,fs))
         best=max((n for n,t,fs in scored),default=0)
         chosen=[(t,fs) for n,t,fs in scored if n==best and n>=.9]
@@ -1166,6 +1222,75 @@ def select_tables(plan, blocks):
         if len(identities)>1:
             for identity in identities:matched[identity]=None;cache.pop(identity,None)
     return matched,cache
+
+
+def amount_series(text, amounts, index):
+    first = last = index
+    def joined(i):
+        return re.fullmatch(r"[、，,及和与\s]*", text[amounts[i]["span"][1]:amounts[i+1]["span"][0]])
+    while first and joined(first-1):
+        first -= 1
+    while last+1 < len(amounts) and joined(last):
+        last += 1
+    return first, last
+
+
+def series_period(text, amounts, index, reporting_periods):
+    """Resolve a shared date list in written order, never assign every item the last date."""
+    start = amounts[index]["span"][0]
+    prior = [d for d in periods(text) if d["span"][1] <= start]
+    first, last = amount_series(text, amounts, index)
+    count = last-first+1
+    if len(prior) >= count:
+        return prior[-count+index-first]["end"]
+    if not prior and REPORT_RELATIVE.search(text[:start]) and len(reporting_periods) == count:
+        return reporting_periods[index-first]
+    if len(prior) == 1 and count > 1 and "分别" in text[:start]:
+        return prior[0]["end"]
+    return None
+
+
+def anchored_prose(position, block, reporting_periods, used):
+    """Bind an amount in a rewritten paragraph by concept, unit and local period, not paragraph shape."""
+    text = block["text"]
+    name = reference_account(position["account"])
+    labels = {name, *(key for key, value in ALIASES.items() if value == name)}
+    if "活动产生的现金流量净额" in name:
+        labels.add(name.replace("产生的",""))
+    ratio = name.endswith("/占资产总计比例")
+    if ratio:
+        labels = {name.split("/")[0]}
+    amounts = prose_amounts(text)
+    for i, amount in enumerate(amounts):
+        start = amount["span"][0]
+        if start in used or amount["unit"] != position["unit"] or amount["value"] is None:
+            continue
+        precision = max(position["precision"], -amount["value"].as_tuple().exponent)
+        if amount["value"] != decimal(display(position["expected"], position["unit"], precision)):
+            continue
+        if position["action"] == "retain" and text == position["text"] and start == position["span"][0]:
+            return amount
+        lo, _ = clause_span(text, start)
+        first, _ = amount_series(text, amounts, i)
+        if first and not ratio and position["action"]=="update":
+            lo = max(lo, amounts[first-1]["span"][1])
+        if lo and text[lo-1] in "；;" and "分别列报" in text[lo:start]:
+            lo = clause_span(text,lo-1)[0]
+        prefix = compact(text[lo:start])
+        if not any(compact(label) in prefix for label in labels):
+            continue
+        if ratio and not re.search(r"占[^，。；]{0,12}(?:总资产|资产总计|资产总额)",prefix):
+            continue
+        if position.get("context_only"):
+            if position["action"] == "retain":
+                return amount
+            continue
+        basis = scope(prefix.replace("归属于母公司","").replace("归属母公司",""))
+        if basis and basis != position["scope"]:
+            continue
+        if series_period(text, amounts, i, reporting_periods) == position["period"]:
+            return amount
+    return None
 
 
 def narrative_references(text, accounts):
@@ -1237,6 +1362,8 @@ def audit(plan, blocks, selection=None):
             by_label[(entry["account"],entry["scope"],entry["unit"])].append(entry)
         field_index[identity]=by_key;label_index[identity]=by_label
     paragraphs=[p for p in blocks if p["kind"]=="p"]
+    pinned = {b["block"]: b for b in paragraphs} if plan.get("anchored") else {}
+    used = defaultdict(set)
     def shape(txt):
         marker=re.match(r"^\s*(\d+)[、.]",txt)
         suffix=txt[marker.end():] if marker else txt
@@ -1297,6 +1424,13 @@ def audit(plan, blocks, selection=None):
                         result["reason"]="financial_concept_label_changed"
                     elif not present and not absence:
                         result["verdict"]="missing";result["target"]={"block":t["block"],"insert":True}
+        elif plan.get("anchored") and p["kind"]=="prose":
+            b = pinned.get(p["block"])
+            if b and not b["external"] and p["expected"] is not None:
+                match = anchored_prose(p,b,plan["reporting_periods"],used[p["block"]])
+                if match:
+                    used[p["block"]].add(match["span"][0])
+                    result.update(verdict="correct",target={"block":b["block"],"span":match["span"],"text":match["literal"]})
         else:
             candidates=[b for b in prose_index.get(shape_cache[p["text"]],[]) if not b["external"] and b.get("section")==p.get("section")]
             fallback=False
@@ -1348,7 +1482,7 @@ def audit(plan, blocks, selection=None):
     return {"version":VERSION,"total":len(items),"covered":sum(counts[k] for k in ["correct","missing","wrong"]),
             **counts,"positions":items,"unresolved_sources":plan.get("unresolved",[])}
 
-def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
+def add_sourced_period_band(table,layout,spec,ps,period,patcher,author,*,extend=False):
     """Keep the old period intact when only part of a new period is sourced.
 
     Insert a separate, tracked period band; unsupported new cells stay empty.
@@ -1358,8 +1492,10 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
     from lxml import etree as E
     from .check import resolve_revisions,signature
     grid=table.find(q("tblGrid"))
-    if grid is None or grid.find(q("tblGridChange")) is not None:return False
-    if any(n.tag in {q("cellIns"),q("cellDel"),q("cellMerge"),q("tcPrChange")} for n in table.iter()):return False
+    if grid is None or (grid.find(q("tblGridChange")) is not None)!=extend:return False
+    if any(n.tag in {q("cellDel"),q("cellMerge")} or
+           (n.tag in {q("cellIns"),q("tcPrChange")} and (not extend or n.get(q("author"))!=author))
+           for n in table.iter()):return False
     if any(n is not table for n in table.iter(q("tbl"))):return False
     cols,head_count=numeric_columns(layout,default_scope=spec["scope"],default_unit=spec["unit"])
     if not cols or period in {c["period"] for c in cols.values()}:return False
@@ -1383,7 +1519,11 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
     new_widths[-1]+=sum(widths)-sum(new_widths)
     logical_cols={**cols,**{c+len(band):v for c,v in cols.items() if c>=at}}
     for offset,c in enumerate(band):logical_cols[at+offset]=cols[c]
-    minimum=[1400]+[600 if logical_cols.get(c,{}).get("unit")=="%" else 1100 for c in range(1,len(weights))]
+    ratio_columns = {c["col"] for row in layout["rows"][:head_count] for c in row
+                     if compact(c["text"]) in {"占比","比例","比重"}}
+    ratios = {c if c < at else c+len(band) for c in ratio_columns} if extend else set()
+    minimum=[1400]+[600 if logical_cols.get(c,{}).get("unit")=="%" or c in ratios
+                    else 1100 for c in range(1,len(weights))]
     remaining=sum(widths)-sum(minimum)
     if remaining<0:return False
     surplus=[max(0,w-m) for w,m in zip(new_widths,minimum)];total_surplus=sum(surplus)
@@ -1393,7 +1533,10 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
     candidate=copy.deepcopy(table);new_grid=candidate.find(q("tblGrid"));snapshot=copy.deepcopy(new_grid)
     for child in list(new_grid):new_grid.remove(child)
     for w in new_widths:E.SubElement(new_grid,q("gridCol"),{q("w"):str(w)})
-    E.SubElement(new_grid,q("tblGridChange"),{q("id"):str(patcher.next_id)}).append(snapshot);patcher.next_id+=1
+    if extend:
+        new_grid.append(snapshot.find(q("tblGridChange")))
+    else:
+        E.SubElement(new_grid,q("tblGridChange"),{q("id"):str(patcher.next_id)}).append(snapshot);patcher.next_id+=1
     fields_by_cell={(f["row"],f["cell"]):f for f in fields(layout,default_scope=spec["scope"],default_unit=spec["unit"])}
     for row_info,row in zip(layout["rows"],candidate.findall(q("tr"))):
         original_cells=list(row.findall(q("tc")));new_cells=[]
@@ -1407,7 +1550,8 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
             elif span>1:
                 if span_node is None:span_node=E.SubElement(props,q("gridSpan"))
                 span_node.set(q("val"),str(span))
-            E.SubElement(props,q("cellIns"),{q("author"):author,q("id"):str(patcher.next_id),q("date"):patcher.date});patcher.next_id+=1
+            if props.find(q("cellIns")) is None:
+                E.SubElement(props,q("cellIns"),{q("author"):author,q("id"):str(patcher.next_id),q("date"):patcher.date});patcher.next_id+=1
             originals=original.findall(q("p"));texts=[paragraph_text(p) for p in originals]
             period_header=account(row_info[0]["text"]) in {"项目","指标","主要财务指标"} and any(periods(x["text"]) for x in row_info[1:])
             if c["row"]>=head_count and not period_header:
@@ -1444,7 +1588,7 @@ def add_sourced_period_band(table,layout,spec,ps,period,patcher,author):
             old_props=copy.deepcopy(props);tw=props.find(q("tcW"))
             if tw is None:tw=E.SubElement(props,q("tcW"))
             tw.set(q("type"),"dxa");tw.set(q("w"),str(sum(new_widths[logical:logical+span])))
-            if props.find(q("cellIns")) is None:
+            if props.find(q("cellIns")) is None and props.find(q("tcPrChange")) is None:
                 E.SubElement(props,q("tcPrChange"),{q("author"):author,q("id"):str(patcher.next_id),q("date"):patcher.date}).append(old_props);patcher.next_id+=1
             logical+=span
     try:
@@ -1467,10 +1611,12 @@ def roll_table_periods(root, plan, patcher, author, blocks=None, selection=None)
         ps=[p for p in plan["positions"] if p["kind"]=="cell" and p["table"]==spec["id"]]
         if any(p["expected"] is None and p["action"] not in {"retain","retain_absence"} for p in ps):
             table=body[t["block"]];latest=max(old)
+            extended=False
             for pe in spec["periods"]:
                 if pe in old:continue
                 current={**t,"rows":t["rows"] if table is body[t["block"]] and pe==next((period for period in spec["periods"] if period not in old),None) else table_layout(table)}
-                if add_sourced_period_band(table,current,spec,ps,pe,patcher,author):
+                if add_sourced_period_band(table,current,spec,ps,pe,patcher,author,extend=extended):
+                    extended=bool(plan.get("anchored"))
                     corrections.append(f"period-band:{spec['id']}:{pe}");table=body[t["block"]]
                     for idx in range(t["block"]-1,max(-1,t["block"]-8),-1):
                         node=body[idx]
@@ -1680,7 +1826,10 @@ def repair_document(root, plan, author):
     for p in result["positions"]:
         target=p["target"]
         if p["kind"]!="cell" or p["verdict"] not in {"missing","wrong"} or not target:continue
-        if target.get("insert"):inserts[(target["block"],p["account"])].append(p);continue
+        if target.get("insert"):
+            if not plan.get("anchored") or p["action"] == "insert":
+                inserts[(target["block"],p["account"])].append(p)
+            continue
         table=body[target["block"]];row_cache.pop(table,None);cell=table.findall(q("tr"))[target["row"]].findall(q("tc"))[target["cell"]]
         ps=cell.findall(q("p"))
         if len(ps)!=1:continue
@@ -1747,3 +1896,30 @@ def summary(report):
                 (["financial_occurrences_uncovered"] if report["uncovered"] else [])+\
                 (["financial_occurrences_unresolved"] if report["unresolved"] else [])+report.get("unresolved_sources",[])[:97],
             "corrected":len(report.get("corrected",[]))}
+
+
+def chapter_prose_issues(card, result):
+    """Read-only preview; the host rechecks the actual accepted Word independently."""
+    edits = {e["id"]:e["after"] for e in result["edits"]}
+    blocks = {b["index"]:{"text":edits.get(p["id"],p["text"])}
+              for b in card["blocks"] for p in b["paragraphs"] if p["id"].startswith("p")}
+    reporting = sorted(p["end"] for p in card["target_periods"])
+    used = defaultdict(set)
+    for item in card["positions"]:
+        if item["kind"] == "prose" and item["expected"] is not None:
+            index = item["block"]
+            match = anchored_prose(item, blocks[index], reporting, used[index])
+            if match:
+                used[index].add(match["span"][0])
+            else:
+                yield {"anchor":f"p{index+1:05}", "account":item["account"], "period":item["period"],
+                       "scope":item["scope"], "unit":item["unit"],
+                       "expected":display(item["expected"], item["unit"], item["precision"])}
+
+
+if __name__ == "__main__":
+    card = json.loads(Path("chapter.json").read_text(encoding="utf-8"))
+    result = json.loads(Path("output/chapter.json").read_text(encoding="utf-8"))
+    issues = list(chapter_prose_issues(card, result))
+    print(json.dumps({"prose_issues":issues}, ensure_ascii=False))
+    raise SystemExit(int(bool(issues)))

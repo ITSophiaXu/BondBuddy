@@ -125,6 +125,7 @@ class Chapters(unittest.TestCase):
         valid = self.results[1]
         for text in ("截至2025年末，发行人合并资产总计为88.00万元。", "数字已移除。"):
             self.results[1] = result(self.risk, (self.prose, text))
+            self.assertEqual([x["anchor"] for x in finance.chapter_prose_issues(self.risk,self.results[1])], ["p00004"])
             with self.assertRaisesRegex(ValueError, "FINANCIAL_MISMATCH"):
                 self.export()
         self.results[1] = valid
@@ -133,6 +134,67 @@ class Chapters(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "FINANCIAL_CONFLICT"):
             self.export()
         self.assertFalse((self.area / "tracked.docx").exists())
+
+    def test_anchored_rewrite_checks_period_scope_and_new_claims(self):
+        self.plan.update(anchored=True, reporting_periods=["2025-12-31"])
+        self.prepare()
+        self.assertFalse(self.cells[2]["editable"])
+        self.results = [result(self.front), result(self.risk), result(self.financial, (self.cells[1], "2025年末"))]
+        for text in ("2025年末，母公司资产总计100.00万元。", "2024年末，合并资产总计100.00万元。",
+                     "2025年末，发行人合并资产总计99.00万元。", "发行人未披露该数据。"):
+            self.results[1] = result(self.risk, (self.prose, text))
+            with self.assertRaisesRegex(ValueError, "FINANCIAL_MISMATCH"):
+                self.export()
+        self.results[1] = result(self.risk, (self.prose, "2025年末，发行人合并资产总额达到100.00万元。"))
+        self.assertFalse(list(finance.chapter_prose_issues(self.risk,self.results[1])))
+        self.results[0] = result(self.front, (self.front["blocks"][0]["paragraphs"][0],
+                                             "2025年末，发行人合并资产总额为300.00万元。"))
+        with self.assertRaisesRegex(ValueError, "FINANCIAL_CONFLICT"):
+            self.export()
+        self.results[0] = result(self.front)
+        report = self.export()
+        self.assertEqual(report["financial"]["coverage"]["correct"], 2)
+        self.assertEqual(len(report["corrected"]), 1)
+        tracked = package(self.area / "tracked.docx")
+        self.assertEqual(stories(tracked, False, self.data["revision_author"]), stories(package(self.source), True))
+        xml = parse_xml(tracked[ch.DOCUMENT])
+        self.assertFalse(finance.repair_document(xml, self.plan, self.data["revision_author"])["corrected"])
+        self.assertEqual(ch.serialized(xml), tracked[ch.DOCUMENT])
+
+    def test_new_references_distinguish_series_deltas_and_subsets(self):
+        text = ("2024年末、2025年末，发行人应收账款分别为10、12万元。"
+                "2025年末应收账款较上年增加2万元。2025年末前五名客户应收账款为8万元。")
+        refs = list(ch.direct_references(text, {"应收账款"}, []))
+        self.assertEqual([(r["period"], r["value"]) for r in refs], [("2024-12-31", 10), ("2025-12-31", 12)])
+
+    def test_anchored_table_preserves_two_old_periods_when_adding_two_partial_periods(self):
+        doc = Document()
+        doc.add_paragraph("第五节 财务信息")
+        doc.add_paragraph("发行人合并资产负债表 单位：万元")
+        table = doc.add_table(rows=3, cols=3)
+        for row, values in zip(table.rows, [["项目","2023年末","2022年末"],["资产总计","10","9"],["专用明细","8","7"]]):
+            for cell, value in zip(row.cells,values):
+                cell.text = value
+        original = {ch.DOCUMENT: ch.serialized(doc._element)}
+        source = Document()
+        source.add_paragraph("合成公司")
+        source.add_paragraph("合并资产负债表 单位：万元")
+        table = source.add_table(rows=2, cols=3)
+        for row, values in zip(table.rows, [["项目","2025年末","2024年末"],["资产总计","13","11"]]):
+            for cell, value in zip(row.cells,values):
+                cell.text = value
+        data = {**self.data, "prospectus_engine":"multi-chapter", "target":{"issuer_name":"合成公司",
+                "details":{"target_reporting_periods":[{"end":"2024-12-31"},{"end":"2025-12-31"}]}}}
+        plan = finance.build_plan(data, [{"file":self.data["baseline_path"], "blocks":finance.layout_document(doc._element.body)},
+                                         {"file":"new","financial":True,"blocks":finance.layout_document(source._element.body)}])
+        author = self.data["revision_author"]
+        report = finance.repair_document(doc._element, plan, author)
+        self.assertEqual(report["correct"], 2)
+        self.assertEqual(report["unresolved"], 2)
+        rows = finance.table_layout(doc._element.body.find(q("tbl")))
+        self.assertEqual([c["text"] for c in rows[1]], ["资产总计","13","11","10","9"])
+        self.assertEqual([c["text"] for c in rows[2]], ["专用明细","","","8","7"])
+        self.assertEqual(stories({ch.DOCUMENT:ch.serialized(doc._element)},False,author), stories(original,True))
 
     def test_pinned_source_and_financial_plan_cannot_be_substituted(self):
         plan = self.host / "financial-plan.json"
