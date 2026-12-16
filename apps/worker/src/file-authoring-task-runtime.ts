@@ -18,6 +18,9 @@ import { codexModelStage, type StageContext, type StageOutcome } from './run-pip
 
 export type { AuthoringTaskResult } from './file-authoring-task-output.js';
 export const authoringHelpers=resolve(fileURLToPath(import.meta.url),'../../../../python/bondbuddy_file_authoring');
+/** Parent of the run workspaces (runs/) for File Authoring attempts. */
+export const authoringWorkRoot=(config:ReturnType<typeof loadCodexAdapterConfig>)=>
+  join(process.env.BB_PARSE_STAGING_DIR??config.work_root,'file-authoring');
 const trustedTools=['read_material.py','word_patch.py','pdf_pages.py','direct_batch.py','financial_occurrences.py','workspace.py'] as const;
 type Recovery=FileAuthoringRecovery|null;
 type AttemptState={shared:string;inputs:PreparedInputs;originals:Map<string,string>;plan?:Buffer;link?:()=>Promise<void>};
@@ -97,7 +100,7 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
   const instructions=task.instructions(savedRecovery,smallBatches);
   const name=savedRecovery?`${task.stageName}_resume_${digest(savedRecovery.attempt_id).slice(0,12)}`:task.stageName;
   const config=options.config??loadCodexAdapterConfig();
-  const workRoot=join(process.env.BB_PARSE_STAGING_DIR??config.work_root,'file-authoring');
+  const workRoot=authoringWorkRoot(config);
   const checkDeadline=()=>{
     ctx.signal.throwIfAborted();
     // Lock the clock only after capacity is granted. Expiry must not prevent journal replay.

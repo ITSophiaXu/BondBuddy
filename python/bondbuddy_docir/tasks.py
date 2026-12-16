@@ -99,7 +99,7 @@ def _readonly(path: Path) -> None:
             os.chmod(p, stat.S_IREAD)
 
 
-def make_workspace(task: dict, prep: Path, ws: Path) -> Path:
+def make_workspace(task: dict, prep: Path, ws: Path, copy_data: bool = True) -> Path:
     """One isolated directory per task. Only the chapter file and out/ are meant to be written; everything
     else is marked read-only. Read-only is a convenience, not the security boundary: the host re-checks the
     result against its own copies (prep/), so tampering with base/ or data/ inside the workspace is useless."""
@@ -110,12 +110,13 @@ def make_workspace(task: dict, prep: Path, ws: Path) -> Path:
         shutil.rmtree(ws)
     rel = Path(task["chapter"]["file"])
     (ws / rel.parent).mkdir(parents=True)
-    for d in ("base", "context", "data", "tools", "out"):
+    for d in ("base", "context", "tools", "out") + (("data",) if copy_data else ()):
         (ws / d).mkdir()
     shutil.copy(prep / rel, ws / rel)
     shutil.copy(prep / rel, ws / "base" / rel.name)
-    shutil.copy(prep / "data" / "ledger.json", ws / "data" / "ledger.json")
-    shutil.copy(prep / "data" / "notes.json", ws / "data" / "notes.json")
+    if copy_data:  # otherwise task["data"] names the run's shared, read-only copy
+        shutil.copy(prep / "data" / "ledger.json", ws / "data" / "ledger.json")
+        shutil.copy(prep / "data" / "notes.json", ws / "data" / "notes.json")
     shutil.copy(ROOT / "lint.py", ws / "tools" / "docir_lint.py")
     for f in (ASSETS / "tools").glob("*.py"):
         shutil.copy(f, ws / "tools" / f.name)

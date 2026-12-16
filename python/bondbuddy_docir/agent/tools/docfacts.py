@@ -18,7 +18,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from docir_lint import PLACEHOLDER, Sources, TO_YUAN  # noqa: E402
 
-DATA = HERE.parent / "data"
+def _data_dir() -> Path:
+    """Ledger and notes: where task.json says (shared in BondBuddy), else the workspace's data/."""
+    try:
+        task = json.loads((HERE.parent / "task.json").read_text(encoding="utf-8"))
+        return (HERE.parent / task["data"]["ledger"]).parent
+    except (OSError, KeyError, TypeError, ValueError):
+        return HERE.parent / "data"
+
+
+DATA = _data_dir()
 
 
 def load():

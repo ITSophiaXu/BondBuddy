@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {copyFile,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {access,copyFile,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test,{type TestContext} from 'node:test';
@@ -159,6 +159,11 @@ test('chapters run as part tasks; a rejected chapter retries with host errors; t
   const calls:string[]=[];
   const model=chapterModel(async(ws,id,file)=>{
     const taskId=id.replace(/^docir-/,'').replace(/-a\d$/,'');
+    // The ledger is the run's shared, read-only copy: named by the task card, never copied per attempt.
+    const card=JSON.parse(await readFile(join(ws,'task.json'),'utf8')) as {data:{ledger:string;notes:string}};
+    assert.deepEqual([card.data.ledger,card.data.notes],['../../data/docir/ledger.json','../../data/docir/notes.json']);
+    await assert.rejects(access(join(ws,'data')));
+    assert.ok(JSON.parse(await readFile(join(ws,card.data.ledger),'utf8')).facts);
     if(taskId!=='c03')return report(ws,taskId,false);
     const path=join(ws,file),md=await readFile(path,'utf8');
     if(id.endsWith('-a1')){
@@ -180,8 +185,8 @@ test('chapters run as part tasks; a rejected chapter retries with host errors; t
   assert.equal(outcome.kind,'done');
   if(outcome.kind!=='done')return;
   assert.deepEqual(calls,['docir-c00-a1','docir-c01-a1','docir-c02-a1','docir-c03-a1','docir-c03-a2']);
-  // One download for planning, one shared preparation for all chapter attempts.
-  assert.equal(downloads(),2);
+  // Planning and every chapter attempt share one preparation of the run workspace.
+  assert.equal(downloads(),1);
   const value=outcome.value as {version:string;files:Record<string,{key:string;sha256:string}>;summary:Record<string,any>};
   assert.equal(value.version,'codex-file-word-v1');
   assert.equal(value.summary.authoring_engine,'docir-chapters-v1');

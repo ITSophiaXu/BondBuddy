@@ -204,10 +204,15 @@ def turn_input(task: dict, attempt: int, errors: list[dict]) -> str:
 
 
 def workspace(prep: Path, task_id: str, ws: Path, attempt: int = 1, errors: list[dict] | None = None,
-              previous: Path | None = None) -> dict:
-    """Build the POC chapter workspace at `ws`. A retry starts from the previous attempt's chapter."""
+              previous: Path | None = None, shared_data: str | None = None) -> dict:
+    """Build the POC chapter workspace at `ws`. A retry starts from the previous attempt's chapter.
+
+    `shared_data` (relative to `ws`) points at the run's read-only ledger and notes; the workspace then
+    holds no copy of them and the task card names that location."""
     task = _task(prep, task_id)
-    make_workspace(task, prep, ws)
+    if shared_data:
+        task = {**task, "data": {**task["data"], "ledger": f"{shared_data}/ledger.json", "notes": f"{shared_data}/notes.json"}}
+    make_workspace(task, prep, ws, copy_data=not shared_data)
     if attempt > 1:
         task = {**task, "attempt": attempt, "previous_errors": (errors or [])[:40]}
         update_task_file(ws, task)
@@ -337,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--attempt", type=int, default=1)
     w.add_argument("--errors", type=Path)
     w.add_argument("--previous", type=Path)
+    w.add_argument("--shared-data")
     tp = sub.add_parser("turn")
     tp.add_argument("--out", type=Path, required=True)
     tp.add_argument("--task", required=True)
@@ -358,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         result = prepare(args.input, args.materials_root, args.out, args.run_id)
     elif args.cmd == "workspace":
         errors = read_json(args.errors) if args.errors else []
-        result = workspace(args.out / "prep", args.task, args.ws, args.attempt, errors, args.previous)
+        result = workspace(args.out / "prep", args.task, args.ws, args.attempt, errors, args.previous, args.shared_data)
     elif args.cmd == "turn":
         errors = read_json(args.errors) if args.errors else []
         task = _task(args.out / "prep", args.task)

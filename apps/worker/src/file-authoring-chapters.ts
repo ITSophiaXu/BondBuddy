@@ -20,8 +20,7 @@
  * leaves DOCIR_DELIVERY_RESERVE_MS for the merge and word_delivery, and no attempt runs into it.
  */
 import {execFile} from 'node:child_process';
-import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {chmod,copyFile,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
@@ -29,7 +28,9 @@ import {digest} from '@bondbuddy/api/data';
 import {checkpointStage,remainingRunExecutionMs} from '@bondbuddy/api/queue';
 import {readFormatFile,type FormatFileRef} from './file-authoring-format.js';
 import {authoringPrefix,type AuthoringOutput,type AuthoringTaskResult} from './file-authoring-task-output.js';
-import {executeAuthoringTask,type AuthoringRuntimeOptions,type AuthoringTask} from './file-authoring-task-runtime.js';
+import {authoringWorkRoot,executeAuthoringTask,type AuthoringRuntimeOptions,type AuthoringTask} from './file-authoring-task-runtime.js';
+import {loadCodexAdapterConfig} from './codex-adapter.js';
+import type {PreparedInputs} from './file-authoring-workspace.js';
 import {readAuthoringFile} from './file-authoring-repair.js';
 import type {StageContext,StageOutcome} from './run-pipeline.js';
 
@@ -96,6 +97,11 @@ export async function lockedProspectusEngine(ctx:StageContext,checkpoint:typeof 
   return engine;
 }
 
+/** The ledger and notes every chapter reads, under the run's shared/data/ (read-only to attempts). */
+const SHARED_LEDGER='data/docir';
+/** The same directory as seen from a chapter workspace (cwd/output/docir → cwd/data link → shared/data). */
+const SHARED_LEDGER_FROM_WS='../../data/docir';
+
 export type DocirDependencies={
   /** Remaining job execution time (default: the run's lease). */
   remainingMs?:()=>Promise<number>;
@@ -146,14 +152,35 @@ function chapterInstructions(turn:string){
  */
 export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'codex-file-word-v1'>,options:AuthoringRuntimeOptions,
   summarize:(files:Record<string,FormatFileRef>,notes:string[])=>Record<string,unknown>,deps:DocirDependencies={}):Promise<StageOutcome>{
-  const root=await mkdtemp(join(tmpdir(),'bb-docir-'));
-  try{
-    // Host-private copy of the same locked inputs, only to plan the chapters before any task opens.
-    const shared=join(root,'shared'),host=join(root,'host'),out=join(root,'docir');
-    for(const dir of [shared,host,...['materials','knowledge','data'].map(d=>join(shared,d))])await mkdir(dir,{recursive:true,mode:0o700});
-    const inputs=await whole.prepareInputs(shared,host,null);
+  const workspace=ctx.authoringWorkspace;
+  if(!workspace)throw Error('AUTHORING_WORKSPACE_UNAVAILABLE');
+  {
+    // Planning uses the run workspace itself (Phase 1): one download into shared/, the DocIR
+    // preparation in host/docir, and the ledger and notes published once under shared/data/docir.
+    const prepareWhole=whole.prepareInputs;
+    const prepareInputs=async(shared:string,host:string|undefined,recovery:Parameters<typeof prepareWhole>[2]):Promise<PreparedInputs>=>{
+      if(!host)throw Error('AUTHORING_WORKSPACE_UNAVAILABLE');
+      const inputs=await prepareWhole(shared,host,recovery);
+      await docir(['prepare','--input',join(host,'input.json'),'--materials-root',shared,'--out',join(host,'docir'),'--run-id',ctx.run.id],ctx.signal);
+      await mkdir(join(shared,SHARED_LEDGER),{mode:0o700});
+      for(const name of ['ledger.json','notes.json']){
+        const target=join(shared,SHARED_LEDGER,name);
+        await copyFile(join(host,'docir','prep','data',name),target);
+        await chmod(target,0o400);
+        inputs.hashes.set(`${SHARED_LEDGER}/${name}`,digest(await readFile(target)));
+      }
+      return inputs;
+    };
+    whole={...whole,prepareInputs};
+  }
+  const config=options.config??loadCodexAdapterConfig();
+  const {shared,host,inputs}=await workspace.ready(ctx,{base:authoringWorkRoot(config),materialBytes:whole.materialBytes,
+    prepare:(s,h)=>whole.prepareInputs(s,h,null)});
+  const out=join(host,'docir'),root=join(out,'run');
+  {
+    await mkdir(root,{recursive:true,mode:0o700});
     const locked=JSON.parse(inputs.lockedInput.toString('utf8')) as {baseline_path:string;revision_author:string};
-    const prepared=await docir<Prepared>(['prepare','--input',join(host,'input.json'),'--materials-root',shared,'--out',out,'--run-id',ctx.run.id],ctx.signal);
+    const prepared=JSON.parse(await readFile(join(out,'prepare.json'),'utf8')) as Prepared;
     if(prepared.version!=='docir-prepare-v1'||!prepared.tasks.length)throw Error('DOCIR_PREPARE_INVALID');
     const concurrency=deps.concurrency??DOCIR_CHAPTER_CONCURRENCY,reserveMs=deps.reserveMs??DOCIR_DELIVERY_RESERVE_MS;
     const remainingMs=deps.remainingMs??(()=>remainingRunExecutionMs(ctx.pool,ctx.lease));
@@ -190,6 +217,7 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
           instructions:()=>({controlled:false,taskInstructions:chapterInstructions(turn.turn_input)}),
           prepareAttempt:async cwd=>{
             await docir(['workspace','--out',out,'--task',plan.task_id,'--ws',join(cwd,'output','docir'),'--attempt',String(attempt),
+              '--shared-data',SHARED_LEDGER_FROM_WS,
               '--errors',errorsFile,...(previous?['--previous',previous]:[])],ctx.signal);
           },
           outputs,
@@ -268,7 +296,5 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
           concurrency,attempts:Object.fromEntries(Object.entries(progress).map(([id,p])=>[id,p.attempts])),pending:assembled.pending.length,
           consistency_issues:assembled.consistency.length,revisions:assembled.export.revisions,
           fallbacks:assembled.export.fallbacks,warnings:prepared.warnings.slice(0,20)}}}};
-  } finally {
-    await rm(root,{recursive:true,force:true});
   }
 }

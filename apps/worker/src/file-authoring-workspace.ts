@@ -92,6 +92,8 @@ export type OpenAttemptOptions={
   /** Runs once per lease: write shared inputs to `shared`, host-only files to `host`. */
   prepare:(shared:string,host:string)=>Promise<PreparedInputs>;
 };
+/** The run's prepared root: shared/ (granted read-only to attempts) and host/ (host only). */
+export type PreparedRoot={shared:string;host:string;inputs:PreparedInputs};
 
 export async function writeSharedBinding(cwd:string,lockedInput:Buffer,hashes:Map<string,string>){
   const mapping=JSON.stringify({version:'authoring-shared-v1',
@@ -210,13 +212,55 @@ export class FileAuthoringWorkspace {
     return input;
   }
 
+  /** Admit the run and prepare shared/ and host/ once; later calls verify the shared files are unchanged. */
+  private async prepared(ctx:Context,{base,materialBytes,prepare}:Omit<OpenAttemptOptions,'task'>){
+    const limits=this.limits??workspaceLimits();
+    const reserve=reserveBytes(materialBytes,100*MiB,limits);
+    const {root}=await (this.allocation??=admit(join(base,'runs'),ctx.run.id,reserve,limits,this.keepForTest));
+    this.check(ctx);
+    const shared=join(root,'shared'),host=join(root,'host');
+    const inputs=await (this.preparation??=(async()=>{
+      for(const dir of ['shared','host','tasks',...SHARED_DIRECTORIES.map(d=>`shared/${d}`)])
+        await mkdir(join(root,dir),{mode:0o700});
+      const inputs=await prepare(shared,host);
+      for(const name of inputs.hashes.keys()){
+        const path=join(shared,name);
+        this.identities.set(path,await identity(path));
+      }
+      return inputs;
+    })());
+    this.check(ctx);
+    // shared/ is granted to the sandbox as a whole, so it may hold nothing else.
+    if((await readdir(shared)).sort().join('/')!==[...SHARED_DIRECTORIES].sort().join('/'))
+      throw Error('AUTHORING_WORKSPACE_UNSAFE');
+    for(const [path,expected] of this.identities){
+      if(await identity(path)!==expected)throw Error('INPUT_REVISION_CONFLICT');
+    }
+    return {root,shared,host,inputs};
+  }
+
+  /**
+   * Prepare the run's root without issuing an attempt: a plan (the DocIR chapter engine) works on
+   * the same shared/ and host/ before its first task opens. close() waits for it like an attempt.
+   */
+  async ready(ctx:Context,options:Omit<OpenAttemptOptions,'task'>):Promise<PreparedRoot>{
+    this.check(ctx);
+    let finish!:()=>void;
+    const done=new Promise<void>(resolve=>{finish=resolve;});
+    this.pending.add(done);
+    try {
+      const {shared,host,inputs}=await this.prepared(ctx,options);
+      return {shared,host,inputs};
+    } finally {this.pending.delete(done);finish();}
+  }
+
   /**
    * Issue a fresh attempt cwd linked to shared/. The first call admits the run
    * and runs `prepare`; later calls verify the shared files are unchanged.
    */
   async open(ctx:Context,options:OpenAttemptOptions):Promise<IssuedAttempt>{
     this.check(ctx);
-    const {base,task,materialBytes,prepare}=options;
+    const {task}=options;
     if(!safeSegment(task))throw Error('AUTHORING_WORKSPACE_UNSAFE');
     let finish!:()=>void;
     const done=new Promise<void>(resolve=>{finish=resolve;});
@@ -227,28 +271,7 @@ export class FileAuthoringWorkspace {
       finally {this.pending.delete(done);finish();}
     })();
     try {
-      const limits=this.limits??workspaceLimits();
-      const reserve=reserveBytes(materialBytes,100*MiB,limits);
-      const {root}=await (this.allocation??=admit(join(base,'runs'),ctx.run.id,reserve,limits,this.keepForTest));
-      this.check(ctx);
-      const shared=join(root,'shared'),host=join(root,'host');
-      const inputs=await (this.preparation??=(async()=>{
-        for(const dir of ['shared','host','tasks',...SHARED_DIRECTORIES.map(d=>`shared/${d}`)])
-          await mkdir(join(root,dir),{mode:0o700});
-        const inputs=await prepare(shared,host);
-        for(const name of inputs.hashes.keys()){
-          const path=join(shared,name);
-          this.identities.set(path,await identity(path));
-        }
-        return inputs;
-      })());
-      this.check(ctx);
-      // shared/ is granted to the sandbox as a whole, so it may hold nothing else.
-      if((await readdir(shared)).sort().join('/')!==[...SHARED_DIRECTORIES].sort().join('/'))
-        throw Error('AUTHORING_WORKSPACE_UNSAFE');
-      for(const [path,expected] of this.identities){
-        if(await identity(path)!==expected)throw Error('INPUT_REVISION_CONFLICT');
-      }
+      const {root,shared,inputs}=await this.prepared(ctx,options);
       const parent=join(root,'tasks',task);
       await mkdir(parent,{recursive:true,mode:0o700});
       await privateDirectory(parent);

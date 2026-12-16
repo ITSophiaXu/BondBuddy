@@ -11,7 +11,7 @@
 | `doc/sections/*.md` | **本章正文，唯一可以修改的文件** | 可写 |
 | `base/` | 本章原稿副本，用于对比 | 只读 |
 | `context/toc.md` | 全文目录 | 只读 |
-| `data/ledger.json`、`data/notes.json` | 宿主整理好的财务数据，不要直接改 | 只读 |
+| `data/ledger.json`、`data/notes.json` | 宿主整理好的财务数据，不要直接改。实际位置以 `task.json` 的 `data.ledger`、`data.notes` 为准（多章节模式为 `../../data/docir/`，全 Run 共享）；`tools/` 会自动定位 | 只读 |
 | `tools/` | `docfacts.py`、`docfind.py`、`doclint.py` | 只读 |
 | `out/` | 写 `out/report.json`；草稿与笔记也放这里 | 可写 |
 

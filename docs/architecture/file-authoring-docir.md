@@ -19,7 +19,7 @@ POC 的 Runner 与编排循环没有移植：每章由 `apps/worker/src/file-aut
 
 ```mermaid
 flowchart TD
-    S["fileAuthoringStage：首个直编候选且开关开启"] --> P["宿主私有目录：同一锁定输入 → host prepare"]
+    S["fileAuthoringStage：首个直编候选且开关开启"] --> P["Run 工作区：shared/ 原件 → host/docir 中 host prepare，台账发布到 shared/data/docir"]
     P --> T["每章一个 part 任务（顺序）"]
     T --> A["Runtime：共享输入链接 + output/docir/ 章节工作区"]
     A --> C["host check：宿主副本校验"]
@@ -37,13 +37,14 @@ flowchart TD
 
 ## 章节工作区
 
-POC 工作区原样放在尝试目录的可写区 `output/docir/`，工具与 `AGENTS.md` 的相对路径不变；Agent 先 `cd output/docir`。
+POC 工作区放在尝试目录的可写区 `output/docir/`，Agent 先 `cd output/docir`。`[Phase 4/4]` 规划与各章共用 Run 工作区（Phase 1）：`workspace.ready()` 在首个章节任务之前完成准入与一次准备，原件只下载到 `shared/`；`host prepare` 的产物（章节、台账、任务卡）在 `host/docir/`，随工作区生命周期回收；`ledger.json`、`notes.json` 只发布一次到 `shared/data/docir/`，计入共享文件摘要并在每次收集前核对。
 
 | 路径 | 内容 |
 | --- | --- |
 | `task.json`、`GUIDE.md`、`METRICS.md`、`ORG_PROMPT.md`、`AGENTS.md` | 任务卡、本章撰写要点、指标公式、组织规范、规则（只读） |
 | `doc/sections/<本章>.md`、`out/report.json` | Agent 唯一可写的两个文件；宿主以 `fromHost` 声明读取 |
-| `base/`、`data/ledger.json`、`data/notes.json`、`tools/` | 本章原稿、财务台账、`docfacts.py`/`docfind.py`/`doclint.py` |
+| `base/`、`tools/` | 本章原稿、`docfacts.py`/`docfind.py`/`doclint.py` |
+| `../../data/docir/ledger.json`、`notes.json` | 全 Run 共享的财务台账与附注（只读，经尝试目录的 `data/` 链接）；位置写在 `task.json` 的 `data`，工具据此定位，工作区内不再复制 |
 
 尝试目录的其余部分与整篇相同：`materials/`、`knowledge/`、`data/` 为指向 `shared/` 的只读链接。只读只是便利，宿主始终用 `host/` 私有目录中的副本重新校验。
 
@@ -61,7 +62,7 @@ POC 工作区原样放在尝试目录的可写区 `output/docir/`，工具与 `A
 - 单章不能从中途续跑：`part` 任务没有恢复快照，暂停或中断的章节恢复后重新开始该次尝试（已完成章节不受影响）。
 - “仅恢复交付”路径固定读取 `file-authoring-v1`，章节模式的候选不走该路径。
 - 并发数与交付预留是代码常量，不提供额外环境变量（路线图要求只用一个开关）。
-- 规划章节时在宿主私有目录再准备一次锁定输入（多一次原件读取与直编索引，任丘06 约 5 秒）。
+- 分章模式仍会建立直编索引 `shared/data/direct-material-index.jsonl`（任丘06 约 2.3MB）：它与交付财务核对所需的宿主财务清单由同一遍 `direct_batch.py index` 生成，拆开需改动整篇共用的 Phase 1 工具，收益有限，暂不处理。
 - 章节 Agent 使用移植的品种撰写要点与指标公式；指标口径仍有 13 项待业务确认（POC Q1–Q8 同源）。
 - 财务抽取只读 XLSX 报表与 DOCX 附注；PDF 报表仍只能通过 `read_material.py` 读取。
 - 与 POC 的准备结果逐文件比对（任丘06，同一材料）：章节、17 个章节文件、台账、附注、期间对照、组织规范与撰写要点一致。差异仅来自 BondBuddy 锁定输入没有的项目级输入：POC 项目的发行人指标口径（任丘06 反推的有息负债口径）、分章本期要求与“期次”。这些需由项目或业务提供，宿主不推断。
