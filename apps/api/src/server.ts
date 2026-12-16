@@ -41,6 +41,8 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { installAuth, principal as sessionPrincipal, type AuthConfig } from './auth.js';
+import { phoneVerificationFromEnv } from './tencent-sms.js';
+import { installPhoneVerification } from './phone-verification.js';
 import { installLibraryAdminRoutes } from './library-admin-routes.js';
 import { action as queueAction, enqueue } from './queue.js';
 import { executionKeyHash, isPgInputRevision, recordLogicalJob, recordOperation, rejectOperation, validExecutionKey } from './observability.js';
@@ -173,7 +175,7 @@ export function createServer(settings: Settings = {}) {
   const paymentProviders = settings.paymentProviders ?? paymentProvidersFromEnv(process.env).providers;
   const allowedOrigin=settings.allowedOrigin ?? process.env.BB_ALLOWED_ORIGIN;
   const uploadInspectionException = configuredUploadInspectionException();
-  const auth:AuthConfig={pool,allowedOrigin,termsVersion:settings.auth?.termsVersion ?? process.env.BB_TERMS_VERSION,supportContact:settings.auth?.supportContact ?? process.env.BB_SUPPORT_CONTACT};
+  const auth:AuthConfig={pool,allowedOrigin,termsVersion:settings.auth?.termsVersion ?? process.env.BB_TERMS_VERSION,supportContact:settings.auth?.supportContact ?? process.env.BB_SUPPORT_CONTACT,phoneVerification:settings.auth?.phoneVerification===null?undefined:settings.auth?.phoneVerification??phoneVerificationFromEnv()};
   const blobs = settings.blobs ?? privateBlobsFromEnv(process.env);
   // Upload bytes stay a stream here; the route authorises first, then spools to disk while hashing.
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
@@ -199,6 +201,7 @@ export function createServer(settings: Settings = {}) {
   });
   installBillingWire(app,{db,owner});
   installAuth(app,auth);
+  installPhoneVerification(app,auth);
   installAccountRecovery(app,auth);
   // #17: the worker runtime executes queued runs; the synthetic flag remains for older tests.
   const runRuntime=settings.enableRunRuntime ?? process.env.BB_RUN_RUNTIME_ENABLED==='1';

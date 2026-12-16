@@ -58,9 +58,9 @@ function makeHarness(pool: Pool, containerName = `bb-chain-${randomUUID().replac
     payload: payload as never,
   });
   const register = async (prefix: string, suffix: string): Promise<Session> => {
-    const password = `synthetic chain password ${suffix}`;
+    const password = `SyntheticChain1_${suffix.slice(0,12)}`;
     const response = await app.inject({ method: 'POST', url: '/api/v1/auth/register', headers: { origin },
-      payload: { username: `${prefix}${suffix}`, password, accepted_terms_version: termsVersion } });
+      payload: { username: `${prefix}${suffix}`, password, phone: '13800000009', accepted_terms_version: termsVersion } });
     assert.equal(response.statusCode, 201, response.body);
     return { userId: response.json().user_id as string, cookies: parseJar(response) };
   };

@@ -5,9 +5,9 @@ import { dataPolicyCopy } from './data-policy-copy.js';
 
 const configured: DataPolicy = { policy_version: 'data_policy_m1_v1', storage_location: 'platform_private_cloud', server_side_processing: true, model_provider_processing: true, active_retention: 'until_user_deletes', purge_enabled: true, deleted_content_purge_days: 30, orphan_upload_purge_hours: 24, log_content_retention_days: 180, backup_retention_days: 14, pinned_by_active_run: 'retained_until_run_ends', purged_content: [], retained_metadata: [] };
 
-test('policy copy renders the server numbers and states cloud processing', () => {
+test('policy copy renders configured periods, account isolation and model processing', () => {
   const copy = dataPolicyCopy(configured);
-  assert.match(copy.processing, /传到平台服务器/);
+  assert.match(copy.processing, /上传至平台/);
   assert.match(copy.processing, /模型服务商/);
   assert.match(copy.deletion, /30 天内/);
   assert.match(copy.retention, /24 小时/);

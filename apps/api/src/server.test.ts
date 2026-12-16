@@ -24,7 +24,7 @@ test('public registration agreement returns the configured version or a stable 5
   try{
     const ok=await open.inject('/api/v1/auth/agreement');
     assert.equal(ok.statusCode,200);assert.match(String(ok.headers['cache-control']),/public, max-age=60/);
-    assert.deepEqual(ok.json(),{terms_version:'synthetic-v1',title:'BondBuddy 用户协议与数据保存说明',summary_url_or_path:'/#/data-policy',support_contact:'support@example.invalid'});
+    assert.deepEqual(ok.json(),{terms_version:'synthetic-v1',title:'BondBuddy 用户协议',summary_url_or_path:'/#/data-policy',support_contact:'support@example.invalid',phone_verification_available:false});
     const unset=await closed.inject('/api/v1/auth/agreement');
     assert.equal(unset.statusCode,503);assert.equal(unset.json().code,'CAPABILITY_NOT_READY');
     assert.ok((await open.inject('/openapi.json')).json().paths['/api/v1/auth/agreement'].get);
@@ -141,13 +141,13 @@ test('username/password sessions preserve owner resources across relogin', {skip
   const jar=(response:any)=>Object.fromEntries((response.headers['set-cookie'] as string[]).map((v:string)=>v.split(';')[0].split('=')));
   const cookie=(c:Record<string,string>)=>Object.entries(c).map(([k,v])=>`${k}=${v}`).join('; ');
   const send=(method:string,url:string,payload?:unknown,c:Record<string,string>={},extra:Record<string,string>={})=>app.inject({method:method as any,url,headers:{origin,cookie:cookie(c),...(c.bb_csrf?{'x-bb-csrf':c.bb_csrf}:{}),...extra},payload:payload as any});
-  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-v1'});
+  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,phone:'13800000009',accepted_terms_version:'synthetic-v1'});
   const login=(username:string,password:string)=>send('POST','/api/v1/auth/login',{username,password});
   try{
     const pwd='synthetic password for Alice 123';
-    assert.equal((await send('POST','/api/v1/auth/register',{username:'Alice_One',password:pwd,accepted_terms_version:'synthetic-v1'},{},{origin:'https://evil.test'})).statusCode,403);
+    assert.equal((await send('POST','/api/v1/auth/register',{username:'Alice_One',password:pwd,phone:'13800000009',accepted_terms_version:'synthetic-v1'},{},{origin:'https://evil.test'})).statusCode,403);
     assert.equal((await register('alice_one','short')).statusCode,422);
-    assert.equal((await send('POST','/api/v1/auth/register',{username:'alice_one',password:pwd,accepted_terms_version:'old-v0'})).statusCode,422);
+    assert.equal((await send('POST','/api/v1/auth/register',{username:'alice_one',password:pwd,phone:'13800000009',accepted_terms_version:'old-v0'})).statusCode,422);
     const first=await register('Alice_One',pwd);assert.equal(first.statusCode,201,first.body);const c1=jar(first);
     assert.equal((await register('alice_one',pwd)).statusCode,409);
     await pool.query("INSERT INTO bb_users(id,phone_e164) VALUES('synthetic-legacy-phone','+8613800000009')");
@@ -186,7 +186,7 @@ test('username/password sessions preserve owner resources across relogin', {skip
     assert.equal((await send('GET',`/api/v1/projects/${project}`,undefined,c5)).statusCode,200);
     const recovered=(await send('GET',`/api/v1/runs/${run.json().run_id}`,undefined,c5)).json();assert.equal(recovered.run_id,run.json().run_id);assert.equal(recovered.input_hash,input.input_hash);
     assert.equal((await pool.query('SELECT count(*)::int n FROM bb_registration_events WHERE user_id=$1',[first.json().user_id])).rows[0].n,1);
-    assert.equal((await pool.query('SELECT count(*)::int n FROM bb_outbox WHERE event_type=$1 AND owner_user_id=$2',['user.registered',first.json().user_id])).rows[0].n,1);
+    assert.equal((await pool.query('SELECT count(*)::int n FROM bb_outbox WHERE event_type=$1 AND owner_user_id=$2',['user.registered',first.json().user_id])).rows[0].n,0,'welcome eligibility waits for verified phone binding');
     const stored=await pool.query('SELECT u.phone_e164,u.username,c.password_hash FROM bb_users u JOIN bb_password_credentials c ON c.user_id=u.id WHERE u.id=$1',[first.json().user_id]);
     assert.equal(stored.rows[0].phone_e164,null);assert.equal(stored.rows[0].username,'alice_one');assert.match(stored.rows[0].password_hash,/^\$argon2id\$/);
     assert.equal(JSON.stringify(stored.rows).includes(pwd),false);
