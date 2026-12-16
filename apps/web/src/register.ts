@@ -1,10 +1,11 @@
 import { ApiError } from './api.js';
-import { PASSWORD_HELP, PHONE_NUMBER_PATTERN, passwordValid } from '@bondbuddy/contracts';
+import { PASSWORD_HELP, PHONE_NUMBER_PATTERN, PHONE_CODE_DAILY_LIMIT, passwordValid } from '@bondbuddy/contracts';
 export { PASSWORD_HELP } from '@bondbuddy/contracts';
 
 // #7 registration form: client-side checks mirror RegisterRequest; the API remains the authority.
 export const USERNAME_PATTERN = '[A-Za-z][A-Za-z0-9_]{2,31}';
 export const USERNAME_HELP = '3–32 位，以字母开头，只能包含字母、数字和下划线，不区分大小写。';
+export const PHONE_DAILY_LIMIT_MESSAGE = '该手机号今日验证码发送次数已达上限，请明天再试。';
 export type RegisterInput = { username: string; phone: string; password: string; confirm: string; agreed: boolean };
 
 function validateRegistrationContact(input:Pick<RegisterInput,'username'|'phone'>):string{
@@ -34,6 +35,7 @@ export function phoneChallengeErrorMessage(error:unknown):string{
 
 export function registerErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError) || error.status === 0) return '网络连接中断，无法确认是否注册成功。请检查网络后重试；如提示用户名已被使用，请直接登录。';
+  if(error.code===PHONE_CODE_DAILY_LIMIT)return PHONE_DAILY_LIMIT_MESSAGE;
   if(error.code==='CHALLENGE_INVALID')return '验证码错误、过期或已使用，请核对后重试，必要时重新获取。';
   if (error.status === 409) return '用户名或手机号已被使用，请更换；已有账号请直接登录。';
   if (error.status === 422 && error.code === 'AGREEMENT_REQUIRED') return '用户协议已更新，请刷新页面，阅读新版本后重新勾选。';
