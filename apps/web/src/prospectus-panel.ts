@@ -49,6 +49,13 @@ export class ProspectusPanel {
   constructor(private api:ApiClient,private id:string,private host:HTMLElement,private beforeChange:()=>Promise<boolean>,private changed:()=>Promise<void>,private busyChanged:()=>void=()=>{},private purpose:'update'|'generation'|'consistency'|'project'|'qa'='update',private owner?:string,private retryRead:()=>Promise<void>=()=>this.refresh()){
     this.renderInitial();
   }
+  /** Reuse the same native selection/recovery path from a caller-owned upload surface. */
+  selectUploadFile(file:File){
+    if(this.purpose!=='qa'||this.readOnly||this.busy||!this.verifiedVersions()||this.controller.signal.aborted)return;
+    const input=this.host.querySelector<HTMLInputElement>('#prospectus-version-file');if(!input)return;
+    const transfer=new DataTransfer();transfer.items.add(file);input.files=transfer.files;
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  }
   setReadOnly(readOnly:boolean){
     if(this.readOnly===readOnly)return;
     this.readOnly=readOnly;this.host.classList.toggle('prospectus-readonly',readOnly);

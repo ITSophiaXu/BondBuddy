@@ -13,7 +13,7 @@ for(const width of [1440,390])test(`QA Office rejection, drag/drop and valid rep
  await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx,.pdf');await expect(page.locator('#qa-source-formats')).toHaveCount(1);
  await expect(page.locator('#qa-supplement')).toHaveAttribute('accept','.docx,.pdf,.xlsx');await expect(page.locator('#qa-supplement-formats')).toHaveCount(1);
  const original=structuredClone(s.qa.workspace.draft);
- for(const selector of ['#qa-upload','#qa-supplement'])for(const name of ['old.doc','OLD.DOC','old.xls','OLD.XLS']){
+ for(const selector of ['#qa-upload','#qa-prospectus-upload','#qa-supplement'])for(const name of ['old.doc','OLD.DOC','old.xls','OLD.XLS']){
   await page.locator(selector).setInputFiles(qaUploadFile(name));
   await expect(page.locator('.qa-page')).toContainText('暂不支持旧版');await expect(page.locator('.qa-page')).toContainText(name.toLowerCase().endsWith('.doc')?'保存为 .docx':'保存为 .xlsx');
   await expect(page.locator('.qa-page')).toContainText('请勿仅修改文件名后缀');await expect(page.locator('[data-qa-upload-id]')).toHaveCount(0);
@@ -21,7 +21,7 @@ for(const width of [1440,390])test(`QA Office rejection, drag/drop and valid rep
  }
  await page.locator('#qa-supplement').setInputFiles([qaUploadFile('valid.docx'),qaUploadFile('mixed-invalid.xls')]);
  await expect(page.getByRole('alert').filter({hasText:'mixed-invalid.xls'})).toBeVisible();expect(qaTransportWrites(s)).toEqual([]);
- await page.locator('#qa-upload').setInputFiles(qaUploadFile('source.xls'));await expect(page.locator('.qa-upload')).toContainText('再从“补充项目材料”上传');
+ await page.locator('#qa-upload').setInputFiles(qaUploadFile('source.xls'));await expect(page.getByRole('region',{name:'问题清单上传',exact:true})).toContainText('再从“补充项目材料”上传');
  await drop(page,'#qa-upload','drag.DOC');await expect(page.locator('.qa-page')).toContainText('drag.DOC');expect(qaTransportWrites(s)).toEqual([]);
  await drop(page,'#qa-supplement','drag.XLS');await expect(page.getByRole('alert').filter({hasText:'drag.XLS'})).toBeVisible();expect(qaTransportWrites(s)).toEqual([]);
  expect(s.qa.workspace.draft).toEqual(original);expect(s.qa.answers).toEqual([]);

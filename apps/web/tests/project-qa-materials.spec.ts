@@ -15,7 +15,8 @@ for(const width of [1440,390,320])test(`project materials and readable preparati
  const s=fixture();s.workspace.prospectus=null;s.workspace.draft={preparation_id:null,questions:[],materials:[],requirements:'',use_knowledge:false};s.workspace.runs=[];
  await install(page,s);await page.setViewportSize({width,height:960});await page.goto(route(null));
  await expect(page.getByRole('region',{name:'项目资料',exact:true})).toContainText('缺少募集说明书');
- await expect(page.getByRole('button',{name:'上传或选择募集说明书'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'选择已保存版本'})).toBeVisible();
+ if(width===1440){const boxes=await page.locator('.qa-input-documents [data-upload-picker]').evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {y:r.y,width:r.width,height:r.height};}));expect(boxes).toHaveLength(2);expect(Math.abs(boxes[0].y-boxes[1].y)).toBeLessThanOrEqual(1);expect(Math.abs(boxes[0].height-boxes[1].height)).toBeLessThanOrEqual(1);}
  await expect(page.locator('.qa-page')).not.toContainText('转换为 Word');
  await expect(page.locator('#qa-download')).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
@@ -67,7 +68,7 @@ test('choosing a saved prospectus inside QA also includes it in the editable ans
  const s=fixture();s.workspace.prospectus=null;await install(page,s);
  const versions={project_id:projectId,current_version_id:null as string|null,selection_revision:0,inactive_material_ids:[],versions:[{version_id:prospectus.version_id,sequence:4,origin:'generated',filename:prospectus.filename,sha256:oldArtifact.pin.sha256,created_at:'2026-10-28T06:00:00Z',material_id:null,material_version:null,artifact_id:oldArtifact.kind==='artifact'?oldArtifact.pin.artifact_id:null,artifact_version:4,revision_artifact_id:null,run_id:'synthetic-run'}]};let selections=0;
  await page.route('**/api/v1/projects/**/prospectus-versions**',async r=>{if(r.request().method()==='POST'){expect(r.request().postDataJSON().version_id).toBe(prospectus.version_id);selections++;versions.current_version_id=prospectus.version_id;versions.selection_revision=1;s.workspace.prospectus=prospectus;}await r.fulfill({json:versions});});
- await page.goto(route(null));await page.getByRole('button',{name:'上传或选择募集说明书'}).click();await expect(page.locator('#qa-prospectus-panel')).toContainText('合成募集书_清洁版_v4.docx');
+ await page.goto(route(null));await page.getByRole('button',{name:'选择已保存版本'}).click();await expect(page.locator('#qa-prospectus-panel')).toContainText('合成募集书_清洁版_v4.docx');
  await page.locator('[data-prospectus-history-summary]').click();await page.getByRole('button',{name:'用于本轮问答',exact:true}).click();await expect(page.locator('#qa-prospectus-panel')).toHaveCount(0);expect(selections).toBe(1);
  await expect(page.locator('#qa-select-prospectus')).toHaveCount(0);await expect(page.locator('#qa-start')).toBeEnabled();expect(s.answers).toEqual([]);
 });

@@ -8,7 +8,7 @@ import {oldArtifact,newMaterial,projectId,now,assertFixture} from './project-qa-
 
 // Real QA page and upload client, synthetic HTTP only; no model, database or billing.
 const filename='合成本项目募集说明书.docx';
-async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;conflict?:boolean;failUpload?:boolean}={}){
+async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;conflict?:boolean;failUpload?:boolean;inline?:boolean}={}){
  const s=fixture();s.allowUploads=true;
  const old=structuredClone(s.workspace.prospectus!);
  s.workspace.draft.materials=options.first?[structuredClone(newMaterial)]:[structuredClone(oldArtifact),structuredClone(newMaterial)];
@@ -38,8 +38,8 @@ async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;co
   }
   return r.fulfill({json:versions});
  });
- await page.goto(route(null));await page.locator('#qa-manage-prospectus').click();
- await expect(page.locator('#qa-prospectus-panel')).toContainText('上传成功后自动用于本轮问答');
+ await page.goto(route(null));if(!options.inline){await page.locator('#qa-manage-prospectus').click();
+ await expect(page.locator('#qa-prospectus-panel')).toContainText('上传成功后自动用于本轮问答');}
  return {s,before,selections,versions,resumeUpload:()=>{failUpload=false;}};
 }
 async function upload(page:Page){await page.locator('#prospectus-version-file').setInputFiles({name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic prospectus only.')});}
@@ -112,4 +112,15 @@ for(const width of [1440,390])test(`selected prospectus modal remains readable a
  expect(await page.locator('.qa-modal').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
  const dir=process.env.BB_UX_EVIDENCE_DIR;if(dir){await mkdir(dir,{recursive:true});await page.screenshot({path:join(dir,`implementation-${width}.png`)});await page.locator('.qa-modal').screenshot({path:join(dir,`implementation-modal-${width}.png`)});
   const reference=await page.context().newPage();await reference.setViewportSize({width,height:960});await reference.goto('/@fs/'+fileURLToPath(new URL('../../../product-prototype/public/qa-prospectus.html',import.meta.url)).replaceAll('\\','/'));await reference.locator('.qa-modal').screenshot({path:join(dir,`prototype-modal-${width}.png`)});await reference.close();}
+});
+
+for(const width of [1440,390])for(const method of ['choose','drop'] as const)test(`main-page prospectus ${method} uses the shared upload surface at ${width}`,async({page})=>{
+ await page.setViewportSize({width,height:960});const {s,selections}=await setup(page,{first:true,inline:true});
+ for(const id of ['qa-prospectus-upload','qa-upload']){const host=page.locator('[data-upload-picker]').filter({has:page.locator('#'+id)});await expect(host).toHaveClass(/bb-upload-picker--standard/);await expect(host).toContainText('或将文件拖到这里');expect((await host.boundingBox())!.height).toBeGreaterThanOrEqual(112);}
+ await expect(page.locator('.qa-page')).not.toContainText(/¥120|12,000|整份固定/);await expect(page.locator('#qa-prospectus-panel')).toHaveCount(0);
+ const file={name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic prospectus only.')};
+ if(method==='choose')await page.locator('#qa-prospectus-upload').setInputFiles(file);
+ else{const data=await page.evaluateHandle(({name,bytes})=>{const d=new DataTransfer();d.items.add(new File([bytes],name));return d;},{name:filename,bytes:file.buffer.toString()});await page.locator('#qa-prospectus-upload').evaluate((input,data)=>input.closest('[data-upload-picker]')!.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data})),data);await data.dispose();}
+ await selected(page);expect(s.uploads).toHaveLength(1);expect(s.uploadBytes).toBe(1);expect(selections).toHaveLength(1);expect(s.answers).toEqual([]);expect(s.prepares).toEqual([]);
+ await expect(page.locator('#qa-prospectus-upload')).toBeEnabled();await expect(page.locator('#qa-manage-prospectus')).toBeEnabled();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
