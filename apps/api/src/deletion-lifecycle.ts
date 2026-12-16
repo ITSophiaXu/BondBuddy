@@ -1,3 +1,4 @@
+import {purgeUserBehavior} from './user-behavior.js';
 import { purgeAccountRecovery } from './recovery-lifecycle.js';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
@@ -211,7 +212,8 @@ export async function runUserDeletionLifecycle(pool: Pool, blobs: PrivateBlobs, 
   const derived = await runDeletedContentPurge(pool, blobs, { deletedContentPurgeDays: storage.materialRetentionDays, now: storage.now, ownerScope: storage.ownerScope, batchSize: storage.batchSize });
   const logs = await purgeLogContent(pool, blobs, { contentRetentionDays: logContentRetentionDays, deletedProjectPurgeDays: storage.materialRetentionDays, now: storage.now, ownerScope: storage.ownerScope ? [storage.ownerScope] : undefined });
   const recovery = await purgeAccountRecovery(pool,storage.ownerScope);
-  return { storage: storageResult, derived, logs, recovery };
+  const behavior=await purgeUserBehavior(pool,storage.now?.()??new Date(),storage.ownerScope);
+  return { storage: storageResult, derived, logs, recovery, behavior };
 }
 
 async function main() {

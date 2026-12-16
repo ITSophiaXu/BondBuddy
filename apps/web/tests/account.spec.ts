@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { fixtureJson } from './billing-fixture-wire';
+import { fixtureJson,serveBehaviorTelemetry } from './billing-fixture-wire';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,6 +24,7 @@ function fixture(): Fixture {
 
 async function installApi(context: BrowserContext, state: Fixture) {
   await context.route('**/api/v1/**', async route => {
+    if(await serveBehaviorTelemetry(route))return;
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api/v1', '');
     const method = request.method();
@@ -120,7 +121,7 @@ test('settings show server account facts as text and revoke only other sessions'
   const info = page.locator('#account-info');
   await expect(info).toContainText('owner_a');
   await expect(info).toContainText('+86138****5678');
-  await expect(info.locator('dt')).toHaveText(['账户名', '绑定手机号']);
+  await expect(info.locator('dt')).toHaveText(['账户名', '手机号']);
   await expect(info).not.toContainText('注册时间');
   await expect(info).not.toContainText('服务协议');
   await expect(info.getByText(state.supportContact, { exact: true })).toHaveCount(0);
@@ -156,13 +157,13 @@ test('password change checks input locally, keeps the session on a wrong passwor
   await openSettings(page, state);
   await openSecurity(page);
   const current = page.getByLabel('当前密码', { exact: true });
-  const next = page.getByLabel('新密码 12–128 个字符', { exact: true });
+  const next = page.getByLabel('新密码', { exact: true });
   const repeat = page.getByLabel('再次输入新密码', { exact: true });
   const submit = page.getByRole('button', { name: '修改密码' });
   const message = page.locator('#password-message');
 
   await current.fill(state.password); await next.fill('short'); await repeat.fill('short'); await submit.click();
-  await expect(message).toHaveText('新密码需为 12–128 个字符，且不能包含控制字符。');
+  await expect(message).toHaveText('新密码不符合要求：8–32 个字符，至少包含英文字母和数字，可使用特殊符号。');
   await next.fill('Synthetic-new-password-456'); await repeat.fill('Synthetic-new-password-789'); await submit.click();
   await expect(message).toHaveText('两次输入的新密码不一致。');
   expect(calls(state, '/account/password')).toHaveLength(0);
@@ -277,7 +278,7 @@ test('unified account keeps two basic fields and opens security settings only on
  await expect(page.locator('.credit-pack').first()).toContainText('20,000');
  await expect(page.locator('.credit-pack').first().getByRole('button')).toHaveText('充值 ¥200.00');
  await expect(page.locator('[data-pack="cny50"]')).toHaveCount(0);
- await expect(page.locator('#account-info dt')).toHaveText(['账户名','绑定手机号']);
+ await expect(page.locator('#account-info dt')).toHaveText(['账户名','手机号']);
  for(const name of ['登录会话','修改密码','账号找回','数据说明','注销账号'])await expect(page.locator('summary').filter({hasText:name})).not.toBeVisible();
  await expect(page.locator('.credit-reservation')).toContainText('进行中任务预留 300 积分');
  await expect(page.locator('.credit-reservation')).toContainText('成功后扣除，失败或取消后返还');
@@ -300,6 +301,7 @@ test('unified account keeps two basic fields and opens security settings only on
  await expect(page.locator('.credit-reservation')).toHaveCount(0);
  await page.setViewportSize({width:1366,height:768});
  await page.getByRole('link',{name:'更新募集书',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'更新募集书',exact:true})).toBeVisible();
  const entry=page.getByRole('link',{name:'我的账号',exact:true});await entry.focus();await page.keyboard.press('Enter');
  await expect(page.getByRole('heading',{name:'我的账号',exact:true})).toBeVisible();
  await expect(entry).toHaveAttribute('aria-current','page');expect(calls(state,'/auth/logout')).toHaveLength(0);

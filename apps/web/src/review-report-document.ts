@@ -65,7 +65,7 @@ export function reportInline(value: string): string {
     const link = /^(!?)\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
     if (link) {
       let safe = false; try { const url = new URL(link[3]); safe = ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; } catch { /* Render as text. */ }
-      html += !link[1] && safe ? `<a href="${escape(link[3])}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${escape(link[2])}<span class="sr-only">（打开来源链接）</span></a>` : escape(token);
+      html += !link[1] && safe ? `<a data-telemetry-id="review-report-document.a-001" href="${escape(link[3])}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${escape(link[2])}<span class="sr-only">（打开来源链接）</span></a>` : escape(token);
     } else if (token.startsWith('`')) html += `<code>${escape(token.slice(1, -1))}</code>`;
     else html += `<strong>${escape(token.slice(2, -2))}</strong>`;
     from = match.index! + token.length;

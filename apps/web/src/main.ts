@@ -1,3 +1,5 @@
+import {AdminBehaviorPage} from './admin-behavior';
+import {installBehaviorTelemetry,trackBehaviorPage,resetBehaviorTelemetry} from './behavior-telemetry';
 import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS } from '@bondbuddy/contracts';
 import './register-privacy.css';
 import {paymentLoginReturn} from './payment-return-route';
@@ -71,7 +73,7 @@ import '../../../product-prototype/public/desktop-workspace-polish.css';
 import '../../../product-prototype/public/document-workspace.css';
 
 const root = document.querySelector<HTMLDivElement>('#app')!;
-installComingSoon();
+
 function sourceFields(...args: Parameters<typeof renderSourceFields>) {
   return renderSourceFields(args[0], args[1], args[2], draft?.fields);
 }
@@ -79,14 +81,16 @@ const folder = icon('M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z');
 const plus = icon('M12 5v14M5 12h14');
 const person = icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 20a8 8 0 0 1 16 0');
 let identity: string | undefined;
+installBehaviorTelemetry(()=>identity??null);
+installComingSoon();
 configureBillingTaskRecovery(()=>identity);
 function billingNotice(message:string,task?:BillingTask,retryHash?:string){
   document.querySelector('#billing-task-notice')?.remove();
   const notice=document.createElement('aside');notice.id='billing-task-notice';notice.className='billing-task-notice';notice.setAttribute('role','status');
   const text=document.createElement('p');text.textContent=message;notice.append(text);
-  if(task){const link=document.createElement('a');link.href=billingTaskRechargeHref(task);link.className='btn primary';link.textContent='查看积分与支付状态';notice.append(link);
-    const cancel=document.createElement('button');cancel.type='button';cancel.className='btn secondary';cancel.textContent='取消待执行任务';cancel.addEventListener('click',()=>{if(identity===task.owner)void cancelBillingTask(task.owner,task.id).then(()=>notice.remove());});notice.append(cancel);
-  }else{if(retryHash){const retry=document.createElement('a');retry.href=retryHash;retry.className='btn secondary';retry.textContent='核对原任务提交';retry.addEventListener('click',event=>{if(location.hash===retryHash){event.preventDefault();void renderRoute();}});notice.append(retry);}const close=document.createElement('button');close.type='button';close.textContent='知道了';close.addEventListener('click',()=>notice.remove());notice.append(close);}
+  if(task){const link=document.createElement('a'); link.dataset.telemetryId = "main.runtime-061";link.href=billingTaskRechargeHref(task);link.className='btn primary';link.textContent='查看积分与支付状态';notice.append(link);
+    const cancel=document.createElement('button'); cancel.dataset.telemetryId = "main.runtime-062";cancel.type='button';cancel.className='btn secondary';cancel.textContent='取消待执行任务';cancel.addEventListener('click',()=>{if(identity===task.owner)void cancelBillingTask(task.owner,task.id).then(()=>notice.remove());});notice.append(cancel);
+  }else{if(retryHash){const retry=document.createElement('a'); retry.dataset.telemetryId = "main.runtime-063";retry.href=retryHash;retry.className='btn secondary';retry.textContent='核对原任务提交';retry.addEventListener('click',event=>{if(location.hash===retryHash){event.preventDefault();void renderRoute();}});notice.append(retry);}const close=document.createElement('button'); close.dataset.telemetryId = "main.runtime-064";close.type='button';close.textContent='知道了';close.addEventListener('click',()=>notice.remove());notice.append(close);}
   document.body.append(notice);
 }
 window.addEventListener('bondbuddy:billing-task-needs-funds',event=>{const task=(event as CustomEvent<BillingTask>).detail;if(task.owner===identity)billingNotice(task.body.billing_resume===true?'本批底稿因积分不足暂停，已完成文件保留，待执行请求已保存。请到账号页查看积分与支付渠道状态；积分充足后返回，将自动继续这一批的剩余文件。':'积分不足，原任务尚未开始，待执行请求已保存。请到账号页查看积分与支付渠道状态；积分充足后返回，将自动继续这一个任务。',task);});
@@ -105,6 +109,7 @@ let billingPage: BillingPage | undefined;
 let billingPriceAdmin: BillingPriceAdminPage | undefined;
 let taskRefundAdmin: TaskRefundAdminPage | undefined;
 let adminDashboard: AdminDashboardPage | undefined;
+let adminBehavior:AdminBehaviorPage|undefined;
 let globalAssistant: ProjectAssistant | undefined;
 let artifactPage: ArtifactPage | undefined;
 let projectExecution: ProjectExecution | undefined;
@@ -151,6 +156,7 @@ const accountPage: AccountContext = {
 };
 
 function clearPrivateState() {
+  resetBehaviorTelemetry();
   projectNames.clear();projectNameRequests.clear();
   reviewEntry?.dispose();reviewEntry=undefined;updateEntry?.dispose();updateEntry=undefined;prospectusPanel?.dispose();prospectusPanel=undefined;
   globalAssistant?.dispose(); globalAssistant = undefined;
@@ -167,6 +173,7 @@ function clearPrivateState() {
   billingPriceAdmin?.dispose(); billingPriceAdmin=undefined;
   taskRefundAdmin?.dispose(); taskRefundAdmin=undefined;
   adminDashboard?.dispose(); adminDashboard=undefined;
+  adminBehavior?.dispose();adminBehavior=undefined;
   artifactPage?.dispose(); artifactPage = undefined;
   projectExecution?.dispose(); projectExecution = undefined;
   projectConversation?.dispose(); projectConversation = undefined;
@@ -202,6 +209,7 @@ function captureResetToken() {
   return true;
 }
 function publicRecovery(mode: 'request' | 'reset') {
+  trackBehaviorPage('recovery');
   signedOutView=true;
   const token=++epoch;
   void renderRecoveryPage(api,root,mode,recoveryToken,()=>token===epoch,()=>{
@@ -226,31 +234,32 @@ function renderPublicPolicy(kind: 'terms' | 'privacy') {
   signedOutView = true;
   const token = ++epoch;
   void renderDataPolicyPage(api, content => {
-    root.innerHTML = `<main id="main" class="closed-layout" tabindex="-1"><div class="panel closed-panel"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>${content.replace('← 返回我的项目', '← 返回登录')}</div></main>`;
+    root.innerHTML = `<main id="main" class="closed-layout" tabindex="-1"><div class="panel closed-panel"><a data-telemetry-id="main.a-001" class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>${content.replace('← 返回我的项目', '← 返回登录')}</div></main>`;
   }, () => token === epoch && !identity, kind);
 }
 
 function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
+  trackBehaviorPage(mode);
   signedOutView = true;
   const registering = mode === 'register';
   const form = registering
-    ? `<form id="register-form" novalidate><label for="reg-username">用户名</label><input id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
+    ? `<form data-telemetry-id="main.form-002" id="register-form" novalidate><label for="reg-username">用户名</label><input data-telemetry-id="main.input-003" id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
       <p id="reg-username-help" class="settings-note">${esc(USERNAME_HELP)}</p>
-      <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="reg-password-help"/>
+      <label for="reg-password">密码</label><input data-telemetry-id="main.input-004" id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
-      <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}"/>
-      <label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">正在读取手机号验证方式…</p>
-      <div id="reg-code-fields" hidden><label for="reg-code">短信验证码</label><div class="phone-code-row"><input id="reg-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="reg-code-message"/><button id="reg-send-code" class="button secondary" type="button" disabled>获取验证码</button></div><p id="reg-code-message" class="form-message" role="status" aria-live="polite"></p></div>
+      <label for="reg-confirm">确认密码</label><input data-telemetry-id="main.input-005" id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}"/>
+      <label for="reg-phone">手机号</label><input data-telemetry-id="main.input-006" id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">正在读取手机号验证方式…</p>
+      <div id="reg-code-fields" hidden><label for="reg-code">短信验证码</label><div class="phone-code-row"><input data-telemetry-id="main.input-007" id="reg-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="reg-code-message"/><button data-telemetry-id="main.button-008" id="reg-send-code" class="button secondary" type="button" disabled>获取验证码</button></div><p id="reg-code-message" class="form-message" role="status" aria-live="polite"></p></div>
       <div id="agreement" class="agreement-card"><span class="muted">正在读取用户协议…</span></div>
-      <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
-      <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
-    : `<form id="login-form"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
-      <label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512"/>
-      <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit">登录</button></form>
-      <p class="switch-note">没有账号？<a id="to-register" href="#/register">免费注册</a></p><p id="login-recovery" class="switch-note"></p>`;
+      <p id="login-message" class="form-message" role="status">${esc(message)}</p><button data-telemetry-id="main.button-009" class="button primary" type="submit" disabled>注册并进入工作区</button></form>
+      <p class="switch-note">已有账号？<a data-telemetry-id="main.a-010" id="to-login" href="#/">登录</a></p>`
+    : `<form data-telemetry-id="main.form-011" id="login-form"><label for="username">用户名</label><input data-telemetry-id="main.input-012" id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"/>
+      <label for="password">密码</label><input data-telemetry-id="main.input-013" id="password" name="password" type="password" autocomplete="current-password" required maxlength="512"/>
+      <p id="login-message" class="form-message" role="status">${esc(message)}</p><button data-telemetry-id="main.button-014" class="button primary" type="submit">登录</button></form>
+      <p class="switch-note">没有账号？<a data-telemetry-id="main.a-015" id="to-register" href="#/register">免费注册</a></p><p id="login-recovery" class="switch-note"></p>`;
   root.innerHTML = `<main id="main" class="login-layout" tabindex="-1">
-    <div class="login-intro"><a class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>
-      <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>新用户可领</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能</p>${registering?'<p class="signup-offer-note">新用户赠分在完成手机号验证后发放</p>':'<a class="button primary signup-offer-cta" href="#/register">免费注册 <span aria-hidden="true">→</span></a>'}</div>
+    <div class="login-intro"><a data-telemetry-id="main.a-016" class="brand" href="#/"><img src="/favicon.svg" alt=""/>BondBuddy</a>
+      <div class="signup-offer"><p class="signup-offer-badge">新用户专享 · 免费试用</p><h1 class="signup-offer-title"><span>新用户可领</span><span class="signup-offer-amount"><strong class="signup-offer-number">${SIGNUP_TRIAL_POINTS.toLocaleString('zh-CN')}</strong><span>积分</span></span></h1><p class="signup-offer-description">免费体验募集书更新等功能</p>${registering?'<p class="signup-offer-note">新用户赠分在完成手机号验证后发放</p>':'<a data-telemetry-id="main.a-017" class="button primary signup-offer-cta" href="#/register">免费注册 <span aria-hidden="true">→</span></a>'}</div>
       <p class="intro-foot">你的债券项目 AI 助手</p></div>
     <section class="login-panel" aria-labelledby="login-title">${registering
       ? '<p class="eyebrow">创建账号</p><h2 id="login-title">注册工作区账号</h2><p class="muted">填写账号、密码和手机号完成注册。日常使用账号密码登录。</p>'
@@ -260,7 +269,7 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   if (registering) bindRegister(); else {
     bindLogin();
     const link=document.querySelector<HTMLElement>('#login-recovery');
-    if(link)link.innerHTML='<a href="#/recover">忘记密码？查看找回方式</a>';
+    if(link)link.innerHTML='<a data-telemetry-id="main.a-018" href="#/recover">忘记密码？查看找回方式</a>';
   }
 }
 
@@ -307,7 +316,7 @@ function bindRegister() {
     if(!current())return;termsVersion=agreement.terms_version;verification=agreement.phone_verification_available===true;
     form.querySelector<HTMLElement>('#reg-code-fields')!.hidden=!verification;
     form.querySelector<HTMLElement>('#reg-phone-help')!.textContent=verification?'使用中国大陆手机号，验证码验证后绑定账号。每个手机号只能绑定一个账号。':'注册时登记手机号。短信验证暂未开放，验证前不能领取新用户赠分或使用手机号找回密码。';
-    agreementBox.innerHTML=`<div class="check-row agreement-row"><input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="/#/terms" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>和<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a>。</label></div>`;paint();
+    agreementBox.innerHTML=`<div class="check-row agreement-row"><input data-telemetry-id="main.input-019" id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a data-telemetry-id="main.a-020" href="/#/terms" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>和<a data-telemetry-id="main.a-021" href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a>。</label></div>`;paint();
   },error=>{if(current())agreementBox.innerHTML=`<span class="form-message">${esc(registerErrorMessage(error))}</span>`;});
   send.addEventListener('click',async()=>{
     if(!verification||!termsVersion||sending||submitting||Date.now()<retryAt)return;
@@ -357,14 +366,15 @@ function mountAccountIdentity() {
 }
 
 function shell(content: string, section: string) {
+  trackBehaviorPage();
   const context=navigationProjectContext(location.hash);
-  const nav = (route: string, ico: string, label: string, active: boolean, pending = false) => `<a href="#${route}" class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''}>${prototypeIcon(ico)}<span>${label}</span>${pending ? '<small class="nav-pending">未开放</small>' : ''}</a>`;
-  root.innerHTML = `<div class="prototype-app"><aside class="sidebar" id="sidebar"><button class="mobile-menu-close icon-btn" id="close-menu" aria-label="关闭菜单">${prototypeIcon('close')}</button><a class="brand" href="#tasks"><img src="/favicon.svg" alt=""/>bondbuddy<small>BETA</small></a>
+  const nav = (route: string, ico: string, label: string, active: boolean, pending = false) => `<a data-telemetry-id="main.a-022" href="#${route}" class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''}>${prototypeIcon(ico)}<span>${label}</span>${pending ? '<small class="nav-pending">未开放</small>' : ''}</a>`;
+  root.innerHTML = `<div class="prototype-app"><aside class="sidebar" id="sidebar"><button data-telemetry-id="main.button-023" class="mobile-menu-close icon-btn" id="close-menu" aria-label="关闭菜单">${prototypeIcon('close')}</button><a data-telemetry-id="main.a-024" class="brand" href="#tasks"><img src="/favicon.svg" alt=""/>bondbuddy<small>BETA</small></a>
     <div class="workspace"><div class="workspace-icon">${prototypeIcon('building')}</div><div><strong>我的工作空间</strong><small>PERSONAL WORKSPACE</small></div></div>
     <nav aria-label="主导航">${nav('tasks','clock','任务进度与结果',section === 'projects')}<div class="nav-label">开始工作</div>${nav('update','update','更新募集书',section === 'new' || section === 'workspace')}${nav('review','review','复核募集书',section === 'review')}${nav('generate','spark','文件生成',section === 'generate')}${nav('integrity','shield','诚信核查',section === 'integrity')}${nav('qa','chat','项目问答',section === 'qa')}</nav>
-    <div class="sidebar-bottom"><div class="user account"><a class="account-entry" href="${esc(rechargeHref())}" aria-label="我的账号" title="我的账号" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button id="logout" class="text-button" type="button">退出</button></div></div></aside>
-    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '数据说明' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
-    <main id="main" tabindex="-1">${context?`<section class="project-context" aria-label="当前项目"><div><small>当前项目</small><strong data-project-context-name>${esc(projectNames.get(context.projectId)??'当前项目')}</strong></div><a href="${projectWorkHref('files',context.projectId)}">返回本项目文件</a></section>`:''}${content}</main></div></div>`;
+    <div class="sidebar-bottom"><div class="user account"><a data-telemetry-id="main.a-025" class="account-entry" href="${esc(rechargeHref())}" aria-label="我的账号" title="我的账号" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button data-telemetry-id="main.button-026" id="logout" class="text-button" type="button">退出</button></div></div></aside>
+    <div class="shell"><header class="topbar"><div class="breadcrumb"><button data-telemetry-id="main.button-027" class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '数据说明' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
+    <main id="main" tabindex="-1">${context?`<section class="project-context" aria-label="当前项目"><div><small>当前项目</small><strong data-project-context-name>${esc(projectNames.get(context.projectId)??'当前项目')}</strong></div><a data-telemetry-id="main.a-028" href="${projectWorkHref('files',context.projectId)}">返回本项目文件</a></section>`:''}${content}</main></div></div>`;
   if(context&&!projectNames.has(context.projectId)&&!projectNameRequests.has(context.projectId)){
     const owner=identity,expectedProject=context.projectId;
     const request=api.project(expectedProject).then(project=>{
@@ -383,25 +393,27 @@ function shell(content: string, section: string) {
 }
 
 function adminTab(route: string, ico: string, label: string, active: boolean) {
-  return `<a class="admin-tab" href="#${route}"${active ? ' aria-current="page" data-active="true"' : ''}>${prototypeIcon(ico)}<span>${label}</span></a>`;
+  return `<a data-telemetry-id="main.a-029" class="admin-tab" href="#${route}"${active ? ' aria-current="page" data-active="true"' : ''}>${prototypeIcon(ico)}<span>${label}</span></a>`;
 }
 
 /** Standalone administrator console shell: no product sidebar, no product assistant. */
 function adminShell(content: string, _section: string) {
+  trackBehaviorPage();
   const operator = identity || '当前账号';
   globalAssistant?.suspend();
   root.innerHTML = `<div class="admin-app">
     <header class="admin-topbar">
-      <a class="admin-brand" href="#/admin/dashboard"><span class="admin-mark">${prototypeIcon('lock')}</span><span>BondBuddy <span class="admin-tag">ADMIN CONSOLE</span></span></a>
+      <a data-telemetry-id="main.a-030" class="admin-brand" href="#/admin/dashboard"><span class="admin-mark">${prototypeIcon('lock')}</span><span>BondBuddy <span class="admin-tag">ADMIN CONSOLE</span></span></a>
       <nav class="admin-tabs" aria-label="管理导航">
-        ${adminTab('/admin/dashboard','grid','运营看板',true)}
-        <span class="admin-tab disabled" title="用户管理即将上线">${prototypeIcon('building')}<span>用户管理</span><small>即将上线</small></span>
-        <span class="admin-tab disabled" title="审计日志即将上线">${prototypeIcon('file')}<span>审计日志</span><small>即将上线</small></span>
+        ${adminTab('/admin/dashboard','grid','运营看板',currentRoute==='/admin/dashboard')}
+        ${adminTab('/admin/behavior','clock','用户行为',currentRoute==='/admin/behavior')}
+        <span data-telemetry-id="main.admin-users-upcoming" data-telemetry-state="coming_soon" role="button" aria-disabled="true" class="admin-tab disabled" title="用户管理即将上线">${prototypeIcon('building')}<span>用户管理</span><small>即将上线</small></span>
+        <span data-telemetry-id="main.admin-audit-upcoming" data-telemetry-state="coming_soon" role="button" aria-disabled="true" class="admin-tab disabled" title="审计日志即将上线">${prototypeIcon('file')}<span>审计日志</span><small>即将上线</small></span>
       </nav>
       <div class="admin-top-right">
         <span class="admin-env">管理控制台</span>
         <span class="admin-operator"><span class="admin-avatar">${esc(operator.slice(0,1).toUpperCase())}</span>${esc(operator)}</span>
-        <button id="admin-logout" class="admin-text-button" type="button">${prototypeIcon('arrow')}退出</button>
+        <button data-telemetry-id="main.button-031" id="admin-logout" class="admin-text-button" type="button">${prototypeIcon('arrow')}退出</button>
       </div>
     </header>
     <div id="admin-main" class="admin-main"><p id="admin-page-error" class="admin-dashboard-alert" role="alert" hidden></p>${content}</div>
@@ -515,6 +527,7 @@ async function renderRoute() {
   if(requested==='/terms'||requested==='/data-policy'){await renderDataPolicyPage(api,shell,()=>token===epoch,requested==='/terms'?'terms':'privacy');return;}
   if(requested==='/billing/prices'){billingPriceAdmin=new BillingPriceAdminPage(api,shell,()=>token===epoch,identity);await billingPriceAdmin.render();return;}
   if(requested==='/billing/task-refunds'){taskRefundAdmin=new TaskRefundAdminPage(api,shell,()=>token===epoch,identity);await taskRefundAdmin.render();return;}
+  if(requested==='/admin/behavior'){adminBehavior?.dispose();adminBehavior=new AdminBehaviorPage(api,adminShell,()=>token===epoch);await adminBehavior.render();return;}
   if(requested==='/admin/dashboard'){adminDashboard=new AdminDashboardPage(api,adminShell,()=>token===epoch);await adminDashboard.render();return;}
   if(requested==='/account'||requested.startsWith('/account?')||requested==='billing'||requested.startsWith('billing?')||requested.startsWith('payment/') ){
     const query=new URLSearchParams(requested.split('?')[1]??'');
@@ -578,7 +591,7 @@ async function renderRoute() {
     renderProject(project, projectQuery.get('step') === 'details' ? 'details' : 'materials',projectQuery);
   } catch (error) {
     if (token !== epoch) return;
-    shell(`${projectBackLink()}<div class="empty-state"><h1>项目暂时无法打开</h1><p>${esc(friendlyError(error,'read'))}</p><button class="button secondary" id="retry-project">重新加载</button></div><p id="page-error" role="alert" hidden></p>`, projectShellSection);
+    shell(`${projectBackLink()}<div class="empty-state"><h1>项目暂时无法打开</h1><p>${esc(friendlyError(error,'read'))}</p><button data-telemetry-id="main.button-032" class="button secondary" id="retry-project">重新加载</button></div><p id="page-error" role="alert" hidden></p>`, projectShellSection);
     document.querySelector('#retry-project')!.addEventListener('click', () => { void renderRoute(); });
   }
 }
@@ -587,9 +600,9 @@ function renderNew(handoffQuery=new URLSearchParams()) {
   const value = blankDraft();
   value.update_details!.supplementary_notes = DEFAULT_UPDATE_SUPPLEMENTARY_NOTES;
   const creationRequestId=crypto.randomUUID();
-  shell(`<div class="page-head"><div><div class="eyebrow">PROSPECTUS WORKSPACE</div><h1>更新募集说明书</h1><p>先保存项目，再上传历史／参考募集书并填写原稿信息。</p></div><a class="btn secondary" href="#tasks">查看任务进度与结果</a></div>${workspaceSteps(1)}<div id="business-handoff"></div>
-    <form id="create-form" class="update-form"><div class="workspace-layout authoring-workspace"><section class="panel form-panel form-card">${updateFormFields(value, true)}
-    <p id="page-error" class="form-message" role="alert" hidden></p><div class="form-actions"><button class="button primary" type="submit">创建项目，继续提供材料</button><a class="button secondary" href="#/">取消</a></div><p class="field-hint">创建项目只保存信息；添加材料和补充要求后，由你明确开始任务。</p></section></div></form>`, 'new');
+  shell(`<div class="page-head"><div><div class="eyebrow">PROSPECTUS WORKSPACE</div><h1>更新募集说明书</h1><p>先保存项目，再上传历史／参考募集书并填写原稿信息。</p></div><a data-telemetry-id="main.a-033" class="btn secondary" href="#tasks">查看任务进度与结果</a></div>${workspaceSteps(1)}<div id="business-handoff"></div>
+    <form data-telemetry-id="main.form-034" id="create-form" class="update-form"><div class="workspace-layout authoring-workspace"><section class="panel form-panel form-card">${updateFormFields(value, true)}
+    <p id="page-error" class="form-message" role="alert" hidden></p><div class="form-actions"><button data-telemetry-id="main.button-035" class="button primary" type="submit">创建项目，继续提供材料</button><a data-telemetry-id="main.a-036" class="button secondary" href="#/">取消</a></div><p class="field-hint">创建项目只保存信息；添加材料和补充要求后，由你明确开始任务。</p></section></div></form>`, 'new');
   const handoffEpoch=epoch;void mountBusinessHandoff(api,document.querySelector<HTMLElement>('#business-handoff')!,handoffQuery,()=>handoffEpoch===epoch);
   const form = document.querySelector<HTMLFormElement>('#create-form')!;
   bindUpdateForm(form, () => { newDirty = true; }, value.update_details);
@@ -618,7 +631,7 @@ function renderReviewProjectDetails(project: Dto<'ProjectResponse'>, query: URLS
   const returnQuery = withProjectContext(new URLSearchParams({ tab: query.get('review_tab') === 'results' ? 'results' : 'materials' }));
   const reportId = query.get('review_report_id'); if (reportId) returnQuery.set('report_id', reportId);
   const returnHref = `#/projects/${encodeURIComponent(project.project_id)}/review?${returnQuery}`;
-  shell(`<div class="review-workspace"><header class="review-header"><div><p class="review-kicker">PROSPECTUS REVIEW</p><h1 id="project-heading" title="${esc(project.name)}">${esc(project.name)}</h1><p>补充复核所需的项目信息，保存后用于下一次明确执行。</p></div><span class="save-badge" id="save-state" role="status">已保存</span></header>${workspaceSteps(1,'复核流程')}<form id="draft-form" class="review-panel review-create"><h2>编辑复核项目信息</h2><p class="review-muted">修改后自动保存，已开始的任务保持原输入。</p>${reviewProjectFields(project)}<p id="page-error" class="form-message" role="alert" hidden></p><div id="conflict-panel" class="conflict-panel" hidden><p>其他页面已修改项目信息；当前填写仍保留，请核对后加载最新资料。</p><button class="button secondary" type="button" id="reload-draft">放弃本页修改并加载最新资料</button></div><div class="form-actions"><button id="save-draft" class="button secondary" type="submit" disabled>保存修改</button><span class="muted" id="saved-time">${esc(date(project.updated_at))} 保存</span><a class="btn primary" href="${esc(returnHref)}">返回复核工作区</a></div></form></div>`, 'review');
+  shell(`<div class="review-workspace"><header class="review-header"><div><p class="review-kicker">PROSPECTUS REVIEW</p><h1 id="project-heading" title="${esc(project.name)}">${esc(project.name)}</h1><p>补充复核所需的项目信息，保存后用于下一次明确执行。</p></div><span class="save-badge" id="save-state" role="status">已保存</span></header>${workspaceSteps(1,'复核流程')}<form data-telemetry-id="main.form-037" id="draft-form" class="review-panel review-create"><h2>编辑复核项目信息</h2><p class="review-muted">修改后自动保存，已开始的任务保持原输入。</p>${reviewProjectFields(project)}<p id="page-error" class="form-message" role="alert" hidden></p><div id="conflict-panel" class="conflict-panel" hidden><p>其他页面已修改项目信息；当前填写仍保留，请核对后加载最新资料。</p><button data-telemetry-id="main.button-038" class="button secondary" type="button" id="reload-draft">放弃本页修改并加载最新资料</button></div><div class="form-actions"><button data-telemetry-id="main.button-039" id="save-draft" class="button secondary" type="submit" disabled>保存修改</button><span class="muted" id="saved-time">${esc(date(project.updated_at))} 保存</span><a data-telemetry-id="main.a-040" class="btn primary" href="${esc(returnHref)}">返回复核工作区</a></div></form></div>`, 'review');
   const form = document.querySelector<HTMLFormElement>('#draft-form')!;
   bindReviewProjectFields(form, value => draft?.edit({ ...value, issuer_name: value.issuer_name ?? '' }),project);
   form.addEventListener('submit', event => { event.preventDefault(); void draft?.save(); });
@@ -635,21 +648,21 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
     {auditPdfGate: project.kind === 'update', auditOnly: project.update_details?.authoring_mode === 'unified_v1'});
   materialProcessing.setVisible(document.visibilityState === 'visible');
   const value = { ...draft.fields, kind: project.kind, issuer_name: draft.fields.issuer_name || null };
-  shell(`${projectListContext()?projectBackLink():''}<div class="page-head"><div><div class="eyebrow">PROSPECTUS WORKSPACE</div><h1 id="project-heading" title="${esc(project.name)}">${esc(project.name)}</h1><p>提供项目材料和要求，在同一个工作区完成募集书更新。</p></div><div class="heading-actions"><span class="save-badge" id="save-state" role="status">已保存</span>${project.source_project_id?`<a class="text-button" href="#/projects/${encodeURIComponent(project.source_project_id)}">返回原项目</a>`:'<button class="text-button" type="button" id="delete-project">删除项目</button>'}</div></div>
+  shell(`${projectListContext()?projectBackLink():''}<div class="page-head"><div><div class="eyebrow">PROSPECTUS WORKSPACE</div><h1 id="project-heading" title="${esc(project.name)}">${esc(project.name)}</h1><p>提供项目材料和要求，在同一个工作区完成募集书更新。</p></div><div class="heading-actions"><span class="save-badge" id="save-state" role="status">已保存</span>${project.source_project_id?`<a data-telemetry-id="main.a-041" class="text-button" href="#/projects/${encodeURIComponent(project.source_project_id)}">返回原项目</a>`:'<button data-telemetry-id="main.button-042" class="text-button" type="button" id="delete-project">删除项目</button>'}</div></div>
     <div id="workspace-steps">${workspaceSteps(step === 'details' ? 1 : 2)}</div>
-    <p id="page-error" class="form-message" role="alert" hidden></p><div id="conflict-panel" class="conflict-panel" hidden><p>当前输入未覆盖其他页面的修改。可以复制保留输入，再加载最新资料。</p><button class="button secondary" type="button" id="reload-draft">放弃当前输入并加载最新资料</button></div>
+    <p id="page-error" class="form-message" role="alert" hidden></p><div id="conflict-panel" class="conflict-panel" hidden><p>当前输入未覆盖其他页面的修改。可以复制保留输入，再加载最新资料。</p><button data-telemetry-id="main.button-043" class="button secondary" type="button" id="reload-draft">放弃当前输入并加载最新资料</button></div>
     <div class="workspace-layout authoring-workspace"><div class="workspace-main">
-      <form id="draft-form" class="update-form" ${step === 'materials' ? 'hidden' : ''}><section class="panel form-card"><p class="field-hint">修改后自动保存；未确定的选填内容可留空。</p>${updateFormFields(value)}
-      <div class="form-actions"><button id="save-draft" class="button secondary" type="submit" disabled>保存修改</button><span class="muted" id="saved-time">${esc(date(project.updated_at))} 保存</span></div></section><div class="form-footer"><a href="#tasks">查看任务进度与结果</a><button id="continue-materials" type="button" class="btn primary">保存并继续 ${prototypeIcon('arrow')}</button></div></form>
+      <form data-telemetry-id="main.form-044" id="draft-form" class="update-form" ${step === 'materials' ? 'hidden' : ''}><section class="panel form-card"><p class="field-hint">修改后自动保存；未确定的选填内容可留空。</p>${updateFormFields(value)}
+      <div class="form-actions"><button data-telemetry-id="main.button-045" id="save-draft" class="button secondary" type="submit" disabled>保存修改</button><span class="muted" id="saved-time">${esc(date(project.updated_at))} 保存</span></div></section><div class="form-footer"><a data-telemetry-id="main.a-046" href="#tasks">查看任务进度与结果</a><button data-telemetry-id="main.button-047" id="continue-materials" type="button" class="btn primary">保存并继续 ${prototypeIcon('arrow')}</button></div></form>
       <div id="workspace-materials" ${step === 'details' ? 'hidden' : ''}><div id="business-handoff"></div>
-        <div class="project-strip"><span>${prototypeIcon('file')}全文更新</span><button id="edit-project-details" class="text-btn" type="button">编辑项目信息</button><span id="workspace-material-count">正在读取材料…</span></div>
+        <div class="project-strip"><span>${prototypeIcon('file')}全文更新</span><button data-telemetry-id="main.button-048" id="edit-project-details" class="text-btn" type="button">编辑项目信息</button><span id="workspace-material-count">正在读取材料…</span></div>
         <div id="workspace-progress"></div><div id="prospectus-panel"></div>
-    <details id="project-materials-details" class="project-materials-details" open><summary>项目信息与材料 <span id="materials-state-label">开始编制前可补充</span></summary><section class="panel materials-panel" aria-labelledby="materials-title"><div class="panel-heading materials-heading"><div><h2 id="materials-title">提供项目材料</h2><p class="muted" id="materials-state-description">请在开始编制前补齐材料；开始后材料锁定，仅可查看。</p><p class="muted material-upload-guidance">按分区添加材料。单份不超过 100 MB，每个项目最多 60 份、合计 500 MB。相同分区重复上传相同内容会复用已保存版本。</p></div><button class="button secondary" type="button" data-refresh-materials>刷新已保存材料</button></div>
+    <details id="project-materials-details" class="project-materials-details" open><summary data-telemetry-id="main.summary-049">项目信息与材料 <span id="materials-state-label">开始编制前可补充</span></summary><section class="panel materials-panel" aria-labelledby="materials-title"><div class="panel-heading materials-heading"><div><h2 id="materials-title">提供项目材料</h2><p class="muted" id="materials-state-description">请在开始编制前补齐材料；开始后材料锁定，仅可查看。</p><p class="muted material-upload-guidance">按分区添加材料。单份不超过 100 MB，每个项目最多 60 份、合计 500 MB。相同分区重复上传相同内容会复用已保存版本。</p></div><button data-telemetry-id="main.button-050" class="button secondary" type="button" data-refresh-materials>刷新已保存材料</button></div>
     <aside class="authoring-preparation-guide" data-authoring-preparation-guide hidden aria-label="准备本轮材料与要求"><strong data-authoring-preparation-title hidden>准备下一轮募集书</strong><div data-next-authoring-summary hidden></div></aside>
     <p id="material-recovery-status" class="material-recovery-status" role="status"></p><fieldset id="material-editing" aria-label="项目材料" disabled><div id="material-partitions">${renderMaterialPartitions(project.project_id)}</div></fieldset>
     <p class="material-policy-note" id="upload-policy-note"></p><p class="material-footnote material-upload-guidance">选中文件后立即上传；未成功的文件可单独重试。</p></section><div id="project-conversation-root" hidden></div></details>
         <div id="execution-root"></div>
-        <div class="form-footer authoring-actions"><button type="button" class="btn secondary" id="previous-details">上一步</button><div id="execution-actions"></div></div>
+        <div class="form-footer authoring-actions"><button data-telemetry-id="main.button-051" type="button" class="btn secondary" id="previous-details">上一步</button><div id="execution-actions"></div></div>
       </div></div></div>`, projectSection('workspace'));
   const prospectusEpoch=epoch;
   prospectusPanel=new ProspectusPanel(api,project.project_id,document.querySelector<HTMLElement>('#prospectus-panel')!,async()=>{
@@ -888,7 +901,7 @@ function updateProcessingRows(projectId: string) {
 function materialDeleteControl(id:string) {
   return prospectusPanel?.state?.versions.some(v=>v.material_id===id)
     ? '<span class="muted">在上方募集书版本卡管理</span>'
-    : `<button type="button" class="text-button" data-delete-material="${esc(id)}">删除</button>`;
+    : `<button data-telemetry-id="main.button-052" type="button" class="text-button" data-delete-material="${esc(id)}">删除</button>`;
 }
 
 function renderUploadRow(upload: LocalUpload) {
@@ -897,20 +910,20 @@ function renderUploadRow(upload: LocalUpload) {
   const progress = Math.min(uploadSize(upload), upload.sentBytes);
   const confirmation=(upload.restored||!upload.file)&&['failed','cancelled','uncertain'].includes(upload.phase);
   const controls = upload.needsReplacement
-    ? `<button type="button" class="bb-upload-action text-button" data-upload-action="replace" data-upload-key="${esc(upload.key)}">选择其他文件</button>`
+    ? `<button data-telemetry-id="main.button-053" type="button" class="bb-upload-action text-button" data-upload-action="replace" data-upload-key="${esc(upload.key)}">选择其他文件</button>`
     : confirmation
-    ? `<button type="button" class="bb-upload-action bb-upload-action--primary text-button" data-upload-action="retry" data-upload-key="${esc(upload.key)}">确认原上传</button>${upload.needsFile?`<button type="button" class="bb-upload-action text-button" data-upload-action="reselect" data-upload-key="${esc(upload.key)}" aria-label="为${esc(uploadName(upload))}重新选择原文件">重新选择原文件继续</button>`:''}`
+    ? `<button data-telemetry-id="main.button-054" type="button" class="bb-upload-action bb-upload-action--primary text-button" data-upload-action="retry" data-upload-key="${esc(upload.key)}">确认原上传</button>${upload.needsFile?`<button data-telemetry-id="main.button-055" type="button" class="bb-upload-action text-button" data-upload-action="reselect" data-upload-key="${esc(upload.key)}" aria-label="为${esc(uploadName(upload))}重新选择原文件">重新选择原文件继续</button>`:''}`
     : upload.phase === 'failed' || upload.phase === 'cancelled'
-    ? `<button type="button" class="bb-upload-action bb-upload-action--primary text-button" data-upload-action="retry" data-upload-key="${esc(upload.key)}">重试此文件</button>`
+    ? `<button data-telemetry-id="main.button-056" type="button" class="bb-upload-action bb-upload-action--primary text-button" data-upload-action="retry" data-upload-key="${esc(upload.key)}">重试此文件</button>`
     : upload.phase === 'uncertain'
-      ? `<button type="button" class="bb-upload-action bb-upload-action--primary text-button" data-upload-action="retry" data-upload-key="${esc(upload.key)}">重试保存</button>`
+      ? `<button data-telemetry-id="main.button-057" type="button" class="bb-upload-action bb-upload-action--primary text-button" data-upload-action="retry" data-upload-key="${esc(upload.key)}">重试保存</button>`
       : active
-        ? `<button type="button" class="bb-upload-action text-button" data-upload-action="cancel" data-upload-key="${esc(upload.key)}">${upload.sentBytes >= uploadSize(upload) ? '停止等待' : '取消此文件'}</button>`
+        ? `<button data-telemetry-id="main.button-058" type="button" class="bb-upload-action text-button" data-upload-action="cancel" data-upload-key="${esc(upload.key)}">${upload.sentBytes >= uploadSize(upload) ? '停止等待' : '取消此文件'}</button>`
         : '';
   const canRemove = upload.phase === 'persisted' && upload.material
     ? materialDeleteControl(upload.material.material_id)
     : ['failed', 'cancelled', 'uncertain'].includes(upload.phase)
-    ? `<button type="button" class="text-button" data-upload-action="remove" data-upload-key="${esc(upload.key)}">移除此行</button>`
+    ? `<button data-telemetry-id="main.button-059" type="button" class="text-button" data-upload-action="remove" data-upload-key="${esc(upload.key)}">移除此行</button>`
     : '';
   const processing = upload.phase === 'persisted' && upload.material ? (materialProcessing?.render(upload.material) ?? '') : '';
   return uploadFileRowHtml({tag:'li',attributes:`data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"`,filename:upload.phase==='persisted'&&upload.material?upload.material.filename:uploadName(upload),metadata:roleLabel(upload.role)+' · '+formatBytes(uploadSize(upload)),progress:upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),showProgress,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase),status:uploadStatus(upload),actions:controls+canRemove,details:processing+(upload.material?sourceFields(upload.material,draft?.fields.update_details.source_prospectuses,draft?.fields.update_details.reporting_cutoff??null):'')+(upload.phase==='persisted'&&upload.material?materialPeriodHintSlot(upload.material,draft?.fields.update_details.reporting_cutoff??null):'')});
@@ -949,7 +962,7 @@ function renderMaterialPartitions(projectId: string) {
       ? '.docx'
       : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
     const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${materialDeleteControl(material.material_id)}</div></li>`).join('');
-    const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" ${partition.optional ? `aria-describedby="material-formats-${index}"` : ''} data-upload-role="${esc(role.code)}"/></label>` : '';
+    const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input data-telemetry-id="main.input-060" id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" ${partition.optional ? `aria-describedby="material-formats-${index}"` : ''} data-upload-role="${esc(role.code)}"/></label>` : '';
     return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
   }).join('')}</ul></section>`;
   }).join('');
@@ -1075,7 +1088,7 @@ function restoreUploadRows(projectId:string){
 }
 function reselectUploadFile(upload:LocalUpload,replace=false){
   if(uploadReselectInputs.has(upload.key))return;
-  const input=document.createElement('input');input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=upload.role==='historical'||upload.role==='reference'?'.docx':'.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+  const input=document.createElement('input'); input.dataset.telemetryId = "main.runtime-065";input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=upload.role==='historical'||upload.role==='reference'?'.docx':'.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
   const clear=()=>{input.remove();if(uploadReselectInputs.get(upload.key)===input)uploadReselectInputs.delete(upload.key);};
   input.addEventListener('cancel',clear,{once:true});
   input.addEventListener('change',async()=>{
