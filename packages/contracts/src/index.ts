@@ -1,3 +1,4 @@
+export * from './legacy-office-upload.js';
 export * from './recovery-capture.js';
 import { NewPasswordSchema } from './password-policy.js';
 export * from './password-policy.js';
