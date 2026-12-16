@@ -33,7 +33,7 @@ export function scannedPageImageCoverage(
   return Math.min(1, covered / pageArea);
 }
 
-async function check(path: string): Promise<boolean> {
+async function check(path: string, allowScanned = false): Promise<boolean> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const bytes = await readFile(path);
   const loading = pdfjs.getDocument({
@@ -44,6 +44,7 @@ async function check(path: string): Promise<boolean> {
   try {
     const document = await loading.promise as PdfDocument;
     if (document.numPages < 1 || document.numPages > 10_000) throw new Error('Invalid PDF page count');
+    let scanned = false;
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number);
       try {
@@ -51,21 +52,21 @@ async function check(path: string): Promise<boolean> {
         const area = Math.abs((page.view[2]! - page.view[0]!) * (page.view[3]! - page.view[1]!));
         const coverage = area > 0 ? scannedPageImageCoverage(operators, pdfjs.OPS as Record<string, number>, area) : 0;
         // A page-sized raster remains a scan even when OCR adds a text layer.
-        if (coverage >= 0.8) return true;
+        if (coverage >= 0.8) { if (!allowScanned) return true; scanned = true; }
         if (coverage >= 0.65) {
           const text = await page.getTextContent();
           const chars = text.items.reduce((count, item) => count + (item.str?.trim().length ?? 0), 0);
           const invisibleText = operators.fnArray.some((op, index) =>
             op === pdfjs.OPS.setTextRenderingMode && operators.argsArray[index]?.[0] === 3);
-          if (chars < 30 || invisibleText) return true;
+          if (chars < 30 || invisibleText) { if (!allowScanned) return true; scanned = true; }
         }
       } finally { page.cleanup(); }
     }
-    return false;
+    return scanned;
   } finally { await loading.destroy(); }
 }
 
-check(workerData.path as string).then(
+check(workerData.path as string, workerData.allowScanned === true).then(
   scanned => parentPort?.postMessage({ scanned }),
   () => parentPort?.postMessage({ failed: true })
 );
