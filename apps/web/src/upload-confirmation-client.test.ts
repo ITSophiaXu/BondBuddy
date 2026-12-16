@@ -32,3 +32,11 @@ test('terminal server inspection error preserves its original public reason with
  const f=fixture([response({code:'MATERIAL_UNREADABLE',field_errors:[{field:'material_upload',code:'document_structure_invalid'}],correlation_id:'original-error'},422)]);
  try{await assert.rejects(f.api.completeUpload('project','original',declaration),(e:any)=>e instanceof ApiError&&e.code==='MATERIAL_UNREADABLE'&&e.details.correlationId==='original-error');assert.equal(f.calls.length,1);}finally{f.restore();}
 });
+
+test('DOC completion accepts a source-bound DOCX after conversion and rejects a different source',async()=>{
+ const converted={...material,filename:'synthetic.docx',byte_size:120,sha256:'b'.repeat(64),source_document:{filename:'synthetic.doc',media_type:'application/msword',...declaration,converter_version:'legacy-docx-v1'}};
+ const f=fixture([response({status:'confirming',upload_id:'original',processing_stage:'converting'},202),response(converted)]);
+ try{assert.deepEqual(await f.api.completeUpload('project','original',declaration),converted);}finally{f.restore();}
+ const wrong=fixture([response({...converted,source_document:{...converted.source_document,sha256:'c'.repeat(64)}})]);
+ try{await assert.rejects(wrong.api.completeUpload('project','original',declaration),ApiError);}finally{wrong.restore();}
+});

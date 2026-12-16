@@ -27,7 +27,7 @@ type Tombstone = {
   id: string;
   owner_user_id: string;
   project_id: string;
-  object_kind: 'material' | 'orphan_upload';
+  object_kind: 'material' | 'material_source' | 'orphan_upload' | 'conversion_upload';
   material_id: string | null;
   material_version: number | null;
   upload_id: string | null;
@@ -116,6 +116,13 @@ async function queueExpiredOrphans(
         VALUES($1,$2,$3,'orphan_upload',$4,$5,lower($6),$7,$8)`,
         [tombstoneId, upload.owner_user_id, upload.project_id, upload.id, upload.object_key,
           upload.sha256.trim(), now, upload.purge_after]);
+      const converted=(await client.query('SELECT conversion_result FROM bb_upload_confirmations WHERE owner_user_id=$1 AND upload_id=$2',[upload.owner_user_id,upload.id])).rows[0]?.conversion_result;
+      if(converted?.object_key&&converted?.sha256){
+        await lockStorageObject(client,upload.owner_user_id,converted.object_key);
+        const used=(await client.query('SELECT 1 FROM bb_material_versions WHERE owner_user_id=$1 AND object_key=$2',[upload.owner_user_id,converted.object_key])).rowCount;
+        const pinned=(await client.query('SELECT bb_upload_confirmation_bytes_pinned($1,$2) pinned',[upload.owner_user_id,converted.object_key])).rows[0]?.pinned;
+        if(!used&&!pinned)await client.query(`INSERT INTO bb_storage_tombstones(id,owner_user_id,project_id,object_kind,upload_id,object_key,sha256,requested_at,eligible_at) VALUES($1,$2,$3,'conversion_upload',$4,$5,$6,$7,$8) ON CONFLICT(object_key) DO NOTHING`,[uid(),upload.owner_user_id,upload.project_id,upload.id,converted.object_key,converted.sha256,now,upload.purge_after]);
+      }
       await client.query(`INSERT INTO bb_outbox
         (id,owner_user_id,aggregate_type,aggregate_id,event_type,payload)
         VALUES($1,$2,'upload',$3,'upload.orphan_purge_requested',$4)`,
@@ -136,7 +143,7 @@ async function recordDueMaterialDeadlines(
       WITH due AS (
         SELECT t.id
           FROM bb_storage_tombstones t
-         WHERE t.object_kind='material' AND t.state='pending' AND t.eligible_at IS NULL
+         WHERE t.object_kind IN ('material','material_source') AND t.state='pending' AND t.eligible_at IS NULL
            AND t.requested_at + ($1::integer * interval '1 day') <= $2::timestamptz
            AND ($3::text IS NULL OR t.owner_user_id=$3)
          ORDER BY t.requested_at,t.id
@@ -155,6 +162,7 @@ async function recordDueMaterialDeadlines(
 
 async function isPinned(client: Pool | PoolClient, tombstone: Pick<Tombstone, 'owner_user_id' | 'project_id' | 'material_id' | 'material_version' | 'object_key'>) {
   if ((await client.query('SELECT bb_upload_confirmation_bytes_pinned($1,$2) pinned',[tombstone.owner_user_id,tombstone.object_key])).rows[0]?.pinned===true) return true;
+  if((await client.query('SELECT bb_material_source_bytes_pinned($1,$2) pinned',[tombstone.owner_user_id,tombstone.object_key])).rows[0]?.pinned)return true;
   if (!tombstone.material_id || tombstone.material_version === null) return false;
   // input_revision is the canonical immutable material snapshot. Runs, artifacts and bound observability
   // snapshots point back to it, so retaining the revision also retains every material byte it names.
@@ -169,13 +177,13 @@ async function countEligiblePinnedTombstones(pool: Pool, policy: StorageLifecycl
     SELECT count(*)::integer AS count FROM (
       SELECT t.id
         FROM bb_storage_tombstones t
-       WHERE t.object_kind='material' AND t.state='pending'
+       WHERE t.object_kind IN ('material','material_source') AND t.state='pending'
          AND t.eligible_at IS NOT NULL AND t.eligible_at <= $1::timestamptz
          AND (t.retry_after IS NULL OR t.retry_after <= $1::timestamptz)
          AND t.requested_at + ($2::integer * interval '1 day') <= $1::timestamptz
          AND ($3::text IS NULL OR t.owner_user_id=$3)
          AND (bb_material_bytes_pinned(t.owner_user_id,t.project_id,t.material_id,t.material_version)
-              OR bb_upload_confirmation_bytes_pinned(t.owner_user_id,t.object_key))
+              OR bb_upload_confirmation_bytes_pinned(t.owner_user_id,t.object_key) OR bb_material_source_bytes_pinned(t.owner_user_id,t.object_key))
        ORDER BY t.eligible_at,t.requested_at,t.id
        LIMIT $4
     ) AS bounded_pins`, [now, policy.materialRetentionDays, scopeParam(policy.ownerScope), batchSize]);
@@ -199,12 +207,13 @@ async function claimReadyTombstones(
          AND (t.state='pending' OR (t.state='claimed' AND t.lease_until <= $1::timestamptz))
          AND ($2::text IS NULL OR t.owner_user_id=$2)
          AND NOT bb_upload_confirmation_bytes_pinned(t.owner_user_id,t.object_key)
+         AND NOT bb_material_source_bytes_pinned(t.owner_user_id,t.object_key)
          AND (
-           (t.object_kind='material'
+           (t.object_kind IN ('material','material_source')
             AND t.requested_at + ($3::integer * interval '1 day') <= $1::timestamptz
             AND NOT bb_material_bytes_pinned(t.owner_user_id,t.project_id,t.material_id,t.material_version))
            OR
-           (t.object_kind='orphan_upload' AND u.expires_at + ($4::integer * interval '1 hour') <= $1::timestamptz)
+           (t.object_kind IN ('orphan_upload','conversion_upload') AND u.expires_at + ($4::integer * interval '1 hour') <= $1::timestamptz)
          )
        ORDER BY t.eligible_at,t.requested_at,t.id
        LIMIT $5

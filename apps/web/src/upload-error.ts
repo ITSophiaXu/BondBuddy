@@ -6,13 +6,14 @@ export class InvalidUploadFileError extends UserFacingError {}
 export function uploadNeedsReplacement(error: unknown): boolean {
   if (error instanceof InvalidUploadFileError) return true;
   if (!(error instanceof ApiError)) return false;
-  return ['MATERIAL_FORMAT_UNSUPPORTED','MATERIAL_CONTENT_MISMATCH','MATERIAL_ENCRYPTED'].includes(error.code)
+  return ['MATERIAL_FORMAT_UNSUPPORTED','MATERIAL_CONTENT_MISMATCH','MATERIAL_ENCRYPTED','MATERIAL_CONVERSION_FAILED'].includes(error.code)
     || error.code === 'MATERIAL_UNREADABLE' && ['size_limit','encrypted_content','content_mismatch','unsupported_content','structure_invalid','external_link_invalid','scanned_pdf'].includes(String(error.details.uploadReason));
 }
 
 export function uploadErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return friendlyError(error, 'save');
   const reference = errorReference(error);
+  if(error.code==='MATERIAL_CONVERSION_FAILED')return `旧版 Word 自动转换未完成。请用 Word 或 WPS 打开文件，另存为 .docx 后重新上传；请勿仅修改后缀。${reference}`;
   if (error.code === 'MATERIAL_UNREADABLE') {
     switch (error.details.uploadReason) {
       case 'scanned_pdf':
@@ -41,7 +42,7 @@ export function uploadErrorMessage(error: unknown): string {
   }
   if (error.code === 'MATERIAL_CONTENT_MISMATCH') return `文件内容校验与声明不一致，尚未保存。请核对所选文件。${reference}`;
   if (error.code === 'MATERIAL_ENCRYPTED') return `服务器无法读取加密文件。请提供可读取的副本。${reference}`;
-  if (error.code === 'MATERIAL_FORMAT_UNSUPPORTED') return error.details.legacyOfficeUpload || error.details.prospectusDocxOnly
+  if (error.code === 'MATERIAL_FORMAT_UNSUPPORTED') return error.details.legacyOfficeUpload || error.details.prospectusDocxOnly || error.details.updateProspectusWord
     ? friendlyError(error, 'save') : `服务器暂不支持此文件格式。${reference}`;
   if (error.code === 'VALIDATION_FAILED') return `上传请求不符合限制或会话已过期，请核对文件大小后重试。${reference}`;
   return friendlyError(error, 'save');
