@@ -8,7 +8,7 @@ import {cachedUploadVersion,boundedVersion} from './upload-integrity.js';
 import {configuredUploadInspectionException,uploadInspectionExceptionMatches} from './upload-inspection-exception.js';
 
 export type UploadConfirmationLease={id:string;owner:string;projectId:string;uploadId:string;token:string;requestId:string;traceId:string;declaration:UploadDeclaration;upload:any;excepted:boolean;attempts:number};
-const pending=(uploadId:string)=>({status:'confirming' as const,upload_id:uploadId});
+const pending=(uploadId:string,doc=false)=>({status:'confirming' as const,upload_id:uploadId,...(doc?{processing_stage:'converting' as const}:{})});
 function restoreError(e:any):Problem{
   return new Problem(e.status,e.code,e.message,e.uploadReason,e.uploadDetail);
 }
@@ -72,7 +72,7 @@ export async function requestUploadConfirmation(pool:Pool,blobs:PrivateBlobs,own
     return (await client.query(`INSERT INTO bb_upload_confirmations(upload_id,owner_user_id,project_id,outbox_id,object_key,sha256,byte_size,inspection_excepted,upload_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[uploadId,owner,projectId,outbox,u.object_key,b.sha256,b.byte_size,excepted,{object_key:u.object_key,role:u.role,filename:u.filename,declared_media_type:u.declared_media_type,upload_transport:u.upload_transport}])).rows[0];
   });
   if(c.state==='failed')throw restoreError(c.error);
-  if(c.state!=='completed')return {statusCode:202 as const,body:pending(uploadId)};
+  if(c.state!=='completed')return {statusCode:202 as const,body:pending(uploadId,c.upload_identity?.declared_media_type==='application/msword')};
   if(!Value.Check(schemas.MaterialResponse,c.result))throw new Problem(503,'DATA_UNAVAILABLE','Upload result is unavailable');
   const m=(await pool.query('SELECT * FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2 AND id=$3 AND version=$4 AND deleted_at IS NULL',[owner,projectId,c.result.material_id,c.result.material_version])).rows[0];
   if(!m)throw missing();
@@ -143,7 +143,7 @@ export async function processUploadConfirmation(pool:Pool,blobs:PrivateBlobs,lea
     return 'completed' as const;
   }catch(error){
     const e=safeError(error);
-    const retry=e.status>=500&&lease.attempts<12;
+    const retry=e.status>=500&&lease.attempts<(lease.upload.declared_media_type==='application/msword'?36:12);
     const changed=await transaction(pool,async client=>{
       try{
         // A deleted project must still receive its durable rejection; lock its

@@ -1221,10 +1221,10 @@ export function createServer(settings: Settings = {}) {
       await client.query("UPDATE bb_uploads SET state='received',received_sha256=$2,received_bytes=$3 WHERE id=$1",
         [upload.id,b.source_sha256,source.byte_size]);
       const saved=(await client.query(`INSERT INTO bb_material_versions
-        (id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state,signature_assessment)
-        VALUES($1,1,$2,$3,$4,'historical',$5,$6,$7,$8,$9,'persisted',$10::jsonb) RETURNING *`,
+        (id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state,signature_assessment,source_document)
+        VALUES($1,1,$2,$3,$4,'historical',$5,$6,$7,$8,$9,'persisted',$10::jsonb,$11::jsonb) RETURNING *`,
         [materialId,user,id,upload.id,source.filename,source.media_type,source.byte_size,b.source_sha256,upload.object_key,
-          signatureAssessment===null?null:JSON.stringify(signatureAssessment)])).rows[0];
+          signatureAssessment===null?null:JSON.stringify(signatureAssessment),source.source_document?JSON.stringify(source.source_document):null])).rows[0];
       await client.query("UPDATE bb_uploads SET state='completed' WHERE id=$1",[upload.id]);
       await client.query('UPDATE bb_material_role_copy_receipts SET material_id=$2,completed_at=now() WHERE id=$1',[receipt.id,materialId]);
       await registerUploadedProspectus(client,user,id,saved,copyProject.update_details?.authoring_mode==='unified_v1');
@@ -1312,7 +1312,8 @@ export function createServer(settings: Settings = {}) {
     const user=await owner(request),id=param(request,'project_id'),uploadId=param(request,'upload_id'),b=body<{byte_size:number;sha256:string}>(request);
     const traceId=uid();
     try {
-      if(String(request.headers.prefer??'').split(',').some(v=>v.trim()==='respond-async')){
+      const storedUpload=(await db().query('SELECT u.declared_media_type,p.kind FROM bb_uploads u JOIN bb_projects p ON p.owner_user_id=u.owner_user_id AND p.id=u.project_id WHERE u.owner_user_id=$1 AND u.project_id=$2 AND u.id=$3',[user,id,uploadId])).rows[0];
+      if(storedUpload?.declared_media_type==='application/msword'&&storedUpload?.kind==='update'||String(request.headers.prefer??'').split(',').some(v=>v.trim()==='respond-async')){
         const result=await requestUploadConfirmation(db(),blob(),user,id,uploadId,b,request.id,uploadInspectionException,traceId);
         reply.header('Cache-Control','no-store');
         if(result.statusCode===202)reply.header('Retry-After','2');
@@ -1337,6 +1338,14 @@ export function createServer(settings: Settings = {}) {
       throw new Problem(503,'DATA_UNAVAILABLE','Material storage is temporarily unavailable');
     }
     return materialDto(m);
+  });
+  app.get('/api/v1/projects/:project_id/materials/:material_id/original',{schema:{querystring:schemas.MaterialVersionQuery}},async(request,reply)=>{
+    const version=(request.query as {version?:string}).version;
+    const m=await material(db(),await owner(request),param(request,'project_id'),param(request,'material_id'),version?Number(version):undefined);
+    if(!m.source_document)throw missing();
+    const original=m.source_document;
+    await transaction(db(),client=>recordOperation(client,{owner:m.owner_user_id,projectId:m.project_id,requestId:request.id,traceId:request.id,kind:'material_download',status:'submitted'}));
+    return sendMaterial(reply,db(),blob(),{...m,filename:original.filename,media_type:original.media_type,byte_size:original.byte_size,sha256:original.sha256,object_key:original.object_key});
   });
   app.get('/api/v1/projects/:project_id/materials/:material_id/download',{schema:{querystring:schemas.MaterialVersionQuery}},async (request,reply)=>{
     const version=(request.query as {version?:string}).version;

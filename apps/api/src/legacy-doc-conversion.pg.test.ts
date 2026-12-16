@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Pool} from 'pg';
+import {BlobServiceClient} from '@azure/storage-blob';
+import {materialUploadReceiptMatches,DIRECT_UPLOAD_TRANSPORT,UPLOAD_TRANSPORT_HEADER} from '@bondbuddy/contracts';
+import {createServer} from './server.js';
+import {azureBlobs,digest} from './data.js';
+import {runUploadConfirmationOnce,claimUploadConfirmation,processUploadConfirmation} from './upload-confirmation.js';
+import {runStorageLifecycle} from './storage-lifecycle.js';
+import {isolatedTestDatabase} from './test-database.js';
+import {reservedSpoolBytes} from './upload-spool.js';
+const connection=await isolatedTestDatabase(undefined,'legacy-doc-conversion'),storage=process.env.BB_TEST_AZURITE_CONNECTION_STRING;
+const options={skip:!connection||!storage},execute=promisify(execFile),DOC='application/msword',DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const python=process.env.BB_LEGACY_DOC_PYTHON??'python3';let sample:Promise<Buffer>|undefined;
+async function docSample(){return sample??=(async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'bb-synthetic-word-'));
+ try{
+  const script="from docx import Document\nfrom pathlib import Path\nimport subprocess,sys\np=Path(sys.argv[1]);d=Document();d.add_paragraph('Synthetic issuer financial notes 2026');t=d.add_table(rows=2, cols=2);t.cell(0,0).text='Period';t.cell(0,1).text='Amount';t.cell(1,0).text='2026';t.cell(1,1).text='12345.67';d.sections[0].header.paragraphs[0].text='Synthetic header';d.sections[0].footer.paragraphs[0].text='Synthetic footer';d.save(p/'source.docx');subprocess.run(['libreoffice','-env:UserInstallation='+(p/'profile').as_uri(),'--headless','--convert-to','doc:MS Word 97','--outdir',str(p),str(p/'source.docx')],check=True,capture_output=True,timeout=60)";
+  await execute(python,['-c',script,dir],{timeout:70000,maxBuffer:16384});return await readFile(join(dir,'source.doc'));
+ }finally{await rm(dir,{recursive:true,force:true});}
+ })();}
+async function fixture(kind='update'){
+ const pool=new Pool({connectionString:await isolatedTestDatabase(undefined,'doc-'+randomUUID()),options:'-c jit=off'}),owner='doc-'+randomUUID(),container='bb-doc-'+randomUUID().replaceAll('-',''),blobs=azureBlobs(storage!,container);let actor=owner;
+ const settings={pool,blobs,allowedOrigin:'http://doc.test',directBlobUploads:true,principal:async()=>({userId:actor,csrfVerified:true})};let app=createServer(settings);
+ const send=(method:string,path:string,body?:unknown,headers:Record<string,string>={})=>app.inject({method:method as any,url:path,payload:body as any,headers:{origin:'http://doc.test',...(Buffer.isBuffer(body)?{'content-type':'application/octet-stream'}:{}),...headers}});
+ const project=await send('POST','/api/v1/projects',{name:'Synthetic DOC conversion',kind,issuer_name:null,market:null,offering:null});assert.equal(project.statusCode,201,project.body);const id=project.json().project_id,base='/api/v1/projects/'+id;
+ if(kind==='update')await pool.query("UPDATE bb_projects SET update_details=jsonb_build_object('authoring_mode','unified_v1') WHERE id=$1",[id]);
+ const upload=async(bytes:Buffer,filename='original.doc',role='historical',direct=false)=>{
+  if(direct)blobs.createUploadUrl=async()=> 'https://storage.example.test/scoped-ticket';
+  const declaration={filename,media_type:DOC,byte_size:bytes.length,sha256:digest(bytes),role};
+  const created=await send('POST',base+'/materials/uploads',declaration,direct?{[UPLOAD_TRANSPORT_HEADER]:DIRECT_UPLOAD_TRANSPORT}:{});assert.equal(created.statusCode,201,created.body);const ticket=created.json(),row=(await pool.query('SELECT * FROM bb_uploads WHERE id=$1',[ticket.upload_id])).rows[0];
+  if(direct)await blobs.put(row.object_key,bytes,DOC);else{const put=await send('PUT',ticket.upload_url,bytes);assert.equal(put.statusCode,204,put.body);}
+  return {declaration,completion:{sha256:declaration.sha256,byte_size:bytes.length},path:base+'/materials/uploads/'+ticket.upload_id+'/complete',ticket,key:row.object_key};
+ };
+ return {pool,owner,blobs,id,base,send,upload,foreign:()=>actor='foreign-doc-owner',reopen:async()=>{const old=app;app=createServer(settings);await old.close();},close:async()=>{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(storage!).getContainerClient(container).deleteIfExists();}};
+}
+type Fixture=Awaited<ReturnType<typeof fixture>>;type Upload=Awaited<ReturnType<Fixture['upload']>>;
+async function finish(f:Fixture,u:Upload){
+ assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);
+ const outcome=await runUploadConfirmationOnce(f.pool,f.blobs);assert.equal(outcome,'completed',JSON.stringify((await f.pool.query('SELECT error,last_error FROM bb_upload_confirmations WHERE upload_id=$1',[u.ticket.upload_id])).rows));
+ const completed=await f.send('POST',u.path,u.completion);assert.equal(completed.statusCode,200,completed.body);return completed.json();
+}
+for(const direct of [false,true])test('real DOC conversion keeps originals and adopts only validated DOCX '+(direct?'direct':'same-origin'),options,async()=>{
+ const f=await fixture();try{
+  const bytes=await docSample(),u=await f.upload(bytes,'financial-notes.DOC','historical',direct);
+  const pending=await f.send('POST',u.path,u.completion);assert.equal(pending.statusCode,202);assert.equal(pending.json().processing_stage,'converting');
+  assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);assert.equal((await f.send('GET',f.base+'/prospectus-versions')).json().current_version_id,null);
+  await f.reopen();const m=await finish(f,u);assert.equal(m.media_type,DOCX);assert.equal(m.filename,'financial-notes.docx');assert.notEqual(m.sha256,u.declaration.sha256);assert.equal(m.source_document.sha256,u.declaration.sha256);assert.equal(Object.hasOwn(m.source_document,'object_key'),false);assert.equal(materialUploadReceiptMatches(u.declaration,m),true);
+  const original=await f.send('GET',f.base+'/materials/'+m.material_id+'/original');assert.equal(original.statusCode,200);assert.equal(digest(original.rawPayload),u.declaration.sha256);
+  const canonical=await f.send('GET',f.base+'/materials/'+m.material_id+'/download');assert.equal(canonical.statusCode,200);assert.equal(digest(canonical.rawPayload),m.sha256);
+  const dir=await mkdtemp(join(tmpdir(),'bb-read-converted-'));try{const path=join(dir,'converted.docx');await writeFile(path,canonical.rawPayload);const {stdout}=await execute(python,['-c',"from docx import Document;import sys,json;d=Document(sys.argv[1]);print(json.dumps({'text':'\\n'.join(p.text for p in d.paragraphs),'amount':d.tables[0].cell(1,1).text,'header':d.sections[0].header.paragraphs[0].text,'footer':d.sections[0].footer.paragraphs[0].text}))",path]);const read=JSON.parse(stdout);assert.match(read.text,/Synthetic issuer/);assert.equal(read.amount,'12345.67');assert.equal(read.header,'Synthetic header');assert.equal(read.footer,'Synthetic footer');}finally{await rm(dir,{recursive:true,force:true});}
+  const versions=(await f.send('GET',f.base+'/prospectus-versions')).json();assert.ok(versions.current_version_id,JSON.stringify({versions,project:(await f.pool.query('SELECT kind,update_details FROM bb_projects WHERE id=$1',[f.id])).rows}));assert.equal(versions.versions[0].sha256,m.sha256);assert.equal(versions.versions[0].source_document.sha256,u.declaration.sha256);assert.deepEqual((await f.send('POST',u.path,u.completion)).json(),m);
+  f.foreign();assert.equal((await f.send('GET',f.base+'/materials/'+m.material_id+'/original')).statusCode,404);
+ }finally{await f.close();}
+});
+test('identical DOC with a different name reuses material and resolves original receipt',options,async()=>{const f=await fixture();try{const bytes=await docSample();const a=await f.upload(bytes),first=await finish(f,a);const b=await f.upload(bytes,'renamed.doc'),second=await finish(f,b);assert.equal(first.material_id,second.material_id);assert.equal(materialUploadReceiptMatches(b.declaration,second),true);assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions WHERE owner_user_id=$1',[f.owner])).rows[0].n,1);}finally{await f.close();}});
+test('stored conversion survives failed final proof and retry without writing it again',options,async()=>{const f=await fixture();try{const u=await f.upload(await docSample());assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);let writes=0,miss=true;const put=f.blobs.putFile!,head=f.blobs.headVersion!;f.blobs.putFile=async(...args)=>{if(args[0].includes('/converted-'))writes++;return put(...args);};f.blobs.headVersion=async key=>{if(key.includes('/converted-')&&miss){miss=false;return null;}return head(key);};assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'retry');f.blobs.headVersion=head;await f.pool.query('UPDATE bb_outbox SET next_attempt_at=now() WHERE owner_user_id=$1',[f.owner]);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'completed');assert.equal(writes,1);assert.equal((await f.send('POST',u.path,u.completion)).statusCode,200);}finally{await f.close();}});
+test('invalid DOC has manual-conversion error and never registers or adopts a material',options,async()=>{const f=await fixture();try{const u=await f.upload(Buffer.from('not a Word compound file'));assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'failed');const r=await f.send('POST',u.path,u.completion);assert.equal(r.statusCode,422);assert.equal(r.json().code,'MATERIAL_CONVERSION_FAILED');assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);assert.equal((await f.send('GET',f.base+'/prospectus-versions')).json().current_version_id,null);}finally{await f.close();}});
+test('deleting converted material queues both identities and purges both after retention',options,async()=>{const f=await fixture();try{const u=await f.upload(await docSample(),'audit.doc','audit'),m=await finish(f,u);assert.equal((await f.send('DELETE',f.base+'/materials/'+m.material_id)).statusCode,204);const t=await f.pool.query('SELECT object_kind FROM bb_storage_tombstones WHERE owner_user_id=$1',[f.owner]);assert.deepEqual(t.rows.map(x=>x.object_kind).sort(),['material','material_source']);const result=await runStorageLifecycle(f.pool,f.blobs,{materialRetentionDays:0,orphanUploadGraceHours:0,ownerScope:f.owner});assert.equal(result.purged,2);assert.equal(await f.blobs.getIfExists(u.key),null);}finally{await f.close();}});
+test('project QA still rejects DOC before creating an upload ticket',options,async()=>{const f=await fixture('qa');try{const r=await f.send('POST',f.base+'/materials/uploads',{filename:'questions.doc',media_type:DOC,byte_size:100,sha256:'a'.repeat(64),role:'other'});assert.equal(r.statusCode,422);assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_uploads WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);}finally{await f.close();}});
+
+test('encrypted DOC fails before import, with no material, run or model call',options,async()=>{
+ const f=await fixture(),dir=await mkdtemp(join(tmpdir(),'bb-encrypted-doc-'));try{
+  const path=join(dir,'encrypted.doc');await writeFile(path,await docSample());
+  await execute(python,['-c',"import olefile,struct,sys;o=olefile.OleFileIO(sys.argv[1],write_mode=True);b=bytearray(o.openstream('WordDocument').read());struct.pack_into('<H',b,10,struct.unpack_from('<H',b,10)[0]|0x100);o.write_stream('WordDocument',bytes(b));o.close()",path]);
+  const u=await f.upload(await readFile(path));assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'failed');assert.equal((await f.send('POST',u.path,u.completion)).json().code,'MATERIAL_ENCRYPTED');
+  for(const table of ['bb_material_versions','bb_runs','bb_model_call_attempts','bb_credit_reservations'])assert.equal((await f.pool.query('SELECT count(*)::int n FROM '+table+' WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);
+  assert.equal(reservedSpoolBytes(),0);
+ }finally{await rm(dir,{recursive:true,force:true});await f.close();}
+});
+
+test('busy converter returns to durable retry and releases spool capacity',options,async()=>{
+ const f=await fixture(),lock=await f.pool.connect();try{
+  await lock.query("SELECT pg_advisory_lock(hashtextextended('bb-legacy-doc-conversion-v1',0))");const u=await f.upload(await docSample());assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'retry');assert.equal(reservedSpoolBytes(),0);
+  await lock.query("SELECT pg_advisory_unlock(hashtextextended('bb-legacy-doc-conversion-v1',0))");await f.pool.query('UPDATE bb_outbox SET next_attempt_at=now() WHERE owner_user_id=$1',[f.owner]);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'completed');assert.equal(reservedSpoolBytes(),0);
+ }finally{await lock.query('SELECT pg_advisory_unlock_all()');lock.release();await f.close();}
+});
+
+test('role copy retains original until the final live reference is deleted',options,async()=>{
+ const f=await fixture();try{
+  const u=await f.upload(await docSample(),'reference.doc','reference'),m=await finish(f,u);
+  const copied=await f.send('POST',f.base+'/materials/role-copies',{request_key:randomUUID(),source_material_id:m.material_id,source_material_version:1,source_sha256:m.sha256,source_media_type:DOCX,target_role:'historical'});assert.equal(copied.statusCode,201,copied.body);const copy=copied.json().material;
+  assert.equal(copy.source_document.sha256,m.source_document.sha256);assert.equal((await f.send('DELETE',f.base+'/materials/'+m.material_id)).statusCode,204);
+  await runStorageLifecycle(f.pool,f.blobs,{materialRetentionDays:0,orphanUploadGraceHours:0,ownerScope:f.owner});assert.ok(await f.blobs.getIfExists(u.key));assert.equal((await f.send('GET',f.base+'/materials/'+copy.material_id+'/original')).statusCode,200);
+  assert.equal((await f.send('DELETE',f.base+'/materials/'+copy.material_id)).statusCode,204);await runStorageLifecycle(f.pool,f.blobs,{materialRetentionDays:0,orphanUploadGraceHours:0,ownerScope:f.owner});assert.equal(await f.blobs.getIfExists(u.key),null);
+ }finally{await f.close();}
+});
+
+test('a failed post-conversion confirmation cleans up raw and orphan derivative after grace',options,async()=>{
+ const f=await fixture();try{
+  const u=await f.upload(await docSample());assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);const head=f.blobs.headVersion!;f.blobs.headVersion=async key=>key.includes('/converted-')?null:head(key);
+  await f.pool.query("UPDATE bb_outbox SET delivery_attempts=36 WHERE owner_user_id=$1 AND event_type='upload.complete_requested'",[f.owner]);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'failed');f.blobs.headVersion=head;
+  const output=(await f.pool.query('SELECT conversion_result FROM bb_upload_confirmations WHERE upload_id=$1',[u.ticket.upload_id])).rows[0].conversion_result;assert.ok(output);
+  const result=await runStorageLifecycle(f.pool,f.blobs,{materialRetentionDays:0,orphanUploadGraceHours:0,ownerScope:f.owner,now:()=>new Date(Date.now()+2*3600000)});assert.equal(result.purged,2,JSON.stringify(result));assert.equal(await f.blobs.getIfExists(u.key),null);assert.equal(await f.blobs.getIfExists(output.object_key),null);
+ }finally{await f.close();}
+});
+
+test('reupload after deletion creates a fresh derivative instead of reviving a retired key',options,async()=>{
+ const f=await fixture();try{const bytes=await docSample(),u=await f.upload(bytes,'audit.doc','audit'),m=await finish(f,u),oldKey=(await f.pool.query('SELECT object_key FROM bb_material_versions WHERE id=$1',[m.material_id])).rows[0].object_key;
+  assert.equal((await f.send('DELETE',f.base+'/materials/'+m.material_id)).statusCode,204);await runStorageLifecycle(f.pool,f.blobs,{materialRetentionDays:0,orphanUploadGraceHours:0,ownerScope:f.owner});const next=await finish(f,await f.upload(bytes,'new.doc','audit'));assert.notEqual(next.material_id,m.material_id);assert.notEqual((await f.pool.query('SELECT object_key FROM bb_material_versions WHERE id=$1',[next.material_id])).rows[0].object_key,oldKey);
+ }finally{await f.close();}
+});
+
+test('changed derivative cannot pass the stored conversion identity or be silently overwritten',options,async()=>{
+ const f=await fixture();try{
+  const u=await f.upload(await docSample());await f.send('POST',u.path,u.completion);const head=f.blobs.headVersion!;f.blobs.headVersion=async key=>key.includes('/converted-')?null:head(key);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'retry');f.blobs.headVersion=head;
+  const saved=(await f.pool.query('SELECT conversion_result FROM bb_upload_confirmations WHERE upload_id=$1',[u.ticket.upload_id])).rows[0].conversion_result;const corrupt=Buffer.alloc(Number(saved.byte_size),65);await f.blobs.put(saved.object_key,corrupt,DOCX);
+  await f.pool.query('UPDATE bb_outbox SET next_attempt_at=now() WHERE owner_user_id=$1',[f.owner]);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'retry');assert.equal(digest((await f.blobs.getIfExists(saved.object_key))!),digest(corrupt));assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);
+ }finally{await f.close();}
+});
+
+test('expired conversion lease cannot adopt; the replacement lease safely resumes persisted work',options,async()=>{
+ const f=await fixture();try{
+  const u=await f.upload(await docSample());await f.send('POST',u.path,u.completion);const lease=await claimUploadConfirmation(f.pool,1);assert.ok(lease);const read=f.blobs.readToFile!;let delayed=false;
+  f.blobs.readToFile=async(...args)=>{if(!delayed){delayed=true;await new Promise(r=>setTimeout(r,1200));}return read(...args);};assert.equal(await processUploadConfirmation(f.pool,f.blobs,lease),'lease_lost');f.blobs.readToFile=read;
+  assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'completed');assert.equal((await f.send('POST',u.path,u.completion)).statusCode,200);
+ }finally{await f.close();}
+});
