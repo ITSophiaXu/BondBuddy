@@ -178,7 +178,7 @@ export function dashboardTrendHtml(overview: AdminDashboardOverview): string {
 export function dashboardUsersHtml(items: AdminDashboardUser[], activeUserId: string | null): string {
   if (!items.length) return `<div class="admin-dashboard-empty">${ICONS.empty}<p>没有符合条件的用户。</p></div>`;
   const rows = items.map(item => `<tr data-dashboard-user-row="${esc(item.user_id)}"${item.user_id === activeUserId ? ' class="selected"' : ''}>
-    <th scope="row"><button type="button" class="admin-dashboard-link" data-dashboard-user-filter="${esc(item.user_id)}">${esc(item.user_id)}</button></th>
+    <th scope="row"><button data-telemetry-id="admin-dashboard-page.button-001" type="button" class="admin-dashboard-link" data-dashboard-user-filter="${esc(item.user_id)}">${esc(item.user_id)}</button></th>
     <td class="admin-dashboard-mono">${esc(item.phone_masked ?? '未绑定手机')}</td>
     <td>${badge(item.status === 'active' ? 'success' : 'muted', item.status === 'active' ? '正常' : '已停用')}</td>
     <td class="admin-dashboard-num">${number(item.projects)}</td>
@@ -209,7 +209,7 @@ export function dashboardTasksHtml(items: AdminDashboardTask[]): string {
     <td class="admin-dashboard-mono">${esc(item.last_error_code ?? '—')}</td>
     <td class="admin-dashboard-num">${esc(points(item.credit_settled_points))}</td>
     <td>${item.exec_log_available && item.latest_attempt_id
-      ? `<button type="button" class="admin-dashboard-link" data-dashboard-exec-log="${esc(item.latest_attempt_id)}">${ICONS.log}查看执行日志</button>`
+      ? `<button data-telemetry-id="admin-dashboard-page.button-002" type="button" class="admin-dashboard-link" data-dashboard-exec-log="${esc(item.latest_attempt_id)}">${ICONS.log}查看执行日志</button>`
       : '—'}</td>
   </tr>`).join('');
   return `<div class="admin-dashboard-table" role="region" aria-label="任务明细" tabindex="0"><table>
@@ -224,8 +224,8 @@ export function dashboardExecLogHtml(log: AdminExecLog | null, error: string): s
   return `<section class="admin-dashboard-exec-log" aria-label="执行日志" data-dashboard-exec-log-panel>
     <header><h2>${ICONS.log}执行日志 ${esc(log.attempt_id)}</h2>
       <div class="admin-dashboard-exec-meta"><span>${ICONS.log}${number(log.byte_size)} 字节${log.truncated ? '（超出上限，已截断）' : ''}</span><span class="admin-dashboard-mono">${ICONS.link}sha256 ${esc(log.sha256)}</span></div>
-      <div class="admin-dashboard-exec-actions"><button type="button" class="admin-dashboard-link" data-dashboard-exec-log-download>${ICONS.download}下载 .log</button>
-      <button type="button" class="admin-dashboard-link" data-dashboard-exec-log-close>${ICONS.close}关闭</button></div></header>
+      <div class="admin-dashboard-exec-actions"><button data-telemetry-id="admin-dashboard-page.button-003" type="button" class="admin-dashboard-link" data-dashboard-exec-log-download>${ICONS.download}下载 .log</button>
+      <button data-telemetry-id="admin-dashboard-page.button-004" type="button" class="admin-dashboard-link" data-dashboard-exec-log-close>${ICONS.close}关闭</button></div></header>
     <pre data-dashboard-exec-log-body>${esc(log.body)}</pre>
   </section>`;
 }
@@ -234,21 +234,21 @@ export function dashboardForbiddenHtml(): string {
   return `<section class="admin-dashboard admin-dashboard-forbidden" aria-label="运营管理看板">
     <div class="admin-dashboard-forbidden-card"><span class="admin-dashboard-card-icon">${ICONS.lock}</span><h1>运营管理看板</h1>
     <p role="alert">无运营权限。本页面仅对具备日志读取权限的运营账号开放；如需访问，请联系运营管理员开通。</p>
-    <a class="btn secondary" href="#tasks">返回任务进度与结果</a></div></section>`;
+    <a data-telemetry-id="admin-dashboard-page.a-005" class="btn secondary" href="#tasks">返回任务进度与结果</a></div></section>`;
 }
 
 function filtersHtml(filters: DashboardFilters): string {
   const options = Object.entries(DASHBOARD_STATE_LABELS)
     .map(([value, label]) => `<option value="${esc(value)}"${filters.state === value ? ' selected' : ''}>${esc(label)}</option>`).join('');
-  return `<form class="admin-dashboard-filters" data-dashboard-filters>
+  return `<form data-telemetry-id="admin-dashboard-page.form-006" class="admin-dashboard-filters" data-dashboard-filters>
     <div class="admin-dashboard-filter-grid">
-      <label class="admin-dashboard-field"><span>${ICONS.clock}开始日期</span><input type="date" data-dashboard-from value="${esc(filters.from)}"></label>
-      <label class="admin-dashboard-field"><span>${ICONS.clock}结束日期</span><input type="date" data-dashboard-to value="${esc(filters.to)}"></label>
-      <label class="admin-dashboard-field"><span>${ICONS.settings}状态</span><select data-dashboard-state><option value="">全部状态</option>${options}</select></label>
-      <div class="admin-dashboard-filter-actions"><button type="submit" class="btn primary" data-dashboard-apply>${ICONS.search}应用筛选</button>
-      <button type="button" class="admin-dashboard-link" data-dashboard-reset>${ICONS.close}清除筛选</button></div>
+      <label class="admin-dashboard-field"><span>${ICONS.clock}开始日期</span><input data-telemetry-id="admin-dashboard-page.input-007" type="date" data-dashboard-from value="${esc(filters.from)}"></label>
+      <label class="admin-dashboard-field"><span>${ICONS.clock}结束日期</span><input data-telemetry-id="admin-dashboard-page.input-008" type="date" data-dashboard-to value="${esc(filters.to)}"></label>
+      <label class="admin-dashboard-field"><span>${ICONS.settings}状态</span><select data-telemetry-id="admin-dashboard-page.select-009" data-dashboard-state><option value="">全部状态</option>${options}</select></label>
+      <div class="admin-dashboard-filter-actions"><button data-telemetry-id="admin-dashboard-page.button-010" type="submit" class="btn primary" data-dashboard-apply>${ICONS.search}应用筛选</button>
+      <button data-telemetry-id="admin-dashboard-page.button-011" type="button" class="admin-dashboard-link" data-dashboard-reset>${ICONS.close}清除筛选</button></div>
     </div>
-  </form>${filters.userId ? `<p class="admin-dashboard-user-filter" role="status">仅显示用户 ${esc(filters.userId)} 的任务 <button type="button" class="admin-dashboard-link" data-dashboard-clear-user>${ICONS.close}清除用户筛选</button></p>` : ''}`;
+  </form>${filters.userId ? `<p class="admin-dashboard-user-filter" role="status">仅显示用户 ${esc(filters.userId)} 的任务 <button data-telemetry-id="admin-dashboard-page.button-012" type="button" class="admin-dashboard-link" data-dashboard-clear-user>${ICONS.close}清除用户筛选</button></p>` : ''}`;
 }
 
 /** Read-only operator dashboard: summary cards + per-user and per-task tables. */
@@ -384,7 +384,7 @@ export class AdminDashboardPage {
   private downloadExecLog() {
     if (!this.execLog) return;
     const url = URL.createObjectURL(new Blob([this.execLog.body], {type: 'text/plain;charset=utf-8'}));
-    const anchor = document.createElement('a');
+    const anchor = document.createElement('a'); anchor.dataset.telemetryId = "admin-dashboard-page.runtime-016";
     anchor.href = url; anchor.download = `exec-${this.execLog.attempt_id}.log`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
@@ -397,9 +397,9 @@ export class AdminDashboardPage {
     this.shell(`<section class="admin-dashboard">
       <div class="admin-dashboard-page-title">
         <div><h1>${ICONS.chart}运营看板</h1>
-        <p>按用户与任务查看模型用量、平台成本与已结算积分；手机号仅显示后四位，执行日志仅经审计读取。</p></div>
+        <p>按用户与任务查看模型用量、平台成本与已结算积分；手机号仅显示后四位，执行日志仅经审计读取。</p><a data-telemetry-id="admin-dashboard-page.a-001" href="#/admin/behavior">用户行为统计</a></div>
         <div class="admin-dashboard-page-actions"><span class="admin-dashboard-pill">${ICONS.lock}只读</span>
-        <button type="button" class="btn primary" data-dashboard-refresh ${this.loading ? 'disabled' : ''}>${ICONS.refresh}刷新数据</button></div>
+        <button data-telemetry-id="admin-dashboard-page.button-013" type="button" class="btn primary" data-dashboard-refresh ${this.loading ? 'disabled' : ''}>${ICONS.refresh}刷新数据</button></div>
       </div>
       ${this.error ? `<p class="admin-dashboard-alert" role="alert">${esc(this.error)}</p>` : ''}
       ${this.overview ? dashboardSummaryHtml(this.overview) : this.loading ? '<p role="status">正在读取运营汇总…</p>' : ''}
@@ -408,12 +408,12 @@ export class AdminDashboardPage {
       <section class="admin-dashboard-panel" aria-label="用户明细">
         <div class="admin-dashboard-panel-head"><div class="admin-dashboard-panel-title">${ICONS.users}用户</div><div class="admin-dashboard-panel-tools"><span class="admin-dashboard-panel-sub">${this.overview ? `${this.users.length} 位` : '未读取'}</span><span class="admin-dashboard-scroll-hint">左右滑动查看更多</span></div></div>
         ${!this.overview ? `<p role="status">${this.loading ? '正在读取用户明细…' : '用户明细尚未读取成功。'}</p>` : dashboardUsersHtml(this.users, this.filters.userId || null)}
-        ${this.usersCursor ? `<div class="admin-dashboard-more"><button type="button" class="admin-dashboard-link" data-dashboard-more-users ${this.loading ? 'disabled' : ''}>${ICONS.more}加载更多用户</button></div>` : ''}
+        ${this.usersCursor ? `<div class="admin-dashboard-more"><button data-telemetry-id="admin-dashboard-page.button-014" type="button" class="admin-dashboard-link" data-dashboard-more-users ${this.loading ? 'disabled' : ''}>${ICONS.more}加载更多用户</button></div>` : ''}
       </section>
       <section class="admin-dashboard-panel" aria-label="任务明细">
         <div class="admin-dashboard-panel-head"><div class="admin-dashboard-panel-title">${ICONS.tasks}任务</div><div class="admin-dashboard-panel-tools"><span class="admin-dashboard-panel-sub">${this.overview ? `${this.tasks.length} 个` : '未读取'}</span><span class="admin-dashboard-scroll-hint">左右滑动查看更多</span></div></div>
         ${!this.overview ? `<p role="status">${this.loading ? '正在读取任务明细…' : '任务明细尚未读取成功。'}</p>` : dashboardTasksHtml(this.tasks)}
-        ${this.tasksCursor ? `<div class="admin-dashboard-more"><button type="button" class="admin-dashboard-link" data-dashboard-more-tasks ${this.loading ? 'disabled' : ''}>${ICONS.more}加载更多任务</button></div>` : ''}
+        ${this.tasksCursor ? `<div class="admin-dashboard-more"><button data-telemetry-id="admin-dashboard-page.button-015" type="button" class="admin-dashboard-link" data-dashboard-more-tasks ${this.loading ? 'disabled' : ''}>${ICONS.more}加载更多任务</button></div>` : ''}
       </section>
       ${this.execLogLoading ? '<p role="status">正在读取执行日志…</p>' : ''}
       ${dashboardExecLogHtml(this.execLog, this.execLogError)}

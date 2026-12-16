@@ -39,6 +39,7 @@
     "migrate:api": "node db/migrate.mjs",
     "storage:lifecycle": "npm run build -w @bondbuddy/contracts && npm run build -w @bondbuddy/api && npm run storage:lifecycle -w @bondbuddy/api",
     "ocr:preflight": "node apps/worker/dist/ocr.js",
-    "ocr:v2": "node apps/worker/dist/ocr-v2.js"
+    "ocr:v2": "node apps/worker/dist/ocr-v2.js",
+    "check:telemetry": "node scripts/telemetry-catalog.mjs --check"
   }
 }

@@ -82,7 +82,7 @@ export class ReadableReview {
     }
     if (!this.doc) {
       const unavailable = this.failed === this.currentRun || this.cache?.status === 'unavailable';
-      host.innerHTML = `<div class="readable-notice" role="status">${unavailable ? '页面正文暂时无法读取，已生成的 Word 仍可下载。' : '正在读取复核报告…'}${unavailable ? '<button class="text-btn" data-readable-retry>重新读取</button>' : ''}</div>`; return;
+      host.innerHTML = `<div class="readable-notice" role="status">${unavailable ? '页面正文暂时无法读取，已生成的 Word 仍可下载。' : '正在读取复核报告…'}${unavailable ? '<button data-telemetry-id="review-readable.button-001" class="text-btn" data-readable-retry>重新读取</button>' : ''}</div>`; return;
     }
     host.innerHTML = businessControls(this.doc, this.selected, this.query) + '<div class="readable-body" tabindex="-1"></div>';
     this.content();

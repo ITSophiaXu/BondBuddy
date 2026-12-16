@@ -75,7 +75,7 @@ export class AdminPerformanceController {
     const body = kind.startsWith('summary-') ? csv ? summaryCsv(summary!) : JSON.stringify({...summary!, export_scope: 'full_filtered_server_groups'}, null, 2)
       : csv ? runCsv(run!) : JSON.stringify({...run!, export_scope: 'loaded_pages_only', loaded_count: run!.items.length}, null, 2);
     const blob = new Blob([body], {type: csv ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'});
-    const href = URL.createObjectURL(blob), link = document.createElement('a');
+    const href = URL.createObjectURL(blob), link = document.createElement('a'); link.dataset.telemetryId = "admin-performance.runtime-001";
     link.href = href; link.download = `performance-${kind.startsWith('summary-') ? 'summary' : 'run-' + this.activeRun}.${csv ? 'csv' : 'json'}`;
     document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(href), 1000);
   }

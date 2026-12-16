@@ -15,7 +15,7 @@ export function showComingSoon(feature: string): void {
     dialog.setAttribute('aria-describedby', 'feature-coming-soon-description');
     const heading = document.createElement('h2'); heading.id = 'feature-coming-soon-heading'; heading.textContent = '即将上线';
     const description = document.createElement('p'); description.id = 'feature-coming-soon-description';
-    const close = document.createElement('button'); close.type = 'button'; close.className = 'btn primary'; close.textContent = '知道了';
+    const close = document.createElement('button'); close.dataset.telemetryId = "coming-soon.runtime-001"; close.type = 'button'; close.className = 'btn primary'; close.textContent = '知道了';
     close.addEventListener('click', () => dialog!.close());
     dialog.append(heading, description, close); document.body.append(dialog);
   }

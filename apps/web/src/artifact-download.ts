@@ -21,7 +21,7 @@ export class ArtifactDownloads {
 
   save(bytes: Blob, filename: string, fallbackHost?:HTMLElement) {
     const url = URL.createObjectURL(bytes);
-    const link = document.createElement('a');
+    const link = document.createElement('a'); link.dataset.telemetryId = "artifact-download.runtime-001";
     link.href = url;
     link.download = filename.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
     if(fallbackHost){
