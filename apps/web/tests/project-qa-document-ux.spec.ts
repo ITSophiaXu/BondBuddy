@@ -12,7 +12,7 @@ for(const width of [1440,390])test(`document QA: upload and delivery at ${width}
   await install(page,s);await page.setViewportSize({width,height:width===390?844:960});
   await page.goto(route(null));
   await expect(page.getByRole('heading',{name:'上传问题清单',exact:true})).toBeVisible();
-  await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx,.doc,.pdf');
+  await expect(page.locator('#qa-upload')).toHaveAttribute('accept','.docx');
   await expect(page.locator('.qa-document')).toHaveCount(0);
   await expect(page.locator('#qa-history')).toBeHidden();
   await expect(page.locator('#qa-history option')).toHaveCount(1);
@@ -57,16 +57,15 @@ for(const width of [1440,390])test(`document QA: upload and delivery at ${width}
   expect(writes(s)).toEqual([]);expect(s.errors).toEqual([]);expect(s.unexpected).toEqual([]);
 });
 
-test('document QA: PDF source upload starts only free preparation',async({page})=>{
+test('document QA: PDF source is rejected before upload or preparation',async({page})=>{
   const s=fixture();s.allowUploads=true;
   s.workspace.draft={preparation_id:null,questions:[],materials:[],requirements:'',use_knowledge:false};
   await install(page,s);await page.goto(route(null));
   await page.locator('#qa-upload').setInputFiles({name:'合成问题清单.PDF',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 synthetic browser transport fixture')});
-  await expect.poll(()=>s.prepares.length).toBe(1);
-  expect(s.uploads[0].media_type).toBe('application/pdf');
-  expect(s.prepares[0].source.pin.sha256).toBe(s.uploads[0].sha256);
+  await expect(page.locator('.qa-page')).toContainText('暂不支持 PDF');
+  expect(s.uploads).toEqual([]);expect(s.prepares).toEqual([]);
   expect(s.answers).toEqual([]);expect(s.drafts).toEqual([]);
-  await expect(page.locator('.qa-preparation-status')).toContainText('尚未开始回答');
+  await expect(page.locator('#qa-start')).toBeDisabled();
   await expect(page.locator('.qa-page progress')).toHaveCount(0);
   await expect(page.locator('#qa-download')).toHaveCount(0);
   await expect(page.locator('.qa-missing-list')).toHaveCount(0);

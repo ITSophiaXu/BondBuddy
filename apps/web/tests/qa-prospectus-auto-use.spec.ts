@@ -8,7 +8,7 @@ import {oldArtifact,newMaterial,projectId,now,assertFixture} from './project-qa-
 
 // Real QA page and upload client, synthetic HTTP only; no model, database or billing.
 const filename='合成本项目募集说明书.docx';
-async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;conflict?:boolean;failUpload?:boolean}={}){
+async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;conflict?:boolean;failUpload?:boolean;inline?:boolean}={}){
  const s=fixture();s.allowUploads=true;
  const old=structuredClone(s.workspace.prospectus!);
  s.workspace.draft.materials=options.first?[structuredClone(newMaterial)]:[structuredClone(oldArtifact),structuredClone(newMaterial)];
@@ -38,8 +38,8 @@ async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;co
   }
   return r.fulfill({json:versions});
  });
- await page.goto(route(null));await page.locator('#qa-manage-prospectus').click();
- await expect(page.locator('#qa-prospectus-panel')).toContainText('上传成功后自动用于本轮问答');
+ await page.goto(route(null));if(!options.inline){await page.locator('#qa-manage-prospectus').click();
+ await expect(page.locator('#qa-prospectus-panel')).toContainText('上传成功后自动用于本轮问答');}
  return {s,before,selections,versions,resumeUpload:()=>{failUpload=false;}};
 }
 async function upload(page:Page){await page.locator('#prospectus-version-file').setInputFiles({name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic prospectus only.')});}
@@ -112,4 +112,39 @@ for(const width of [1440,390])test(`selected prospectus modal remains readable a
  expect(await page.locator('.qa-modal').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
  const dir=process.env.BB_UX_EVIDENCE_DIR;if(dir){await mkdir(dir,{recursive:true});await page.screenshot({path:join(dir,`implementation-${width}.png`)});await page.locator('.qa-modal').screenshot({path:join(dir,`implementation-modal-${width}.png`)});
   const reference=await page.context().newPage();await reference.setViewportSize({width,height:960});await reference.goto('/@fs/'+fileURLToPath(new URL('../../../product-prototype/public/qa-prospectus.html',import.meta.url)).replaceAll('\\','/'));await reference.locator('.qa-modal').screenshot({path:join(dir,`prototype-modal-${width}.png`)});await reference.close();}
+});
+
+for(const width of [1440,390])for(const method of ['choose','drop'] as const)test(`main-page prospectus ${method} uses the shared upload surface at ${width}`,async({page})=>{
+ await page.setViewportSize({width,height:960});const {s,selections}=await setup(page,{first:true,inline:true});
+ for(const id of ['qa-prospectus-upload','qa-upload']){const host=page.locator('[data-upload-picker]').filter({has:page.locator('#'+id)});await expect(host).toHaveClass(/bb-upload-picker--standard/);await expect(host).toContainText('或将文件拖到这里');expect((await host.boundingBox())!.height).toBeGreaterThanOrEqual(112);}
+ await expect(page.locator('.qa-page')).not.toContainText(/¥120|12,000|整份固定/);await expect(page.locator('#qa-prospectus-panel')).toHaveCount(0);
+ const file={name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic prospectus only.')};
+ if(method==='choose')await page.locator('#qa-prospectus-upload').setInputFiles(file);
+ else{const data=await page.evaluateHandle(({name,bytes})=>{const d=new DataTransfer();d.items.add(new File([bytes],name));return d;},{name:filename,bytes:file.buffer.toString()});await page.locator('#qa-prospectus-upload').evaluate((input,data)=>input.closest('[data-upload-picker]')!.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data})),data);await data.dispose();}
+ await selected(page);expect(s.uploads).toHaveLength(1);expect(s.uploadBytes).toBe(1);expect(selections).toHaveLength(1);expect(s.answers).toEqual([]);expect(s.prepares).toEqual([]);
+ await expect(page.locator('#qa-prospectus-upload')).toBeEnabled();await expect(page.locator('#qa-manage-prospectus')).toBeEnabled();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});
+
+test('QA version picker rejects a saved PDF without changing the current prospectus',async({page})=>{
+ const x=await setup(page,{inline:true});const old=x.versions.versions[0];x.versions.versions.push({...old,version_id:'old-pdf',sequence:1,filename:'旧募集说明书.pdf'});
+ await page.locator('#qa-manage-prospectus').click();await page.locator('[data-prospectus-history-summary]').click();await page.locator('[data-use-version="old-pdf"]').click();
+ await expect(page.locator('#qa-prospectus-panel [role=alert]')).toContainText('仅支持 Word（.docx）');expect(x.selections).toEqual([]);expect(x.versions.current_version_id).toBe(old.version_id);
+});
+
+for(const width of [1440,390])test('inline QA prospectus progress reuses update file rows at '+width,async({page})=>{
+ await page.setViewportSize({width,height:1000});const x=await setup(page,{first:true,inline:true});let release!:()=>void;const gate=new Promise<void>(r=>release=r);let waiting=false;
+ await page.route('**/materials/uploads/*/complete',async r=>{waiting=true;await gate;await r.fallback();});
+ const long='合成示例_某某城市建设发展集团有限公司2026年度债券募集说明书及附注_长文件名.docx';
+ await page.locator('#qa-prospectus-upload').setInputFiles({name:long,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic upload progress only.')});
+ await expect.poll(()=>waiting).toBe(true);const row=page.locator('#qa-prospectus-inline-upload .material-file-row.bb-upload-file');await expect(row).toBeVisible();await expect(row).toContainText(long);await expect(page.locator('.qa-modal:visible')).toHaveCount(0);
+ await expect(row.locator('.file-upload-progress')).toHaveCount(1);await expect(row.locator('progress')).not.toHaveAttribute('value');await expect(row.locator('.material-file-status')).toContainText(/确认|保存/);await expect(page.locator('#qa-upload')).toBeDisabled();await expect(page.locator('#qa-start')).toBeDisabled();
+ expect(await row.evaluate(n=>getComputedStyle(n).textAlign)).toBe('left');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ const dir=process.env.BB_QA_PROGRESS_EVIDENCE_DIR;if(dir){await mkdir(dir,{recursive:true});await page.screenshot({path:join(dir,'inline-saving-'+width+'.png'),fullPage:true});await row.screenshot({path:join(dir,'inline-row-'+width+'.png')});
+ const ref=await page.context().newPage();await ref.setViewportSize({width,height:1000});await ref.goto('/@fs/'+fileURLToPath(new URL('../../../product-prototype/public/qa-materials.html',import.meta.url)).replaceAll('\\','/'));await ref.locator('[data-show="progress"]').first().click();const expected=ref.locator('[data-view="progress"] .material-file-row');await expect(expected).toBeVisible();const size=await row.boundingBox();await expected.evaluate((n,w)=>{n.style.width=w+'px';n.style.maxWidth='none';},size!.width);await expected.screenshot({path:join(dir,'prototype-row-'+width+'.png')});const metrics=(n:Element)=>{const s=getComputedStyle(n),title=getComputedStyle(n.querySelector('strong')!);return {padding:s.padding,border:s.border,borderRadius:s.borderRadius,background:s.backgroundColor,titleSize:title.fontSize,titleWeight:title.fontWeight};};expect(await row.evaluate(metrics)).toEqual(await expected.evaluate(metrics));await ref.close();}
+ release();await expect(page.locator('#qa-prospectus-inline-upload')).toBeEmpty();await expect(page.locator('.qa-prospectus-row')).toContainText(long);await expect(page.locator('#qa-upload')).toBeEnabled();expect(x.s.uploads).toHaveLength(1);expect(x.selections).toHaveLength(1);expect(x.s.answers).toEqual([]);
+});
+test('inline QA prospectus failure retries the original upload without opening a modal',async({page})=>{
+ const x=await setup(page,{first:true,inline:true,failUpload:true});await page.locator('#qa-prospectus-upload').setInputFiles({name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic upload retry only.')});
+ await expect(page.locator('#save-prospectus-version')).toBeEnabled({timeout:15000});await expect(page.locator('#qa-prospectus-inline-upload .material-file-row')).toBeVisible();await expect(page.locator('.qa-modal:visible')).toHaveCount(0);expect(x.selections).toEqual([]);
+ x.resumeUpload();await page.locator('#save-prospectus-version').click();await selected(page);expect(x.s.uploads).toHaveLength(1);expect(x.s.uploadBytes).toBe(1);expect(x.selections).toHaveLength(1);
 });

@@ -2,7 +2,7 @@ import {isAutomaticPriceVersion} from '@bondbuddy/contracts';
 import type {Pool,PoolClient} from 'pg';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Static} from '@sinclair/typebox';
-import {QA_HISTORY_CAPABILITY,PROJECT_QA_LIST_PRICE,LEGACY_PROJECT_QA_PRICE,OUTCOME_PRICE_VERSION,isOutcomePriceVersion,qaSchemas,qaProspectusIssue,type QaDraft,type QaInput,type QaResult,type QaWorkspace,type QaQuestion} from '@bondbuddy/contracts';
+import {QA_HISTORY_CAPABILITY,PROJECT_QA_LIST_PRICE,LEGACY_PROJECT_QA_PRICE,OUTCOME_PRICE_VERSION,isOutcomePriceVersion,qaSchemas,qaProspectusIssue,qaCoreDocumentIssue,type QaDraft,type QaInput,type QaResult,type QaWorkspace,type QaQuestion} from '@bondbuddy/contracts';
 import {project,transaction,uid,conflict,Problem,date,assertCanonicalBusinessRunIdle} from './data.js';
 import {inputManifestHash} from './production-rule-pin.js';
 import {creditBalanceExact,lockCreditAccount,reserveCreditLots} from './billing.js';
@@ -40,22 +40,31 @@ async function preparation(db:Db,owner:string,id:string,run:string|null){
  WHERE q.owner_user_id=$1 AND q.project_id=$2 AND q.run_id=$3 AND q.operation='prepare' AND r.state='succeeded'`,[owner,id,run])).rows[0];
  if(!row?.result||inputManifestHash(row.result)!==row.result_hash?.trim())throw new Problem(422,'INPUT_REQUIRED','请先完成问题清单解析。');return row as {manifest:QaInput;result:QaResult};
 }
+async function validateStagedDraft(db:Db,owner:string,id:string,d:QaDraft){
+ if(d.questions.length||d.included_followup_of)throw new Problem(422,'INPUT_REQUIRED','请先上传本项目的问题清单。');
+ const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
+ for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key))throw new Problem(422,'VALIDATION_FAILED','材料已变化，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
+}
+function assertQaCoreDocument(file:{filename:string;media_type:string},kind:'source'|'prospectus'){
+ const issue=qaCoreDocumentIssue(file.filename,kind,file.media_type);if(issue)throw new Problem(422,'MATERIAL_FORMAT_UNSUPPORTED',issue);
+}
 async function validateDraft(db:Db,owner:string,id:string,d:QaDraft,starting=false){
- const p=await preparation(db,owner,id,d.preparation_id);if(d.questions.length||starting)validateQaQuestions(d.questions,p.result);
+ if(!d.preparation_id)throw new Problem(422,'INPUT_REQUIRED','请先上传本项目的问题清单。');
+ const p=await preparation(db,owner,id,d.preparation_id);if(starting)assertQaCoreDocument(await readProjectFileAsset(db,owner,p.manifest.source.asset),'source');if(d.questions.length||starting)validateQaQuestions(d.questions,p.result);
  const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
  for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key)||key===inputManifestHash(p.manifest.source.asset))throw new Problem(422,'VALIDATION_FAILED','材料已变化，或问题清单被选为事实依据，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
  const prospectus=starting?await projectFileSource(db,owner,id):null;
- if(starting){const issue=qaProspectusIssue(prospectus,d.materials,p.manifest.source.asset);if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);}
+ if(starting){if(prospectus)assertQaCoreDocument(await readProjectFileAsset(db,owner,prospectus.asset),'prospectus');const issue=qaProspectusIssue(prospectus,d.materials,p.manifest.source.asset);if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);}
  return {p,prospectus,materials:d.materials.map(asset=>available.find(m=>inputManifestHash(m.asset)===inputManifestHash(asset))!)};
 }
 async function validateDirectDraft(db:Db,owner:string,id:string,d:QaDraft,starting=false){
  if(!d.source||d.source.kind!=='material'||d.source.pin.source_project_id!==id)throw new Problem(422,'INPUT_REQUIRED','请先上传本项目的问题清单。');
  const source=await readProjectFileAsset(db,owner,d.source);
- if(!['application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/msword','application/pdf'].includes(source.media_type))throw new Problem(422,'VALIDATION_FAILED','请上传 DOCX、DOC 或 PDF 问题清单。');
+ assertQaCoreDocument(source,'source');
  const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
  for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key)||key===inputManifestHash(d.source))throw new Problem(422,'VALIDATION_FAILED','材料已变化，或问题清单被选为事实依据，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
  const prospectus=starting?await projectFileSource(db,owner,id):null;
- if(starting){const issue=qaProspectusIssue(prospectus,d.materials,d.source);if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);}
+ if(starting){if(prospectus)assertQaCoreDocument(await readProjectFileAsset(db,owner,prospectus.asset),'prospectus');const issue=qaProspectusIssue(prospectus,d.materials,d.source);if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);}
  return {source:{filename:source.filename,asset:d.source},prospectus,materials:d.materials.map(asset=>available.find(m=>inputManifestHash(m.asset)===inputManifestHash(asset))!)};
 }
 async function notify(c:PoolClient,owner:string,id:string,type:string,payload:unknown){
@@ -141,7 +150,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
   const run_id=await transaction(db(),async c=>{const p=await project(c,user,pid,true),hash=inputManifestHash({pid,...b}),key='qa-prepare:'+b.request_id,old=await existing(c,user,key,hash);if(old)return old;
    if(b.source.kind!=='material'||b.source.pin.source_project_id!==pid)throw new Problem(422,'VALIDATION_FAILED','请上传本项目的问题清单。');
    const source=await readProjectFileAsset(c,user,b.source);
-   if(!['application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/msword','application/pdf'].includes(source.media_type))throw new Problem(422,'VALIDATION_FAILED','请上传 DOCX、DOC 或 PDF 问题清单。');
+   assertQaCoreDocument(source,'source');
    return createRun(c,user,p,key,hash,{version:'project-qa-v1',operation:'prepare',project_name:p.name,source:{filename:source.filename,asset:b.source},preparation_id:null,questions:[],materials:[],requirements:'',cases:[],price_version:LEGACY_PROJECT_QA_PRICE.version,points:0});
   });return {run_id};
  });
@@ -149,7 +158,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
   const user=await owner(r),pid=id(r),b=r.body as Static<typeof qaSchemas.QaDraftRequest>;
   await transaction(db(),async c=>{const p=await project(c,user,pid,true);if(p.archived_at)throw conflict('INPUT_REVISION_CONFLICT','请先恢复项目。');
    const old=(await c.query('SELECT revision FROM bb_project_qa_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,pid])).rows[0];if((old?.revision??0)!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','问题清单已在其他页面修改，请刷新后核对。');
-   if(b.draft.source&&!b.draft.preparation_id)await validateDirectDraft(c,user,pid,b.draft);else await validateDraft(c,user,pid,b.draft);
+   if(b.draft.preparation_id)await validateDraft(c,user,pid,b.draft);else if(b.draft.source)await validateDirectDraft(c,user,pid,b.draft);else await validateStagedDraft(c,user,pid,b.draft);
    await c.query('INSERT INTO bb_project_qa_drafts(owner_user_id,project_id,revision,draft) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET revision=EXCLUDED.revision,draft=EXCLUDED.draft',[user,pid,b.expected_revision+1,b.draft]);await notify(c,user,pid,'project.qa_draft_saved',{revision:b.expected_revision+1});
   });return readQa(db(),user,pid,undefined,r.headers[QA_HISTORY_CAPABILITY.header]===QA_HISTORY_CAPABILITY.value,commercial);
 

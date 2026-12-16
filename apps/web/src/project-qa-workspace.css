@@ -116,10 +116,10 @@
 .qa-material-badge.is-missing{background:#fff5e3;color:#8a6022}
 .qa-prospectus-row{display:flex;gap:14px;align-items:center;margin-top:20px}.qa-prospectus-row>div{flex:1;min-width:0}.qa-prospectus-row strong{font-size:14px;font-weight:600;overflow-wrap:anywhere;display:block}.qa-prospectus-row p{font-size:13px;margin-top:4px;color:#647366}.qa-prospectus-row .qa-upload-icon{width:42px;height:46px;border-radius:8px}
 .qa-project-materials footer{display:flex;gap:12px;align-items:center;justify-content:flex-end;margin-top:10px}
-.qa-layout:has(.qa-upload-empty){grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+.qa-input-documents{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:stretch;margin:20px 0}
 .qa-layout:has(.qa-upload-empty) .qa-project-materials header,.qa-layout:has(.qa-upload-empty) .qa-prospectus-row{flex-wrap:wrap}
 .qa-layout:has(.qa-upload-empty) .qa-prospectus-row>.btn{flex-basis:100%}
-.qa-layout:has(.qa-upload-empty) .qa-deliverables{grid-column:1/-1}
+.qa-layout:has(.qa-upload-empty) .qa-document,.qa-layout:has(.qa-upload-empty) .qa-deliverables{grid-column:1/-1}
 .qa-page .qa-upload-empty{padding:28px 24px;background:#fff}.qa-page .qa-upload-empty h2{font-size:18px}.qa-page .qa-upload-empty .qa-upload-copy{margin:14px 0 20px}
 .qa-page .qa-upload-compact{padding:18px 24px}.qa-page .qa-upload-compact h2{font-size:14px}
 .qa-page .qa-document{padding:24px}.qa-document>h2{padding-bottom:18px;border-bottom:1px solid #e8ede7;margin-bottom:20px}
@@ -130,7 +130,7 @@
 .qa-page .qa-field textarea{width:100%;padding:12px 14px;border:1px solid #cbd6cc;border-radius:8px;resize:vertical}
 .qa-page .qa-answer{padding:18px 0}.qa-page .qa-answer summary{font-size:14px;line-height:1.8}.qa-page .qa-answer>p{margin-top:16px}
 .qa-modal .panel{box-shadow:none}.qa-modal #qa-prospectus-panel{margin-top:16px}.qa-modal #qa-prospectus-panel p{white-space:normal}
-@media(max-width:760px){.qa-layout:has(.qa-upload-empty){grid-template-columns:minmax(0,1fr)}.qa-page .qa-project-materials,.qa-page .qa-document{padding:20px}.qa-project-materials header{flex-wrap:wrap}.qa-prospectus-row{flex-wrap:wrap}.qa-prospectus-row>.btn{width:100%}.qa-workflow{gap:12px;justify-content:space-between;font-size:12px}.qa-workflow li{flex:1;align-items:start;gap:6px}.qa-workflow span{width:22px;height:22px}.qa-page h1{font-size:25px}.qa-page .page-head{align-items:start;gap:12px}.qa-project-materials footer{flex-wrap:wrap}.qa-page .qa-toolbar{justify-content:space-between}.qa-page .qa-toolbar label{margin:0}.qa-page .qa-toolbar select{max-width:70%;font-size:12px}}
+@media(max-width:760px){.qa-input-documents{grid-template-columns:minmax(0,1fr)}.qa-page .qa-project-materials,.qa-page .qa-document{padding:20px}.qa-project-materials header{flex-wrap:wrap}.qa-prospectus-row{flex-wrap:wrap}.qa-prospectus-row>.btn{width:100%}.qa-workflow{gap:12px;justify-content:space-between;font-size:12px}.qa-workflow li{flex:1;align-items:start;gap:6px}.qa-workflow span{width:22px;height:22px}.qa-page h1{font-size:25px}.qa-page .page-head{align-items:start;gap:12px}.qa-project-materials footer{flex-wrap:wrap}.qa-page .qa-toolbar{justify-content:space-between}.qa-page .qa-toolbar label{margin:0}.qa-page .qa-toolbar select{max-width:70%;font-size:12px}}
 
 .qa-start-summary{padding:18px 20px;margin-top:24px;background:#f4f7f1;border:1px solid #dfe7dc;border-radius:10px}.qa-start-summary h3{margin:0 0 8px}.qa-start-summary p{margin:8px 0 0;color:#647366;font-size:13px}.qa-question-list{max-height:420px;overflow:auto;scrollbar-gutter:stable;margin-bottom:16px}
 
@@ -143,3 +143,28 @@
 
 .qa-question-preview{margin:18px 0}.qa-question-preview>summary{cursor:pointer;font-weight:600}.qa-question-preview .qa-question-list{max-height:420px;overflow:auto}
 .prototype-app .qa-page #qa-preparation-controls .qa-actions{position:static}
+
+/* Use the shared upload surface for both required documents. */
+.qa-project-materials.qa-upload-empty footer{justify-content:center;flex-wrap:wrap;margin-top:8px}
+.qa-project-materials.qa-upload-empty>.qa-material-badge{margin-top:12px}
+.qa-project-materials.qa-upload-compact .qa-prospectus-row{margin-top:0;flex-basis:100%}
+
+.qa-input-documents>.qa-upload{align-self:stretch}
+
+:root body .qa-input-documents>.qa-upload-empty{padding:28px 24px}
+@media(max-width:760px){:root body .qa-input-documents>.qa-upload-empty{padding:20px}}
+
+/* Preparation cards keep one layout in empty, selected and mixed states. */
+:root body .qa-input-documents>.qa-input-card{display:grid;grid-template-rows:subgrid;grid-row:span 5;gap:16px;padding:24px;align-items:start;text-align:left;background:#fff;min-width:0}
+.qa-input-heading{display:flex;align-items:flex-start;gap:12px;min-width:0}
+:root body .qa-input-card .qa-upload-copy{flex:1;min-width:0;margin:0;text-align:left}
+:root body .qa-input-card .qa-upload-copy h2{margin:0;font-size:18px}
+:root body .qa-input-card .qa-upload-copy p{margin:6px 0 0;font-size:13px;line-height:1.75;color:#647366}
+:root body .qa-input-card>.qa-input-file{display:block;margin:0;min-width:0;text-align:left;overflow-wrap:anywhere}
+:root body .qa-input-card>.qa-input-file strong{font-size:14px;line-height:1.75}
+:root body .qa-input-card>.qa-input-file p{margin:4px 0 0;font-size:13px;line-height:1.75;color:#647366}
+:root body .qa-input-card>[data-upload-picker]{margin:0}
+:root body .qa-input-card>.qa-input-hints{display:grid;gap:8px;min-width:0;text-align:left}
+:root body .qa-input-card>.qa-input-hints>p{margin:0;font-size:13px;line-height:1.75;color:#647366;text-align:left}
+:root body .qa-input-card>.qa-input-actions{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:12px;margin:0;min-height:32px;text-align:left}
+@media(max-width:760px){:root body .qa-input-documents>.qa-input-card{padding:20px}}

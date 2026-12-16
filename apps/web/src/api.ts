@@ -6,6 +6,7 @@ import {Value} from '@sinclair/typebox/value';
 import { isUpdateFinancialMaterialsRequiredFieldError, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE } from '@bondbuddy/contracts';
 import { DIRECT_UPLOAD_TRANSPORT, UPLOAD_TRANSPORT_HEADER, type UploadTransport, isUploadBytesPendingFieldError } from '@bondbuddy/contracts';
 import {BILLING_WIRE_HEADER,BILLING_WIRE_VERSION,LEGACY_BILLING_WIRE_VERSION,billingWireRoute,encodeBillingDto,validateBillingDto} from '@bondbuddy/contracts';
+import { legacyOfficeUploadFieldFormat, legacyOfficeUploadMessage, type LegacyOfficeUploadFormat } from '@bondbuddy/contracts';
 import { UserFacingError, unknownErrorText, type ErrorOperation } from './user-facing-error.js';
 import type { Static } from '@sinclair/typebox';
 import type { schemas, SchemaName, DataPolicy, AgreementResponse } from './billing-types.js';
@@ -17,7 +18,7 @@ export type Dto<K extends SchemaName> = Static<(typeof schemas)[K]>;
 const UPLOAD_CONFIRMATION_TIMEOUT_MS = 600_000;
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public readonly details: {
-    correlationId?: string; retryable?: boolean; uploadReason?: UploadInspectionPublicReason; uploadBytesPending?: boolean; materialInputIssues?: M4InputIssue[]; trialLimit?: TrialLimitKind; prospectusSelectionRequired?: boolean; sourceProspectusRequired?: boolean; updateFinancialMaterialsRequired?: boolean; prospectusDocxOnly?: boolean;
+    correlationId?: string; retryable?: boolean; uploadReason?: UploadInspectionPublicReason; uploadBytesPending?: boolean; materialInputIssues?: M4InputIssue[]; trialLimit?: TrialLimitKind; prospectusSelectionRequired?: boolean; sourceProspectusRequired?: boolean; updateFinancialMaterialsRequired?: boolean; prospectusDocxOnly?: boolean; legacyOfficeUpload?: LegacyOfficeUploadFormat;
   } = {}) { super(code); }
 }
 
@@ -47,7 +48,9 @@ export function parseApiError(status: number, value: unknown, fallbackCode = 'DA
       break;
     }
   }
+  const legacyOfficeUpload = code === 'MATERIAL_FORMAT_UNSUPPORTED' ? fields.map(legacyOfficeUploadFieldFormat).find(Boolean) : undefined;
   return new ApiError(status, code, {
+    ...(legacyOfficeUpload ? { legacyOfficeUpload } : {}),
     ...(code === 'INPUT_REQUIRED' && fields.some(isUpdateFinancialMaterialsRequiredFieldError) ? {updateFinancialMaterialsRequired:true} : {}),
     ...(code === 'MATERIAL_FORMAT_UNSUPPORTED' && fields.some(isProspectusDocxOnlyFieldError)
       ? { prospectusDocxOnly: true } : {}),
@@ -75,7 +78,7 @@ export function friendlyError(error: unknown, operation: ErrorOperation = 'actio
   if (!(error instanceof ApiError)) return unknownErrorText(operation);
   const reference = errorReference(error);
   switch (error.code) {
-    case 'MATERIAL_FORMAT_UNSUPPORTED': return error.details.prospectusDocxOnly
+    case 'MATERIAL_FORMAT_UNSUPPORTED': return error.details.legacyOfficeUpload ? legacyOfficeUploadMessage(error.details.legacyOfficeUpload) : error.details.prospectusDocxOnly
       ? PROSPECTUS_DOCX_ONLY_MESSAGE : '文件格式不受支持，请选择此分区支持的文件。';
     case 'INPUT_REVISION_CONFLICT': return error.details.prospectusSelectionRequired
       ? PROSPECTUS_SELECTION_REQUIRED_MESSAGE

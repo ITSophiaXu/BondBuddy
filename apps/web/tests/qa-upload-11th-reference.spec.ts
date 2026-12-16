@@ -16,7 +16,7 @@ for (const kind of ['supplement', 'source'] as const) for (const width of [1440,
     const state = qaUploadFixture(); await installQaUpload11th(page, state); await page.goto(qaUploadUrl);
     const picker = page.locator(kind === 'source' ? '#qa-upload' : '#qa-supplement');
     await expect(picker).toBeEnabled();
-    await picker.setInputFiles(qaUploadFile(kind === 'source' ? '合成原问题清单.doc' : '合成原补充材料.pdf'));
+    await picker.setInputFiles(qaUploadFile(kind === 'source' ? '合成原问题清单.docx' : '合成原补充材料.pdf'));
     await expect.poll(() => state.calls.filter(call => call.method === 'PUT').length).toBe(1);
     if (reference) await expect(page.locator('#project-qa-status')).not.toBeEmpty();
     else await expect(page.locator('[data-qa-upload-action="resume"]')).toBeVisible();

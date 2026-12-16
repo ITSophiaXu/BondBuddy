@@ -1,3 +1,4 @@
+import {qaCoreDocumentIssue,legacyOfficeUploadFormat,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
 import {UserFacingError} from './user-facing-error.js';
 import {schemas,type ProjectFileAsset} from './billing-types.js';
 import {Value} from '@sinclair/typebox/value';
@@ -24,17 +25,31 @@ function normalizedBase(value:unknown,owner:string,project:string):QaRecoveryVal
  const cache=new QaRecoveryCache(owner,project,new Slot());const result=cache.save(value as QaRecoveryValue);
  return result.status==='valid'&&!result.value.pending?copy(result.value):undefined;
 }
+// Preserve legacy DOC declarations in v1 journals so existing records can be read and cancelled.
 const media={doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pdf:'application/pdf',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'} as const;
-export function qaUploadMedia(filename:string,kind:QaUploadKind){const ext=filename.split('.').at(-1)?.toLowerCase() as keyof typeof media;return kind==='source'&&!['doc','docx','pdf'].includes(ext)?undefined:media[ext];}
+function storedUploadMedia(filename:string,kind:QaUploadKind){const ext=filename.split('.').at(-1)?.toLowerCase() as keyof typeof media;return kind==='source'&&!['doc','docx','pdf'].includes(ext)?undefined:media[ext];}
+export function qaUploadMedia(filename:string,kind:QaUploadKind){return legacyOfficeUploadFormat(filename)||kind==='source'&&qaCoreDocumentIssue(filename,'source')?undefined:storedUploadMedia(filename,kind);}
+export const qaUploadAccept=(kind:QaUploadKind)=>kind==='source'?'.docx':'.docx,.pdf,.xlsx';
+export const qaUploadFormats=(kind:QaUploadKind)=>kind==='source'?'仅支持 Word（.docx），每份不超过 100 MB。':'支持 Word（.docx）、Excel（.xlsx）和 PDF，每份不超过 100 MB。';
+export function qaUploadIssue(file:{name:string;size:number},kind:QaUploadKind):string {
+ const legacy=legacyOfficeUploadFormat(file.name);
+ if(legacy==='xls'&&kind==='source')return '暂不支持旧版 Excel（.xls）作为问题清单。问题清单仅支持 Word（.docx）；如需补充表格资料，请用 Excel 或 WPS 打开文件，选择“另存为”保存为 .xlsx，再从“补充项目材料”上传。请勿仅修改文件名后缀。';
+ if(legacy)return legacyOfficeUploadMessage(legacy);
+ if(kind==='source'){const issue=qaCoreDocumentIssue(file.name,'source');if(issue)return issue;}
+ if(!qaUploadMedia(file.name,kind))return kind==='source'?'问题清单仅支持 Word（.docx），请重新选择文件。':'补充材料仅支持 Word（.docx）、Excel（.xlsx）和 PDF，请重新选择文件。';
+ if(!file.size)return '文件为空，请检查后重新选择文件。';
+ if(file.size>100*1024*1024)return '文件超过 100 MB，请拆分或压缩后重新上传。';
+ return '';
+}
 function declaration(value:unknown,kind:QaUploadKind):value is Dto<'UploadCreateRequest'>{
- return Value.Check(schemas.UploadCreateRequest,value)&&value.role==='other'&&value.byte_size>0&&value.byte_size<=100*1024*1024&&qaUploadMedia(value.filename,kind)===value.media_type;
+ return Value.Check(schemas.UploadCreateRequest,value)&&value.role==='other'&&value.byte_size>0&&value.byte_size<=100*1024*1024&&storedUploadMedia(value.filename,kind)===value.media_type;
 }
 function identity(e:Omit<QaUploadEnvelope,'digest'>|QaUploadEnvelope){return {version:1,owner:e.owner,project:e.project,id:e.id,kind:e.kind,base:e.base,
  ...(e.prepareRequestId?{prepareRequestId:e.prepareRequestId}:{}),items:e.items.map(({id,declaration})=>({id,declaration}))};}
 function normalize(value:unknown,owner:string,project:string):QaUploadEnvelope|undefined{
  if(!exact(value,['version','owner','project','id','kind','digest','base','handedOff','items'],['prepareRequestId'])||value.version!==1||value.owner!==owner||value.project!==project||
   !validId(value.id)||!['source','supplement'].includes(value.kind as string)||typeof value.digest!=='string'||!/^[a-f0-9]{64}$/.test(value.digest)||typeof value.handedOff!=='boolean'||!Array.isArray(value.items))return;
- const kind=value.kind as QaUploadKind,base=normalizedBase(value.base,owner,project);if(!base||kind==='supplement'&&!base.draft.preparation_id&&!base.draft.source)return;
+ const kind=value.kind as QaUploadKind,base=normalizedBase(value.base,owner,project);if(!base)return;
  if(kind==='source'?!validId(value.prepareRequestId)||value.items.length!==1:Object.hasOwn(value,'prepareRequestId')||value.handedOff||!value.items.length||value.items.length>50)return;
  const items:QaUploadItem[]=[];let gap=false;
  for(const item of value.items){

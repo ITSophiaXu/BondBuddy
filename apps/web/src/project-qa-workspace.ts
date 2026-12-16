@@ -1,11 +1,13 @@
 import './upload-ux.css';
 import './upload-progress.css';
-import {uploadActivity,uploadTransfer,uploadProgressHtml,type FileUploadProgress} from './upload-progress';
+import {uploadActivity,uploadTransfer,uploadProgressHtml,uploadFileRowHtml,type FileUploadProgress} from './upload-progress';
 import {billingRecoveryHeaders} from './billing-recovery-wire.js';
+import {qaCoreDocumentIssue,legacyOfficeUploadFormat,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
 import {serializeInt64} from '@bondbuddy/contracts';
 import {int64} from '@bondbuddy/contracts';
 import {formatPoints} from '@bondbuddy/contracts';
 import {isAutomaticCharge,displayCharge} from './commerce';
+import {bindUploadPickers,uploadPicker} from './upload-picker';
 import {UserFacingError} from './user-facing-error.js';
 import {reportBlocks,reportBlockHtml} from './review-report-document';
 
@@ -23,14 +25,14 @@ import {QaRecoveryJournal} from './qa-recovery-journal';
 import {QaRecoveryCache,type QaRecoveryValue,type QaRecoveryPending} from './qa-recovery-cache';
 import {qaAssetKey as key,qaSameDraft,qaPreparationFor,qaFollowupFor} from './qa-continuation';
 import {UploadRecovery,UploadRecoveryNeedsFileError} from './upload-recovery';
-import {QaUploadJournal,qaUploadEnvelope,qaUploadContext,qaUploadRecordMatches,qaUploadAsset,qaUploadMaterialMatches,qaUploadExpected,qaUploadSame,qaUploadMedia,type QaUploadEnvelope,type QaUploadKind} from './qa-upload-recovery';
+import {QaUploadJournal,qaUploadEnvelope,qaUploadContext,qaUploadRecordMatches,qaUploadAsset,qaUploadMaterialMatches,qaUploadExpected,qaUploadSame,qaUploadMedia,qaUploadAccept,qaUploadFormats,qaUploadIssue,type QaUploadEnvelope,type QaUploadKind} from './qa-upload-recovery';
 import {QaReferenceMaterials,qaReferenceSummary} from './qa-reference-materials';
 import './file-workspace.css';
 import './project-qa-workspace.css';
 import {cny,isCnyPrice,displayPrice,scopeReady,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel,guardScopeExpiry} from './commerce';
 
 const preparationWarning=(warning:string)=>warning==='没有找到明确的问题编号或问句。请根据原文选择问题段落后开始。'?'暂未能整理出可回答的问题，请检查清单正文或更换文件后重试。':warning==='识别到超过 200 个候选问题，请分批处理或调整范围。'?'清单超过本轮 200 题上限，请拆分文件后重新上传。':warning;
-const steps=['上传问题清单','生成回复','下载回填文档'];
+const steps=['上传问题清单与项目材料','开始回答','下载回填文档'];
 const terminal=new Set(['succeeded','failed','cancelled','rejected','test_completed']);
 const wordScope='保留完整原问题清单，仅回填本轮所选问题，不会自动合并历史答案。';
 const noAcceptance=new Set(['INPUT_REVISION_CONFLICT','PROJECT_RUN_ACTIVE','CREDITS_INSUFFICIENT','QUOTE_CHANGED','INPUT_REQUIRED','MATERIAL_UNREADABLE']);
@@ -73,10 +75,12 @@ export class ProjectQaWorkspace {
  private uploadErrors=new Map<string,string>();
  private uploadNeedsFile=new Set<string>();
  private uploadProblem='';
+ private selectionIssues=new Map<QaUploadKind,string>();
  private uploadSelections:{kind:QaUploadKind;name:string;message:string}[]=[];
  private references=new QaReferenceMaterials();
  private questionsOpen=false;
  private prospectusPanel?:ProspectusPanel;
+ private prospectusSelectionIssue='';
 
  private storageChanged=()=>{
   if(!this.cache||!this.state||!this.live())return;
@@ -154,12 +158,18 @@ export class ProjectQaWorkspace {
   this.syncActions();
  }
  private syncActions(){
-  const blocked=this.busy||this.locked()||this.hasUploads();
+  const blocked=this.busy||this.locked()||this.hasUploads()||!!this.prospectusPanel?.hasUnconfirmed;
   const controls=document.querySelector<HTMLFieldSetElement>('#qa-preparation-controls');
   if(controls)controls.disabled=this.busy||this.locked();
   const upload=document.querySelector<HTMLInputElement>('#qa-upload'),history=document.querySelector<HTMLSelectElement>('#qa-history');
   if(upload)upload.disabled=blocked;
-  if(history)history.disabled=this.busy||this.locked();
+  const prospectusUpload=document.querySelector<HTMLInputElement>('#qa-prospectus-upload'),manageProspectus=document.querySelector<HTMLButtonElement>('#qa-manage-prospectus');
+  if(prospectusUpload)prospectusUpload.disabled=blocked;
+  if(manageProspectus)manageProspectus.disabled=blocked;
+  if(history)history.disabled=blocked;
+  const badge=document.querySelector<HTMLElement>('[data-qa-prospectus-badge]');if(badge)badge.textContent=this.prospectusPanel?.busy?'募集说明书上传中':'缺少募集说明书';
+  const required=document.querySelector<HTMLElement>('#qa-required-material');if(required&&this.prospectusIssue())required.textContent=this.prospectusIssue()!;
+  for(const id of ['qa-supplement','qa-select-prospectus','qa-refresh-materials']){const el=document.getElementById(id) as HTMLButtonElement|HTMLInputElement|null;if(el)el.disabled=blocked;}
    document.querySelectorAll<HTMLButtonElement>('[data-qa-upload-action]').forEach(button=>{const envelope=this.uploadEnvelopes.find(e=>e.items.some(i=>i.id===button.dataset.operation)),index=envelope?.items.findIndex(i=>i.id===button.dataset.operation)??-1;button.disabled=this.busy||!!this.pending||!envelope||index<0||index>0&&!envelope.items[index-1].applied;});
    document.querySelectorAll<HTMLInputElement|HTMLButtonElement>('[data-qa-upload-reselect],[data-qa-upload-stop]').forEach(control=>control.disabled=this.busy||!!this.pending);
   const run=this.currentRun(),follow=run?.operation==='answer'?qaFollowupFor(run,this.state!.runs,this.id!):undefined;
@@ -218,7 +228,11 @@ export class ProjectQaWorkspace {
 
  private prospectusIssue(){
   const d=this.state!.draft,source=d.source??this.state!.runs.find(r=>r.run_id===d.preparation_id)?.manifest.source.asset;
-  return qaProspectusIssue(this.state!.prospectus,d.materials,source);
+  const sourceName=source&&(this.state!.materials.find(m=>key(m.asset)===key(source))?.filename??this.state!.runs.find(r=>key(r.manifest.source.asset)===key(source))?.manifest.source.filename);
+  if(sourceName){const format=qaCoreDocumentIssue(sourceName,'source');if(format)return format;}
+  if(this.prospectusPanel?.busy)return '募集说明书正在上传或保存，完成后可开始回答。';
+  const issue=qaProspectusIssue(this.state!.prospectus,d.materials,source);
+  return !source&&issue?issue.replace('问题清单已保留。',''):issue;
  }
  private defaultMaterials(r:QaRun){
   const items=this.state!.materials.filter(m=>key(m.asset)!==key(r.manifest.source.asset));
@@ -229,6 +243,7 @@ export class ProjectQaWorkspace {
  private selectProspectus(){
   if(this.locked()||this.busy||!this.state!.prospectus)return;
   const d=this.state!.draft,p=this.state!.prospectus;
+  const format=qaCoreDocumentIssue(p.filename,'prospectus');if(format){this.status(format);return;}
   const source=d.source??this.state!.runs.find(r=>r.run_id===d.preparation_id)?.manifest.source.asset;
   if(source&&key(source)===key(p.asset)){this.status('问题清单不能作为募集说明书，请重新选择。');return;}
   if(!d.materials.some(a=>key(a)===key(p.asset))){
@@ -237,41 +252,50 @@ export class ProjectQaWorkspace {
   }
   this.paint();
  }
- private workflow(run:QaRun|undefined,prepared:QaRun|undefined){
-  const active=run?.operation==='answer'?run.state==='succeeded'?2:1:this.state?.draft.source||prepared?1:0;
+ private workflow(run:QaRun|undefined){
+  const active=run?.operation==='answer'?run.state==='succeeded'?2:1:0;
   return `<ol class="qa-workflow" aria-label="项目问答流程">${steps.map((label,i)=>`<li ${i===active?'aria-current="step"':''}><span>${i+1}</span>${label}</li>`).join('')}</ol>`;
+ }
+ private documentUploadCard(kind:'source'|'prospectus',filename:string|undefined,status:string,extra='',actions=''){
+  const prospectus=kind==='prospectus',title=prospectus?'募集说明书':'问题清单',inputId=prospectus?'qa-prospectus-upload':'qa-upload',formatsId=prospectus?'qa-prospectus-formats':'qa-source-formats';
+  return `<section class="panel qa-upload qa-input-card ${prospectus?'qa-project-materials':''}" aria-label="${prospectus?'项目资料':'问题清单上传'}"><div class="qa-input-heading"><div class="qa-upload-icon" aria-hidden="true">${prototypeIcon('file')}</div><div class="qa-upload-copy"><h2>${title}</h2><p>${prospectus?'作为本轮回答的必需资料，与问题清单和其他材料一起使用。':'上传需回答的问题清单，结合本项目材料逐题回答。'}</p></div></div><div class="qa-input-file ${prospectus?'qa-prospectus-row':''}">${filename?`<strong>${esc(filename)}</strong>`:'<span class="muted">尚未上传'+title+'</span>'}${status?`<p>${esc(status)}</p>`:''}</div>
+   ${uploadPicker(`<input id="${inputId}" type="file" accept="${qaUploadAccept('source')}" aria-describedby="${formatsId}" aria-label="上传${title}" ${this.locked()||this.busy||this.hasUploads()?'disabled':''}>`,{label:(filename?'更换':'选择')+title})}
+   <div class="qa-input-hints"><p>上传仅保存材料，点击“开始回答”后处理。</p><p id="${formatsId}">${qaUploadFormats('source')}</p><p>PDF 请先转换为 .docx，并核对文字、表格和排版。</p>${prospectus?'<div id="qa-prospectus-inline-upload"></div>':''}${extra}</div><footer class="qa-input-actions">${actions}</footer></section>`;
  }
  private projectMaterials(run?:QaRun){
   const historical=run?.operation==='answer',p=historical?run.manifest.prospectus:this.state!.prospectus;
   const selected=p&&(historical||this.state!.draft.materials.some(a=>key(a)===key(p.asset)));
-  return `<section class="panel qa-project-materials" aria-label="项目资料"><header><div><h2>${historical?'本轮项目资料':'项目资料'}</h2><p>${historical?'回答使用提交时固定的材料版本。':'募集说明书是回答的必需资料，可补充财务报告、业务明细等材料。'}</p></div><span class="qa-material-badge ${p?'':'is-missing'}">${p?'募集说明书已就绪':historical?'历史依据待核对':'缺少募集说明书'}</span></header><div class="qa-prospectus-row"><span class="qa-upload-icon" aria-hidden="true">${prototypeIcon('file')}</span><div><strong>${p?esc(p.filename):historical?'此历史任务未单独记录募集说明书版本':'先提供本项目募集说明书'}</strong><p>${p?`采用版本 V${p.sequence}${run?.operation==='prepare'?' · 用于本轮回答':selected?' · 已纳入本轮材料':' · 回答前需选入本轮材料'}`:historical?'请在逐题回答中核对当时引用的材料。':'问题清单已保存；补齐募集说明书后才能开始回答。'}</p></div>${!historical?`<button class="btn ${p?'secondary':'primary'}" id="qa-manage-prospectus" ${this.locked()?'disabled':''}>${p?'管理募集说明书':'上传或选择募集说明书'}</button>`:''}</div>${!historical?`<footer>${p&&!run&&!selected&&(this.state!.draft.preparation_id||this.state!.draft.source)?`<button class="btn secondary" id="qa-select-prospectus" ${this.locked()?'disabled':''}>用于本轮回答</button>`:''}<button class="text-button" id="qa-refresh-materials" ${this.locked()?'disabled':''}>刷新项目资料</button></footer>`:''}</section>`;
+  if(!historical)return this.documentUploadCard('prospectus',p?.filename,p?`采用版本 V${p.sequence} · ${selected?'已纳入本轮材料':'回答前需选入本轮材料'}`:'',this.prospectusSelectionIssue?`<p class="qa-warning" role="alert">${esc(this.prospectusSelectionIssue)}</p>`:'',`${p&&!run&&!selected?`<button class="btn secondary" id="qa-select-prospectus" ${this.locked()?'disabled':''}>用于本轮回答</button>`:''}<button class="text-button" id="qa-manage-prospectus" ${this.locked()||this.busy?'disabled':''}>${p?'管理已保存版本':'选择已保存版本'}</button><button class="text-button" id="qa-refresh-materials" ${this.locked()?'disabled':''}>刷新项目资料</button>${!p?'<span class="qa-material-badge is-missing" data-qa-prospectus-badge>缺少募集说明书</span>':''}`);
+  return `<section class="panel qa-project-materials" aria-label="项目资料"><header><div><h2>本轮项目资料</h2><p>回答使用提交时固定的材料版本。</p></div><span class="qa-material-badge ${p?'':'is-missing'}">${p?'募集说明书已就绪':'历史依据待核对'}</span></header><div class="qa-prospectus-row"><span class="qa-upload-icon" aria-hidden="true">${prototypeIcon('file')}</span><div><strong>${p?esc(p.filename):'此历史任务未单独记录募集说明书版本'}</strong><p>${p?`采用版本 V${p.sequence} · 已纳入本轮材料`:'请在逐题回答中核对当时引用的材料。'}</p></div></div></section>`;
  }
- private async manageProspectus(){
-  if(this.locked()||this.busy)return;
+ private async manageProspectus(file?:File){
+  if(this.locked()||this.busy||this.hasUploads())return;
+  if(this.prospectusPanel?.hasUnconfirmed){await this.prospectusPanel.beforeLeave();return;}
   this.prospectusPanel?.dispose();
-  const d=this.modal('本项目募集说明书','<p>上传成功后自动用于本轮问答，无需再次确认。</p><div id="qa-prospectus-panel"></div>');
-  const panel=this.prospectusPanel=new ProspectusPanel(this.api,this.state!.prospectus?.project_id??this.id!,d.querySelector('#qa-prospectus-panel')!,async()=>!this.busy&&!this.locked(),async()=>{
+  const d=file?undefined:this.modal('本项目募集说明书','<div id="qa-prospectus-panel"></div>');
+  const host=file?document.querySelector<HTMLElement>('#qa-prospectus-inline-upload')!:d!.querySelector<HTMLElement>('#qa-prospectus-panel')!;
+  if(file)host.innerHTML=uploadFileRowHtml({filename:file.name,metadata:'募集说明书',status:'正在准备文件…',progress:uploadActivity()});
+  const panel=this.prospectusPanel=new ProspectusPanel(this.api,this.state!.prospectus?.project_id??this.id!,host,async()=>!this.busy&&!this.locked(),async()=>{
    const fresh=await this.read();if(!this.live())return;
    const previous=this.state!.prospectus;
    this.state!.prospectus=fresh.prospectus;this.state!.materials=fresh.materials;
-   // A deliberate upload or version choice also updates the editable answer inputs.
-   // Historical runs retain their immutable manifests.
    if(fresh.prospectus){
     const draft=this.state!.draft,next=structuredClone(fresh.prospectus.asset);
     const materials=draft.materials.filter(a=>key(a)!==key(next)&&(!previous||key(a)!==key(previous.asset)));
     if(materials.length<50){draft.materials=[next,...materials];this.changed();}
     else this.status('募集说明书已选用。本轮材料已达 50 份，请移除一份补充材料后选入募集说明书。');
    }
-   d.close();this.paint();
-  },()=>{},'qa',this.owner);
+   if(d)d.close();else{panel.dispose();if(this.prospectusPanel===panel)this.prospectusPanel=undefined;}this.paint();
+  },()=>this.syncActions(),'qa',this.owner);
+  if(file)panel.setInlineUpload(file);
   const guard=(e:Event)=>{if(panel.hasUnconfirmed){e.preventDefault();e.stopImmediatePropagation();void panel.beforeLeave();}};
-  d.querySelector('[data-close]')!.addEventListener('click',guard,true);d.addEventListener('cancel',guard,true);
-  d.addEventListener('close',()=>{panel.dispose();if(this.prospectusPanel===panel)this.prospectusPanel=undefined;});
-  try{await panel.refresh();}catch(e){if(d.isConnected)d.querySelector('[role=status]')!.textContent=this.error(e,'read');}
+  d?.querySelector('[data-close]')!.addEventListener('click',guard,true);d?.addEventListener('cancel',guard,true);
+  d?.addEventListener('close',()=>{panel.dispose();if(this.prospectusPanel===panel)this.prospectusPanel=undefined;});
+  try{await panel.refresh();if(file&&this.live()&&host.isConnected)panel.selectUploadFile(file);}catch(e){if(host.isConnected)host.innerHTML='<p role="alert">'+esc(this.error(e,'read'))+'</p>';}finally{this.syncActions();}
  }
  private preparationResult(r:QaRun){
   const questions=r.result?.questions??[];
-  return `<div class="qa-prepared"><div class="qa-prepared-heading"><span class="qa-material-badge ${questions.length?'':'is-missing'}">${questions.length?'问题清单已就绪':'需要重新上传'}</span><h3>${questions.length?`问题清单 · ${questions.length} 题`:'暂未能整理出可回答的问题'}</h3><p>${questions.length?'这是另一份历史问题清单，可用于新一轮回答。':'请检查问题清单正文，或更换可读取的 Word / PDF 后重试。'}</p></div>${questions.length?`<ol class="qa-candidate-list">${questions.map(q=>`<li><p>${esc(q.question)}</p><small>原文段落 ${q.start+1}${q.end>q.start?'–'+(q.end+1):''}</small></li>`).join('')}</ol>`:''}${r.result?.warnings.map(w=>`<p class="qa-warning">${esc(preparationWarning(w))}</p>`).join('')??''}<footer class="qa-actions"><p>尚未开始回答</p><button class="btn primary" id="qa-use-preparation" ${this.locked()||!r.result?'disabled':''}>将此清单用于新一轮</button></footer></div>`;
+  return `<div class="qa-prepared"><div class="qa-prepared-heading"><span class="qa-material-badge ${questions.length?'':'is-missing'}">${questions.length?'问题清单已就绪':'需要重新上传'}</span><h3>${questions.length?`问题清单 · ${questions.length} 题`:'暂未能整理出可回答的问题'}</h3><p>${questions.length?'这是另一份历史问题清单，可用于新一轮回答。':'请检查问题清单正文，或更换可读取的 Word（.docx） 后重试。'}</p></div>${questions.length?`<ol class="qa-candidate-list">${questions.map(q=>`<li><p>${esc(q.question)}</p><small>原文段落 ${q.start+1}${q.end>q.start?'–'+(q.end+1):''}</small></li>`).join('')}</ol>`:''}${r.result?.warnings.map(w=>`<p class="qa-warning">${esc(preparationWarning(w))}</p>`).join('')??''}<footer class="qa-actions"><p>尚未开始回答</p><button class="btn primary" id="qa-use-preparation" ${this.locked()||!r.result?'disabled':''}>将此清单用于新一轮</button></footer></div>`;
  }
  private preparationStatus(r:QaRun){
   if(r.state==='succeeded')return `<section class="qa-preparation-status" aria-label="问题清单识别结果">${this.preparationResult(r)}</section>`;
@@ -394,6 +418,7 @@ export class ProjectQaWorkspace {
   return '';
  }
  private paint(){
+  bindUploadPickers(document);
   if(!this.live()||!this.state)return;
   clearTimeout(this.timer);
   this.references.capture();
@@ -402,28 +427,34 @@ export class ProjectQaWorkspace {
    const run=row.dataset.qaAnswerRun!,question=row.dataset.qaAnswerQuestion!;let saved=this.answerDisclosures.get(run);if(!saved){saved=new Map();this.answerDisclosures.set(run,saved);}saved.set(question,row.open);
   });
   const run=this.currentRun(),requested=this.selectedRun(),check=qaPreparationFor(this.state.draft,this.state.runs,this.id!),prepared=check.preparation,locked=this.locked()||this.busy;
-  const editing=(this.state.draft.source&&!requested)||(prepared&&(this.pending||!requested||run?.run_id===prepared.run_id));
+  const editing=(!requested&&!this.state.draft.preparation_id)||(prepared&&(this.pending||!requested||run?.run_id===prepared.run_id));
   const preparing=run?.operation==='prepare'&&!editing;
-  let content=editing?this.draft(prepared):requested&&!run?`<div class="collection-empty"><h3>无法读取指定的问答版本</h3><p>此版本可能已移除或暂不可用。没有改用其他版本。</p><a href="${esc(this.href())}">返回本项目准备内容与历史</a></div>`:preparing?'<p class="muted">这是旧版任务的问题识别记录。新版清单从“开始回答”后识别并回填。</p>':run?this.result(run):`<div class="collection-empty"><h3>让回答留在问题旁边</h3><p>上传问题清单和项目材料 → 开始回答 → 下载已回填的 Word</p>${this.state.draft.preparation_id?`<p role="alert">${esc(check.error??'当前准备依据无法核实，请重新读取。')} 现有输入仍保留。</p>`:''}</div>`;
-  if(!editing&&(run||!prepared)&&this.uploadEnvelopes.some(e=>e.kind==='supplement'))content+=`<details class="qa-materials" open><summary>原准备的补充材料</summary>${this.uploadRows('supplement')}</details>`;
+  let content=editing?'':requested&&!run?`<div class="collection-empty"><h3>无法读取指定的问答版本</h3><p>此版本可能已移除或暂不可用。没有改用其他版本。</p><a href="${esc(this.href())}">返回本项目准备内容与历史</a></div>`:preparing?'<p class="muted">这是旧版任务的问题识别记录。新版清单从“开始回答”后识别并回填。</p>':run?this.result(run):`<div class="collection-empty"><h3>让回答留在问题旁边</h3><p>上传问题清单和项目材料 → 开始回答 → 下载已回填的 Word</p>${this.state.draft.preparation_id?`<p role="alert">${esc(check.error??'当前准备依据无法核实，请重新读取。')} 现有输入仍保留。</p>`:''}</div>`;
+  if(!editing&&(run||!prepared)&&this.uploadEnvelopes.some(e=>e.kind==='supplement'))content+=`<details class="qa-materials" open><summary>原准备的补充材料</summary>${'<p class="muted" id="qa-supplement-formats">'+qaUploadFormats('supplement')+'</p>'+this.uploadRows('supplement')}</details>`;
   const empty=!run&&!requested&&!prepared&&!this.state.draft.source;
   const history=this.state.runs.filter(r=>r.operation==='answer').sort((a,b)=>b.sequence-a.sequence);
   const sourceName=run?.manifest.source.filename??prepared?.manifest.source.filename??this.state.materials.find(m=>this.state!.draft.source&&key(m.asset)===key(this.state!.draft.source))?.filename;
-  const upload=`<section class="panel qa-upload ${empty?'qa-upload-empty':'qa-upload-compact'}" aria-label="问题清单上传">
+  const upload=editing?this.documentUploadCard('source',sourceName,sourceName?'问题清单已保存':'',this.uploadRows('source')):`<section class="panel qa-upload ${empty?'qa-upload-empty':'qa-upload-compact'}" aria-label="问题清单上传">
    <div class="qa-upload-icon" aria-hidden="true">${prototypeIcon('file')}</div><div class="qa-upload-copy"><h2>${empty?'上传问题清单':'问题清单'}</h2><p>${sourceName?esc(sourceName):'选择 Word 或 PDF，结合本项目材料逐题回答。'}</p></div>
-   <label class="bb-upload-picker bb-upload-picker--compact btn ${empty?'primary':'secondary'}">${empty?'选择问题清单':'更换问题清单'}<input id="qa-upload" type="file" accept=".docx,.doc,.pdf" aria-label="上传问题清单" ${locked||this.hasUploads()?'disabled':''}></label>
-   ${empty?`<small>支持 DOCX、DOC、PDF · 单份不超过 100 MB<br>上传后自动识别并回答 · ¥120 / 份（12,000 积分）</small>`:''}
-   ${this.uploadRows('source')}
+   ${uploadPicker(`<input id="qa-upload" type="file" accept="${qaUploadAccept('source')}" aria-describedby="qa-source-formats" aria-label="上传问题清单" ${locked||this.hasUploads()?'disabled':''}>`,{label:empty?'选择问题清单':'更换问题清单'})}
+   ${empty?`<small>上传仅保存材料，点击“开始回答”后处理。</small>`:''}
+   <p class="muted" id="qa-source-formats">${qaUploadFormats('source')}</p>${this.uploadRows('source')}
    ${preparing?this.preparationStatus(run!):''}
-   ${empty?'<p class="qa-format-note">支持可检索的 PDF；扫描页请补充可提取文字的文件。</p>':''}
+   ${empty?'<p class="qa-format-note">PDF 请先转换为 .docx，并核对文字、表格和排版。</p>':''}
   </section>`;
   const resultFirst=run?.operation==='answer'&&!editing;
-  const supporting=this.projectMaterials(run)+upload;
-  const documentPanel=empty?`<div class="qa-deliverables"><div><span aria-hidden="true">${prototypeIcon('file')}</span><div><h3>回答完成后下载 Word</h3><p>先在页面审阅回答，再下载包含回答和补件要求的文件。</p></div></div><div><span aria-hidden="true">${prototypeIcon('check')}</span><div><h3>待补材料清单</h3><p>逐题列出缺少的材料，补齐后可继续生成新版本。</p></div></div></div>${this.state.draft.preparation_id||this.uploadEnvelopes.some(e=>e.kind==='supplement')?content:''}`:`<section class="panel qa-document"><h2>${editing?'生成回复':preparing?'旧版问题识别':run?.operation==='answer'&&!terminal.has(run.state)?'回答进度':'回答成果'}</h2>${resultFirst?`<p class="qa-result-context ${run!.manifest.prospectus?'':'qa-warning'}">${run!.manifest.prospectus?'本轮依据：'+esc(run!.manifest.prospectus.filename)+' · V'+run!.manifest.prospectus.sequence:'此历史任务未单独记录募集说明书版本，请核对逐题引用。'}</p>`:''}<div id="qa-document-body">${content}</div></section>`;
+  const supporting=upload+this.projectMaterials(run);
+  if(editing)content=this.draft(prepared,'<div class="qa-input-documents">'+supporting+'</div>');
+  const documentPanel=`<section class="panel qa-document"><h2>${editing?'准备材料与回答要求':preparing?'旧版问题识别':run?.operation==='answer'&&!terminal.has(run.state)?'回答进度':'回答成果'}</h2>${resultFirst?`<p class="qa-result-context ${run!.manifest.prospectus?'':'qa-warning'}">${run!.manifest.prospectus?'本轮依据：'+esc(run!.manifest.prospectus.filename)+' · V'+run!.manifest.prospectus.sequence:'此历史任务未单独记录募集说明书版本，请核对逐题引用。'}</p>`:''}<div id="qa-document-body">${content}</div></section>`;
   this.shell(`<div class="qa-page" data-view="${resultFirst?'result':'preparation'}">${this.header()}<p id="project-qa-status" role="status">${esc(this.statusText())}</p>${this.preparingUpload?uploadProgressHtml(uploadActivity(),this.preparingUpload.name):''}${this.recovery()}${this.activeTasks()}
    <div class="qa-toolbar" ${!history.length?'hidden':''}><label for="qa-history">历史记录</label><select id="qa-history" aria-label="问答历史版本" ${locked?'disabled':''}><option value="">准备下一轮</option>${history.map(r=>`<option value="${esc(r.run_id)}" ${r.run_id===run?.run_id?'selected':''}>${r.answer_sequence?`第 ${r.answer_sequence} 次 · `:''}回答问题 · ${esc(runStateLabel[r.state as keyof typeof runStateLabel]??'状态待核对')} · ${esc(date(r.created_at))}</option>`).join('')}</select></div>
-   ${this.workflow(run,prepared)}<div class="qa-layout">${resultFirst?documentPanel+supporting:supporting+documentPanel}</div></div>`,'qa');
+   ${this.workflow(run)}<div class="qa-layout">${editing?documentPanel:resultFirst?documentPanel+supporting:supporting+documentPanel}</div></div>`,'qa');
   document.querySelector('#qa-manage-prospectus')?.addEventListener('click',()=>void this.manageProspectus());
+  document.querySelector<HTMLInputElement>('#qa-prospectus-upload')?.addEventListener('change',e=>{
+   const input=e.target as HTMLInputElement,file=input.files?.[0];input.value='';if(!file)return;
+   this.prospectusSelectionIssue=qaUploadIssue(file,'source').replaceAll('问题清单','募集说明书');
+   if(this.prospectusSelectionIssue){this.paint();return;}void this.manageProspectus(file);
+  });
   document.querySelector('#qa-select-prospectus')?.addEventListener('click',()=>this.selectProspectus());
   document.querySelector('#qa-refresh-materials')?.addEventListener('click',()=>void this.act(async()=>{const fresh=await this.read();if(!this.live())return;this.state!.prospectus=fresh.prospectus;this.state!.materials=fresh.materials;this.paint();},'read'));
   document.querySelector<HTMLInputElement>('#qa-upload')!.addEventListener('change',e=>{
@@ -451,18 +482,22 @@ export class ProjectQaWorkspace {
   if(this.persist()){this.conflict=false;this.message=useServer?'已采用服务器准备；尚未开始回答。':'本机准备已放在最新修订上，请核对后保存；尚未覆盖服务器。';}
   this.paint();
  }
- private draft(prepared?:QaRun){
-  if(this.state!.draft.source&&!this.state!.draft.preparation_id)return this.directDraft();
+ private draft(prepared?:QaRun,uploads=''){
+  if(!this.state!.draft.preparation_id)return this.directDraft(uploads);
   if(!prepared)return '<p class="qa-warning">旧版问题清单解析结果不可用，请重新读取。</p>';
   const d=this.state!.draft,points=BigInt(d.questions.length)*int64(this.unitPoints),pendingQuote=isCnyPrice(this.state!.price);
   const available=this.state!.materials.filter(m=>key(m.asset)!==key(prepared.manifest.source.asset));
   const missing=d.materials.filter(a=>!available.some(m=>key(a)===key(m.asset)));
-  return `<p class="qa-round-summary">本轮 <strong>${d.questions.length} 个问题</strong> ${pendingQuote?' · 本次费用依问题与材料范围报价':`· 每题 ${this.priceText(this.unitPoints)} · 本轮 <strong>${this.priceText(points)}</strong>`}</p>${this.sourceRun&&this.state!.runs.find(r=>r.run_id===this.sourceRun)?.operation==='answer'?'<p class="qa-warning">已从指定历史任务准备下一轮，尚未提交。可补充材料和回答要求。</p>':''}<p id="qa-word-scope" class="muted">${wordScope}</p>${this.prospectusIssue()?`<p class="qa-warning" id="qa-required-material">${esc(this.prospectusIssue()!)}</p>`:''}<fieldset id="qa-preparation-controls" ${this.locked()||this.busy?'disabled':''}><legend class="sr-only">本轮准备内容</legend>${prepared.result!.warnings.map(w=>`<p class="qa-warning">${esc(preparationWarning(w))}</p>`).join('')}<details class="qa-question-preview" data-qa-questions-preview ${this.questionsOpen||!d.questions.length?'open':''}><summary>查看问题内容 · ${d.questions.length} 题</summary><div class="qa-question-list">${d.questions.map((q,i)=>`<article data-qa-question-id="${q.id}"><div><strong>问题 ${i+1}</strong></div><p>${esc(q.question)}</p></article>`).join('')||'<div class="qa-prepared-heading"><h3>暂未能整理出可回答的问题</h3><p>请检查问题清单正文，或更换可读取的 Word / PDF 后重试。</p></div>'}</div></details>${this.references.render(JSON.stringify([this.id,d.preparation_id]),available,d.materials,'<label class="bb-upload-picker bb-upload-picker--compact btn secondary">补充项目材料<input id="qa-supplement" type="file" accept=".docx,.doc,.pdf,.xlsx" multiple aria-label="补充项目材料" '+(this.hasUploads()?'disabled':'')+'></label>'+this.uploadRows('supplement'))}<label class="qa-field">本轮回答要求<textarea id="qa-requirements" ${d.included_followup_of?'readonly':''} rows="3" maxlength="16000" placeholder="例如：逐项解释报告期变化，保留待补材料提示">${esc(d.requirements)}</textarea></label>${d.included_followup_of?'<section class="qa-warning"><p>本轮沿用原题与原要求，按原单核实补料／修正，不新增收费。</p><button class="text-button" id="qa-new-scope">改为新事实／独立范围，重新报价</button></section>':''}<section class="qa-start-summary" aria-label="本轮费用"><h3>${pendingQuote?'本轮任务范围':'本轮费用 · '+this.priceText(points)}</h3>${this.state!.prospectus?`<p>本轮使用：${esc(this.state!.prospectus.filename)} · V${this.state!.prospectus.sequence}，以及 ${Math.max(0,d.materials.length-1)} 份补充材料。</p>`:''}<p>${pendingQuote?'按本轮实际范围计费；原范围内补料与平台纠错包含。':'开始时冻结积分，回答文档交付后扣费；包含待补材料建议。失败或取消释放冻结积分，补充材料后重新回答按新一轮所选问题数计费。'}</p></section><footer class="qa-actions"><button class="btn secondary" id="qa-save">保存准备内容</button><button class="btn primary" id="qa-start" ${!d.questions.length||missing.length||this.prospectusIssue()?'disabled':''}>${pendingQuote?'开始回答':'开始回答 · '+this.priceText(points)}</button></footer></fieldset>`;
+  return `<p class="qa-round-summary">本轮 <strong>${d.questions.length} 个问题</strong> ${pendingQuote?' · 本次费用依问题与材料范围报价':`· 每题 ${this.priceText(this.unitPoints)} · 本轮 <strong>${this.priceText(points)}</strong>`}</p>${this.sourceRun&&this.state!.runs.find(r=>r.run_id===this.sourceRun)?.operation==='answer'?'<p class="qa-warning">已从指定历史任务准备下一轮，尚未提交。可补充材料和回答要求。</p>':''}<p id="qa-word-scope" class="muted">${wordScope}</p>${this.prospectusIssue()?`<p class="qa-warning" id="qa-required-material">${esc(this.prospectusIssue()!)}</p>`:''}<fieldset id="qa-preparation-controls" ${this.locked()||this.busy?'disabled':''}><legend class="sr-only">本轮准备内容</legend>${uploads}${prepared.result!.warnings.map(w=>`<p class="qa-warning">${esc(preparationWarning(w))}</p>`).join('')}<details class="qa-question-preview" data-qa-questions-preview ${this.questionsOpen||!d.questions.length?'open':''}><summary>查看问题内容 · ${d.questions.length} 题</summary><div class="qa-question-list">${d.questions.map((q,i)=>`<article data-qa-question-id="${q.id}"><div><strong>问题 ${i+1}</strong></div><p>${esc(q.question)}</p></article>`).join('')||'<div class="qa-prepared-heading"><h3>暂未能整理出可回答的问题</h3><p>请检查问题清单正文，或更换可读取的 Word（.docx） 后重试。</p></div>'}</div></details>${this.references.render(JSON.stringify([this.id,d.preparation_id]),available,d.materials,this.supplementUpload())}<label class="qa-field">本轮回答要求（选填）<textarea id="qa-requirements" ${d.included_followup_of?'readonly':''} rows="3" maxlength="16000" placeholder="例如：逐项解释报告期变化，保留待补材料提示">${esc(d.requirements)}</textarea></label>${d.included_followup_of?'<section class="qa-warning"><p>本轮沿用原题与原要求，按原单核实补料／修正，不新增收费。</p><button class="text-button" id="qa-new-scope">改为新事实／独立范围，重新报价</button></section>':''}<section class="qa-start-summary" aria-label="本轮费用"><h3>${pendingQuote?'本轮任务范围':'本轮费用 · '+this.priceText(points)}</h3>${this.state!.prospectus?`<p>本轮使用：${esc(this.state!.prospectus.filename)} · V${this.state!.prospectus.sequence}，以及 ${Math.max(0,d.materials.length-1)} 份补充材料。</p>`:''}<p>${pendingQuote?'按本轮实际范围计费；原范围内补料与平台纠错包含。':'开始时冻结积分，回答文档交付后扣费；包含待补材料建议。失败或取消释放冻结积分，补充材料后重新回答按新一轮所选问题数计费。'}</p></section><footer class="qa-actions"><button class="btn secondary" id="qa-save">保存准备内容</button><button class="btn primary" id="qa-start" ${!d.questions.length||missing.length||this.prospectusIssue()?'disabled':''}>${pendingQuote?'开始回答':'开始回答 · '+this.priceText(points)}</button></footer></fieldset>`;
  }
- private directDraft(){
-  const d=this.state!.draft,source=d.source!,available=this.state!.materials.filter(m=>key(m.asset)!==key(source));
-  const missing=d.materials.filter(a=>!available.some(m=>key(a)===key(m.asset)));
-  return `<p class="qa-round-summary">上传问题清单后自动识别全部问题、逐题回答并写回原文档。</p><p id="qa-word-scope" class="muted">整份问题清单固定 ¥120（12,000 积分），与识别出的题数无关。</p>${this.prospectusIssue()?`<p class="qa-warning" id="qa-required-material">${esc(this.prospectusIssue()!)}</p>`:''}<fieldset id="qa-preparation-controls" ${this.locked()||this.busy?'disabled':''}><legend class="sr-only">回答材料与要求</legend>${this.references.render(JSON.stringify([this.id,source]),available,d.materials,'<label class="bb-upload-picker bb-upload-picker--compact btn secondary">补充项目材料<input id="qa-supplement" type="file" accept=".docx,.doc,.pdf,.xlsx" multiple aria-label="补充项目材料" '+(this.hasUploads()?'disabled':'')+'></label>'+this.uploadRows('supplement'))}<label class="qa-field">本轮回答要求<textarea id="qa-requirements" rows="3" maxlength="16000" placeholder="例如：逐项解释报告期变化，保留待补材料提示">${esc(d.requirements)}</textarea></label><section class="qa-start-summary" aria-label="本轮费用"><h3>整份固定 ¥120 · 12,000 积分</h3>${this.state!.prospectus?`<p>本轮使用：${esc(this.state!.prospectus.filename)} · V${this.state!.prospectus.sequence}，以及 ${Math.max(0,d.materials.length-1)} 份补充材料。</p>`:''}<p>开始时预留积分；回答文档交付后结算。任务失败或取消则释放预留积分。</p></section><footer class="qa-actions"><button class="btn secondary" id="qa-save">保存准备内容</button><button class="btn primary" id="qa-start" ${missing.length||this.prospectusIssue()?'disabled':''}>开始回答 · ¥120</button></footer></fieldset>`;
+ private supplementUpload(){
+  return '<h3>其他项目材料（选填）</h3><p class="muted">财务报告、业务明细等可在这里上传；上传后自动选入本轮回答。</p>'+uploadPicker('<input id="qa-supplement" type="file" accept="'+qaUploadAccept('supplement')+'" aria-describedby="qa-supplement-formats" multiple aria-label="补充项目材料" '+(this.hasUploads()?'disabled':'')+'>',{label:'补充项目材料'})+'<p class="muted" id="qa-supplement-formats">'+qaUploadFormats('supplement')+'</p>'+this.uploadRows('supplement');
+ }
+ private directDraft(uploads=''){
+  const d=this.state!.draft,source=d.source,available=this.state!.materials.filter(m=>!source||key(m.asset)!==key(source));
+  const missing=d.materials.filter(a=>!available.some(m=>key(a)===key(m.asset))),prospectus=this.state!.prospectus;
+  const selectedProspectus=prospectus&&d.materials.some(a=>key(a)===key(prospectus.asset));
+  return `<p class="qa-round-summary">上传问题清单、募集说明书和其他项目材料，补齐后点击“开始回答”。</p><p id="qa-word-scope" class="muted">开始后识别全部问题、逐题回答，并将回答写回 Word。</p><fieldset id="qa-preparation-controls" ${this.locked()||this.busy?'disabled':''}><legend class="sr-only">回答材料与要求</legend>${uploads}${this.references.render(JSON.stringify([this.id,source]),available,d.materials,this.supplementUpload())}<label class="qa-field">本轮回答要求（选填）<textarea id="qa-requirements" rows="3" maxlength="16000" placeholder="例如：逐项解释报告期变化，保留待补材料提示">${esc(d.requirements)}</textarea></label>${this.prospectusIssue()?`<p class="qa-warning" id="qa-required-material">${esc(this.prospectusIssue()!)}</p>`:''}<section class="qa-start-summary" aria-label="开始前核对"><h3>开始前核对</h3>${selectedProspectus?`<p>本轮使用：${esc(prospectus.filename)} · V${prospectus.sequence}，以及 ${d.materials.length-1} 份补充材料。</p>`:`<p>已选 ${d.materials.length} 份项目材料；开始前请选入本项目募集说明书。</p>`}<p>开始时预留积分；回答文档交付后结算。任务失败或取消则释放预留积分。</p></section><footer class="qa-actions"><button class="btn secondary" id="qa-save">保存准备内容</button><button class="btn primary" id="qa-start" ${!source||missing.length||this.prospectusIssue()?'disabled':''}>开始回答</button></footer></fieldset>`;
  }
  private bindDraft(prepared?:QaRun){
   const d=this.state!.draft;
@@ -572,7 +607,7 @@ export class ProjectQaWorkspace {
   const hash=await crypto.subtle.digest('SHA-256',bytes);
   return 'qa-answer-'+[...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');
  }
- private async startAnswer(automatic=false){
+ private async startAnswer(){
   if(this.state!.draft.source&&!this.state!.draft.preparation_id){
    if(this.locked()||this.hasUploads())return;
    const issue=this.prospectusIssue();if(issue){this.status(issue);return;}
@@ -584,8 +619,7 @@ export class ProjectQaWorkspace {
     this.pending={kind:'answer',request:{request_id,expected_revision:revision,expected_points:serializeInt64(PROJECT_QA_LIST_PRICE.points),price_version:PROJECT_QA_LIST_PRICE.version}};
     if(!this.persist()){this.paint();return;}await this.sendPending();
    };
-   if(automatic){await submit();return;}
-   const d=this.modal('确认回答整份问题清单','<p>整份问题清单固定 <strong>¥120（12,000 积分）</strong>。点击开始后识别全部问题、逐题回答，并将回答写回 Word 供下载。</p><p>开始时预留积分，文档交付后结算；失败或取消释放预留积分。</p><button class="btn primary" id="qa-confirm">确认并开始 · ¥120</button>');
+   const d=this.modal('确认回答整份问题清单',`<p>点击开始后识别全部问题、逐题回答，并将回答写回 Word 供下载。</p><button class="btn primary" id="qa-confirm">确认并开始</button>`);
    d.querySelector('#qa-confirm')!.addEventListener('click',()=>void this.act(submit,'submit'));
    return;
   }
@@ -630,8 +664,8 @@ export class ProjectQaWorkspace {
   if(follow&&!this.followup.has(r.run_id))this.followup.set(r.run_id,new Set(follow.missingIds.length?follow.missingIds:questions.map(q=>q.id)));
   const selected=this.followup.get(r.run_id)??new Set<string>();
   const answers=r.result?.answers??[];
-  const overview=!active&&follow?follow.error?`<section class="qa-result-overview" aria-label="本轮结果与下一步" data-qa-result-run="${esc(r.run_id)}"><h3>本轮结果与下一步</h3><p class="qa-warning">待补范围无法核实。${esc(follow.error)}</p><button class="btn secondary" id="qa-prepare-next" disabled>准备下一轮</button></section>`:`<section class="qa-result-overview" aria-label="本轮结果与下一步" data-qa-result-run="${esc(r.run_id)}"><h3>本轮结果与下一步</h3><p>原题 ${questions.length} 个 · 已有处理结果 ${answers.length} 个 · 待补材料 / 未回答 ${follow.missingIds.length} 个</p><div class="qa-result-navigation">${follow.missingIds.length?'<button class="btn secondary" id="qa-view-missing" '+(this.locked()||this.busy?'disabled':'')+'>查看待补问题</button>':''}<button class="btn secondary" id="qa-prepare-next" ${this.locked()||this.busy?'disabled':''}>${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'重新回答整份清单':isCnyPrice(r.manifest)?'补充材料／原范围修正':'准备下一轮'}</button></div><p class="muted">${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'下一轮仍按整份清单固定 ¥120 计费。':isCnyPrice(r.manifest)?'原已付范围补料或纠错不新增收费；新事实、独立新增范围另行报价。':'先查看原题与待补材料；准备下一轮时仍需采用选题、核对参考方式和费用。'}</p></section>`:'';
-  return `${r.operation==='answer'&&r.state==='succeeded'&&r.artifact_id?`<section class="qa-download-card" aria-label="下载回答文档"><div><h3>已回答的问题清单可下载</h3><p>${esc(r.manifest.source.filename)} · 含本轮回答及待补材料</p><a href="${esc(this.filesHref())}">查看项目文件</a></div><button class="btn primary" id="qa-download">下载已回答的问题清单（Word）</button></section>`:''}<div class="qa-run-head"><h3>回答问题并写回清单 · ${esc(runStateLabel[r.state as keyof typeof runStateLabel]??r.state)}</h3><p>${esc(date(r.created_at))} · ${questions.length?questions.length+' 题 · ':r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'整份清单识别与回答中 · ':''}${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'¥120（12,000 积分）':displayPrice(r.manifest,r.manifest.points)}</p><p>${int64(r.reserved_points)>0n?'已预留 '+(displayCharge(r.manifest,r.reserved_points))+'，交付后结算':int64(r.charged_points)>0n?'已结算 '+(displayCharge(r.manifest,r.charged_points)):'本次尚未扣费'}</p>${active?`<p role="status">${this.answerActivity(r)}</p>${['running','validating','delivering','settlement_pending'].includes(r.state)?'<progress aria-label="回答问题并写回问题清单"></progress>':''}<p>关闭页面后任务继续，原件与历史成果保留。</p>${['paused','awaiting_input'].includes(r.state)?`<button class="btn secondary" data-run-action="resume" ${this.pending?'disabled':''}>继续任务</button>`:''}<button class="text-button" data-run-action="cancel" ${this.pending?'disabled':''}>停止本轮</button>`:''}</div><p id="qa-word-scope" class="muted">${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'全部问题回答后写回原清单并交付 Word。':wordScope}</p>${r.result?.warnings.map(w=>`<p class="qa-warning">${esc(preparationWarning(w))}</p>`).join('')??''}${r.error_code==='MATERIAL_UNREADABLE'?`<section class="qa-missing-list" aria-label="需要补充可读募集说明书"><h3>请补充可读取的募集说明书</h3><p>未能从“${esc(r.manifest.prospectus?.filename??'募集说明书')}”提取可引用正文。请上传可检索 PDF 或 Word；扫描文件请先完成文字识别，再在项目资料中采用新版本并重新回答。</p><p>本轮未生成回答文件，冻结积分将释放。</p><a class="btn secondary" href="${esc(this.href())}">返回准备，补充募集说明书</a></section>`:''}${this.missingMaterials(r)}${overview}${answers.length?`<p class="muted">回答草稿仍需人工审阅。</p>${answers.map(a=>`<details class="qa-answer" data-qa-answer-question="${esc(a.question_id)}" data-qa-answer-run="${esc(r.run_id)}" ${(this.answerDisclosures.get(r.run_id)?.get(a.question_id)??false)?'open':''}><summary><b>原文段落 ${(questions.find(q=>q.id===a.question_id)?.start??0)+1}</b><span>${esc(questions.find(q=>q.id===a.question_id)?.question??'无法核实题目对应关系')}</span><small>${a.status==='missing'?'待补材料':'回答草稿'}</small></summary><div class="qa-answer-body">${reportBlocks(a.answer).map(reportBlockHtml).join('')}</div>${a.missing_materials.length?`<div class="qa-warning"><strong>需要补充</strong><ul>${a.missing_materials.map(m=>`<li>${esc(m)}</li>`).join('')}</ul></div>`:''}${a.approach?`<p>回答思路：${esc(a.approach)}</p>`:''}</details>`).join('')}`:''}${['failed','cancelled','rejected'].includes(r.state)?'<p role="alert">本轮未完成交付，未交付部分的预留将释放。原件和历次成果保留。</p>':''}${!active&&follow&&r.manifest.price_version!==PROJECT_QA_LIST_PRICE.version?`<details class="qa-followup" data-qa-followup-run="${esc(r.run_id)}" ${this.followupOpen.has(r.run_id)?'open':''}><summary>补充材料后重新回答</summary><h3 id="qa-followup-heading" tabindex="-1">补充材料，准备下一轮</h3><p>优先选择待补材料或未回答的问题。可调整选题；采用后仍需核对材料、参考方式和费用。</p>${follow.error?`<p role="alert">${esc(follow.error)}</p>`:''}<fieldset ${this.locked()||follow.error?'disabled':''}><legend>本轮要重新回答的问题</legend><div class="qa-followup-tools"><button class="text-button" id="qa-followup-missing">只选待补材料 / 未回答</button><button class="text-button" id="qa-followup-all">选择全部问题</button></div>${questions.map(q=>`<label><input type="checkbox" data-qa-followup value="${esc(q.id)}" ${selected.has(q.id)?'checked':''}><span><b>原文段落 ${q.start+1}${q.end>q.start?'–'+(q.end+1):''}</b> · ${follow.missingIds.includes(q.id)?'待补材料 / 未回答':'已有回答草稿'}<br>${esc(q.question)}</span></label>`).join('')}<p id="qa-followup-price">已选 ${selected.size} 题 · ${isCnyPrice(r.manifest)&&(int64(r.charged_points)>0n||r.manifest.included_followup_of)?'原单范围补料／修正 '+displayCharge(r.manifest,0)+'（服务端核对）':isCnyPrice(this.state!.price)?'下一轮依实际范围报价':'下一轮 '+this.priceText(BigInt(selected.size)*int64(this.unitPoints))}</p><button class="btn secondary" id="qa-continue" ${!selected.size?'disabled':''}>采用选中问题，准备下一轮</button></fieldset></details>`:''}`;
+  const overview=!active&&follow?follow.error?`<section class="qa-result-overview" aria-label="本轮结果与下一步" data-qa-result-run="${esc(r.run_id)}"><h3>本轮结果与下一步</h3><p class="qa-warning">待补范围无法核实。${esc(follow.error)}</p><button class="btn secondary" id="qa-prepare-next" disabled>准备下一轮</button></section>`:`<section class="qa-result-overview" aria-label="本轮结果与下一步" data-qa-result-run="${esc(r.run_id)}"><h3>本轮结果与下一步</h3><p>原题 ${questions.length} 个 · 已有处理结果 ${answers.length} 个 · 待补材料 / 未回答 ${follow.missingIds.length} 个</p><div class="qa-result-navigation">${follow.missingIds.length?'<button class="btn secondary" id="qa-view-missing" '+(this.locked()||this.busy?'disabled':'')+'>查看待补问题</button>':''}<button class="btn secondary" id="qa-prepare-next" ${this.locked()||this.busy?'disabled':''}>${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'重新回答整份清单':isCnyPrice(r.manifest)?'补充材料／原范围修正':'准备下一轮'}</button></div><p class="muted">${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'下一轮将重新确认回答范围及所需积分。':isCnyPrice(r.manifest)?'原已付范围补料或纠错不新增收费；新事实、独立新增范围另行报价。':'先查看原题与待补材料；准备下一轮时仍需采用选题、核对参考方式和费用。'}</p></section>`:'';
+  return `${r.operation==='answer'&&r.state==='succeeded'&&r.artifact_id?`<section class="qa-download-card" aria-label="下载回答文档"><div><h3>已回答的问题清单可下载</h3><p>${esc(r.manifest.source.filename)} · 含本轮回答及待补材料</p><a href="${esc(this.filesHref())}">查看项目文件</a></div><button class="btn primary" id="qa-download">下载已回答的问题清单（Word）</button></section>`:''}<div class="qa-run-head"><h3>回答问题并写回清单 · ${esc(runStateLabel[r.state as keyof typeof runStateLabel]??r.state)}</h3><p>${esc(date(r.created_at))} · ${questions.length?questions.length+' 题 · ':r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'整份清单识别与回答中 · ':''}${displayPrice(r.manifest,r.manifest.points)}</p><p>${int64(r.reserved_points)>0n?'已预留 '+(displayCharge(r.manifest,r.reserved_points))+'，交付后结算':int64(r.charged_points)>0n?'已结算 '+(displayCharge(r.manifest,r.charged_points)):'本次尚未扣费'}</p>${active?`<p role="status">${this.answerActivity(r)}</p>${['running','validating','delivering','settlement_pending'].includes(r.state)?'<progress aria-label="回答问题并写回问题清单"></progress>':''}<p>关闭页面后任务继续，原件与历史成果保留。</p>${['paused','awaiting_input'].includes(r.state)?`<button class="btn secondary" data-run-action="resume" ${this.pending?'disabled':''}>继续任务</button>`:''}<button class="text-button" data-run-action="cancel" ${this.pending?'disabled':''}>停止本轮</button>`:''}</div><p id="qa-word-scope" class="muted">${r.manifest.price_version===PROJECT_QA_LIST_PRICE.version?'全部问题回答后写回原清单并交付 Word。':wordScope}</p>${r.result?.warnings.map(w=>`<p class="qa-warning">${esc(preparationWarning(w))}</p>`).join('')??''}${r.error_code==='MATERIAL_UNREADABLE'?`<section class="qa-missing-list" aria-label="需要补充可读募集说明书"><h3>请补充可读取的募集说明书</h3><p>未能从“${esc(r.manifest.prospectus?.filename??'募集说明书')}”提取可引用正文。请上传可读取的 Word（.docx）；PDF 请先转换并核对文字、表格和排版，再采用新版本并重新回答。</p><p>本轮未生成回答文件，冻结积分将释放。</p><a class="btn secondary" href="${esc(this.href())}">返回准备，补充募集说明书</a></section>`:''}${this.missingMaterials(r)}${overview}${answers.length?`<p class="muted">回答草稿仍需人工审阅。</p>${answers.map(a=>`<details class="qa-answer" data-qa-answer-question="${esc(a.question_id)}" data-qa-answer-run="${esc(r.run_id)}" ${(this.answerDisclosures.get(r.run_id)?.get(a.question_id)??false)?'open':''}><summary><b>原文段落 ${(questions.find(q=>q.id===a.question_id)?.start??0)+1}</b><span>${esc(questions.find(q=>q.id===a.question_id)?.question??'无法核实题目对应关系')}</span><small>${a.status==='missing'?'待补材料':'回答草稿'}</small></summary><div class="qa-answer-body">${reportBlocks(a.answer).map(reportBlockHtml).join('')}</div>${a.missing_materials.length?`<div class="qa-warning"><strong>需要补充</strong><ul>${a.missing_materials.map(m=>`<li>${esc(m)}</li>`).join('')}</ul></div>`:''}${a.approach?`<p>回答思路：${esc(a.approach)}</p>`:''}</details>`).join('')}`:''}${['failed','cancelled','rejected'].includes(r.state)?'<p role="alert">本轮未完成交付，未交付部分的预留将释放。原件和历次成果保留。</p>':''}${!active&&follow&&r.manifest.price_version!==PROJECT_QA_LIST_PRICE.version?`<details class="qa-followup" data-qa-followup-run="${esc(r.run_id)}" ${this.followupOpen.has(r.run_id)?'open':''}><summary>补充材料后重新回答</summary><h3 id="qa-followup-heading" tabindex="-1">补充材料，准备下一轮</h3><p>优先选择待补材料或未回答的问题。可调整选题；采用后仍需核对材料、参考方式和费用。</p>${follow.error?`<p role="alert">${esc(follow.error)}</p>`:''}<fieldset ${this.locked()||follow.error?'disabled':''}><legend>本轮要重新回答的问题</legend><div class="qa-followup-tools"><button class="text-button" id="qa-followup-missing">只选待补材料 / 未回答</button><button class="text-button" id="qa-followup-all">选择全部问题</button></div>${questions.map(q=>`<label><input type="checkbox" data-qa-followup value="${esc(q.id)}" ${selected.has(q.id)?'checked':''}><span><b>原文段落 ${q.start+1}${q.end>q.start?'–'+(q.end+1):''}</b> · ${follow.missingIds.includes(q.id)?'待补材料 / 未回答':'已有回答草稿'}<br>${esc(q.question)}</span></label>`).join('')}<p id="qa-followup-price">已选 ${selected.size} 题 · ${isCnyPrice(r.manifest)&&(int64(r.charged_points)>0n||r.manifest.included_followup_of)?'原单范围补料／修正 '+displayCharge(r.manifest,0)+'（服务端核对）':isCnyPrice(this.state!.price)?'下一轮依实际范围报价':'下一轮 '+this.priceText(BigInt(selected.size)*int64(this.unitPoints))}</p><button class="btn secondary" id="qa-continue" ${!selected.size?'disabled':''}>采用选中问题，准备下一轮</button></fieldset></details>`:''}`;
  }
  private missingMaterials(r:QaRun){
   if(r.operation!=='answer'||!terminal.has(r.state))return '';
@@ -743,19 +777,28 @@ export class ProjectQaWorkspace {
   const result=this.uploadJournal?.save(e,previous);if(result?.status!=='valid')throw new UserFacingError(result?.status==='conflict'?'另一页面已改变原上传准备，当前材料未加入其他轮。':'无法可靠保存原问答上传记录，请保留原文件后重试确认。');
   this.scanUploads();return result.value;
  }
+ private uploadItem(e:QaUploadEnvelope,index:number){
+  const item=e.items[index],legacy=!item.material?legacyOfficeUploadFormat(item.declaration.filename,item.declaration.media_type):undefined;
+  const formatIssue=e.kind==='source'?qaCoreDocumentIssue(item.declaration.filename,'source',item.declaration.media_type):null;
+  const state=item.applied?'已加入原准备，待清理本机上传记录':e.handedOff?'旧版处理请求已保留，请核对原请求':item.material?'服务器已确认保存原文件；尚需确认加入当前准备':legacy?'文件格式不受支持，尚未继续上传。':'重试会先确认保存结果，需要原文件时再重新选择。';
+  const actions=item.applied||e.handedOff||legacy||formatIssue?'':`<button class="bb-upload-action bb-upload-action--primary btn secondary" data-qa-upload-action="resume" data-operation="${esc(item.id)}" ${index>0&&!e.items[index-1].applied||!!this.pending?'disabled':''}>确认原上传并加入准备</button>${this.uploadNeedsFile.has(item.id)?`<label data-upload-picker class="bb-upload-picker bb-upload-picker--compact btn secondary">重新选择原文件<input type="file" data-qa-upload-reselect="${esc(item.id)}" accept="${qaUploadAccept(e.kind)}" aria-label="重新选择原文件 ${esc(item.declaration.filename)}"><span data-upload-picker-error role="alert" hidden></span></label>`:''}`;
+  const progress=this.fileProgress.get(item.id),error=this.uploadErrors.get(item.id)??(legacy?legacyOfficeUploadMessage(legacy):formatIssue??undefined);
+  return uploadFileRowHtml({tag:'article',attributes:`data-qa-upload-id="${esc(item.id)}"`,filename:item.declaration.filename,metadata:(e.kind==='source'?'问题清单':'其他项目材料')+' · '+Math.max(1,Math.ceil(item.declaration.byte_size/1024))+' KB',progress,showProgress:!legacy&&!formatIssue,error,paused:!this.busy&&!item.material,complete:!!item.material,status:error?error+' 请先取消本次上传，再选择转换后的文件。':progress?.message??state,actions});
+ }
  private uploadRows(kind:QaUploadKind){
+  const issue=this.selectionIssues.get(kind);
   const errors=this.uploadSelections.map((s,index)=>({s,index})).filter(({s})=>s.kind===kind).map(({s,index})=>`<article class="qa-upload-recovery bb-upload-file"><strong>${esc(s.name)}</strong><p role="alert">${esc(s.message)}</p><button class="bb-upload-action text-button" data-qa-selection="${index}">移除此本机选择</button></article>`).join('');
-  return `${kind==='source'&&this.uploadProblem?`<p class="qa-warning" role="alert">${esc(this.uploadProblem)}</p>`:''}${errors}${this.uploadEnvelopes.filter(e=>e.kind===kind).map(e=>`<div class="qa-upload-recovery bb-upload-file" data-qa-upload-batch="${esc(e.id)}"><p>${kind==='source'?'问题清单上传待确认。':'补充材料上传待确认。'}</p>${e.items.map((item,index)=>`<article data-qa-upload-id="${esc(item.id)}"><strong>${esc(item.declaration.filename)}</strong>${uploadProgressHtml(this.fileProgress.get(item.id),item.declaration.filename,{error:this.uploadErrors.get(item.id),paused:!this.busy&&!item.material,complete:!!item.material})}<p>${item.applied?'已加入原准备，待清理本机上传记录':e.handedOff?'旧版处理请求已保留，请核对原请求':item.material?'服务器已确认保存原文件；尚需确认加入当前准备':'重试会先确认保存结果，需要原文件时再重新选择。'}</p>${item.applied||e.handedOff?'':`<button class="bb-upload-action bb-upload-action--primary btn secondary" data-qa-upload-action="resume" data-operation="${esc(item.id)}" ${index>0&&!e.items[index-1].applied||!!this.pending?'disabled':''}>确认原上传并加入准备</button>${this.uploadNeedsFile.has(item.id)?`<label class="bb-upload-picker bb-upload-picker--compact btn secondary">重新选择原文件<input type="file" data-qa-upload-reselect="${esc(item.id)}" accept="${kind==='source'?'.doc,.docx,.pdf':'.doc,.docx,.pdf,.xlsx'}" aria-label="重新选择原文件 ${esc(item.declaration.filename)}"></label>`:''}`}</article>`).join('')}<button class="bb-upload-action text-button" data-qa-upload-stop="${esc(e.id)}">${e.handedOff||e.items.every(i=>i.applied)?'完成':'取消本次上传'}</button><small>取消不会删除已保存文件或已提交任务。</small></div>`).join('')}`;
+  return `${issue?`<p class="qa-warning" role="alert">${esc(issue)}</p>`:''}${kind==='source'&&this.uploadProblem?`<p class="qa-warning" role="alert">${esc(this.uploadProblem)}</p>`:''}${errors}${this.uploadEnvelopes.filter(e=>e.kind===kind).map(e=>`<div class="qa-upload-recovery" data-qa-upload-batch="${esc(e.id)}"><p ${this.busy?'hidden':''}>${e.kind==='source'?'问题清单上传待确认。':'补充材料上传待确认。'}</p>${e.items.map((_item,index)=>this.uploadItem(e,index)).join('')}<button class="bb-upload-action text-button" data-qa-upload-stop="${esc(e.id)}">${e.handedOff||e.items.every(i=>i.applied)?'完成':'取消本次上传'}</button><small>取消不会删除已保存文件或已提交任务。</small></div>`).join('')}`;
  }
  private bindUploads(){
   document.querySelectorAll<HTMLElement>('[data-qa-upload-action]').forEach(button=>button.addEventListener('click',()=>void this.act(async()=>{
    const id=button.dataset.operation!,e=this.uploadEnvelopes.find(e=>e.items.some(i=>i.id===id));if(!e)return;
-   try{if(button.dataset.qaUploadAction==='prepare')await this.continueSource(e.id);else{await this.resumeUpload(e.id,e.items.findIndex(i=>i.id===id));if(e.kind==='source')await this.autoStartSource();}}
+   try{if(button.dataset.qaUploadAction==='prepare')await this.continueSource(e.id);else{await this.resumeUpload(e.id,e.items.findIndex(i=>i.id===id));await this.saveUploadedDraft();}}
    catch(error){if(this.live()){this.uploadErrors.set(id,this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save'));this.message=this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save');}}
    if(this.live()){this.scanUploads();this.paint();}
   },button.dataset.qaUploadAction==='prepare'?'submit':'save')));
   document.querySelectorAll<HTMLInputElement>('[data-qa-upload-reselect]').forEach(input=>input.addEventListener('change',()=>{const file=input.files?.[0],id=input.dataset.qaUploadReselect!,e=this.uploadEnvelopes.find(e=>e.items.some(i=>i.id===id));if(!file||!e)return;this.uploadFiles.set(id,file);void this.act(async()=>{
-   try{await this.resumeUpload(e.id,e.items.findIndex(i=>i.id===id),file);if(e.kind==='source')await this.autoStartSource();}catch(error){if(this.live()){this.uploadErrors.set(id,this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save'));this.message=this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save');}}
+   try{await this.resumeUpload(e.id,e.items.findIndex(i=>i.id===id),file);await this.saveUploadedDraft();}catch(error){if(this.live()){this.uploadErrors.set(id,this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save'));this.message=this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save');}}
    if(this.live()){this.scanUploads();this.paint();}
   },'save');}));
   document.querySelectorAll<HTMLElement>('[data-qa-upload-stop]').forEach(button=>button.addEventListener('click',()=>void this.act(async()=>{await this.stopUploads(button.dataset.qaUploadStop!);if(this.live())this.paint();})));
@@ -763,15 +806,16 @@ export class ProjectQaWorkspace {
  }
  private async startUploads(files:File[],kind:QaUploadKind){
   let envelope:QaUploadEnvelope|undefined;
-  let autoStart=false;
+  this.selectionIssues.delete(kind);
+  for(const file of files){const issue=qaUploadIssue(file,kind);if(issue){this.selectionIssues.set(kind,file.name+'：'+issue);this.message='';this.paint();return;}}
   try{
    if(this.locked()||this.hasUploads())throw new UserFacingError('请先确认原上传或停止本机后续保存，再选择新文件。');
    if(!this.owner||!this.uploadCore.has(kind))throw new UserFacingError('尚未核实当前账号，未建立上传会话。');
-   if(kind==='supplement'&&(!this.state!.draft.preparation_id&&!this.state!.draft.source||this.state!.draft.materials.length+files.length>50))throw new UserFacingError('每轮最多参考 50 份材料，请先核对原问题清单和材料数量。');
+   if(kind==='supplement'&&this.state!.draft.materials.length+files.length>50)throw new UserFacingError('每轮最多参考 50 份材料，请先核对材料数量。');
    if(!this.persist())throw new UserFacingError(this.cacheProblem);
    this.preparingUpload=files[0];this.paint();
    const base=this.snapshot(),declarations:Dto<'UploadCreateRequest'>[]=[];
-   for(const file of files){const media=qaUploadMedia(file.name,kind);if(!media||!file.size||file.size>100*1024*1024)throw new UserFacingError('请上传不超过 100 MB 的'+(kind==='source'?' DOC/DOCX 或 PDF 问题清单。':' DOC/DOCX、PDF 或 Excel 材料。'));
+   for(const file of files){const media=qaUploadMedia(file.name,kind)!;
     const sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('');
     if(!this.live())return;declarations.push({filename:file.name,media_type:media,role:'other',sha256,byte_size:file.size});
    }
@@ -780,8 +824,7 @@ export class ProjectQaWorkspace {
    for(const [index,item] of envelope.items.entries()){this.uploadFiles.set(item.id,files[index]);this.uploadCore.get(kind)!.begin(item.declaration,qaUploadContext(envelope,index),item.id);}
    this.preparingUpload=undefined;this.scanUploads();this.paint();
    for(let index=0;index<envelope.items.length;index++)await this.resumeUpload(envelope.id,index,files[index]);
-   if(kind==='source'){await this.save();autoStart=this.live();}
-   else if(this.live())this.message='已补充材料并保留原准备选择。可直接开始回答。';
+   await this.saveUploadedDraft();
   }catch(error){if(this.live()){
    this.message=this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save');
    this.preparingUpload=undefined;
@@ -791,15 +834,19 @@ export class ProjectQaWorkspace {
     catch{this.uploadSelections.push(...files.map(file=>({kind,name:file.name,message:this.error(error,this.pending&&this.pending.kind!=='draft'?'submit':'save')})));}}
   }}
   if(this.live()){this.scanUploads();this.paint();}
-  if(autoStart)await this.autoStartSource();
  }
- private async autoStartSource(){
-  if(this.live()&&this.state?.draft.source&&!this.state.draft.preparation_id&&!this.hasUploads())await this.startAnswer(true);
+ private async saveUploadedDraft(){
+  if(!this.live()||this.hasUploads())return;
+  await this.save();
+  if(this.live()&&!this.pending)this.message='材料已保存，尚未开始回答。补齐材料后请点击“开始回答”。';
  }
  private async resumeUpload(envelopeId:string,index:number,file?:File){
   if(this.pending)throw new UserFacingError('原问答请求尚未核实，请先通过原请求恢复入口继续。');
   let e=this.originalEnvelope(envelopeId),item=e.items[index];if(!item)throw new UserFacingError('无法核实原上传文件。');
   if(item.applied||e.handedOff){await this.cleanUploads(e);return;}
+  const legacy=legacyOfficeUploadFormat(item.declaration.filename,item.declaration.media_type);
+  if(!item.material&&legacy)throw new UserFacingError(legacyOfficeUploadMessage(legacy)+' 请先取消本次上传，再选择转换后的文件。');
+  if(e.kind==='source'){const issue=qaCoreDocumentIssue(item.declaration.filename,'source',item.declaration.media_type);if(issue)throw new UserFacingError(issue);}
   if(index>0&&!e.items[index-1].applied)throw new UserFacingError('请先完成这一批中的前一份原材料。');
   const core=this.uploadCore.get(e.kind)!;const record=core.list().find(r=>r.id===item.id);
   if(!record||!qaUploadRecordMatches(e,index,record))throw new UserFacingError('原上传记录已丢失或关联不一致，已停止；不会重新建立上传或套用当前准备。');
