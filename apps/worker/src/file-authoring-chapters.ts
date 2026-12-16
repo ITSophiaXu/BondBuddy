@@ -95,6 +95,14 @@ async function chapterGate(ctx:StageContext){
   if(row.user_pause_requested)return {kind:'pause',stage:'user_paused',reason:'user_paused'} as const;
 }
 
+function mergedCandidate(value:unknown,ctx:StageContext):value is FileAuthoringResult{
+  const plan=ctx.checkpoint.chapter_plan;
+  return validFileResult(value,ctx)&&!value.error&&value.summary.chapter_version===version
+    &&value.summary.delivery_policy==='generated_revision_v1'&&value.summary.format_execution==='direct-docx-v1'
+    &&plan?.input_hash===ctx.run.input_hash.trim()&&plan.sha256===value.summary.chapter_plan_sha256
+    &&plan.count===value.summary.chapter_count&&!!value.files['chapter-report.json']&&!!value.files['financial-plan.json'];
+}
+
 async function generate(ctx:StageContext,options:Options):Promise<StageOutcome>{
   const workspace=ctx.authoringWorkspace;
   const lock=ctx.values.get('input_lock') as {authoring_mode?:string;review_revision?:boolean}|undefined;
@@ -103,7 +111,7 @@ async function generate(ctx:StageContext,options:Options):Promise<StageOutcome>{
     ||Object.keys(ctx.checkpoint).some(k=>k.startsWith('file_authoring_')||/^unified_v[34]_/.test(k)))
     return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
   const saved=ctx.checkpoint.model_generation;
-  if(saved)return validFileResult(saved,ctx)&&saved.summary.chapter_version===version
+  if(saved)return mergedCandidate(saved,ctx)
     ?{kind:'done',value:saved}:{kind:'fail',code:'INPUT_REVISION_CONFLICT'};
   const gate=await ctx.validateBeforeModelCall?.();
   if(gate)return gate;
@@ -182,10 +190,10 @@ async function generate(ctx:StageContext,options:Options):Promise<StageOutcome>{
     const candidate=await collectAuthoringOutputs(ctx,{cwd,shared,lockedInput,plan},outputs,'chapter-host');
     if(candidate.missing.length)return {kind:'fail',code:'WORD_QUALITY_REJECTED'};
     const value:FileAuthoringResult={version:task.resultSchemaVersion,input_hash:ctx.run.input_hash.trim(),
-      files:candidate.files,summary:{chapter_version:version,chapter_count:cards.length,
+      files:candidate.files,summary:{chapter_version:version,chapter_count:cards.length,chapter_plan_sha256:digest(manifest),
         delivery_policy:'generated_revision_v1',format_execution:'direct-docx-v1',rule_list_version:ruleVersion,
         authoring_summary:[notes.join('\n\n').slice(0,12000)]}};
-    if(!validFileResult(value,ctx))throw Error('AUTHORING_TASK_RESULT_INVALID');
+    if(!mergedCandidate(value,ctx))throw Error('AUTHORING_TASK_RESULT_INVALID');
     return {kind:'done',value,checkpoint:value};
   }catch(error){
     if(ctx.signal.aborted)throw error;
@@ -201,7 +209,11 @@ export function chapterAcceptanceStages(options:Options):[RunStage,RunStage]{
   return [{name:'model_generation',replay:true,run:ctx=>generate(ctx,options)},
     {...delivery,run:async ctx=>{
       const candidate=ctx.values.get('model_generation');
-      if(ctx.run.id!==options.runId||!validFileResult(candidate,ctx)||candidate.summary.chapter_version!==version)
+      if(ctx.run.id!==options.runId||!mergedCandidate(candidate,ctx))
+        return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
+      const report=JSON.parse((await readAuthoringFile(ctx,candidate.files['chapter-report.json'])).toString('utf8'));
+      if(report.version!==version||!Array.isArray(report.chapters)||report.chapters.length!==candidate.summary.chapter_count
+        ||digest(JSON.stringify(report.chapters))!==candidate.summary.chapter_plan_sha256)
         return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
       const outcome=await delivery.run(ctx);
       if(outcome.kind==='deliver'&&ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'

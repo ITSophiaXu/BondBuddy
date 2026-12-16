@@ -105,7 +105,8 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
     if(task.scope==='part'&&ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'){
       const remaining=await remainingRunExecutionMs(ctx.pool,ctx.lease)-CHAPTER_DELIVERY_RESERVE_MS;
       if(remaining<=0)throw Error('AUTHORING_CONTEXT_DEADLINE_EXCEEDED');
-      deadlineAt=new Date(Math.min(Date.parse(deadlineAt!),Date.now()+remaining)).toISOString();
+      if(!deadlineAt)throw Error('INPUT_REVISION_CONFLICT');
+      deadlineAt=new Date(Math.min(Date.parse(deadlineAt),Date.now()+remaining)).toISOString();
     }
     const attempt=await workspace.open(ctx,{base:workRoot,task:logicalCallId,materialBytes:task.materialBytes,
       prepare:(shared,host)=>task.prepareInputs(shared,host,savedRecovery)});
@@ -215,11 +216,20 @@ type ChapterPolicy<V extends string>={
 /** Only a chapter plan may fan out. Keep results indexed by the original plan, never completion time. */
 export async function dispatchAuthoringTasks<V extends string>(ctx:StageContext,tasks:readonly AuthoringTask<V>[],
   options:AuthoringRuntimeOptions={},chapters?:ChapterPolicy<V>){
-  if(!tasks.length||new Set(tasks.map(t=>t.id)).size!==tasks.length||new Set(tasks.map(t=>t.stageName)).size!==tasks.length)
+  const ids=new Set(tasks.map(t=>t.id)),stages=new Set(tasks.map(t=>t.stageName));
+  if(!tasks.length||ids.size!==tasks.length||stages.size!==tasks.length)
     throw Error('AUTHORING_TASK_INVALID');
   for(const task of tasks)checkTask(task);
-  if(chapters&&tasks.some(t=>t.scope!=='part'))throw Error('AUTHORING_TASK_INVALID');
   const results:{id:string;outcome:Extract<TaskOutcome<V>,{kind:'done'}>}[]=[];
+  if(!chapters){
+    for(const task of tasks){
+      const outcome=await executeAuthoringTask(ctx,task,options);
+      if(outcome.kind!=='done')return outcome;
+      results.push({id:task.id,outcome});
+    }
+    return {kind:'done' as const,results};
+  }
+  if(tasks.some(t=>t.scope!=='part'))throw Error('AUTHORING_TASK_INVALID');
   let cursor=0,halt:Halt|undefined,stopping=false;
   const stop=(reason:Halt)=>{
     stopping=true;
@@ -230,7 +240,7 @@ export async function dispatchAuthoringTasks<V extends string>(ctx:StageContext,
   const ready=async()=>{
     if(stopping)return false;
     ctx.signal.throwIfAborted();
-    const blocked=await chapters?.beforeStart();
+    const blocked=await chapters.beforeStart();
     if(blocked)stop(blocked);
     return !stopping;
   };
@@ -240,27 +250,30 @@ export async function dispatchAuthoringTasks<V extends string>(ctx:StageContext,
         if(stopping||cursor>=tasks.length)return;
         const index=cursor++,task=tasks[index];
         let result=await executeAuthoringTask(ctx,task,options);
-        if(chapters&&!stopping&&(result.kind==='fail'||(result.kind==='done'&&result.value.error))){
+        if(!stopping&&(result.kind==='fail'||(result.kind==='done'&&result.value.error))){
           const retry=await chapters.retry(task,result);
-          if(retry&&await ready()){
-            if(retry.scope!=='part'||retry.id===task.id||retry.stageName===task.stageName)
+          if(retry&&await ready()&&!stopping){
+            if(retry.scope!=='part'||ids.has(retry.id)||stages.has(retry.stageName))
               throw Error('AUTHORING_TASK_INVALID');
+            ids.add(retry.id);
+            stages.add(retry.stageName);
             result=await executeAuthoringTask(ctx,retry,options);
           }
         }
         if(result.kind!=='done')return stop(result);
-        if(chapters&&result.value.error)return stop({kind:'fail',code:'WORD_QUALITY_REJECTED'});
+        if(result.value.error)return stop({kind:'fail',code:'WORD_QUALITY_REJECTED',
+          checkpoint:{chapter_id:task.id,chapter_error:result.value.summary.reason}});
         results[index]={id:task.id,outcome:result};
       }
     }catch(error){
       stopping=true;
-      if(chapters&&error instanceof Problem&&error.code==='CAPABILITY_NOT_READY'&&
+      if(error instanceof Problem&&error.code==='CAPABILITY_NOT_READY'&&
         (error.message==='user_paused'||error.message==='credits_exhausted'))
         return stop({kind:'pause',stage:error.message,reason:error.message});
       throw error;
     }
   };
-  const settled=await Promise.allSettled(Array.from({length:chapters?Math.min(tasks.length,4):1},lane));
+  const settled=await Promise.allSettled(Array.from({length:Math.min(tasks.length,4)},lane));
   ctx.signal.throwIfAborted();
   if(halt?.kind==='pause'&&halt.stage==='provider_reconcile')return halt;
   for(const item of settled)if(item.status==='rejected')throw item.reason;

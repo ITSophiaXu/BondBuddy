@@ -27,6 +27,7 @@ if(measured || input.includes('SCENARIO:file_done')||input.includes('SCENARIO:fi
   process.exit(0);
 }
 const chapter=existsSync(cwd+'/chapter.json')?JSON.parse(readFileSync(cwd+'/chapter.json','utf8')):null;
+if(chapter?.title.endsWith('timeout'))await new Promise(resolve=>setTimeout(resolve,30000));
 if(chapter?.title.endsWith('pending')){
   console.log(JSON.stringify({type:'turn.failed',error:{message:'synthetic unresolved turn'}}));
   process.exit(1);

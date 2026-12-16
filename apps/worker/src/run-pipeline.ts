@@ -25,6 +25,7 @@ import { digest, Problem, transaction, type PrivateBlobs } from '@bondbuddy/api/
 import { registerM4Artifacts,settleM4Metering,type M4ArtifactRegistration } from '@bondbuddy/api/m4-workspace';
 import { documentParserVersion } from '@bondbuddy/api/material-jobs';
 import { savePromptSnapshot } from '@bondbuddy/api/log-ops';
+import {latestProviderAttempt} from '@bondbuddy/api/provider-results';
 import { loadVerifiedIssuerIdentitySourceRecord } from '@bondbuddy/api/issuer-identity-source';
 import { isVerifiedIssuerIdentityBinding, issuerIdentityBindingMatches } from '@bondbuddy/api/issuer-identity-binding';
 import { isTestIssuerCandidate, testIssuerCandidateMatches } from '@bondbuddy/api/test-issuer-candidate';
@@ -605,8 +606,8 @@ export function codexModelStage(options: {
       if(ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'){
         // Unlike a single-call task, a deferred observation leaves this lease
         // running. Use the journal's disposition, not just the CLI exit code.
-        const attempt=await durable.latestAttempt(options.logicalCallId);
-        if(attempt?.status==='pending_reconcile')
+        const attempt=await latestProviderAttempt(pool,lease,options.logicalCallId);
+        if(attempt?.status==='pending_reconcile'||(attempt?.status==='failed'&&attempt.usage_status!=='measured'&&!attempt.operator_retry))
           return {kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'};
       }
       if (result.status === 'completed' || result.status === 'reused')

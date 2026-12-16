@@ -48,11 +48,12 @@ d.save(sys.stdout.buffer)
 `,kind]);
 }
 
-for(const scenario of ['direct','chapter','conflict','retry','invalid','pending','budget','resume'])test(
+for(const scenario of ['direct','chapter','conflict','retry','invalid','pending','timeout','budget','resume'])test(
   `synthetic ${scenario} update: API → pinned router → fake CLI → host delivery or explicit rejection`,
   {skip:!enabled,timeout:180000},async t=>{
     const chapters=scenario!=='direct';
     const six=scenario==='chapter'||scenario==='resume';
+    const unresolved=scenario==='pending'||scenario==='timeout';
     const pool=new Pool({connectionString:await isolatedTestDatabase(undefined,`task-runtime-${scenario}`)});
     const container=`bb-task-${randomUUID()}`,blobs=azureBlobs(connection!,container);
     const origin='http://bondbuddy.test',owner=randomUUID(),issuer='合成目标发行人';
@@ -98,7 +99,8 @@ for(const scenario of ['direct','chapter','conflict','retry','invalid','pending'
       task_kind:'update',input_manifest_ref:'synthetic',storage_origin:'cloud',workspace_id:'synthetic'});
     assert.equal(started.statusCode,202,started.body);
     const runId=started.json().run_id;
-    const config={...loadCodexAdapterConfig({}),command:[process.execPath,fileURLToPath(new URL('../test-fixtures/codex/fake-file-authoring.mjs',import.meta.url))]};
+    const config={...loadCodexAdapterConfig({}),...(scenario==='timeout'?{authoring_timeout_ms:6000}:{}),
+      command:[process.execPath,fileURLToPath(new URL('../test-fixtures/codex/fake-file-authoring.mjs',import.meta.url))]};
     const generation=modelGenerationRouter({fileRuntime:{config}}),delivery=historicalWordDeliveryStage();
     if(scenario==='budget')await pool.query('UPDATE bb_jobs SET active_execution_ms=$2 WHERE run_id=$1',
       [runId,config.direct_docx_time_limit_ms!-60000]);
@@ -165,10 +167,10 @@ for(const scenario of ['direct','chapter','conflict','retry','invalid','pending'
       assert.equal(resumed.statusCode,200,resumed.body);
     }
     const status=await execute();
-    const expected=scenario==='pending'?'paused':['conflict','invalid','budget'].includes(scenario)?'failed':'succeeded';
+    const expected=unresolved?'paused':['conflict','invalid','budget'].includes(scenario)?'failed':'succeeded';
     assert.equal(status,expected);
     assert.equal(replays,expected==='succeeded'?1:0);
-    const calls=await pool.query('SELECT logical_call_id,outcome,usage_status,total_tokens,prompt_snapshot_ref FROM bb_provider_call_observations WHERE run_id=$1',[runId]);
+    const calls=await pool.query('SELECT logical_call_id,outcome,usage_status,total_tokens,prompt_snapshot_ref,error_code FROM bb_provider_call_observations WHERE run_id=$1',[runId]);
     const run=(await get(`/api/v1/runs/${runId}`)).json();
     assert.equal(run.state,expected);
     if(expected!=='succeeded')assert.ok(!run.artifact_id);
@@ -177,13 +179,14 @@ for(const scenario of ['direct','chapter','conflict','retry','invalid','pending'
       return;
     }
     assert.equal(new Set(calls.rows.map(c=>c.prompt_snapshot_ref)).size,calls.rowCount);
-    if(scenario==='pending'||scenario==='invalid'){
+    if(unresolved||scenario==='invalid'){
       const first=calls.rows.filter(c=>c.logical_call_id.startsWith('chapter-ch0001-'));
-      assert.equal(first.length,scenario==='pending'?1:2);
+      assert.equal(first.length,unresolved?1:2);
+      if(scenario==='timeout')assert.equal(first[0].error_code,'MODEL_TIMEOUT');
       const attempts=await pool.query('SELECT status FROM bb_model_call_attempts WHERE job_id=(SELECT id FROM bb_jobs WHERE run_id=$1)',[runId]);
-      assert.equal(attempts.rows.filter(c=>c.status==='pending_reconcile').length,scenario==='pending'?1:0);
+      assert.equal(attempts.rows.filter(c=>c.status==='pending_reconcile').length,unresolved?1:0);
       assert.ok(calls.rows.some(c=>c.logical_call_id==='chapter-ch0003-v1'&&c.outcome==='completed'&&Number(c.total_tokens)===150));
-      if(scenario==='pending'){
+      if(unresolved){
         assert.equal(run.stage,'provider_reconcile');
         assert.ok(calls.rows.length<=4);
         assert.equal((await post(`/api/v1/runs/${runId}/resume`,{reason:'still unresolved'})).statusCode,409);
