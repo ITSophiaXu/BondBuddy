@@ -29,7 +29,7 @@ for(const width of [1440,390])for(const order of ['materials-first','source-firs
  await page.reload();await expect(page.locator('#qa-start')).toBeEnabled();expect(s.qa.workspace.draft.materials).toHaveLength(count+1);
  await expect(page.locator('#qa-requirements')).toHaveValue('请保留完整金额及单位。');await page.locator('#qa-refresh-materials').click();await expect(page.locator('#qa-start')).toBeEnabled();expect(s.qa.answers).toEqual([]);
  await evidence(page,`qa-materials-ready-${order}-${width}`);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
- await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toBeVisible();await expect(page.locator('.qa-modal')).not.toContainText('¥120');await expect(page.locator('.qa-modal')).toContainText('12,000 积分');expect(s.qa.answers).toEqual([]);
+ await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toBeVisible();await expect(page.locator('.qa-modal')).not.toContainText('¥120');await expect(page.locator('.qa-modal')).not.toContainText(/积分|预留|12,000|12000/);expect(s.qa.answers).toEqual([]);
  await page.locator('#qa-confirm').click();await expect.poll(()=>s.qa.answers.length).toBe(1);expect(s.qa.prepares).toEqual([]);expect(s.qa.unexpected).toEqual([]);expect(s.qa.errors).toEqual([]);
 });
 test('QA initial page shows both upload zones without a prospectus and rejects legacy formats',async({page})=>{

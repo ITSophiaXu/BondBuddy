@@ -18,3 +18,9 @@ export function uploadProgressHtml(progress:FileUploadProgress|undefined, filena
   const amount=percent===undefined||stopped||options.complete?'':percent+'%';
   return '<span class="file-upload-progress" data-upload-state="'+state+'"><span class="file-upload-progress-track"><progress max="100"'+(value===undefined?'':' value="'+value+'"')+' aria-label="'+esc(filename)+' 上传进度" aria-valuetext="'+esc(message+(amount?' '+amount:''))+'"></progress>'+(amount?'<span class="file-upload-percent">'+amount+'</span>':'')+'</span>'+(options.showMessage===false?'':'<span class="file-upload-message"'+(options.announce===false?'':' role="'+(options.error?'alert':'status')+'"')+'>'+esc(message)+'</span>')+'</span>';
 }
+
+/** One file row is shared by update materials and QA uploads. HTML slots are internal UI markup. */
+export function uploadFileRowHtml(o:{filename:string;metadata:string;status:string;progress?:FileUploadProgress;showProgress?:boolean;error?:string;paused?:boolean;complete?:boolean;actions?:string;details?:string;attributes?:string;statusId?:string;tag?:'li'|'article'|'div'}){
+ const tag=o.tag??'div';
+ return '<'+tag+' class="material-file-row bb-upload-file" '+(o.attributes??'')+'><div class="material-file-main"><strong data-upload-filename>'+esc(o.filename)+'</strong><span data-upload-metadata>'+esc(o.metadata)+'</span><div data-file-upload-progress>'+((o.showProgress??!!o.progress)?uploadProgressHtml(o.progress,o.filename,{showMessage:false,error:o.error,paused:o.paused,complete:o.complete}):'')+'</div><p class="material-file-status'+(o.error?' material-file-error':'')+'" '+(o.statusId?'id="'+esc(o.statusId)+'" ':'')+'role="'+(o.error?'alert':'status')+'">'+esc(o.status)+'</p>'+(o.details??'')+'</div>'+(o.actions?'<div class="material-file-actions">'+o.actions+'</div>':'')+'</'+tag+'>';
+}

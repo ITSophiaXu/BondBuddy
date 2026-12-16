@@ -4,7 +4,7 @@ import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusi
 import './coming-soon.css';
 import {uploadPickerContent} from './upload-picker';
 import './upload-progress.css';
-import {uploadActivity,uploadProgressHtml,uploadTransfer} from './upload-progress';
+import {uploadActivity,uploadProgressHtml,uploadTransfer,uploadFileRowHtml} from './upload-progress';
 import {configureBillingTaskRecovery, resumeBillingTask, cleanBillingReturn, cancelBillingTask, billingTaskRechargeHref, readBillingTask, type BillingTask} from './billing-task-recovery';
 import { ProjectQaWorkspace } from './project-qa-workspace';
 import { IntegrityWorkspace } from './integrity-workspace';
@@ -925,7 +925,7 @@ function renderUploadRow(upload: LocalUpload) {
     ? `<button type="button" class="text-button" data-upload-action="remove" data-upload-key="${esc(upload.key)}">移除此行</button>`
     : '';
   const processing = upload.phase === 'persisted' && upload.material ? (materialProcessing?.render(upload.material) ?? '') : '';
-  return `<li class="material-file-row bb-upload-file" data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"><div class="material-file-main"><strong>${esc(upload.phase === 'persisted' && upload.material ? upload.material.filename : uploadName(upload))}</strong><span>${esc(roleLabel(upload.role))} · ${formatBytes(uploadSize(upload))}</span>${showProgress ? uploadProgressHtml(upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),uploadName(upload),{showMessage:false,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase)}) : ''}<p class="material-file-status${upload.phase === 'failed' ? ' material-file-error' : ''}" role="${upload.phase === 'failed' ? 'alert' : 'status'}">${esc(uploadStatus(upload))}</p>${processing}${upload.material ? sourceFields(upload.material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null) : ''}${upload.phase === 'persisted' && upload.material ? materialPeriodHintSlot(upload.material, draft?.fields.update_details.reporting_cutoff ?? null) : ''}</div>${controls || canRemove ? `<div class="material-file-actions">${controls}${canRemove}</div>` : ''}</li>`;
+  return uploadFileRowHtml({tag:'li',attributes:`data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"`,filename:upload.phase==='persisted'&&upload.material?upload.material.filename:uploadName(upload),metadata:roleLabel(upload.role)+' · '+formatBytes(uploadSize(upload)),progress:upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),showProgress,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase),status:uploadStatus(upload),actions:controls+canRemove,details:processing+(upload.material?sourceFields(upload.material,draft?.fields.update_details.source_prospectuses,draft?.fields.update_details.reporting_cutoff??null):'')+(upload.phase==='persisted'&&upload.material?materialPeriodHintSlot(upload.material,draft?.fields.update_details.reporting_cutoff??null):'')});
 }
 
 function renderMaterialPartitions(projectId: string) {
