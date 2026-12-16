@@ -277,6 +277,26 @@ class DirectBatchTests(unittest.TestCase):
                          stories(package(self.root / 'materials' / 'm0.docx'), True))
         self.assertEqual(stories(package(tracked), True), stories(package(clean_path)))
 
+    def test_renamed_legacy_office_files_are_flagged_not_fatal(self):
+        # Cangzhou MTN: a quarterly statement saved as OLE .doc but named .docx failed the shared index.
+        (self.root / 'materials' / 'm2.docx').write_bytes(bytes.fromhex('d0cf11e0a1b11ae1') + b'\0' * 504)
+        (self.root / 'materials' / 'm3.xlsx').write_bytes(bytes.fromhex('d0cf11e0a1b11ae1') + b'\0' * 504)
+        data = json.loads((self.root / 'input.json').read_text(encoding='utf-8'))
+        data['materials'] += [{'path': 'materials/m2.docx', 'role': 'interimFinancial'}, {'path': 'materials/m3.xlsx', 'role': 'audit'}]
+        (self.root / 'input.json').write_text(json.dumps(data), encoding='utf-8')
+        output = io.StringIO()
+        with redirect_stdout(output):
+            index(self.root)
+        summary = json.loads(output.getvalue())
+        self.assertEqual(summary['needs_original_review_count'], 2)
+        flagged = {row['file'] for row in summary['needs_original_review']}
+        self.assertEqual(flagged, {'materials/m2.docx', 'materials/m3.xlsx'})
+        self.assertTrue((self.root / 'scratch' / '.host-financial-occurrences.json').exists())
+        hits = io.StringIO()
+        with redirect_stdout(hits):
+            search(self.root, ['资产总额'], 4)
+        self.assertEqual(json.loads(hits.getvalue())['results']['资产总额'][0]['location'], 'docx/p/0')
+
     def test_stale_original_stops_without_writing_output(self):
         plan = {'version': 'direct-batch-v1', 'operations': [
             {'location': 'docx/p/0', 'old': '不匹配的原文', 'new': '新文'},
