@@ -28,8 +28,11 @@ export function tencentSms(config: TencentSmsConfig, http: typeof fetch = fetch)
     if (!response.ok) throw new Error('SMS provider request failed');
     const result = await response.json() as { Response?: { Error?: unknown; SendStatusSet?: Array<{ Code?: string; PhoneNumber?: string }> } };
     const statuses = result.Response?.SendStatusSet;
-    if (result.Response?.Error || statuses?.length !== 1 || statuses[0].Code !== 'Ok' || statuses[0].PhoneNumber !== phone)
-      throw new Error('SMS provider did not accept the message');
+    if (result.Response?.Error || statuses?.length !== 1 || statuses[0].Code !== 'Ok' || statuses[0].PhoneNumber !== phone) {
+      const raw=(result.Response?.Error as {Code?:unknown}|undefined)?.Code??statuses?.[0]?.Code;
+      const error=new Error('SMS provider did not accept the message') as Error&{providerCode:string};
+      error.providerCode=typeof raw==='string'&&/^[A-Za-z0-9_.-]{1,128}$/.test(raw)?raw:'INVALID_PROVIDER_RESPONSE';throw error;
+    }
   } };
 }
 
@@ -40,6 +43,6 @@ export function phoneVerificationFromEnv(env: NodeJS.ProcessEnv = process.env): 
     BB_SMS_SIGN_NAME: signName, BB_SMS_BIND_TEMPLATE_ID: bindTemplate, BB_SMS_RESET_TEMPLATE_ID: resetTemplate, BB_SMS_CODE_SECRET: codeSecret } = env;
   if (!secretId || !secretKey || !sdkAppId || !signName || !bindTemplate || !resetTemplate || !codeSecret || Buffer.byteLength(codeSecret) < 32) return undefined;
   if (![sdkAppId,bindTemplate,resetTemplate].every(v=>/^\d+$/.test(v))) return undefined;
-  return { codeSecret, transport: tencentSms({ secretId, secretKey, sdkAppId, signName, templates:{bind_phone:bindTemplate,password_reset:resetTemplate},
+  return { codeSecret, transport: tencentSms({ secretId, secretKey, sdkAppId, signName, templates:{bind_phone:bindTemplate,register_phone:bindTemplate,password_reset:resetTemplate},
     region: env.BB_SMS_REGION || 'ap-beijing', token: env.BB_SMS_TOKEN }) };
 }

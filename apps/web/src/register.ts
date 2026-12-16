@@ -18,10 +18,12 @@ export function validateRegister(input: RegisterInput): string {
 
 export function registerErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError) || error.status === 0) return '网络连接中断，无法确认是否注册成功。请检查网络后重试；如提示用户名已被使用，请直接登录。';
-  if (error.status === 409) return '该用户名已被使用，请换一个用户名。';
+  if(error.code==='CHALLENGE_INVALID')return '验证码错误、过期或已使用，请核对后重试，必要时重新获取。';
+  if (error.status === 409) return '用户名或手机号已被使用，请更换；已有账号请直接登录。';
   if (error.status === 422 && error.code === 'AGREEMENT_REQUIRED') return '用户协议已更新，请刷新页面，阅读新版本后重新勾选。';
   if (error.status === 422) return `填写内容不符合要求：用户名${USERNAME_HELP}密码${PASSWORD_HELP}`;
   if (error.status === 429) return '尝试次数过多，请稍后再试。';
+  if(error.status===503&&error.code==='DATA_UNAVAILABLE')return '验证码暂时发送失败，请稍后重试。';
   if (error.code === 'CAPABILITY_NOT_READY') return '注册暂未开放，请稍后再试。';
   if (error.code === 'CSRF_DENIED') return '页面验证未通过，请刷新页面后重试。';
   return '暂时无法完成注册，请稍后重试。';

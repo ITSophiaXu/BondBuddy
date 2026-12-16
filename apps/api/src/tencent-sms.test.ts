@@ -4,7 +4,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { phoneVerificationFromEnv, tencentSms } from './tencent-sms.js';
 import { normalizePhone } from './phone-identity.js';
 
-const config = { secretId:'synthetic-id',secretKey:'synthetic-secret',sdkAppId:'1400000000',signName:'合成签名',templates:{bind_phone:'1234',password_reset:'5678'},region:'ap-beijing' };
+const config = { secretId:'synthetic-id',secretKey:'synthetic-secret',sdkAppId:'1400000000',signName:'合成签名',templates:{bind_phone:'1234',register_phone:'1234',password_reset:'5678'},region:'ap-beijing' };
 const message = {phone:'+8613800000001',code:'123456',challengeId:'synthetic-challenge',purpose:'bind_phone' as const};
 test('local and +86 input bind the same phone', () => {
   assert.equal(normalizePhone('13800000001'),message.phone);

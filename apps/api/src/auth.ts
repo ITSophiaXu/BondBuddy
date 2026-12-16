@@ -7,6 +7,8 @@ export { passwordValid } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
 import { normalizePhone } from './phone-identity.js';
+import { issuePhoneChallenge, consumePhoneChallenge } from './phone-challenges.js';
+import { completePhoneSignupReward } from './phone-signup-reward.js';
 import type { PhoneVerification } from './tencent-sms.js';
 
 export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string; phoneVerification?: PhoneVerification | null };
@@ -115,28 +117,48 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
     if(!config.termsVersion)throw new Problem(503,'CAPABILITY_NOT_READY','Registration agreement is not configured');
     return reply.header('cache-control','public, max-age=60').send({terms_version:config.termsVersion,title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:config.supportContact || null,phone_verification_available:!!config.phoneVerification});
   });
+  app.post('/api/v1/auth/phone/registration/challenges',{schema:{body:schemas.PhoneRegistrationChallengeRequest,response:{201:schemas.PhoneCodeChallengeResponse}}},async(request,reply)=>{
+    origin(request,config.allowedOrigin);json(request);
+    if(!config.phoneVerification||!config.termsVersion)throw new Problem(503,'CAPABILITY_NOT_READY','Phone registration verification is not configured');
+    const b=request.body as {username:string;phone:string;accepted_terms_version:string},name=username(b.username),phone=normalizePhone(b.phone);
+    if(b.accepted_terms_version!==config.termsVersion)throw new Problem(422,'AGREEMENT_REQUIRED','Current agreement version required');
+    const used=await db.query('SELECT id FROM bb_users WHERE username=$1 OR phone_e164=$2 LIMIT 1',[name,phone]);
+    if(used.rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Username or phone unavailable');
+    return reply.code(201).header('cache-control','no-store').send(await issuePhoneChallenge(db,config.phoneVerification,{phone,purpose:'register_phone',userId:null,registrationName:name},request.ip));
+  });
   app.post('/api/v1/auth/register',{schema:{body:schemas.RegisterRequest}},async(request,reply)=>{
     origin(request,config.allowedOrigin);json(request);
     if(!config.termsVersion)throw unavailable();
-    const b=request.body as {username:string;password:string;phone:string;accepted_terms_version:string};
+    const b=request.body as {username:string;password:string;phone:string;accepted_terms_version:string;challenge_id?:string;code?:string};
     const name=username(b.username),phone=normalizePhone(b.phone);
     if(!passwordValid(b.password))throw new Problem(422,'VALIDATION_FAILED',NewPasswordSchema.description!);
     if(b.accepted_terms_version!==config.termsVersion)throw new Problem(422,'AGREEMENT_REQUIRED','Current agreement version required');
+    const verification=config.phoneVerification;
+    if(verification&&(!b.challenge_id||!b.code))throw new Problem(422,'CHALLENGE_INVALID','Registration phone verification required');
     const hash=await argon2.hash(b.password,passwordOptions);
     const result=await transaction(db,async client=>{
+      if(verification){
+        const failure=await consumePhoneChallenge(client,verification,{phone,purpose:'register_phone',userId:null,registrationName:name},b.challenge_id!,b.code!);
+        if(failure)return failure;
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['phone-bind:'+phone]);
+        if((await client.query('SELECT id FROM bb_users WHERE phone_e164=$1',[phone])).rowCount)return new Problem(409,'IDEMPOTENCY_CONFLICT','Username or phone unavailable');
+      }
       const userId=uid(), eventId=uid();
       const inserted=await client.query('INSERT INTO bb_users(id,username,registration_phone_e164) VALUES($1,$2,$3) ON CONFLICT(username) DO NOTHING RETURNING id',[userId,name,phone]);
       if(!inserted.rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Username unavailable');
+      if(verification)await client.query('UPDATE bb_users SET phone_e164=$2,phone_verified_at=now() WHERE id=$1',[userId,phone]);
       await client.query('INSERT INTO bb_password_credentials(user_id,password_hash) VALUES($1,$2)',[userId,hash]);
       await client.query('INSERT INTO bb_registration_events(user_id,event_id,phone_reward_pending) VALUES($1,$2,true)',[userId,eventId]);
       await client.query('INSERT INTO bb_agreement_acceptances(user_id,terms_version,registration_event_id) VALUES($1,$2,$3)',[userId,b.accepted_terms_version,eventId]);
       // Creating another username must not trigger welcome-credit consumers. The original
       // registration event is published once, only after this account verifies a unique phone.
       await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[uid(),userId,'user',userId,'user.account_created',{user_id:userId,registration_event_id:eventId}]);
+      if(verification)await completePhoneSignupReward(client,userId);
       const created=await newSession(client,userId);
       await recordOperation(client,{owner:userId,requestId:request.id,traceId:request.id,kind:'auth_register',status:'submitted'});
       return created;
     });
+    if(result instanceof Problem)throw result;
     issueCookies(reply,result.access,result.refresh,result.csrfToken,result.refreshExpiry);
     return reply.code(201).send({user_id:result.userId,expires_at:result.accessExpiry.toISOString(),session_status:'active'});
   });

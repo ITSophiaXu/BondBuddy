@@ -26,7 +26,7 @@ test('register errors are friendly and only 409 says the username is taken', () 
   assert.match(registerErrorMessage(new ApiError(503, 'CAPABILITY_NOT_READY')), /暂未开放/);
   assert.match(registerErrorMessage(new TypeError('Failed to fetch')), /网络连接中断/);
   for (const error of [new ApiError(422, 'VALIDATION_FAILED'), new ApiError(429, 'RATE_LIMITED'), new ApiError(500, 'DATA_UNAVAILABLE'), new TypeError('x')])
-    assert.doesNotMatch(registerErrorMessage(error), /该用户名已被使用/);
+    assert.doesNotMatch(registerErrorMessage(error), /用户名或手机号已被使用/);
 });
 
 test('agreement link accepts same-origin paths and https only', () => {

@@ -248,7 +248,8 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   const form = registering
     ? `<form id="register-form" novalidate><label for="reg-username">用户名</label><input id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
       <p id="reg-username-help" class="settings-note">${esc(USERNAME_HELP)}</p>
-      <label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">注册时登记手机号。短信验证暂未开放，验证前不能领取新用户赠分或使用手机号找回密码。</p>
+      <label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">正在读取手机号验证方式…</p>
+      <div id="reg-code-fields" hidden><label for="reg-code">短信验证码</label><div class="phone-code-row"><input id="reg-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"/><button id="reg-send-code" class="button secondary" type="button" disabled>获取验证码</button></div></div>
       <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
       <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}"/>
@@ -299,42 +300,51 @@ function bindLogin() {
 }
 
 function bindRegister() {
-  const form = document.querySelector<HTMLFormElement>('#register-form')!;
-  const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const feedback = form.querySelector<HTMLElement>('#login-message')!;
-  const agreementBox = form.querySelector<HTMLElement>('#agreement')!;
-  let termsVersion: string | undefined;
-  const token = ++epoch;
-  api.agreement().then(agreement => {
-    if (token !== epoch) return;
-    termsVersion = agreement.terms_version;
-    agreementBox.innerHTML = `<div class="check-row agreement-row"><input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="/#/terms" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>和<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a>。</label></div>`;
-    button.disabled = false;
-  }, error => {
-    if (token !== epoch) return;
-    agreementBox.innerHTML = `<span class="form-message">${esc(registerErrorMessage(error instanceof ApiError ? error : new ApiError(0, 'DATA_UNAVAILABLE')))}</span>`;
+  const form=document.querySelector<HTMLFormElement>('#register-form')!;
+  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]')!,send=form.querySelector<HTMLButtonElement>('#reg-send-code')!;
+  const feedback=form.querySelector<HTMLElement>('#login-message')!,agreementBox=form.querySelector<HTMLElement>('#agreement')!;
+  const value=(name:string)=>(form.elements.namedItem(name) as HTMLInputElement).value;
+  const input=()=>({username:value('username').trim(),phone:value('phone').trim(),password:value('password'),confirm:value('confirm'),agreed:(form.elements.namedItem('agree') as HTMLInputElement)?.checked??false});
+  const key=()=>`${value('username').trim().toLowerCase()}:${value('phone').trim().replace(/^\+86/,'')}`;
+  let termsVersion:string|undefined,verification=false,challenge='',sentKey='',retryAt=0,sending=false,submitting=false,token=++epoch;
+  const current=()=>token===epoch&&form.isConnected;
+  const paint=()=>{
+    if(!current())return;const seconds=Math.max(0,Math.ceil((retryAt-Date.now())/1000));
+    send.disabled=!termsVersion||sending||submitting||seconds>0;send.textContent=sending?'正在发送…':seconds?`${seconds} 秒后重发`:'获取验证码';
+    button.disabled=!termsVersion||sending||submitting;
+    if(seconds)setTimeout(paint,1000);
+  };
+  for(const name of ['username','phone'])(form.elements.namedItem(name) as HTMLInputElement).addEventListener('input',()=>{if(key()!==sentKey){challenge='';(form.elements.namedItem('code') as HTMLInputElement).value='';}});
+  api.agreement().then(agreement=>{
+    if(!current())return;termsVersion=agreement.terms_version;verification=agreement.phone_verification_available===true;
+    form.querySelector<HTMLElement>('#reg-code-fields')!.hidden=!verification;
+    form.querySelector<HTMLElement>('#reg-phone-help')!.textContent=verification?'使用中国大陆手机号，验证码验证后绑定账号。每个手机号只能绑定一个账号。':'注册时登记手机号。短信验证暂未开放，验证前不能领取新用户赠分或使用手机号找回密码。';
+    agreementBox.innerHTML=`<div class="check-row agreement-row"><input id="reg-agree" name="agree" type="checkbox" required/><label for="reg-agree">我已阅读并同意<a href="/#/terms" target="_blank" rel="noopener">《${esc(agreement.title)}》</a>和<a href="${esc(agreementHref(agreement.summary_url_or_path))}" target="_blank" rel="noopener">《隐私政策》</a>。</label></div>`;paint();
+  },error=>{if(current())agreementBox.innerHTML=`<span class="form-message">${esc(registerErrorMessage(error))}</span>`;});
+  send.addEventListener('click',async()=>{
+    if(!verification||!termsVersion||sending||submitting||Date.now()<retryAt)return;
+    const data=input(),invalid=validateRegister(data);if(invalid){feedback.textContent=invalid;return;}
+    const requestedKey=key();challenge='';sending=true;paint();feedback.textContent='';
+    try{
+      const result=await api.phoneRegistrationChallenge({username:data.username,phone:data.phone,accepted_terms_version:termsVersion});
+      if(!current())return;retryAt=Date.now()+result.retry_after_seconds*1000;
+      if(key()===requestedKey){challenge=result.challenge_id;sentKey=requestedKey;feedback.textContent='验证码已发送，5 分钟内有效。';}
+      else feedback.textContent='账号或手机号已修改，请获取对应的验证码。';
+    }catch(error){if(current())feedback.textContent=registerErrorMessage(error);}
+    finally{sending=false;paint();}
   });
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!termsVersion) return;
-    const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-    const input = { username: value('username').trim(), phone:value('phone').trim(), password: value('password'), confirm: value('confirm'), agreed: (form.elements.namedItem('agree') as HTMLInputElement).checked };
-    const invalid = validateRegister(input);
-    if (invalid) { feedback.textContent = invalid; return; }
-    button.disabled = true; button.textContent = '正在注册…'; feedback.textContent = '';
-    api.reset();
-    const submit = ++epoch;
-    try {
-      const result = await api.register({ username: input.username, password: input.password, phone:input.phone, accepted_terms_version: termsVersion });
-      if (submit !== epoch) return;
-      identity = result.user_id; signedOutView = false; sessionChannel?.postMessage('changed');
-      history.replaceState(null, '', `${location.pathname}${location.search}${standaloneAccount?'#/account':'#tasks'}`);
-      await renderRoute();
-    } catch (error) {
-      if (submit !== epoch) return;
-      feedback.textContent = registerErrorMessage(error);
-      button.disabled = false; button.textContent = '注册并进入工作区';
-    }
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();if(!termsVersion||sending||submitting)return;
+    const data=input(),invalid=validateRegister(data);if(invalid){feedback.textContent=invalid;return;}
+    if(verification&&(!challenge||key()!==sentKey)){feedback.textContent='请先获取当前账号与手机号的验证码。';return;}
+    const code=value('code').trim();if(verification&&!/^[0-9]{6}$/.test(code)){feedback.textContent='请输入 6 位短信验证码。';return;}
+    submitting=true;token=++epoch;paint();button.textContent='正在注册…';feedback.textContent='';api.reset();
+    try{
+      const result=await api.register({username:data.username,password:data.password,phone:data.phone,accepted_terms_version:termsVersion,...(verification?{challenge_id:challenge,code}:{})});
+      if(!current())return;identity=result.user_id;signedOutView=false;sessionChannel?.postMessage('changed');
+      history.replaceState(null,'',`${location.pathname}${location.search}${standaloneAccount?'#/account':'#tasks'}`);await renderRoute();
+    }catch(error){if(current())feedback.textContent=registerErrorMessage(error);}
+    finally{submitting=false;if(current()){button.textContent='注册并进入工作区';paint();}}
   });
 }
 
