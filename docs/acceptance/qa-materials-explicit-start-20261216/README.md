@@ -69,3 +69,8 @@ Windows / Node 22.14 / Edge Playwright。浏览器材料与 HTTP 为 synthetic�
 ![测试站手机实测](deployed-390.png)
 
 完整证据保存在测试机 /etc/bondbuddy-test/deployments/qa-materials-pr2054-20261216 及共享工作记录 tencent-pr2054-20261216。生产未部署；PR仍Open，用户整批验收待进行。
+
+
+### 测试站文案微调
+
+2026-12-16 16:13（北京时间）已将两处文案修订同步测试站：删除“上传不会自动开始回答或预留积分。”；新旧准备页字段均标为“本轮回答要求（选填）”。开发提交ff4551def38d19b05bc26a42815774edb90f1ab6；测试web候选ee6a9ddc6a69b0cb2cdbc53354663504f7db2d95，web镜像b5d151fbbff4b57f69d4e74b1d11aacd463fece0d7d75d10462f750b2a627d3d。只更新web，API/worker及其余容器ID不变；构建、备份读回/隔离恢复、16静态SHA和真实1440/390页面只读核验通过，字段仍非必填。未发起生成、模型调用或短信。生产未变。
