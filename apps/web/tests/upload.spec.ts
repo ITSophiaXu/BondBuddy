@@ -614,3 +614,7 @@ test('material recovery keeps the live file picker attached until its change eve
   await picker!.setInputFiles({ name: 'picker-survives.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF synthetic selected before recovery') });
   await expect(page.locator('.material-file-row')).toContainText('服务器已确认保存');
 });
+
+test('PR2022 integration preserves financial formats and one heading-level hint',async({page})=>{
+ const s=state();await installApi(page,s);await login(page,'owner_a');const card=page.locator('[data-material-role="audit"]');await expect(card.locator('input[type=file]')).toHaveAttribute('accept','.doc,.docx,.pdf,.xlsx');const section=card.locator('xpath=ancestor::section[contains(@class,"material-partition")]');await expect(section.locator(':scope > .optional-material-formats')).toHaveCount(1);await expect(card.locator('.material-upload-formats,.optional-material-formats')).toHaveCount(0);await expect(section.locator(':scope > .optional-material-formats')).toContainText('.doc');await card.locator('input[type=file]').setInputFiles({name:'image.png',mimeType:'image/png',buffer:Buffer.from('synthetic image')});await expect(page.locator('[data-upload-phase="failed"]')).toContainText('请上传文档文件');expect(s.uploads.size).toBe(0);
+});
