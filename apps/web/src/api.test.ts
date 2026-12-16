@@ -1,3 +1,4 @@
+import {legacyOfficeUploadFieldError,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
@@ -312,4 +313,10 @@ test('ZIP progress uses only reliable lengths and rejects truncated archives',as
     const {api}=stubDownload(sub,()=>new Response(new Uint8Array(32),{headers:{'content-type':'application/zip','content-length':'64'}}));
     await assert.rejects(api.workpaperZip('project','batch',new AbortController().signal,()=>{}),error=>error instanceof ApiError&&error.code==='DATA_UNAVAILABLE');
   });
+});
+
+for(const format of ['doc','xls'] as const)test('legacy '+format+' upload reason gives the conversion action without trusting server prose',()=>{
+ const error=parseApiError(422,{code:'MATERIAL_FORMAT_UNSUPPORTED',message:'untrusted server prose',field_errors:[{...legacyOfficeUploadFieldError(format),message:'untrusted field prose'}]});
+ assert.equal(friendlyError(error),legacyOfficeUploadMessage(format));assert.equal(uploadErrorMessage(error),legacyOfficeUploadMessage(format));
+ assert.equal(parseApiError(422,{code:'VALIDATION_FAILED',field_errors:[legacyOfficeUploadFieldError(format)]}).details.legacyOfficeUpload,undefined);
 });

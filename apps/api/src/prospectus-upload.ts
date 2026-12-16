@@ -1,5 +1,16 @@
 import { isWordOnlyProspectusUpload, M1_UPLOAD_MIME_TYPES, PROSPECTUS_DOCX_ONLY_MESSAGE } from '@bondbuddy/contracts';
 import { Problem } from './data.js';
+import { legacyOfficeUploadFormat, legacyOfficeUploadMessage } from '@bondbuddy/contracts';
+
+export function assertQaOfficeUploadFormat(kind: string, filename: string, mediaType: string): void {
+  const format = legacyOfficeUploadFormat(filename, mediaType);
+  if (kind === 'qa' && format) throw Object.assign(new Problem(422, 'MATERIAL_FORMAT_UNSUPPORTED', legacyOfficeUploadMessage(format)), { legacyOfficeUpload: format });
+}
+
+export function assertProjectUploadFormat(kind: string, role: string, filename: string, mediaType: string): void {
+  assertQaOfficeUploadFormat(kind, filename, mediaType);
+  assertProspectusUploadFormat(kind, role, filename, mediaType);
+}
 
 /** Enforce the project policy before reserving, transferring or completing a new upload. */
 export function assertProspectusUploadFormat(kind: string, role: string, filename: string, mediaType: string): void {
