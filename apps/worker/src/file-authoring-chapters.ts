@@ -1,4 +1,4 @@
-/** [Phase 3/4] Explicit acceptance harness only. Not installed in the production stage list. */
+/** [Phase 3/4 + 4/4] The same chapter pipeline is used for acceptance and pinned direct updates. */
 import {execFile} from 'node:child_process';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';

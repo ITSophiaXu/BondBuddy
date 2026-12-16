@@ -15,6 +15,8 @@ import { reviewFileStage } from './review-file-stage.js';
 import { reviewPublicStage } from './review-public-stage.js';
 import { unifiedModelGenerationStage } from './unified-model-stage.js';
 import { fileAuthoringStage } from './file-authoring-stage.js';
+import {chapterAcceptanceStages} from './file-authoring-chapters.js';
+import type {AuthoringRuntimeOptions} from './file-authoring-task-runtime.js';
 import { reviewRevisionCliStage } from './review-revision-cli-stage.js';
 import { m4DocumentStage } from './m4-document-stage.js';
 import { m4QaStage } from './m4-qa-stage.js';
@@ -31,6 +33,7 @@ export interface ModelGenerationRouterOptions {
   revisionStage?: RunStage;
   legacyRevisionStage?: RunStage;
   fileStage?: RunStage;
+  fileRuntime?: AuthoringRuntimeOptions;
   m4Document?:RunStage;
   m4Qa?:RunStage;
   /** #15 fact evidence review guard. Absent = off, so the historical stage keeps its current behavior. */
@@ -99,9 +102,14 @@ export function modelGenerationRouter(options: ModelGenerationRouterOptions = {}
           return legacy ? (options.legacyRevisionStage ?? unifiedModelGenerationStage()).run(ctx)
             : (options.revisionStage ?? reviewRevisionCliStage()).run(ctx);
         }
+        if(ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter')
+          return chapterAcceptanceStages({...options.fileRuntime,runId:ctx.run.id})[0].run(ctx);
+        if(Object.keys(ctx.checkpoint).some(k=>/^chapter_ch\d+_/.test(k))||
+          (ctx.checkpoint.model_generation?.summary as {chapter_version?:string})?.chapter_version)
+          return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
         const old=Object.keys(ctx.checkpoint).some(k=>/^unified_v[34]_/.test(k));
         if(old){const legacy=Object.keys(ctx.checkpoint).some(k=>k.startsWith('unified_v3_'));return unifiedModelGenerationStage({direct:!legacy}).run(ctx);}
-        return (options.fileStage ?? fileAuthoringStage()).run(ctx);
+        return (options.fileStage ?? fileAuthoringStage(options.fileRuntime)).run(ctx);
       }
       if (ctx.run.task_kind === 'update') return update.run(ctx);
       if (ctx.run.task_kind === 'generation') return generation.run(ctx);

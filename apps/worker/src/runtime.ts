@@ -5,6 +5,7 @@
 // forward #79 logs. SIGTERM/SIGINT stop claiming, drain in-flight work, then release leases so
 // another worker resumes from the durable checkpoint at once. Nothing here trusts a browser.
 import {runUploadConfirmationOnce} from '@bondbuddy/api/upload-confirmation';
+import {prospectusEngine} from './prospectus-engine.js';
 import {M1_UPLOAD_LIMITS} from '@bondbuddy/contracts';
 import { Pool } from 'pg';
 import { readFileSync } from 'node:fs';
@@ -381,6 +382,7 @@ export function workerHostIdFromEnv(env: NodeJS.ProcessEnv, readEnrollment: (pat
  */
 export function workerRuntimeOptionsFromEnv(pool: Pool, blobs: PrivateBlobs, env: NodeJS.ProcessEnv = process.env,
   ocr?: (pool: Pool, blobs: PrivateBlobs) => MaterialParseJobDependencies['ocr']): WorkerRuntimeOptions {
+  prospectusEngine(env);
   if(env.BB_UPLOAD_CONFIRMATION_ENABLED==='1'&&(!env.BB_UPLOAD_SPOOL_DIR?.startsWith('/')||!Number.isSafeInteger(Number(env.BB_UPLOAD_SPOOL_MAX_BYTES))||Number(env.BB_UPLOAD_SPOOL_MAX_BYTES)<1))
     throw new Error('Upload confirmation requires an explicit absolute spool path and byte budget');
   const uploadConfirmationConcurrency=intEnv(env,'BB_UPLOAD_CONFIRMATION_CONCURRENCY',1,1,4);

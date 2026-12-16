@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {prospectusEngine,lockProspectusEngine} from './prospectus-engine.js';
+import type {UnifiedAuthoringInput} from '@bondbuddy/contracts';
 import { modelGenerationRouter } from './model-generation-router.js';
 import type { NoHistoryStageAdapters } from './no-history-model-stage.js';
 import type { RunStage, StageContext } from './run-pipeline.js';
@@ -94,4 +96,22 @@ test('public review method pins survive the combined model-generation checkpoint
   const result=await modelGenerationRouter({reviewStage:{name:'model_generation',run:async()=>({kind:'done',value:{version:'review-analysis-v1'},checkpoint:{execution_mode:'cli-led-v3'}})},
     publicStage:{name:'public_review',run:async()=>({kind:'done',value:'report',checkpoint:publicPin})}}).run(ctx);
   assert.equal(result.kind,'done');if(result.kind==='done')assert.deepEqual(result.checkpoint,{execution_mode:'cli-led-v3',public_review:publicPin});
+});
+
+test('prospectus engine is explicit and locked; unrelated jobs and legacy runs never opt in',()=>{
+  assert.equal(prospectusEngine({}),'whole');
+  assert.equal(prospectusEngine({BB_PROSPECTUS_ENGINE:'multi-chapter'}),'multi-chapter');
+  for(const invalid of ['','multi','WHOLE',' whole '])
+    assert.throws(()=>prospectusEngine({BB_PROSPECTUS_ENGINE:invalid}),/BB_PROSPECTUS_ENGINE/);
+  const authoring:UnifiedAuthoringInput={version:'unified_v1',source_prospectuses:[],requirements:[],knowledge:[],
+    knowledge_status:'authoring_reference_not_compliance_approval',word_delivery_policy:'revision_only_v1',
+    direct_rule_list_version:'direct-docx-rules-v2',format_policy:{version:'direct-docx-v1',mode:'preserve_docx',
+      selection:'automatic',template:{kind:'material',material_id:'source',material_version:1,sha256:'b'.repeat(64)}}};
+  const saved={input_hash:'a',prospectus_engine:'multi-chapter'};
+  assert.equal(lockProspectusEngine(authoring,'update_direct',saved,'a'),'multi-chapter');
+  assert.equal(lockProspectusEngine(authoring,'update_direct',{},'a'),'whole');
+  assert.equal(lockProspectusEngine(authoring,'update',undefined,'a'),undefined);
+  assert.equal(lockProspectusEngine({...authoring,word_delivery_policy:undefined},'update_direct',undefined,'a'),undefined);
+  assert.throws(()=>lockProspectusEngine(authoring,'update_direct',saved,'b'),/INPUT_REVISION_CONFLICT/);
+  assert.throws(()=>lockProspectusEngine(authoring,'update_direct',{...saved,prospectus_engine:'invalid'},'a'),/INPUT_REVISION_CONFLICT/);
 });

@@ -68,6 +68,7 @@ export function workerArgs(config){
     BB_RUN_RUNTIME_ENABLED:'1',BB_PAID_AUTHORING_ENABLED:'1',BB_PAID_REVIEW_ENABLED:'1',
     BB_DEPLOYMENT_TIER:'local',BB_TRIAL_GUARD:'off',BB_WORKER_GROUP:'local-integration-linux',
     ...(directInstance?{BB_WORKER_RUN_KINDS:'update,review,generation,qa,update_direct',BB_WORKER_DIRECT_UPDATE_SLOTS:directSlots,
+      BB_PROSPECTUS_ENGINE:process.env.BB_PROSPECTUS_ENGINE??'whole',
       BB_UPLOAD_CONFIRMATION_ENABLED:'1',BB_UPLOAD_CONFIRMATION_CONCURRENCY:'1',BB_UPLOAD_SPOOL_DIR:'/tmp/bb-upload-confirmation',
       BB_UPLOAD_SPOOL_MAX_BYTES:String(100*1024*1024)}:{}),
     BB_WORKER_CONCURRENCY:directInstance?'2':'1',BB_WORKER_PARSE_SLOTS:'1',BB_PARSE_CACHE_OCR_VERSION:'tesseract-5.3.0-eng-chi_sim-osd-v1',

@@ -12,6 +12,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 // A stage the pipeline needs but that is not implemented pauses the run (`capability_not_ready`).
 import type { Pool } from 'pg';
 import { isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
+import {lockProspectusEngine} from './prospectus-engine.js';
 import { hasM4Manifest,m4InputGate } from './m4-input.js';
 import { isProjectQaInput,projectQaInputGate } from './project-qa-input.js';
 import { isIntegrityInput,integrityInputGate } from './integrity-input.js';
@@ -61,7 +62,7 @@ export type LoadGenerationIssuerBinding = (scope: GenerationIssuerBindingScope) 
 /** #76 target-period candidate producer call site; injected by the runtime only when enabled. */
 export type TargetPeriodCandidateProducer = (request: ProduceTargetPeriodCandidateSnapshotRequest) => Promise<void>;
 
-export type RunRow = { billing_mode?: (typeof import('@bondbuddy/contracts').RUN_BILLING_MODES)[number]; covered_zero_outcome?:boolean; id: string; owner_user_id: string; project_id: string; input_revision: number; input_hash: string; task_kind: string; channel?: 'production'|'non_production_test'; test_grant_id?: string|null };
+export type RunRow = { job_type?:RunKind; billing_mode?: (typeof import('@bondbuddy/contracts').RUN_BILLING_MODES)[number]; covered_zero_outcome?:boolean; id: string; owner_user_id: string; project_id: string; input_revision: number; input_hash: string; task_kind: string; channel?: 'production'|'non_production_test'; test_grant_id?: string|null };
 export type StageContext = {
   pool: Pool; blobs: PrivateBlobs; lease: Lease; run: RunRow; signal: AbortSignal;
   authoringWorkspace?: FileAuthoringWorkspace;
@@ -317,7 +318,7 @@ export const inputLockStage: RunStage = {
   name: 'input_lock',
   // Recovery must re-check the production rule pin before any later stage can run.
   replay: true,
-  run: async ({ pool, run, reviewedContextLoader, testRuleCapabilityLoader, loadGenerationIssuerBinding, produceTargetPeriodCandidates }) => {
+  run: async ({ pool, run, checkpoint, reviewedContextLoader, testRuleCapabilityLoader, loadGenerationIssuerBinding, produceTargetPeriodCandidates }) => {
     const q = await pool.query(`SELECT i.input_hash,i.draft_revision,i.material_versions,i.rule_pack_version,i.manifest,i.template_version,i.reference_release FROM bb_input_revisions i
       JOIN bb_projects p ON p.owner_user_id=i.owner_user_id AND p.id=i.project_id AND p.deleted_at IS NULL
       WHERE i.owner_user_id=$1 AND i.project_id=$2 AND i.revision=$3`, [run.owner_user_id, run.project_id, run.input_revision]);
@@ -331,8 +332,15 @@ export const inputLockStage: RunStage = {
     if(isIntegrityInput(manifest))return (await integrityInputGate(pool,run,input))??{kind:'done',value:{integrity_mode:manifest.operation}};
     if(isProjectFileInput(manifest))return (await projectFileInputGate(pool,run,input))??{kind:'done',value:{project_file_mode:manifest.operation}};
     if (hasM4Manifest(manifest)) return (await m4InputGate(pool,run,input)) ?? {kind:'done',value:{m4_mode:manifest?.kind}};
-    if (isUnifiedInput(manifest)) return (await unifiedInputGate(pool, run, input)) ?? { kind: 'done', value: {
-      authoring_mode: 'unified_v1', review_revision: !!(manifest as {authoring?:{review_revision?:unknown}}).authoring?.review_revision } };
+    if (isUnifiedInput(manifest)) {
+      const gate=await unifiedInputGate(pool,run,input);
+      if(gate)return gate;
+      const hash=run.input_hash.trim();
+      const engine=lockProspectusEngine(manifest.authoring,run.job_type,checkpoint.input_lock,hash);
+      const pin=engine?{prospectus_engine:engine,input_hash:hash}:undefined;
+      return {kind:'done',...(pin?{checkpoint:pin}:{}),value:{
+        authoring_mode:'unified_v1',review_revision:!!manifest.authoring.review_revision,...pin}};
+    }
     if (isReviewInput(manifest)) return (await reviewInputGate(pool, run, input)) ?? { kind: 'done', value: { review_mode: 'review_v1', ...(manifest.review.file_delivery ? { file_delivery: manifest.review.file_delivery.version } : {}) } };
     const identityGate = await verifyUpdateIssuerIdentityBinding(pool, run, manifest);
     if (identityGate) return identityGate;
@@ -633,9 +641,10 @@ export async function runPipelineOnce(deps: RunPipelineDependencies): Promise<Ru
   let authoringWorkspace:FileAuthoringWorkspace|undefined;
   try {
     const run = (await pool.query(`SELECT r.id,r.owner_user_id,r.project_id,r.input_revision,r.input_hash,r.task_kind,r.channel,r.test_grant_id,r.billing_mode,r.created_at,
+      (SELECT job_type FROM bb_jobs WHERE id=$3 AND run_id=r.id) AS job_type,
       EXISTS(SELECT 1 FROM bb_commerce_scope_runs coverage JOIN bb_scope_quotations scope ON scope.owner_user_id=coverage.owner_user_id AND scope.id=coverage.scope_quote_id
         WHERE coverage.owner_user_id=r.owner_user_id AND coverage.run_id=r.id AND scope.amount_fen=0) AS covered_zero_outcome
-      FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2`, [lease.runId, lease.owner])).rows[0] as RunRow;
+      FROM bb_runs r WHERE r.id=$1 AND r.owner_user_id=$2`, [lease.runId,lease.owner,lease.jobId])).rows[0] as RunRow;
     const execute=async():Promise<RunPipelineOutcome>=>{
     const checkpoint = { ...((lease.checkpoint.stages ?? {}) as Record<string, Record<string, unknown>>) };
     authoringWorkspace=new FileAuthoringWorkspace({run,lease,signal:abort.signal});
