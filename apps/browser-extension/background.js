@@ -251,10 +251,6 @@
         files: ['portal-assist.js'],
       });
       const autoFill = !session.autoFillAttempted;
-      if (autoFill) {
-        session.autoFillAttempted = true;
-        await setSession(session);
-      }
       chrome.tabs.sendMessage(
         tabId,
         {
@@ -431,6 +427,10 @@
         const session = await getSession();
         const job = currentJobOf(session);
         if (!session || !job || !sender.tab || sender.tab.id !== session.portalTabId) return;
+        if (message.stage === 'autofilled' && !session.autoFillAttempted) {
+          session.autoFillAttempted = true;
+          await setSession(session);
+        }
         if (message.type === 'ASSIST_NEEDS_HUMAN') {
           await focusTab(sender.tab.id, sender.tab.windowId);
         }

@@ -16,9 +16,10 @@
   let settleTimer = null;
   let autoCapturedThisPage = false;
 
-  const CAPTCHA_RE = /captcha|验证码|滑块|滑动|拼图|slider|geetest|nc_1|安全验证|人机验证|请登录|账号登录|login/i;
+  const CAPTCHA_RE = /captcha|验证码|滑块验证|滑动验证|拼图验证|geetest|nc_1|yidun|tcaptcha|安全验证|人机验证|图形验证/i;
+  const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const NON_BLOCKER_RE = /result|verified|passed|success/i;
-  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verify|code|password|pwd|phone|mobile|email|短信/i;
+  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verify|code|password|pwd|phone|mobile|email|短信|身份证|统一社会信用代码/i;
   const SEARCH_HINT_RE = /search|query|keyword|kw|wd|q\b|name|entname|company|subject|企业|主体|名称|关键字|关键词|搜索|查询/i;
   const SUBMIT_HINT_RE = /search|query|submit|搜索|查询|检索|查一下|确定/i;
   const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage|»|>)$/i;
@@ -35,20 +36,35 @@
     return rect.width >= 16 && rect.height >= 14;
   }
 
+  function isBlankOrWafChallenge() {
+    const text = compactText(document.body && document.body.innerText ? document.body.innerText : '');
+    if (text.length < 30 && !findBestSearchInput()) return true;
+    if (/正在安全检查|请稍候|checkingyourbrowser|justamoment/i.test(text) && !findBestSearchInput()) return true;
+    return false;
+  }
+
   function hasBlockerOnPage() {
+    // Real login wall: visible password input (never a small header "登录/注册" link).
+    const pwdInputs = document.querySelectorAll('input[type="password"]');
+    for (const pwd of pwdInputs) {
+      if (isVisible(pwd) && !pwd.closest(`#${HOST_ID}`)) return true;
+    }
+
     const candidates = document.querySelectorAll(
-      '[id*="captcha" i], [class*="captcha" i], [id*="slider" i], [class*="slider" i], [id*="verify" i], [class*="verify" i], [id*="login" i], [class*="login" i], iframe, canvas',
+      '[id*="captcha" i], [class*="captcha" i], [id*="geetest" i], [class*="geetest" i], [id*="yidun" i], [class*="yidun" i], [id*="nc_1" i], [class*="nc_1" i], [id*="verify" i], [class*="verify" i], [id*="yzm" i], [class*="yzm" i], [id*="slider-captcha" i], [class*="slider-captcha" i], iframe[src*="captcha" i], iframe[src*="verify" i], canvas[class*="captcha" i], canvas[id*="captcha" i], img[src*="captcha" i], img[src*="yzm" i], img[id*="captcha" i], img[id*="code" i]',
     );
     for (const el of candidates) {
       if (!isVisible(el) || el.closest(`#${HOST_ID}`)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 28 || rect.height < 20) continue;
       const idClass = `${el.id || ''} ${el.className || ''}`;
       if (NON_BLOCKER_RE.test(idClass)) continue;
-      const attrs = `${idClass} ${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''} ${(el.textContent || '').slice(0, 120)}`;
-      if (CAPTCHA_RE.test(attrs)) return true;
+      const attrs = `${idClass} ${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('src') || ''} ${(el.textContent || '').slice(0, 120)}`;
+      if (CAPTCHA_RE.test(attrs) || /yzm|verifycode|slider.*verify|verify.*slider/i.test(attrs)) return true;
     }
     const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 3000);
-    // Only treat bodyText as a blocker when the page actually shows a visible CAPTCHA/login prompt.
-    if (/请完成.*验证|拖动滑块|滑动拼图|人机验证|请先登录|扫码登录/.test(bodyText)) return true;
+    if (/请完成.*验证|拖动滑块|滑动拼图|向右滑动|人机验证|请输入验证码|图形验证码/.test(bodyText)) return true;
+    if (LOGIN_WALL_TEXT_RE.test(bodyText)) return true;
     return false;
   }
 
@@ -114,13 +130,24 @@
 
   function findSubmitButton(input) {
     const scope = input.form || input.parentElement?.parentElement || document;
-    const buttons = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')];
-    for (const btn of buttons) {
+    const primary = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')];
+    for (const btn of primary) {
       if (!isVisible(btn) || btn.closest(`#${HOST_ID}`)) continue;
       const compact = compactText(`${btn.textContent || ''} ${btn.value || ''} ${btn.getAttribute('aria-label') || ''}`);
       const attrs = `${btn.id || ''} ${btn.className || ''}`;
       if (btn.type === 'submit' || SUBMIT_HINT_RE.test(compact) || SUBMIT_HINT_RE.test(attrs)) {
         return btn;
+      }
+    }
+    // Many Chinese government SPAs (e.g. CSRC neris.csrc.gov.cn) render the search button as a styled <span> or <div>.
+    const clickable = [...scope.querySelectorAll('span, div')];
+    for (const el of clickable) {
+      if (!isVisible(el) || el.closest(`#${HOST_ID}`) || el.children.length > 3) continue;
+      const compact = compactText(el.textContent || '');
+      const attrs = `${el.id || ''} ${el.className || ''}`;
+      const isExactSubmitLabel = /^(?:搜索|查询|检索|查一下|确定)$/.test(compact);
+      if (isExactSubmitLabel && (/btn|button|search|query|submit/i.test(attrs) || window.getComputedStyle(el).cursor === 'pointer')) {
+        return el;
       }
     }
     return null;
@@ -263,6 +290,8 @@
 
   function watchForHumanVerification() {
     if (!currentJob) return;
+    let sawBlocker = hasBlockerOnPage();
+    const startUrl = window.location.href;
     statusText = '请完成验证/登录后无需其他操作，插件将自动截屏并继续下一站。';
     chrome.runtime.sendMessage({
       type: 'ASSIST_NEEDS_HUMAN',
@@ -274,7 +303,13 @@
     stopWatcher();
     watcher = new MutationObserver(() => {
       if (!currentJob || autoCapturedThisPage || busy) return;
-      if (!hasBlockerOnPage()) {
+      const blockerNow = hasBlockerOnPage();
+      if (blockerNow) {
+        sawBlocker = true;
+        return;
+      }
+      // Only auto-capture after a real blocker transitions visible -> hidden, or after URL navigates to results.
+      if (sawBlocker || window.location.href !== startUrl) {
         stopWatcher();
         statusText = '检测到验证已完成，正在等待结果稳定并自动截屏…';
         renderBar();
@@ -290,6 +325,13 @@
   }
 
   function attemptAutoFillAndRun(job) {
+    if (isBlankOrWafChallenge()) {
+      statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
+      chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
+      renderBar();
+      return;
+    }
+
     const input = findBestSearchInput();
     const blocker = hasBlockerOnPage();
 
@@ -304,9 +346,9 @@
     }
 
     if (!input) {
-      statusText = '未识别到搜索框，正在等待结果稳定并自动截屏…';
+      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「立即截取」。';
+      chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'manual_needed', message: statusText });
       renderBar();
-      scheduleAutoCapture(500);
       return;
     }
 
@@ -329,7 +371,7 @@
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
     }
 
-    // Handle SPA / in-page submit where no full page navigation occurs.
+    // Handle SPA / in-page submit or async CAPTCHA popup (e.g. CSRC slider modal appearing after click).
     setTimeout(() => {
       if (!currentJob || autoCapturedThisPage) return;
       if (hasBlockerOnPage()) {
@@ -337,12 +379,23 @@
         return;
       }
       if (window.location.href !== beforeUrl || extractPageExcerpt() !== beforeText) {
-        scheduleAutoCapture(350);
-      } else {
-        // Still on same page after submit (e.g. already showing results)
         scheduleAutoCapture(450);
+      } else {
+        // Re-check once more in case an async CAPTCHA modal or XHR result arrives slightly later.
+        setTimeout(() => {
+          if (!currentJob || autoCapturedThisPage) return;
+          if (hasBlockerOnPage()) {
+            watchForHumanVerification();
+            return;
+          }
+          if (window.location.href !== beforeUrl || extractPageExcerpt() !== beforeText) {
+            scheduleAutoCapture(350);
+          } else {
+            watchForHumanVerification();
+          }
+        }, 1200);
       }
-    }, 650);
+    }, 800);
   }
 
   function renderBar() {
@@ -506,13 +559,16 @@
       if (message.autoFill) {
         statusText = '正在自动定位搜索框并填入查询词…';
         renderBar();
-        setTimeout(() => attemptAutoFillAndRun(currentJob), 120);
+        setTimeout(() => attemptAutoFillAndRun(currentJob), 250);
+      } else if (isBlankOrWafChallenge()) {
+        statusText = '检测到官网安全检查/加载中，正在等待结果页完成…';
+        renderBar();
       } else if (hasBlockerOnPage()) {
         watchForHumanVerification();
       } else {
         statusText = '页面已加载，正在自动截取原生像素截图…';
         renderBar();
-        scheduleAutoCapture(350);
+        scheduleAutoCapture(450);
       }
     }
   });
