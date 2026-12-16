@@ -19,6 +19,8 @@ COPY product-prototype/public/workpaper-entry.css product-prototype/public/
 COPY product-prototype/public/upload-progress.css product-prototype/public/
 COPY product-prototype/public/subscription-billing.css product-prototype/public/billing-price-admin.css product-prototype/public/payment-experience.css product-prototype/public/
 COPY apps apps
+# Web build enforces registration of every production telemetry entry.
+COPY scripts/telemetry-catalog.mjs scripts/telemetry-catalog.mjs
 # Web type checking includes opt-in local E2E imports; these synthetic config sources stay in the build stage.
 COPY scripts/local-integration/config.mjs scripts/local-integration/config.d.mts scripts/local-integration/
 # The web workspace imports these prototype stylesheets as its layout baseline (#361, M2).

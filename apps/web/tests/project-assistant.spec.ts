@@ -153,23 +153,19 @@ test('desktop, focus and narrow assistant stay within viewport and preserve norm
  const main=await page.locator('.shell').boundingBox(),panel=await page.locator('.ba-panel').boundingBox();expect(main!.x+main!.width).toBeLessThanOrEqual(panel!.x+1);expect(errors).toEqual([]);
 });
 
-test('attachments selected during an upload are queued and retained; changed cards cannot execute; results recover after reload',async({page})=>{
+test('attachments selected during upload stay queued; unavailable generation never executes',async({page})=>{
  const s=await setup(page);await page.getByRole('button',{name:'打开 BondBuddy'}).click();await expect(page.locator('[data-composer]')).toBeEnabled();
  await page.locator('.ba-composer [data-file]').setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic first')});
  await expect.poll(()=>s.uploads.length).toBe(1);
  await page.locator('.ba-composer [data-file]').setInputFiles({name:'second.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic second')});
  await expect(page.locator('[data-uploads]')).toContainText('second.txt');s.releaseUpload();await expect.poll(()=>s.w.materials.length).toBe(2);
- await page.locator('[data-kind=generation]').click();await page.locator('[data-field=document_type]').selectOption('private_summary');await page.locator('[data-field=market]').selectOption('sse');
- await page.locator('[data-requirements]').fill('只润色摘要，不改数字');await page.locator('[data-a=prepare]').click();await expect(page.locator('.ba-task')).toContainText('4,500');expect(s.executions).toHaveLength(0);
- await page.locator('[data-a=edit]').click();await page.locator('[data-requirements]').fill('新增一个风险提示段落');await expect(page.locator('[data-a=execute]')).toHaveCount(0);
- await page.locator('[data-a=prepare]').click();await expect(page.locator('[data-a=execute]')).toHaveCount(1);await page.locator('[data-a=execute]').click();await expect.poll(()=>s.executions.length).toBe(1);
- await page.locator('.ba-header [data-a=toggle]').click();await expect(page.locator('.bb-assistant')).toBeHidden();
- expect(s.cards.at(-1).run.state).toBe('queued');expect(s.executions).toHaveLength(1);
- await page.getByRole('button',{name:'打开 BondBuddy',exact:true}).click();await expect(page.locator('.ba-task').last()).toBeVisible();
- if(process.env.ASSISTANT_EVIDENCE){await page.setViewportSize({width:1440,height:960});await page.screenshot({path:resolve(evidenceDir,'implementation-confirmed.png')});}
- await expect(page.locator('.ba-task').last()).toContainText('等待开始');await page.reload();await page.getByRole('button',{name:'打开 BondBuddy'}).click();await expect(page.locator('.ba-task').last()).toContainText('等待开始');
- s.cards.at(-1).run={...s.cards.at(-1).run,state:'succeeded',artifact_id:'result'};await expect(page.locator('[data-a=download]')).toBeVisible({timeout:12000});
- const download=page.waitForEvent('download');await page.locator('[data-a=download]').click();expect((await download).suggestedFilename()).toBe('合成项目_复核报告_V2_20261009.txt');expect(s.executions).toHaveLength(1);
+ const uploadedIds=s.w.materials.map((m:{material_id:string})=>m.material_id).sort();
+ await page.locator('[data-kind=generation]').click();
+ const dialog=page.getByRole('dialog',{name:'即将上线'});await expect(dialog).toContainText('文件生成功能即将上线');
+ await expect(page.locator('[data-a=execute]')).toHaveCount(0);expect(s.executions).toHaveLength(0);
+ await dialog.getByRole('button',{name:'知道了'}).click();await page.reload();
+ await page.getByRole('button',{name:'打开 BondBuddy'}).click();await expect(page.locator('[data-composer]')).toBeEnabled();
+ expect(s.w.materials.map((m:{material_id:string})=>m.material_id).sort()).toEqual(uploadedIds);expect(s.executions).toHaveLength(0);
 });
 
 test('approved prototype comparison capture',async({page})=>{
@@ -251,7 +247,8 @@ test('desktop pages reflow beside the assistant at standard and wide widths',asy
  await setup(page);await page.setViewportSize({width:1440,height:960});await page.getByRole('button',{name:'打开 BondBuddy',exact:true}).click();
  for(const width of [1440,1280,1120,1024,961]){
   await page.setViewportSize({width,height:960});
-  for(const [route,label] of [['dashboard','任务进度与结果'],['tasks','任务进度与结果'],['update','更新募集书'],['review','复核募集书'],['generate?new=1','文件生成'],['/account','我的账号']]){
+  // Review/generation remain unavailable on the current mainline; blocked navigation is covered separately.
+  for(const [route,label] of [['dashboard','任务进度与结果'],['tasks','任务进度与结果'],['update','更新募集书'],['/account','我的账号']]){
    await page.evaluate(route=>{location.hash=route;},route);await expect(page.locator('.shell main')).toBeVisible();
    await expect(page.locator('.breadcrumb>span').last()).toHaveText(label);
    if(route==='/account')await expect(page.locator('.credit-pack')).toHaveCount(4);

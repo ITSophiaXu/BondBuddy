@@ -1,3 +1,4 @@
+import {installUserBehaviorRoutes} from './user-behavior.js';
 import { DIRECT_UPLOAD_TRANSPORT, UPLOAD_TRANSPORT_HEADER } from '@bondbuddy/contracts';
 import { refreshUploadTicket, uploadTicket } from './upload-session.js';
 import { appendProjectMaterialEvent } from './project-material-events.js';import { registerProjectQa } from './project-qa.js';
@@ -182,7 +183,7 @@ export function createServer(settings: Settings = {}) {
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.setErrorHandler(async (error, request, reply) => {
     if (error instanceof Problem) return reply.code(error.status).send(publicProblem(error, request.id));
-    if (request.routeOptions.url === '/api/v1/browser-errors' && error instanceof Error && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE')
+    if (['/api/v1/browser-errors','/api/v1/telemetry/events'].includes(request.routeOptions.url??'') && error instanceof Error && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE')
       return reply.code(422).send({ code: 'VALIDATION_FAILED', message: 'Browser diagnostic exceeds limit', retryable: false, field_errors: [], correlation_id: request.id });
     if (error instanceof Error && 'validation' in error && error.validation) {
       let disposition:{status:number;code:string}={status:422,code:'VALIDATION_FAILED'};
@@ -310,6 +311,7 @@ export function createServer(settings: Settings = {}) {
   installAdminDashboardRoutes(app,{db,owner});
   installAdminInspectionRoutes(app,{db,owner});
   installPerformanceRoutes(app,{db,owner});
+  installUserBehaviorRoutes(app,{db,owner,allowedOrigin,principal:r=>settings.principal?settings.principal(r):sessionPrincipal(r,auth)});
   installBillingPermissions(app,{db,owner});
   installBillingPriceAdmin(app,db,owner);
   installTaskRefunds(app,{db,owner});
