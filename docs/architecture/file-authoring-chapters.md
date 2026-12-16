@@ -1,8 +1,8 @@
-# [Phase 3/4] 原稿分章、全文校验与修订合并
+# [Phase 3/4 + 4/4] 原稿分章、全文校验与修订合并
 
 [四阶段总纲](./file-authoring-roadmap.md) · [Workspace](./file-authoring-workspace.md) · [Task Runtime](./file-authoring-task-runtime.md) · [Worker 入口](../../apps/worker/src/file-authoring-chapters.ts)
 
-**状态：合成链路通过；待独立授权的真实案例验收。** 不改变生产整篇模式，不安装开关、并发、单章重试或自动回退。不能据此开始 Phase 4。
+**状态：合成链路通过；真实案例未验收。** 用户确认在 [#2039](https://github.com/ITSophiaXu/BondBuddy/pull/2039) 继续 [Phase 4 并行执行](./file-authoring-parallel.md)。本页描述共享的 DocIR 与宿主检查，默认仍为整篇。
 
 ## 前置证据
 
@@ -25,7 +25,7 @@
 {"version":"chapter-edits-v1","id":"ch0003","card_sha256":"<64 hex>","edits":[{"id":"t00005/r1/c1/p0","before":"50.00","after":"100.00"}]}
 ```
 
-## 离线复验
+## Phase 3 离线复验（历史版本 `6d7423e4`）
 
 从根目录运行 `npm run build`、`npm run check:contracts`。Python 使用 `python` 和 `python/tests` 为模块搜索路径，执行 `python -B -m unittest test_chapters test_direct_delivery test_financial_occurrences`。仅合成数据，含顺序、未知/重复/漏章、换源、跨章、冲突、待补行和真实 OOXML 接受/拒绝投影。
 
@@ -37,7 +37,9 @@ node --test --test-concurrency=1 --test-reporter=spec dist/file-authoring-task-r
 
 [集成用例](../../apps/worker/src/file-authoring-task-runtime.pg.test.ts) 通过 Fastify 上传、锁定、排队、领取，原整篇一调用；两章成功样例的正文和表格均从 50.00 改到 100.00 万元，重放后仍只有两条完成观测，各 150 模拟 tokens。经宿主渲染、摘要核对与跨用户拒绝访问。反例正文 51.00、表格 100.00，调用已计量但 `CHAPTER_FINANCIAL_MISMATCH`，无可下载成果。跳过不算通过。没有真实供应商请求、客户材料或浏览器验收。
 
-## 授权后的真实案例入口
+## 验收入口
+
+Phase 4 应走[正式入口和固定模式](./file-authoring-parallel.md#选择与锁定)，不要在默认 Worker 外自行拼接模型执行。下列显式注入仅说明 `6d7423e4` 串行测试如何执行，不是新版并行验收步骤，也不授权重跑。
 
 必须使用固定候选和**隔离的单案例测试库、私有存储、专用 Worker 组**，只排入一个新 `update_direct`，无其他消费者、无旧任务或恢复记录。`runPipelineOnce` 按任务类别领取而非按 ID 领取；`runId` 是领取后的校验，不是队列过滤器。不得在共享队列试跑。沿用既有 API 完成登录、材料采用、原稿信息、目标期间、输入锁、执行授权和测试心跳。需要 `unified_v1`、DOCX、`direct-docx-v1`、`direct-docx-rules-v2`、`revision_only_v1`；不是 PDF 重建或审阅续改入口。
 
@@ -63,4 +65,4 @@ const status = await runPipelineOnce({
 
 按总纲保留代码 SHA、Run ID、输入/原稿哈希、模型和实际用量、逐章日志与清单、覆盖及剩余项、渲染、下载哈希和人工接受／拒绝修订证据。需逐章对照原稿标题与块边界，核对表内外同一金额、期间、合并/母公司口径和未决项。只看到 `succeeded` 或整篇调用 `file-authoring-v1` 不算本阶段通过。
 
-**已知限制：** 每个章节一张卡，不做长章再分片；卡片及单章 JSON 各限 32 MiB。嵌套表、内容控件、结构级重排等不开放给模型；无可靠锚点或不能安全补行时不猜测。现有财务识别并非任意自然语言的事实证明；不因机械验收通过而免除未识别金额、复杂同句比例和专业质量复核。真实案例未验收前不推进下一阶段。
+**已知限制：** 每个章节一张卡，不做长章再分片；卡片及单章 JSON 各限 32 MiB。嵌套表、内容控件、结构级重排等不开放给模型；无可靠锚点或不能安全补行时不猜测。现有财务识别并非任意自然语言的事实证明；不因机械验收通过而免除未识别金额、复杂同句比例和专业质量复核。旧版真实案例的部分回放与当前证据分开记录，见[证据边界](./file-authoring-parallel.md#证据边界)。

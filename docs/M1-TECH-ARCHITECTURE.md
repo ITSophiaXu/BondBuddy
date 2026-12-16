@@ -958,3 +958,7 @@ The material row displays affected page numbers and recommends electronic origin
 ## 2026-12-15：[Phase 3/4] File Authoring 分章验收
 
 仅在独立验收中将固定 DOCX 与财务计划转为章节任务卡，使用 [Phase 2 Runtime](architecture/file-authoring-task-runtime.md) 顺序执行；宿主按原序合并、核对财务与修订并交原直编交付检查。生产路由不变。见[四阶段总纲](architecture/file-authoring-roadmap.md)及[章节专题](architecture/file-authoring-chapters.md)。
+
+## 2026-12-16：[Phase 3/4 + 4/4] 固定引擎与有界分章
+
+Phase 4 将上述宿主接入正常直编更新路由，`BB_PROSPECTUS_ENGINE` 默认 `whole`。`input_lock` 固定选择，分章单 Run 最多并行 4 个，按计划顺序合并；每章保留独立快照与调用计量，未决先对账，排空后统一决定暂停、失败或交付。见[总纲](architecture/file-authoring-roadmap.md)和[并行专题](architecture/file-authoring-parallel.md)。只做了离线合成验证，未部署。
