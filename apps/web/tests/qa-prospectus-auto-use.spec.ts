@@ -124,3 +124,9 @@ for(const width of [1440,390])for(const method of ['choose','drop'] as const)tes
  await selected(page);expect(s.uploads).toHaveLength(1);expect(s.uploadBytes).toBe(1);expect(selections).toHaveLength(1);expect(s.answers).toEqual([]);expect(s.prepares).toEqual([]);
  await expect(page.locator('#qa-prospectus-upload')).toBeEnabled();await expect(page.locator('#qa-manage-prospectus')).toBeEnabled();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
+
+test('QA version picker rejects a saved PDF without changing the current prospectus',async({page})=>{
+ const x=await setup(page,{inline:true});const old=x.versions.versions[0];x.versions.versions.push({...old,version_id:'old-pdf',sequence:1,filename:'旧募集说明书.pdf'});
+ await page.locator('#qa-manage-prospectus').click();await page.locator('[data-prospectus-history-summary]').click();await page.locator('[data-use-version="old-pdf"]').click();
+ await expect(page.locator('#qa-prospectus-panel [role=alert]')).toContainText('仅支持 Word（.docx）');expect(x.selections).toEqual([]);expect(x.versions.current_version_id).toBe(old.version_id);
+});

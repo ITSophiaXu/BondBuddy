@@ -153,3 +153,18 @@
 
 :root body .qa-input-documents>.qa-upload-empty{padding:28px 24px}
 @media(max-width:760px){:root body .qa-input-documents>.qa-upload-empty{padding:20px}}
+
+/* Preparation cards keep one layout in empty, selected and mixed states. */
+:root body .qa-input-documents>.qa-input-card{display:grid;grid-template-rows:subgrid;grid-row:span 5;gap:16px;padding:24px;align-items:start;text-align:left;background:#fff;min-width:0}
+.qa-input-heading{display:flex;align-items:flex-start;gap:12px;min-width:0}
+:root body .qa-input-card .qa-upload-copy{flex:1;min-width:0;margin:0;text-align:left}
+:root body .qa-input-card .qa-upload-copy h2{margin:0;font-size:18px}
+:root body .qa-input-card .qa-upload-copy p{margin:6px 0 0;font-size:13px;line-height:1.75;color:#647366}
+:root body .qa-input-card>.qa-input-file{display:block;margin:0;min-width:0;text-align:left;overflow-wrap:anywhere}
+:root body .qa-input-card>.qa-input-file strong{font-size:14px;line-height:1.75}
+:root body .qa-input-card>.qa-input-file p{margin:4px 0 0;font-size:13px;line-height:1.75;color:#647366}
+:root body .qa-input-card>[data-upload-picker]{margin:0}
+:root body .qa-input-card>.qa-input-hints{display:grid;gap:8px;min-width:0;text-align:left}
+:root body .qa-input-card>.qa-input-hints>p{margin:0;font-size:13px;line-height:1.75;color:#647366;text-align:left}
+:root body .qa-input-card>.qa-input-actions{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:12px;margin:0;min-height:32px;text-align:left}
+@media(max-width:760px){:root body .qa-input-documents>.qa-input-card{padding:20px}}
