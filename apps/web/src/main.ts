@@ -50,7 +50,7 @@ import { renderAccount, renderClosed, type AccountContext } from './account';
 import { bindDeletionActions, renderDataPolicyPage, renderUploadPolicyNote } from './data-policy';
 import './register-privacy.css';
 import { date, esc, icon } from './ui';
-import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister } from './register';
+import { agreementHref, PASSWORD_HELP, registerErrorMessage, USERNAME_HELP, USERNAME_PATTERN, validateRegister, validatePhoneChallenge, phoneChallengeErrorMessage } from './register';
 import { referenceSnapshotResolver } from './reference';
 import { MaterialProcessing, materialProcessingKey } from './material-processing';
 import './material-processing.css';
@@ -248,11 +248,11 @@ function renderLogin(message = '', mode: 'login' | 'register' = 'login') {
   const form = registering
     ? `<form id="register-form" novalidate><label for="reg-username">用户名</label><input id="reg-username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="${USERNAME_PATTERN}" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-help"/>
       <p id="reg-username-help" class="settings-note">${esc(USERNAME_HELP)}</p>
-      <label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">正在读取手机号验证方式…</p>
-      <div id="reg-code-fields" hidden><label for="reg-code">短信验证码</label><div class="phone-code-row"><input id="reg-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"/><button id="reg-send-code" class="button secondary" type="button" disabled>获取验证码</button></div></div>
       <label for="reg-password">密码</label><input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}" aria-describedby="reg-password-help"/>
       <p id="reg-password-help" class="settings-note">${esc(PASSWORD_HELP)}</p>
       <label for="reg-confirm">确认密码</label><input id="reg-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="${PASSWORD_POLICY.minLength}" maxlength="${PASSWORD_POLICY.maxLength}"/>
+      <label for="reg-phone">手机号</label><input id="reg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="14" aria-describedby="reg-phone-help"/><p id="reg-phone-help" class="settings-note">正在读取手机号验证方式…</p>
+      <div id="reg-code-fields" hidden><label for="reg-code">短信验证码</label><div class="phone-code-row"><input id="reg-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="reg-code-message"/><button id="reg-send-code" class="button secondary" type="button" disabled>获取验证码</button></div><p id="reg-code-message" class="form-message" role="status" aria-live="polite"></p></div>
       <div id="agreement" class="agreement-card"><span class="muted">正在读取用户协议…</span></div>
       <p id="login-message" class="form-message" role="status">${esc(message)}</p><button class="button primary" type="submit" disabled>注册并进入工作区</button></form>
       <p class="switch-note">已有账号？<a id="to-login" href="#/">登录</a></p>`
@@ -302,7 +302,7 @@ function bindLogin() {
 function bindRegister() {
   const form=document.querySelector<HTMLFormElement>('#register-form')!;
   const button=form.querySelector<HTMLButtonElement>('button[type="submit"]')!,send=form.querySelector<HTMLButtonElement>('#reg-send-code')!;
-  const feedback=form.querySelector<HTMLElement>('#login-message')!,agreementBox=form.querySelector<HTMLElement>('#agreement')!;
+  const feedback=form.querySelector<HTMLElement>('#login-message')!,phoneFeedback=form.querySelector<HTMLElement>('#reg-code-message')!,agreementBox=form.querySelector<HTMLElement>('#agreement')!;
   const value=(name:string)=>(form.elements.namedItem(name) as HTMLInputElement).value;
   const input=()=>({username:value('username').trim(),phone:value('phone').trim(),password:value('password'),confirm:value('confirm'),agreed:(form.elements.namedItem('agree') as HTMLInputElement)?.checked??false});
   const key=()=>`${value('username').trim().toLowerCase()}:${value('phone').trim().replace(/^\+86/,'')}`;
@@ -323,14 +323,14 @@ function bindRegister() {
   },error=>{if(current())agreementBox.innerHTML=`<span class="form-message">${esc(registerErrorMessage(error))}</span>`;});
   send.addEventListener('click',async()=>{
     if(!verification||!termsVersion||sending||submitting||Date.now()<retryAt)return;
-    const data=input(),invalid=validateRegister(data);if(invalid){feedback.textContent=invalid;return;}
-    const requestedKey=key();challenge='';sending=true;paint();feedback.textContent='';
+    const data=input(),invalid=validatePhoneChallenge(data);if(invalid){phoneFeedback.textContent=invalid;return;}
+    const requestedKey=key();challenge='';sending=true;paint();phoneFeedback.textContent='';feedback.textContent='';
     try{
       const result=await api.phoneRegistrationChallenge({username:data.username,phone:data.phone,accepted_terms_version:termsVersion});
       if(!current())return;retryAt=Date.now()+result.retry_after_seconds*1000;
-      if(key()===requestedKey){challenge=result.challenge_id;sentKey=requestedKey;feedback.textContent='验证码已发送，5 分钟内有效。';}
-      else feedback.textContent='账号或手机号已修改，请获取对应的验证码。';
-    }catch(error){if(current())feedback.textContent=registerErrorMessage(error);}
+      if(key()===requestedKey){challenge=result.challenge_id;sentKey=requestedKey;phoneFeedback.textContent='验证码已发送，5 分钟内有效。';}
+      else phoneFeedback.textContent='账号或手机号已修改，请获取对应的验证码。';
+    }catch(error){if(current())phoneFeedback.textContent=phoneChallengeErrorMessage(error);}
     finally{sending=false;paint();}
   });
   form.addEventListener('submit',async event=>{

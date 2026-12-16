@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ApiError } from './api.js';
-import { agreementHref, registerErrorMessage, validateRegister } from './register.js';
+import { agreementHref, registerErrorMessage, validateRegister, validatePhoneChallenge, phoneChallengeErrorMessage } from './register.js';
 
 const valid = { username: 'Synthetic_user1', phone:'13800000001', password: 'Synthetic-password-1', confirm: 'Synthetic-password-1', agreed: true };
 
@@ -43,4 +43,20 @@ test('register rejects missing character classes and accepts the 8-character min
   for (const password of ['Abc12345', 'Abc12!@#']) {
     assert.equal(validateRegister({...valid, password, confirm:password}), '');
   }
+});
+
+
+test('requesting an SMS validates contact and consent even with empty or invalid passwords',()=>{
+ for(const fields of [{password:'',confirm:''},{password:'short',confirm:'different'},{password:'12345678',confirm:''}]){
+  const input={...valid,...fields};assert.equal(validatePhoneChallenge(input),'');assert.match(validateRegister(input),/密码/);
+ }
+ assert.match(validatePhoneChallenge({...valid,username:'ab'}),/用户名/);
+ assert.match(validatePhoneChallenge({...valid,phone:'12800000001'}),/手机号/);
+ assert.match(validatePhoneChallenge({...valid,agreed:false}),/协议/);
+});
+test('SMS request errors describe sending and contact fields rather than registration or passwords',()=>{
+ assert.doesNotMatch(phoneChallengeErrorMessage(new TypeError('network')),/注册成功/);
+ assert.doesNotMatch(phoneChallengeErrorMessage(new ApiError(422,'VALIDATION_FAILED')),/密码/);
+ assert.match(phoneChallengeErrorMessage(new ApiError(422,'AGREEMENT_REQUIRED')),/协议已更新/);
+ assert.match(phoneChallengeErrorMessage(new ApiError(503,'DATA_UNAVAILABLE')),/发送失败/);
 });
