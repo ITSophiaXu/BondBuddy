@@ -13,7 +13,7 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONPATH: /app/python
-    tmpfs: [/tmp:size=64m,noexec,nosuid]
+    tmpfs: ['/tmp:size=64m,noexec,nosuid']
     volumes:
       - ${BB_PDF_INDEX_INPUT:?Set immutable job directory}:/input:ro
       - ${BB_PDF_INDEX_OUTPUT:?Set diagnostic output directory}:/index:rw
