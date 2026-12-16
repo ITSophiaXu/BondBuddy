@@ -5,6 +5,7 @@ export const PHONE_NUMBER_PATTERN='^(\\+86)?1[3-9][0-9]{9}$';
 export const PHONE_CODE_PURPOSES=['bind_phone','password_reset','register_phone'] as const;
 export type PhoneCodePurpose=typeof PHONE_CODE_PURPOSES[number];
 export const PHONE_CODE_RULES={ttlSeconds:300,retrySeconds:60,maxAttempts:5} as const;
+export const PHONE_CODE_DAILY_LIMIT='PHONE_CODE_DAILY_LIMIT' as const;
 const phone=Type.String({pattern:PHONE_NUMBER_PATTERN});
 const username=Type.String({pattern:'^[A-Za-z][A-Za-z0-9_]{2,31}$'});
 const challenge_id=Type.String({minLength:1,maxLength:128,pattern:'^[A-Za-z0-9_-]+$'});

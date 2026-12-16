@@ -24,7 +24,7 @@ test('SMS is never a login method and missing configuration closes only SMS oper
 });
 test('real PostgreSQL: username login, unique phone binding, deferred welcome and purpose-bound password reset',{skip:!connection,timeout:120_000},async t=>{
  const pool=new Pool({connectionString:connection}),inbox=new Map<string,VerificationSms>();let fail=false;
- const auth={termsVersion:'synthetic-v1',phoneVerification:{codeSecret:'synthetic-phone-code-secret-at-least-32-bytes',transport:{async send(m:VerificationSms){inbox.set(m.challengeId,m);if(fail)throw new Error('synthetic SMS failure');}}}};
+ const auth={termsVersion:'synthetic-v1',phoneVerification:{codeSecret:'synthetic-phone-code-secret-at-least-32-bytes',transport:{async send(m:VerificationSms){inbox.set(m.challengeId,m);if(fail)throw Object.assign(new Error('synthetic SMS failure'),{providerCode:'LimitExceeded.PhoneNumberDailyLimit'});}}}};
  const app=createServer({pool,allowedOrigin:origin,auth}),restarted=createServer({pool,allowedOrigin:origin,auth});
  const post=(path:string,payload:unknown,headers:any={origin},server=app)=>server.inject({method:'POST',url:'/api/v1'+path,headers,payload:payload as any});
  const stageOne=createServer({pool,allowedOrigin:origin,auth:{termsVersion:'synthetic-v1',phoneVerification:null}});
@@ -117,7 +117,8 @@ test('real PostgreSQL: username login, unique phone binding, deferred welcome an
   });
   await t.test('send failure, expiry, resend and global budgets fail closed across processes',async()=>{
    const u=await register('Limited_User');fail=true;
-   assert.equal((await post('/account/phone/challenges',{phone:'13800000005',current_password:password},u.headers)).statusCode,503);fail=false;
+   const limited=await post('/account/phone/challenges',{phone:'13800000005',current_password:password},u.headers);fail=false;
+   assert.equal(limited.statusCode,429);assert.equal(limited.json().code,'PHONE_CODE_DAILY_LIMIT');
    const failed=[...inbox.values()].at(-1)!;assert.equal((await post('/account/phone',binding(failed),u.headers)).statusCode,422);
    assert.equal((await post('/account/phone/challenges',{phone:'13800000005',current_password:password},u.headers,restarted)).statusCode,429);
    await age();const expired=await challenge(u,'13800000005');
