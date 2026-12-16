@@ -43,9 +43,12 @@ test('one-click start stops at an uncertain save receipt and resumes only after 
  await page.locator('#qa-start').click();await expect.poll(()=>s.answers.length).toBe(1);expect(s.drafts).toHaveLength(1);expect(s.answers[0].expected_points).toBe(180);
 });
 
-test('new uploaded checklist automatically starts one answer task without a recognition task',async({page})=>{
+test('new uploaded checklist waits for explicit start and creates one answer task without a recognition task',async({page})=>{
  const s=fixture();s.allowUploads=true;s.workspace.draft.materials.push(oldArtifact);await install(page,s);await page.goto('/#qa?project='+projectId);
  await page.locator('#qa-upload').setInputFiles({name:'合成新清单.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('synthetic upload')});
+ await expect.poll(()=>s.drafts.length).toBe(1);await expect(page.locator('#qa-start')).toBeEnabled();expect(s.answers).toEqual([]);
+ await page.reload();await expect(page.locator('#qa-start')).toBeEnabled();expect(s.answers).toEqual([]);
+ await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toBeVisible();expect(s.answers).toEqual([]);await page.locator('#qa-confirm').click();
  await expect.poll(()=>s.answers.length).toBe(1);const run=s.workspace.runs[0];await expect(page).toHaveURL(new RegExp('run='+run.run_id));
  expect(run.operation).toBe('answer');expect(run.manifest.questions).toEqual([]);expect(s.prepares).toEqual([]);
  expect(s.drafts).toHaveLength(1);await expect(page.locator('#qa-confirm')).toHaveCount(0);
@@ -57,7 +60,7 @@ test('upload waits for the required prospectus when it is not selected',async({p
  const s=fixture();s.allowUploads=true;await install(page,s);await page.goto('/#qa?project='+projectId);
  await page.locator('#qa-upload').setInputFiles({name:'合成新清单.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('synthetic upload')});
  await expect.poll(()=>s.drafts.length).toBe(1);
- await expect(page.locator('#project-qa-status')).toContainText('本轮尚未选入项目当前募集说明书');
+ await expect(page.locator('#qa-required-material')).toContainText('本轮尚未选入项目当前募集说明书');await expect(page.locator('#qa-start')).toBeDisabled();
  expect(s.answers).toEqual([]);expect(s.prepares).toEqual([]);
 });
 
