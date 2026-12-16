@@ -504,6 +504,25 @@ async function nextSnapshotVersion(pool: Pool, owner: string, projectId: string)
   return Number(q.rows[0].v);
 }
 
+// Snapshot versions are project-wide MAX+1. Serialize just this short section
+// within one plan, keeping the existing collision retry for other runs.
+const promptQueues=new WeakMap<StageContext,Promise<void>>();
+async function withPromptSlot(ctx:StageContext,prepare:()=>Promise<void>){
+  if(ctx.checkpoint.input_lock?.prospectus_engine!=='multi-chapter')return prepare();
+  const previous=promptQueues.get(ctx);
+  let release!:()=>void;
+  const current=new Promise<void>(resolve=>{release=resolve;});
+  promptQueues.set(ctx,current);
+  try{
+    await previous;
+    ctx.signal.throwIfAborted();
+    await prepare();
+  }finally{
+    release();
+    if(promptQueues.get(ctx)===current)promptQueues.delete(ctx);
+  }
+}
+
 /**
  * A model stage on the contained Codex adapter. The prompt is saved (scrubbed) as a #79 snapshot
  * and checkpointed before any call; the text actually sent is always read back from that snapshot.
@@ -534,7 +553,7 @@ export function codexModelStage(options: {
       if (initialGate) return initialGate;
       let snapshotId = ctx.checkpoint[promptStage]?.snapshot_id as string | undefined;
       let imageRef=ctx.checkpoint[promptStage]?.image_input as ModelImageRef|undefined;
-      if (!snapshotId) {
+      if (!snapshotId) await withPromptSlot(ctx,async()=>{
         imageRef=options.imageInput?await saveModelImage(blobs,run,options.imageInput):undefined;
         const body = await options.buildPrompt(ctx)+(imageRef?'\nAttached PNG SHA-256: '+imageRef.sha256:'');
         for (let tries = 0; !snapshotId; tries++) {
@@ -546,7 +565,8 @@ export function codexModelStage(options: {
         const pinned={snapshot_id:snapshotId,...(imageRef?{image_input:imageRef}:{})};
         await checkpointStage(pool, lease, promptStage, pinned);
         ctx.checkpoint[promptStage] = pinned;
-      }
+      });
+      if(!snapshotId)return {kind:'fail',code:'DATA_UNAVAILABLE'};
       const ref = (await pool.query('SELECT object_key,content_sha256 FROM bb_snapshot_refs WHERE id=$1 AND owner_user_id=$2 AND project_id=$3 AND run_id=$4', [snapshotId, run.owner_user_id, run.project_id, run.id])).rows[0];
       if (!ref) return { kind: 'fail', code: 'DATA_UNAVAILABLE' };
       const bytes = await blobs.getIfExists(ref.object_key);
@@ -582,6 +602,13 @@ export function codexModelStage(options: {
         remainingExecutionMs:()=>remainingRunExecutionMs(pool,lease),
         ...((progress || authoring || options.onActivity)?{onActivity:(event,intent)=>{progress?.onEvent(event,intent);authoring?.onEvent(event,intent);options.onActivity?.(event,intent);}}:{}) }, journal, config);
       } finally { await progress?.drain(); await authoring?.drain(); }
+      if(ctx.checkpoint.input_lock?.prospectus_engine==='multi-chapter'){
+        // Unlike a single-call task, a deferred observation leaves this lease
+        // running. Use the journal's disposition, not just the CLI exit code.
+        const attempt=await durable.latestAttempt(options.logicalCallId);
+        if(attempt?.status==='pending_reconcile')
+          return {kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'};
+      }
       if (result.status === 'completed' || result.status === 'reused')
         return { kind: 'done', value: options.reviewTools ? { output:result.value,tool_trace:result.reviewToolTrace } : result.value, checkpoint: { logical_call_id: options.logicalCallId, prompt_snapshot_ref: snapshotId } };
       if(result.status==='needs_reconcile'&&(run.covered_zero_outcome===true||['fixed_credits','metered_credits'].includes(run.billing_mode??''))&&!options.reviewTools){

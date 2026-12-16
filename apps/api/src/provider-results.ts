@@ -273,6 +273,10 @@ export async function recordProviderCallObservation(
   const hash=observationHash(observation);
   return transaction(pool,async client=>{
     const {r,job}=await lockIdentity(client,observation,options.lease);
+    const inputLock=job.checkpoint?.stages?.input_lock;
+    const chapterCall=!!options.lease&&job.job_type==='update_direct'&&r.task_kind==='update'
+      &&inputLock?.prospectus_engine==='multi-chapter'&&inputLock.input_hash===r.input_hash.trim()
+      &&/^chapter-ch\d+(-retry)?-v1$/.test(observation.logical_call_id);
     const integrityInterpretation=!!options.lease&&job.subtype==='integrity_v1'&&/^integrity_browser_[a-f0-9]{24}$/.test(observation.logical_call_id);
     if(integrityInterpretation){
       // Only a captured official-site interpretation may keep a settled schema
@@ -384,10 +388,10 @@ export async function recordProviderCallObservation(
       await client.query('UPDATE bb_jobs SET checkpoint=$2,updated_at=now() WHERE id=$1',[job.id,checkpoint]);
       await appendRunEvent(client,r,r.state,r.stage??'provider_call','provider_result_reconciled');
       await appendCallFinished(client,observation,'succeeded');
-    } else if (integrityInterpretation&&failed&&observation.error_code==='MODEL_OUTPUT_SCHEMA_INVALID') {
-      // Keep the lease for a settled, site-local schema
-      // failure. Attempt and cost evidence remain durable; the enclosing stage
-      // decides the aggregate outcome. Unknown integrity calls still pause below.
+    } else if (chapterCall || (integrityInterpretation&&failed&&observation.error_code==='MODEL_OUTPUT_SCHEMA_INVALID')) {
+      // A chapter must not revoke the shared lease while sibling observations are
+      // still being metered. The enclosing stage drains, then pauses or fails.
+      // Pending attempts still block claim, promotion and finish independently.
       await client.query(`UPDATE bb_jobs SET checkpoint=jsonb_set(checkpoint,'{deferred_provider_calls}',
         COALESCE(checkpoint->'deferred_provider_calls','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)),updated_at=now() WHERE id=$1`,
         [job.id,a.id,JSON.stringify({logical_call_id:observation.logical_call_id,attempt_no:observation.attempt_no,status:nextAttemptStatus,error_code:observation.error_code,usage_status:usageStatus})]);
