@@ -1,7 +1,7 @@
 import {fixtureBody,serveDisabledBillingCatalog} from './billing-fixture-wire';
 import {fixtureJson,fixtureRequest} from './billing-fixture-wire';
 import {expect,type Page,type Route} from '@playwright/test';
-import {PROJECT_QA_LIST_PRICE,PROJECT_QA_PRICE,schemas,type ProjectFileAsset,type QaDraft,type QaInput,type QaQuestion,type QaResult,type QaRun,type QaWorkspace} from '@bondbuddy/contracts';
+import {PROJECT_QA_LIST_PRICE,PROJECT_QA_PRICE,LEGACY_PROJECT_QA_PRICE,schemas,type ProjectFileAsset,type QaDraft,type QaInput,type QaQuestion,type QaResult,type QaRun,type QaWorkspace} from '@bondbuddy/contracts';
 import {FormatRegistry} from '@sinclair/typebox';
 import {Value} from '@sinclair/typebox/value';
 import {createHash} from 'node:crypto';
@@ -36,7 +36,7 @@ export function originalDraft():QaDraft{return {preparation_id:prepareId,questio
 function input(operation:'prepare'|'answer',selected:QaQuestion[]=questions,materials:ProjectFileAsset[]=[oldMaterial,oldArtifact],requirements='保留历史要求：逐题说明依据与待补材料。'):QaInput{
   return {version:'project-qa-v1',operation,project_name:'合成 QA 续答项目',source:{filename:'合成问题清单_v2.docx',asset:structuredClone(source)},preparation_id:operation==='prepare'?null:prepareId,
     questions:operation==='prepare'?[]:structuredClone(selected),materials:operation==='prepare'?[]:materials.map(asset=>({filename:asset.kind==='artifact'?'合成募集书_清洁版_v4.docx':asset.pin.sha256===newMaterial.pin.sha256?'合成业务报告_v3.pdf':'合成业务报告_v2.pdf',asset:structuredClone(asset)})),
-    requirements:operation==='prepare'?'':requirements,cases:[],price_version:PROJECT_QA_PRICE.version,points:operation==='prepare'?0:selected.length*PROJECT_QA_PRICE.points};
+    requirements:operation==='prepare'?'':requirements,cases:[],price_version:LEGACY_PROJECT_QA_PRICE.version,points:operation==='prepare'?0:selected.length*LEGACY_PROJECT_QA_PRICE.points};
 }
 function result(manifest:QaInput):QaResult{
   return {version:'project-qa-result-v1',input_hash:sha(JSON.stringify(manifest)),document:{key:`synthetic/${manifest.operation}.docx`,sha256:sha(`${manifest.operation}-document`),byte_size:2048},

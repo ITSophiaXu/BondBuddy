@@ -117,7 +117,7 @@ for(const width of [1440,390])test(`selected prospectus modal remains readable a
 for(const width of [1440,390])for(const method of ['choose','drop'] as const)test(`main-page prospectus ${method} uses the shared upload surface at ${width}`,async({page})=>{
  await page.setViewportSize({width,height:960});const {s,selections}=await setup(page,{first:true,inline:true});
  for(const id of ['qa-prospectus-upload','qa-upload']){const host=page.locator('[data-upload-picker]').filter({has:page.locator('#'+id)});await expect(host).toHaveClass(/bb-upload-picker--standard/);await expect(host).toContainText('或将文件拖到这里');expect((await host.boundingBox())!.height).toBeGreaterThanOrEqual(112);}
- await expect(page.locator('.qa-page')).not.toContainText(/¥120|12,000|整份固定/);await expect(page.locator('#qa-prospectus-panel')).toHaveCount(0);
+ await expect(page.locator('.qa-page')).not.toContainText(/¥120|整份固定/);await expect(page.locator('#qa-prospectus-panel')).toHaveCount(0);
  const file={name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic prospectus only.')};
  if(method==='choose')await page.locator('#qa-prospectus-upload').setInputFiles(file);
  else{const data=await page.evaluateHandle(({name,bytes})=>{const d=new DataTransfer();d.items.add(new File([bytes],name));return d;},{name:filename,bytes:file.buffer.toString()});await page.locator('#qa-prospectus-upload').evaluate((input,data)=>input.closest('[data-upload-picker]')!.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data})),data);await data.dispose();}
