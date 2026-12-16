@@ -141,7 +141,7 @@ export function renderContinuationSummary(basis: ContinuationBasis, fields: Draf
     ? `V${esc(version.sequence)} · ${esc(version.filename)} · ${version.origin === 'generated' ? (version.artifact_variant==='revision'?'修订版':'清洁版') : '原文件'}`
     : '项目尚未采用募集书，本轮按发行人材料编制。'}</dd><dt>目标发行人</dt><dd>${esc(fields.issuer_name || '待填写')}</dd><dt>目标市场与品种</dt><dd>${esc(market)} · ${esc(offering)}</dd><dt>目标报告期</dt><dd>${periods.length
       ? `<ul>${periods.map(period => `<li>${periodSummary(period)}</li>`).join('')}</ul>`
-      : `尚未填写目标报告期。${fields.update_details.reporting_cutoff ? `财务截止日：${esc(fields.update_details.reporting_cutoff)}。` : ''}`}</dd><dt>已保存材料</dt><dd>${esc(materials.length)} 份</dd></dl><details><summary>查看已保存材料（${esc(materials.length)} 份）</summary>${materials.length
+      : `尚未填写目标报告期。${fields.update_details.reporting_cutoff ? `财务截止日：${esc(fields.update_details.reporting_cutoff)}。` : ''}`}</dd><dt>已保存材料</dt><dd>${esc(materials.length)} 份</dd></dl><details><summary data-telemetry-id="authoring-continuation.summary-001">查看已保存材料（${esc(materials.length)} 份）</summary>${materials.length
         ? `<ul>${materials.map(material => `<li>${esc(material.filename)} · 材料版本 ${esc(material.material_version)}</li>`).join('')}</ul>`
         : '<p>尚无已保存材料。</p>'}</details></section>`;
 }

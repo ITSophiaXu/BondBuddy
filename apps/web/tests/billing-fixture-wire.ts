@@ -27,7 +27,9 @@ export function fixtureRequest(request:Request):any{
 }
 /** Existing workflow fixtures exercise their own legacy quotes; the new navigation still reads these catalogs. */
 export async function serveDisabledBillingCatalog(route:Route):Promise<boolean>{
-  const request=route.request();if(request.method()!=='GET')return false;
+  const request=route.request();
+  if(await serveBehaviorTelemetry(route))return true;
+  if(request.method()!=='GET')return false;
   const path=new URL(request.url()).pathname.replace(/^\/api\/v1/,'');
   if(path==='/subscriptions/catalog'){
     await route.fulfill({status:200,contentType:'application/json',body:fixtureJson(route,{enabled:false,version:SUBSCRIPTION_CATALOG_VERSION,plans:SUBSCRIPTION_PLANS,providers:[],auto_renew_available:false})});return true;
@@ -36,4 +38,12 @@ export async function serveDisabledBillingCatalog(route:Route):Promise<boolean>{
     await route.fulfill({status:200,contentType:'application/json',body:fixtureJson(route,{enabled:false,currency:'CNY',version:OUTCOME_PRICE_VERSION,model:'pay_as_you_go',items:[],rules:[]})});return true;
   }
   return false;
+}
+
+/** Advisory-only synthetic acknowledgement; business mutation assertions stay separate. */
+export async function serveBehaviorTelemetry(route:Route):Promise<boolean>{
+ const request=route.request();
+  // Synthetic UI fixtures acknowledge advisory telemetry; dedicated behavior tests use the real API and PG.
+  if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/v1/telemetry/events'){const b=request.postDataJSON();await route.fulfill({status:202,json:{accepted:b.events.map((e:{event_id:string})=>e.event_id),received_at:new Date().toISOString()}});return true;}
+ return false;
 }

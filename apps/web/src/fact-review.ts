@@ -72,11 +72,11 @@ function candidateCard(candidate: FactCandidate, group: FactGroup, draft: Draft)
   const evidence = candidate.evidence.length ? candidate.evidence.map(item => `<li><p>${esc(anchor(item))}${item.ocr_source ? ` · 扫描第 ${item.ocr_source.page} 页` : ''}</p>
     <blockquote>${esc(item.literal_quote)}</blockquote>${item.uncertainty.length ? `<p class="fact-warning">证据疑点：${esc(item.uncertainty.join('；'))}</p>` : ''}</li>`).join('')
     : '<li>暂无可定位原文证据</li>';
-  return `<article class="fact-candidate"><label class="fact-choice"><input type="radio" name="fact-choice-${group.hash}" data-fact-choice="${group.hash}" value="candidate:${esc(candidate.candidate_id)}" ${selected ? 'checked' : ''} ${allowed ? '' : 'disabled'}><span><strong>${esc(candidateValue(candidate))}</strong><small>${esc(sourceLabels[candidate.source_kind])} · ${esc(statusLabels[candidate.status])}</small></span></label>
+  return `<article class="fact-candidate"><label class="fact-choice"><input data-telemetry-id="fact-review.input-001" type="radio" name="fact-choice-${group.hash}" data-fact-choice="${group.hash}" value="candidate:${esc(candidate.candidate_id)}" ${selected ? 'checked' : ''} ${allowed ? '' : 'disabled'}><span><strong>${esc(candidateValue(candidate))}</strong><small>${esc(sourceLabels[candidate.source_kind])} · ${esc(statusLabels[candidate.status])}</small></span></label>
     <p class="fact-meta">候选 ${esc(candidate.candidate_id)} · ${esc(candidate.source_ref)}${candidate.material_id ? ` · 材料 ${esc(candidate.material_id)} 第 ${candidate.material_version} 版` : ''}</p>
     ${candidate.uncertainty.length ? `<p class="fact-warning">待核对：${esc(candidate.uncertainty.join('；'))}</p>` : ''}
     ${allowed ? '' : '<p class="fact-warning">此候选不可直接选入更新稿；可选择“暂不解决”。</p>'}
-    <details class="fact-evidence"><summary>查看原文证据（${candidate.evidence.length}）</summary><ul>${evidence}</ul></details></article>`;
+    <details class="fact-evidence"><summary data-telemetry-id="fact-review.summary-002">查看原文证据（${candidate.evidence.length}）</summary><ul>${evidence}</ul></details></article>`;
 }
 
 function groupView(group: FactGroup, draft: Draft): string {
@@ -85,13 +85,13 @@ function groupView(group: FactGroup, draft: Draft): string {
     : '<p class="fact-latest">尚无冲突决定。</p>';
   return `<article class="fact-group"><div class="fact-group-head"><div><h3>${esc(group.identity.metric)} · ${esc(periodLabel(group.identity))}</h3><p>${esc(scopeLabels[group.identity.scope] ?? group.identity.scope)} · ${esc(group.identity.unit)}${group.identity.currency ? ` · ${esc(group.identity.currency)}` : ''} · ${esc(basisLabels[group.identity.basis] ?? group.identity.basis)} · 数据版本 ${esc(group.identity.data_version)}</p></div><span>${group.candidates.length} 个候选</span></div>
     <p class="fact-entity">主体 ID：${esc(group.identity.entity_id)}。请先对照原稿确认主体与报表口径。</p>${latest}
-    <form data-fact-form="${group.hash}"><fieldset><legend>选择这组事实的处理方式</legend>
+    <form data-telemetry-id="fact-review.form-003" data-fact-form="${group.hash}"><fieldset><legend>选择这组事实的处理方式</legend>
       <div class="fact-candidates">${group.candidates.map(candidate => candidateCard(candidate, group, draft)).join('')}</div>
-      <label class="fact-unresolved"><input type="radio" name="fact-choice-${group.hash}" data-fact-choice="${group.hash}" value="unresolved" ${unresolved ? 'checked' : ''}>暂不解决，继续保留冲突或缺口</label>
-      <label class="fact-reason" for="fact-reason-${group.hash}">决定原因<textarea id="fact-reason-${group.hash}" data-fact-reason="${group.hash}" maxlength="2000" rows="3" required>${esc(draft.reason)}</textarea></label>
+      <label class="fact-unresolved"><input data-telemetry-id="fact-review.input-004" type="radio" name="fact-choice-${group.hash}" data-fact-choice="${group.hash}" value="unresolved" ${unresolved ? 'checked' : ''}>暂不解决，继续保留冲突或缺口</label>
+      <label class="fact-reason" for="fact-reason-${group.hash}">决定原因<textarea data-telemetry-id="fact-review.textarea-005" id="fact-reason-${group.hash}" data-fact-reason="${group.hash}" maxlength="2000" rows="3" required>${esc(draft.reason)}</textarea></label>
       <p class="fact-note">选择候选只记录冲突决定，不会核验来源或把 OCR、用户陈述提升为审计事实。</p>
       <p class="fact-result" data-fact-message="${group.hash}" role="status">${esc(draft.message)}</p>
-      <div class="fact-actions"><button class="button secondary" type="submit" data-fact-submit="${group.hash}" ${draft.submitting || draft.conflict || !draft.choice || !draft.reason.trim() ? 'disabled' : ''}>${draft.submitting ? '正在保存…' : '保存决定'}</button>${draft.conflict ? '<span class="fact-warning">请先刷新全部候选，再核对当前决定。</span>' : ''}</div>
+      <div class="fact-actions"><button data-telemetry-id="fact-review.button-006" class="button secondary" type="submit" data-fact-submit="${group.hash}" ${draft.submitting || draft.conflict || !draft.choice || !draft.reason.trim() ? 'disabled' : ''}>${draft.submitting ? '正在保存…' : '保存决定'}</button>${draft.conflict ? '<span class="fact-warning">请先刷新全部候选，再核对当前决定。</span>' : ''}</div>
     </fieldset></form></article>`;
 }
 
@@ -107,7 +107,7 @@ export class FactReview {
 
   mount(root: HTMLElement) {
     this.root = root;
-    root.innerHTML = `<section class="panel fact-review" aria-labelledby="fact-review-title"><div class="panel-heading fact-review-heading"><div><h2 id="fact-review-title">事实候选与冲突决定</h2><p class="muted">逐一核对同一事实的全部来源和原文位置。决定不会改变来源的核验状态。</p></div><button class="button secondary" type="button" data-fact-load>读取事实候选</button></div><p class="fact-load-status" data-fact-load-status role="status">按需读取当前项目的候选；材料尚未完成事实抽取时这里可能为空。</p><div class="fact-groups" data-fact-groups></div></section>`;
+    root.innerHTML = `<section class="panel fact-review" aria-labelledby="fact-review-title"><div class="panel-heading fact-review-heading"><div><h2 id="fact-review-title">事实候选与冲突决定</h2><p class="muted">逐一核对同一事实的全部来源和原文位置。决定不会改变来源的核验状态。</p></div><button data-telemetry-id="fact-review.button-007" class="button secondary" type="button" data-fact-load>读取事实候选</button></div><p class="fact-load-status" data-fact-load-status role="status">按需读取当前项目的候选；材料尚未完成事实抽取时这里可能为空。</p><div class="fact-groups" data-fact-groups></div></section>`;
     root.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[data-fact-load]')) void this.load();

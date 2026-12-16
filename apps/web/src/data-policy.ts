@@ -11,13 +11,13 @@ function policy(api: ApiClient) {
   return cached;
 }
 export function renderUploadPolicyNote(_api: ApiClient, target: HTMLElement | null) {
-  if (target) target.innerHTML = '<a href="#/account?section=data">数据保存与删除说明</a>';
+  if (target) target.innerHTML = '<a data-telemetry-id="data-policy.a-001" href="#/account?section=data">数据保存与删除说明</a>';
 }
 
 export async function renderDataPolicyPage(api: ApiClient, shell: (content: string, section: string) => void, current: () => boolean, kind: 'terms' | 'privacy' = 'privacy') {
   const terms = kind === 'terms';
   const heading = terms ? '用户协议' : '隐私政策';
-  const frame = (body: string) => `<article class="legal-document"><a class="back-link" href="#/">← 返回我的项目</a><nav class="legal-tabs" aria-label="协议与隐私"><a href="#/terms" ${terms ? 'aria-current="page"' : ''}>用户协议</a><a href="#/data-policy" ${!terms ? 'aria-current="page"' : ''}>隐私政策</a></nav><header class="legal-heading"><p class="eyebrow">BondBuddy</p><h1>${heading}</h1><p class="muted">${terms ? '了解服务如何使用，以及你与平台各自的责任。' : '了解资料的使用范围、访问边界，以及保存和删除方式。'}</p></header>${body}</article>`;
+  const frame = (body: string) => `<article class="legal-document"><a data-telemetry-id="data-policy.a-002" class="back-link" href="#/">← 返回我的项目</a><nav class="legal-tabs" aria-label="协议与隐私"><a data-telemetry-id="data-policy.a-003" href="#/terms" ${terms ? 'aria-current="page"' : ''}>用户协议</a><a data-telemetry-id="data-policy.a-004" href="#/data-policy" ${!terms ? 'aria-current="page"' : ''}>隐私政策</a></nav><header class="legal-heading"><p class="eyebrow">BondBuddy</p><h1>${heading}</h1><p class="muted">${terms ? '了解服务如何使用，以及你与平台各自的责任。' : '了解资料的使用范围、访问边界，以及保存和删除方式。'}</p></header>${body}</article>`;
   const section = (item: LegalSection) => `<section class="data-policy-section"><h2>${esc(item.title)}</h2>${item.paragraphs.map(text => `<p${item.status ? ' class="legal-unavailable" role="status"' : ''}>${esc(text)}</p>`).join('')}</section>`;
   shell(frame('<p role="status">正在读取说明…</p>'), 'policy');
   const [policyResult, agreementResult] = await Promise.allSettled([terms ? Promise.resolve(null) : policy(api), api.agreement()]);

@@ -1,3 +1,4 @@
+import {serveBehaviorTelemetry} from './billing-fixture-wire';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, type Page, type Route } from '@playwright/test';
@@ -117,6 +118,7 @@ async function setup(page: Page, options: { forbidden?: boolean; paginate?: bool
   let releaseViewSave = () => {};
   const heldViewSave = options.holdViewSave ? new Promise<void>(resolve => { releaseViewSave = resolve; }) : Promise.resolve();
   await page.route('**/api/v1/**', async r => {
+    if(await serveBehaviorTelemetry(r))return;
     const url = new URL(r.request().url());
     const path = url.pathname.replace('/api/v1', '');
     const method = r.request().method();
@@ -420,7 +422,7 @@ test('missing operator grant renders a permission notice instead of a failure', 
   await expect(page.locator('[data-dashboard-metric="users"]')).toHaveCount(0);
 });
 
-for (const selector of ['.admin-tabs a', '.admin-brand']) {
+for (const selector of ['.admin-tabs a[href="#/admin/dashboard"]', '.admin-brand']) {
   test(`desktop admin navigation keeps the dashboard route after clicking ${selector}`, async ({ page }) => {
     const { calls } = await setup(page);
     await page.goto('/#/admin/dashboard');

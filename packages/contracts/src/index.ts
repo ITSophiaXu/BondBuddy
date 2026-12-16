@@ -1,4 +1,6 @@
 export * from './legacy-office-upload.js';
+import {userBehaviorSchemas} from './user-behavior.js';
+export * from './user-behavior.js';
 export * from './recovery-capture.js';
 import { NewPasswordSchema } from './password-policy.js';
 export * from './password-policy.js';
@@ -267,6 +269,7 @@ export const schemas = {
   ...billingSchemas,
   ...creditHistorySchemas,
   ...browserErrorSchemas,
+  ...userBehaviorSchemas,
   ...targetPeriodEvidenceSchemas,
   ...issuerIdentityReviewSchemas,
   ...issuerAnnualProfileReviewSchemas,
@@ -460,6 +463,9 @@ export const operations: readonly Operation[] = [
   op('post','/credits/recharge-orders','Create an idempotent recharge order without starting a task','RechargeOrderResponse',201,'RechargeOrderRequest',[404,409,503]),
   op('get','/credits/recharge-orders/{order_id}','Read an owned recharge order','RechargeOrderResponse',200,undefined,[404]),
   op('post','/credits/recharge-orders/{order_id}/refresh','Verify payment with the configured provider and idempotently issue credits','RechargeOrderResponse',200,undefined,[404,409,422,503]),
+  op('post','/telemetry/events','Record bounded browser intent; authenticated identity is server-verified','BehaviorBatchResponse',202,'BehaviorBatchRequest',[401,403,422,429]),
+  op('get','/admin/behavior/summary','Audited user and feature behavior aggregates','BehaviorSummaryResponse',200,undefined,[404,422,503]),
+  op('get','/admin/behavior/events','Audited paginated behavior timeline','BehaviorEventsResponse',200,undefined,[404,422,503]),
   op('post', '/browser-errors', 'Submit a bounded, redacted browser diagnostic under the current session', 'BrowserErrorReportResponse', 201, 'BrowserErrorReportRequest', [401, 403, 404, 422, 429]),
   op('get', '/browser-errors/{report_id}', 'Read one own browser diagnostic', 'BrowserErrorReportView', 200, undefined, [404]),
   op('get', '/admin/browser-errors/{report_id}', 'Audited diagnostic metadata view for log_reader', 'BrowserErrorReportView', 200, undefined, [404]),
@@ -613,6 +619,14 @@ export function openApiDocument() {
     const creditHistoryQueryParameters = ['/credits/consumption-history','/credits/recharge-history'].includes(operation.path) ? Object.entries(schemas.CreditHistoryQuery.properties).map(([name,schema])=>({name,in:'query',required:false,schema})) : [];
     paths[path][operation.method] = { summary: operation.summary, 'x-implementation-status': status, security: (['/auth/register','/auth/login'].includes(operation.path) || (operation.path.startsWith('/auth/recovery/') || (operation.path.startsWith('/auth/phone/recovery/') || operation.path.startsWith('/auth/phone/registration/')))) ? [] : [{ [operation.path==='/auth/refresh'||operation.path==='/auth/logout' ? 'refreshCookie' : 'sessionCookie']: [] }], parameters: [...parameters(path), ...queryParameters, ...messageQueryParameters, ...historyQueryParameters, ...creditHistoryQueryParameters, ...ifMatch, ...csrfHeader], ...(operation.request ? { requestBody: { required: true, content: { 'application/json': { schema: ref(operation.request) } } } } : {}), responses };
   }
+  for(const name of ['summary','events']){
+    const operation=paths['/api/v1/admin/behavior/'+name].get as Record<string,unknown>;
+    operation.parameters=Object.entries(userBehaviorSchemas.BehaviorQuery.properties).map(([name,schema])=>({name,in:'query',required:false,schema}));
+  }
+  Object.assign(paths['/api/v1/telemetry/events'].post as Record<string,unknown>,{
+    'x-implementation-status':'implemented; same-origin; optional verified session; browser intent only',security:[],
+    parameters:[{name:'Origin',in:'header',required:true,schema:{type:'string'}},{name:'X-BB-CSRF',in:'header',required:false,schema:{type:'string'},description:'Required when expected_user_id is non-null; anonymous events stay anonymous.'}]
+  });
   paths['/api/v1/projects/{project_id}/review-executions/{run_id}/readable-report'] = { get: {
     summary: 'Read a delivered private review report for display without executing a task',
     'x-implementation-status': 'implemented; owner-scoped; read-only; private-no-store', security: [{ sessionCookie: [] }],

@@ -84,7 +84,7 @@ export class MaterialProcessing {
     return '<div class="material-processing" data-material-processing="' + key + '" data-tone="' + tone + '">' +
       '<p class="processing-title" role="status">' + esc(title) + '</p>' +
       (hint ? '<p class="processing-hint material-quality-warning" role="' + (state === 'low' ? 'alert' : 'status') + '">' + esc(pageHint + hint) + '</p>' : '') +
-      (state === 'incomplete' ? '<button type="button" class="text-button" data-processing-retry="' + key + '" ' + (entry?.loading ? 'disabled' : '') + '>重试清晰度检查</button>' : '') + '</div>';
+      (state === 'incomplete' ? '<button data-telemetry-id="material-processing.button-001" type="button" class="text-button" data-processing-retry="' + key + '" ' + (entry?.loading ? 'disabled' : '') + '>重试清晰度检查</button>' : '') + '</div>';
   }
 
   sync(materials: Material[]) {
@@ -138,7 +138,7 @@ export class MaterialProcessing {
     return `<div class="material-processing" data-material-processing="${esc(key)}" data-tone="${tone}">
       <p class="processing-title" role="status">${esc(title)}</p>${hint ? `<p class="processing-hint">${esc(hint)}</p>` : ''}
       ${qualityHint ? `<p class="processing-hint material-quality-warning" role="note">${esc(qualityHint)}</p>` : ''}
-      ${canRefresh ? `<button type="button" class="text-button" data-processing-retry="${esc(key)}" ${entry.loading ? 'disabled' : ''}>${entry.loading ? '正在刷新…' : '刷新状态'}</button>` : ''}
+      ${canRefresh ? `<button data-telemetry-id="material-processing.button-002" type="button" class="text-button" data-processing-retry="${esc(key)}" ${entry.loading ? 'disabled' : ''}>${entry.loading ? '正在刷新…' : '刷新状态'}</button>` : ''}
     </div>`;
   }
 

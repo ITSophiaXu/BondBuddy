@@ -52,7 +52,7 @@ export function revisionHandlingHtml(handling: ReviewRevisionHandling, context: 
     <p>成果：${esc(context.artifact.filename)} · V${context.artifact.artifact_version}<br>来源报告：${esc(handling.source_report.report_id)} · V${handling.source_report.version}<br>源稿：${esc(names[source.material_id] ?? source.material_id)} · V${source.material_version}<br>已采纳计划：${esc(handling.accepted_plan.plan_id)} · V${handling.accepted_plan.version}</p>
     <div class="review-notice">处理状态只说明本轮修订情况。已修改不代表复核通过；未修改和待补证项保留，需补证或另行明确复核。</div>
     <p class="review-handling-summary">${Object.entries(statusLabels).map(([status, label]) => `${label} ${handling.items.filter(item => item.status === status).length} 项`).join(' · ')}</p>
-    <div class="review-handling-list">${handling.items.map(item => `<article class="review-handling-item" data-handling-finding="${esc(item.finding_id)}"><header><h3>${esc(item.finding_id)}</h3><span class="review-tag${item.status === 'modified' ? '' : ' review-warning'}">${statusLabels[item.status]}</span></header><p><strong>处理原因</strong> ${esc(item.reason)}</p><p><strong>原文位置</strong></p>${item.locations.length ? `<ul>${item.locations.map(location => `<li>${esc(sourceLocator(location) || '未提供详细位置')} <small>（${esc(location.record_id)}）</small></li>`).join('')}</ul>` : '<p class="review-muted">未提供可确认的原文位置。</p>'}${item.evidence_refs.length ? `<details><summary>依据记录（${item.evidence_refs.length}）</summary><ul>${item.evidence_refs.map(ref => `<li>${esc(ref)}</li>`).join('')}</ul></details>` : '<p class="review-muted">未提供额外依据记录。</p>'}</article>`).join('')}</div>
+    <div class="review-handling-list">${handling.items.map(item => `<article class="review-handling-item" data-handling-finding="${esc(item.finding_id)}"><header><h3>${esc(item.finding_id)}</h3><span class="review-tag${item.status === 'modified' ? '' : ' review-warning'}">${statusLabels[item.status]}</span></header><p><strong>处理原因</strong> ${esc(item.reason)}</p><p><strong>原文位置</strong></p>${item.locations.length ? `<ul>${item.locations.map(location => `<li>${esc(sourceLocator(location) || '未提供详细位置')} <small>（${esc(location.record_id)}）</small></li>`).join('')}</ul>` : '<p class="review-muted">未提供可确认的原文位置。</p>'}${item.evidence_refs.length ? `<details><summary data-telemetry-id="review-revision-handling.summary-001">依据记录（${item.evidence_refs.length}）</summary><ul>${item.evidence_refs.map(ref => `<li>${esc(ref)}</li>`).join('')}</ul></details>` : '<p class="review-muted">未提供额外依据记录。</p>'}</article>`).join('')}</div>
     ${handling.limitations.length ? `<section class="review-notice"><h3>本轮限制</h3><ul>${handling.limitations.map(limitation => `<li>${esc(limitation)}</li>`).join('')}</ul></section>` : ''}`;
 }
 
@@ -70,7 +70,7 @@ export class RevisionHandlingDialog {
     this.dialog = dialog;
     dialog.className = 'review-dialog review-handling-dialog';
     dialog.setAttribute('aria-labelledby', 'review-handling-title');
-    dialog.innerHTML = '<header class="review-dialog-head"><h2 id="review-handling-title">修订处理清单</h2><button class="review-agent-close" aria-label="关闭处理清单">×</button></header><div class="review-dialog-content"></div><footer class="review-dialog-actions"><button class="btn secondary">返回</button></footer>';
+    dialog.innerHTML = '<header class="review-dialog-head"><h2 id="review-handling-title">修订处理清单</h2><button data-telemetry-id="review-revision-handling.button-002" class="review-agent-close" aria-label="关闭处理清单">×</button></header><div class="review-dialog-content"></div><footer class="review-dialog-actions"><button data-telemetry-id="review-revision-handling.button-003" class="btn secondary">返回</button></footer>';
     dialog.querySelectorAll('button').forEach(button => button.addEventListener('click', () => dialog.close()));
     dialog.addEventListener('close', () => controller.abort());
     document.body.append(dialog); dialog.showModal();
@@ -83,7 +83,7 @@ export class RevisionHandlingDialog {
         content.innerHTML = revisionHandlingHtml(checkedRevisionHandling(metadata, pinned), pinned);
       } catch (error) {
         if (controller.signal.aborted) return;
-        content.innerHTML = `<p>执行版本 V${pinned.version} · 来源报告 ${esc(pinned.sourceReportId ?? '待核对')}</p><p role="alert">${esc(error instanceof HandlingError ? error.message : friendlyError(error,'read'))}</p><button class="btn secondary small">重试读取处理清单</button>`;
+        content.innerHTML = `<p>执行版本 V${pinned.version} · 来源报告 ${esc(pinned.sourceReportId ?? '待核对')}</p><p role="alert">${esc(error instanceof HandlingError ? error.message : friendlyError(error,'read'))}</p><button data-telemetry-id="review-revision-handling.button-004" class="btn secondary small">重试读取处理清单</button>`;
         content.querySelector('button')!.addEventListener('click', () => void load());
       }
     };
