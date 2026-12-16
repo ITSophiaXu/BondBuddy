@@ -24,8 +24,10 @@ export function verifyLocalWorkerImage(imageId){
   // Image labels survive a later overlay build, so also check the actual modules
   // involved in preparing and restoring file-authoring work.
   const modules=['file-authoring-stage.js','file-authoring-task-runtime.js','file-authoring-task-output.js',
-    'file-authoring-recovery.js','file-authoring-chapters.js','run-pipeline.js'].map(name=>`apps/worker/dist/${name}`);
-  modules.push('python/bondbuddy_file_authoring/chapters.py');
+    'file-authoring-recovery.js','file-authoring-chapters.js','run-pipeline.js','prospectus-engine.js',
+    'model-generation-router.js','historical-word-stage.js','runtime.js'].map(name=>`apps/worker/dist/${name}`);
+  modules.push('python/bondbuddy_file_authoring/chapters.py','apps/api/dist/queue.js',
+    'apps/api/dist/provider-results.js','apps/api/dist/observability.js');
   const paths=modules.map(name=>`/app/${name}`);
   const actual=dockerCommand(['run','--rm','--read-only','--network','none','--entrypoint','sha256sum',imageId,...paths]).split(/\r?\n/);
   const pinned=modules.map((name,index)=>`${createHash('sha256').update(readFileSync(join(repo,name))).digest('hex')}  ${paths[index]}`);
