@@ -1,6 +1,6 @@
 # BondBuddy File Authoring 四阶段实施与验收总纲
 
-**当前阶段：Phase 3/4 · 文档拆分及合并**　｜　**状态：Phase 2 任丘06 真实对照未见回退；Phase 3 实现完成，真实验收进行中**　｜　2026-12-15
+**当前阶段：Phase 3/4 + 4/4 · 文档拆分合并与分章执行接入**　｜　**状态：Phase 3、4 合并在 [#2042](https://github.com/ITSophiaXu/BondBuddy/pull/2042)，任丘06 真实验收两种模式均通过**　｜　2026-12-16
 
 本总纲用于募集书更新的 File Authoring 大文件任务。阶段编号以本文为准。每次实现都要标注所属阶段并附上本总纲；原则上当前阶段的真实案例端到端验收通过后，才能开始下一阶段的开发和 PR。
 
@@ -8,16 +8,18 @@
 
 **进展（2026-12-15）：** 用户要求按阶段依次提交 PR，每个 PR 基于上一阶段，上一阶段真实案例通过后才开始下一阶段代码。Phase 2（#2032，rebase 到 `8d38b606`）在任丘06-二期真实案例上生成成功、宿主检查通过、PR #1796 评分落在历史范围内，据此开始 Phase 3。
 
+**进展（2026-12-16）：** 用户确认 Phase 3 与 Phase 4 合并开发、合并为一个 PR（#2042，base 为 #2032）。Phase 3 单独的顺序执行版本 71 分钟只完成 17 章中的 5 章，无法在 `update_direct` 2.5 小时作业上限内完成，已被 Phase 4 的并发版本取代。任丘06 同一输入：分章两轮均通过三项标准（#1796 整体对齐 / 应改改对 74.5 / 53.4、71.9 / 48.5），整篇两轮 63.0 / 36.4（模型波动）与 67.6 / 45.5。
+
 ## 四阶段总览
 
 按照我们最后确定的技术实施方案，分为以下四个阶段：
 
 | 阶段 | 名称 | 核心目标 | 当前状态 |
 | --- | --- | --- | --- |
-| **Phase 1** | [Workspace 重构](./file-authoring-workspace.md) | 一个 Run 一个工作区，共享只读输入，独立任务输出 | 🟡 真实验收未通过 |
+| **Phase 1** | [Workspace 重构](./file-authoring-workspace.md) | 一个 Run 一个工作区，共享只读输入，独立任务输出 | 🟡 单独真实验收未放行；后续阶段真实运行已覆盖 4 个沙箱并发只读（#2042） |
 | **Phase 2** | [统一 Agent Runtime](./file-authoring-task-runtime.md) | 整篇与分章共用一套 Agent 执行代码 | 🟡 整篇与修复已接入；任丘06 真实对照未见回退（#2032） |
-| **Phase 3** | [文档拆分及合并](./file-authoring-docir.md) | 引入 DocIR、财务抽取、章节校验和 Word 合并 | 🟡 实现完成（测试开关），真实验收进行中 |
-| **Phase 4** | 分章执行正式接入 | 单变量切换、章节并发、独立重试及统一交付 | ⏸️ 等待 |
+| **Phase 3** | [文档拆分及合并](./file-authoring-docir.md) | 引入 DocIR、财务抽取、章节校验和 Word 合并 | ✅ 任丘06 真实验收通过（与 Phase 4 合并于 #2042） |
+| **Phase 4** | [分章执行正式接入](./file-authoring-docir.md#并发预算重试与重放) | 单变量切换、章节并发、独立重试及统一交付 | ✅ 任丘06 两种模式真实验收通过；单章重试、回退与分章恢复仅单元测试覆盖（#2042） |
 
 ## Phase 1：Workspace 重构
 
@@ -97,7 +99,7 @@ flowchart LR
 
 **本阶段边界：** 宿主在授权真实案例上验证拆分、验章、合并和修订导出。缺章、重复、越界或关键事实冲突不能作为成功成果交付。使用现有 Runtime 做验收，不提前启用正式分章路由。
 
-**实际实现（2026-12-15）：** 四个接口对应 `bondbuddy_docir.host` 的 `prepare`、`check`、`assemble` 命令；各章作为 Phase 2 的 `part` 任务顺序执行，Phase 3 落地时仅由测试开关 `BB_TEST_DOCIR_CHAPTERS` 替换直编首个候选（Phase 4 已改为正式开关 `BB_PROSPECTUS_ENGINE` 并删除该测试开关），合并结果交原 `word_delivery`。详见[专题文档](./file-authoring-docir.md)。
+**实际实现（2026-12-15）：** 四个接口对应 `bondbuddy_docir.host` 的 `prepare`、`check`、`assemble` 命令；各章作为 Phase 2 的 `part` 任务执行（Phase 3 顺序，Phase 4 起最多 4 章并发），Phase 3 落地时仅由测试开关 `BB_TEST_DOCIR_CHAPTERS` 替换直编首个候选（Phase 4 已改为正式开关 `BB_PROSPECTUS_ENGINE` 并删除该测试开关），合并结果交原 `word_delivery`。详见[专题文档](./file-authoring-docir.md)。
 
 ## Phase 4：分章执行正式接入
 
@@ -151,6 +153,13 @@ flowchart TD
 **本阶段边界：** 未配置时默认 `whole`。宿主在执行前锁定实际模式；已有任务恢复时沿用原选择，不因配置变更或章节失败而静默切换。两种模式最终交付同一份募集书的修订版。
 
 **实际实现（2026-12-15）：** `BB_PROSPECTUS_ENGINE=whole|multi-chapter`，worker 启动时校验。`multi-chapter` 的选择写入 Run 检查点，`whole` 以整篇提示快照检查点为准。章节最多 4 个并发；模型超时等单章失败只消耗该章一次尝试，3 次未过保留原文；作业剩余时间扣除 20 分钟交付预留后才开始新尝试；暂停时不领取新章节，恢复时已完成章节从调用日志重放。详见[专题文档](./file-authoring-docir.md)。
+
+**与目标设计的差异（2026-12-16）：**
+
+- 分章复用 Phase 1 工作区：`FileAuthoringWorkspace.ready()` 在首个章节任务前完成一次准备，DocIR 规划产物在 `host/docir/`，台账与附注只发布一次到 `shared/data/docir/`（`99d18bdb`）。分章模式仍建立直编索引，因为它与交付所需的宿主财务清单由同一遍生成。
+- 分章没有走 `dispatchAuthoringTasks`：`runDocirChapters` 负责并发、单章失败隔离和逐章校验后的动态重试，直接调用 `executeAuthoringTask`。执行代码共用，调度规则有两份。
+- Phase 3 边界中的“关键事实冲突”目前不阻断交付：全文一致性问题与材料冲突写入待确认，与未通过校验而保留原文的章节一起随修订稿交付。
+- 财务数据有两套表示：整篇用的宿主财务清单与 DocIR 台账，来自同一批材料分别抽取；统一属于四阶段之后的“全局事实中心”。
 
 ## 实施及验收顺序
 
