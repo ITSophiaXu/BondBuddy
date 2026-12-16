@@ -6,6 +6,7 @@ import { AGREEMENT_SUMMARY_PATH, AGREEMENT_TITLE, CLOSURE_RETAINED_RECORDS, NewP
 export { passwordValid } from '@bondbuddy/contracts';
 import { date, digest, missing, Problem, transaction, uid, unavailable } from './data.js';
 import { recordOperation } from './observability.js';
+import { normalizePhone } from './phone-identity.js';
 import type { PhoneVerification } from './tencent-sms.js';
 
 export type AuthConfig = { pool: Pool; allowedOrigin?: string; termsVersion?: string; supportContact?: string; phoneVerification?: PhoneVerification | null };
@@ -112,19 +113,19 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
   // Public: the register form must show and submit exactly this version. No version means registration is closed.
   app.get('/api/v1/auth/agreement',{schema:{response:{200:schemas.AgreementResponse}}},async(_request,reply)=>{
     if(!config.termsVersion)throw new Problem(503,'CAPABILITY_NOT_READY','Registration agreement is not configured');
-    return reply.header('cache-control','public, max-age=60').send({terms_version:config.termsVersion,title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:config.supportContact || null});
+    return reply.header('cache-control','public, max-age=60').send({terms_version:config.termsVersion,title:AGREEMENT_TITLE,summary_url_or_path:AGREEMENT_SUMMARY_PATH,support_contact:config.supportContact || null,phone_verification_available:!!config.phoneVerification});
   });
   app.post('/api/v1/auth/register',{schema:{body:schemas.RegisterRequest}},async(request,reply)=>{
     origin(request,config.allowedOrigin);json(request);
     if(!config.termsVersion)throw unavailable();
-    const b=request.body as {username:string;password:string;accepted_terms_version:string};
-    const name=username(b.username);
+    const b=request.body as {username:string;password:string;phone:string;accepted_terms_version:string};
+    const name=username(b.username),phone=normalizePhone(b.phone);
     if(!passwordValid(b.password))throw new Problem(422,'VALIDATION_FAILED',NewPasswordSchema.description!);
     if(b.accepted_terms_version!==config.termsVersion)throw new Problem(422,'AGREEMENT_REQUIRED','Current agreement version required');
     const hash=await argon2.hash(b.password,passwordOptions);
     const result=await transaction(db,async client=>{
       const userId=uid(), eventId=uid();
-      const inserted=await client.query('INSERT INTO bb_users(id,username) VALUES($1,$2) ON CONFLICT(username) DO NOTHING RETURNING id',[userId,name]);
+      const inserted=await client.query('INSERT INTO bb_users(id,username,registration_phone_e164) VALUES($1,$2,$3) ON CONFLICT(username) DO NOTHING RETURNING id',[userId,name,phone]);
       if(!inserted.rowCount)throw new Problem(409,'IDEMPOTENCY_CONFLICT','Username unavailable');
       await client.query('INSERT INTO bb_password_credentials(user_id,password_hash) VALUES($1,$2)',[userId,hash]);
       await client.query('INSERT INTO bb_registration_events(user_id,event_id,phone_reward_pending) VALUES($1,$2,true)',[userId,eventId]);
@@ -186,12 +187,12 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
   });
   app.get('/api/v1/account',async(request,reply)=>{
     const p=await session(request,config);
-    const q=await db.query(`SELECT u.id,u.username,u.phone_e164,u.phone_verified_at,u.created_at,c.updated_at AS password_updated_at,
+    const q=await db.query(`SELECT u.id,u.username,u.phone_e164,u.registration_phone_e164,u.phone_verified_at,u.created_at,c.updated_at AS password_updated_at,
       (SELECT a.terms_version FROM bb_agreement_acceptances a WHERE a.user_id=u.id ORDER BY a.accepted_at DESC LIMIT 1) AS accepted_terms_version
       FROM bb_users u LEFT JOIN bb_password_credentials c ON c.user_id=u.id WHERE u.id=$1`,[p.userId]);
     const u=q.rows[0];
     reply.header('cache-control','no-store');
-    return {user_id:u.id,username:u.username,phone_masked:maskPhone(u.phone_e164),phone_verified:!!u.phone_verified_at,status:'active',created_at:date(u.created_at),accepted_terms_version:u.accepted_terms_version ?? null,current_terms_version:config.termsVersion ?? null,password_updated_at:u.password_updated_at ? date(u.password_updated_at) : null,self_service_recovery:u.phone_verified_at?'phone_sms':'unavailable',support_contact:config.supportContact ?? null};
+    return {user_id:u.id,username:u.username,phone_masked:maskPhone(u.phone_e164),registration_phone_masked:maskPhone(u.registration_phone_e164),phone_verification_available:!!config.phoneVerification,phone_verified:!!u.phone_verified_at,status:'active',created_at:date(u.created_at),accepted_terms_version:u.accepted_terms_version ?? null,current_terms_version:config.termsVersion ?? null,password_updated_at:u.password_updated_at ? date(u.password_updated_at) : null,self_service_recovery:u.phone_verified_at&&config.phoneVerification?'phone_sms':'unavailable',support_contact:config.supportContact ?? null};
   });
   app.get('/api/v1/account/sessions',async(request,reply)=>{
     const p=await session(request,config);

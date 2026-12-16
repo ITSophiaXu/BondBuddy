@@ -9,6 +9,7 @@ export const agreementSchemas = {
     terms_version: Type.String({ minLength: 1, maxLength: 128 }),
     title: Type.String({ minLength: 1, maxLength: 200 }),
     summary_url_or_path: Type.String({ minLength: 1, maxLength: 2048, description: 'Same-origin path or https URL of the agreement and data-policy summary.' }),
+    phone_verification_available: Type.Optional(Type.Boolean()),
     support_contact: Type.Union([Type.String({ minLength: 1, maxLength: 200 }), Type.Null()])
   }, { additionalProperties: false })
 };

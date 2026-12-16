@@ -1,14 +1,15 @@
 import { ApiError } from './api.js';
-import { PASSWORD_HELP, passwordValid } from '@bondbuddy/contracts';
+import { PASSWORD_HELP, PHONE_NUMBER_PATTERN, passwordValid } from '@bondbuddy/contracts';
 export { PASSWORD_HELP } from '@bondbuddy/contracts';
 
 // #7 registration form: client-side checks mirror RegisterRequest; the API remains the authority.
 export const USERNAME_PATTERN = '[A-Za-z][A-Za-z0-9_]{2,31}';
 export const USERNAME_HELP = '3–32 位，以字母开头，只能包含字母、数字和下划线，不区分大小写。';
-export type RegisterInput = { username: string; password: string; confirm: string; agreed: boolean };
+export type RegisterInput = { username: string; phone: string; password: string; confirm: string; agreed: boolean };
 
 export function validateRegister(input: RegisterInput): string {
   if (!new RegExp(`^${USERNAME_PATTERN}$`).test(input.username)) return `用户名格式不正确：${USERNAME_HELP}`;
+  if (!new RegExp(PHONE_NUMBER_PATTERN).test(input.phone)) return '请输入正确的中国大陆手机号。';
   if (!passwordValid(input.password)) return `密码不符合要求：${PASSWORD_HELP}`;
   if (input.password !== input.confirm) return '两次输入的密码不一致。';
   if (!input.agreed) return '请阅读并勾选同意用户协议后再注册。';

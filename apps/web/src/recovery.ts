@@ -76,7 +76,10 @@ function mountSupport(api:ApiClient,root:HTMLElement,live:()=>boolean) {
 }
 
 export async function renderRecoveryPage(api:ApiClient,root:HTMLElement,mode:'request'|'reset',token:string|undefined,live:()=>boolean,done:()=>void) {
-  if(mode==='request')return renderPhonePasswordReset(api,root,live,()=>void renderManualRecoveryPage(api,root,mode,token,live,done));
+  if(mode==='request'){
+    try{const info=await api.agreement();if(!live())return;if(info.phone_verification_available)return renderPhonePasswordReset(api,root,live,()=>void renderManualRecoveryPage(api,root,mode,token,live,done));}catch{/* Unavailable SMS information leaves the existing manual route available. */}
+    if(!live())return;
+  }
   return renderManualRecoveryPage(api,root,mode,token,live,done);
 }
 async function renderManualRecoveryPage(api:ApiClient,root:HTMLElement,mode:'request'|'reset',token:string|undefined,live:()=>boolean,done:()=>void) {

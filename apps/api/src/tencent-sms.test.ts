@@ -43,3 +43,10 @@ test('missing configuration cannot enable paid SMS operations', () => {
   assert.equal(phoneVerificationFromEnv({}),undefined);
   assert.equal(phoneVerificationFromEnv({BB_SMS_PROVIDER:'tencent'}),undefined);
 });
+
+
+test('having credentials is not an enablement decision; SMS remains off until explicitly enabled',()=>{
+ const env={BB_SMS_PROVIDER:'tencent',BB_SMS_SECRET_ID:'synthetic-id',BB_SMS_SECRET_KEY:'synthetic-key',BB_SMS_SDK_APP_ID:'1400000000',BB_SMS_SIGN_NAME:'synthetic-sign',BB_SMS_BIND_TEMPLATE_ID:'1234',BB_SMS_RESET_TEMPLATE_ID:'5678',BB_SMS_CODE_SECRET:'synthetic-code-secret-at-least-32-bytes'};
+ assert.equal(phoneVerificationFromEnv(env),undefined);assert.equal(phoneVerificationFromEnv({...env,BB_SMS_VERIFICATION_ENABLED:'0'}),undefined);
+ assert.ok(phoneVerificationFromEnv({...env,BB_SMS_VERIFICATION_ENABLED:'1'}));
+});

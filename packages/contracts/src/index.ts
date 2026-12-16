@@ -58,7 +58,7 @@ export * from './platform-processing-cost.js';
 export * from './ocr.js';
 export * from './ocr-v2.js';
 import { Type, type Static, type TSchema } from '@sinclair/typebox';
-import { phoneVerificationSchemas } from './phone-verification.js';
+import { PHONE_NUMBER_PATTERN, phoneVerificationSchemas } from './phone-verification.js';
 export * from './phone-verification.js';
 import { ReviewActionSchema } from './review-action.js';
 export * from './review-action.js';
@@ -288,11 +288,11 @@ export const schemas = {
   OcrReview: OcrReviewSchema, OcrCorrectionRequest: OcrCorrectionRequestSchema, OcrCorrection: OcrCorrectionSchema,
   Error: obj({ code: errorCode, message: Type.String(), retryable: Type.Boolean(), field_errors: Type.Array(obj({ field: Type.String(), code: Type.String(), message: Type.String() })), correlation_id: id }),
   Page: PageSchema,
-  RegisterRequest: obj({ username: Type.String({ minLength: 3, maxLength: 32, pattern: '^[A-Za-z][A-Za-z0-9_]{2,31}$', description: 'Normalized to lowercase ASCII; unique.' }), password: NewPasswordSchema, accepted_terms_version: Type.String({ minLength: 1, description: 'Exact current required agreement version.' }) }),
+  RegisterRequest: obj({ phone: Type.String({pattern:PHONE_NUMBER_PATTERN,description:'Required registration contact, normalized to +86; unverified until SMS confirmation. Does not grant rewards or password recovery.'}), username: Type.String({ minLength: 3, maxLength: 32, pattern: '^[A-Za-z][A-Za-z0-9_]{2,31}$', description: 'Normalized to lowercase ASCII; unique.' }), password: NewPasswordSchema, accepted_terms_version: Type.String({ minLength: 1, description: 'Exact current required agreement version.' }) }),
   LoginRequest: obj({ username: Type.String({ minLength: 3, maxLength: 32 }), password: Type.String({ minLength: 1, maxLength: 512 }) }),
   SessionResponse: obj({ user_id: id, expires_at: utc, session_status: Type.Literal('active') }),
   MeResponse: obj({ user_id: id, session_status: Type.Literal('active') }),
-  AccountResponse: obj({ user_id: id, username: nullable(Type.String()), phone_masked: nullable(Type.String({ description: 'Middle digits hidden; never the full number.' })), phone_verified: Type.Optional(Type.Boolean({description:'Omitted by old API versions; omission is not proof of verification.'})), status: Type.Literal('active'), created_at: utc, accepted_terms_version: nullable(Type.String()), current_terms_version: nullable(Type.String()), password_updated_at: nullable(utc), self_service_recovery: enumOf(['unavailable','phone_sms'] as const), support_contact: nullable(Type.String({ description: 'Configured support entry; null until published.' })) }),
+  AccountResponse: obj({ user_id: id, username: nullable(Type.String()), phone_masked: nullable(Type.String({ description: 'Middle digits hidden; never the full number.' })), registration_phone_masked: Type.Optional(nullable(Type.String())), phone_verification_available: Type.Optional(Type.Boolean()), phone_verified: Type.Optional(Type.Boolean({description:'Omitted by old API versions; omission is not proof of verification.'})), status: Type.Literal('active'), created_at: utc, accepted_terms_version: nullable(Type.String()), current_terms_version: nullable(Type.String()), password_updated_at: nullable(utc), self_service_recovery: enumOf(['unavailable','phone_sms'] as const), support_contact: nullable(Type.String({ description: 'Configured support entry; null until published.' })) }),
   AccountSessionListResponse: obj({ items: Type.Array(obj({ session_id: id, current: Type.Boolean(), created_at: utc, last_refreshed_at: nullable(utc), refresh_expires_at: utc })) }),
   SessionRevokeOthersResponse: obj({ revoked_sessions: Type.Integer({ minimum: 0 }) }),
   PasswordChangeRequest: obj({ current_password: Type.String({ minLength: 1, maxLength: 512 }), new_password: NewPasswordSchema }),
@@ -475,7 +475,7 @@ export const operations: readonly Operation[] = [
   op('get', '/projects/{project_id}/generation-issuer-bindings/{binding_id}/versions/{version}/approved-ref', 'Read an exact currently approved binding ref without source evidence', 'GenerationIssuerBindingRefResponse', 200, undefined, [404]),
   op('get', '/projects/{project_id}/materials/{material_id}/ocr', 'Read latest owned OCR review, not audited facts', 'OcrReview', 200, undefined, [404]),
   op('post', '/projects/{project_id}/materials/{material_id}/ocr/corrections', 'Append a versioned user correction without verifying the source', 'OcrCorrection', 201, 'OcrCorrectionRequest', [404,409]),
-  op('post', '/auth/register', 'Register username and password; accept current agreement and issue cookie session', 'SessionResponse', 201, 'RegisterRequest', [409,422]),
+  op('post', '/auth/register', 'Register username, password and unverified phone; accept current agreement and issue cookie session', 'SessionResponse', 201, 'RegisterRequest', [409,422]),
   op('post', '/account/phone/challenges', 'Verify current password and send phone binding code', 'PhoneCodeChallengeResponse', 201, 'PhoneBindChallengeRequest', [403,409,429,503]),
   op('post', '/account/phone', 'Bind a verified phone; complete new-user eligibility once', 'PhoneBindingResponse', 200, 'PhoneBindRequest', [403,409,422,429,503]),
   op('post', '/auth/phone/recovery/challenges', 'Request a reset code for a previously verified phone; generic response', 'PhoneCodeChallengeResponse', 201, 'PhoneRecoveryChallengeRequest', [429,503]),

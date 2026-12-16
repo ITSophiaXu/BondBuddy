@@ -105,7 +105,7 @@ export async function renderAccount(ctx: AccountContext) {
   const paintInfo = () => {
     document.querySelector('#account-info')!.innerHTML = [
       ['账户名', esc(account.username ?? '未设置（旧手机号账号）')],
-      ['绑定手机号', esc(account.phone_masked ?? '未绑定')]
+      ['手机号', esc(account.phone_masked ?? account.registration_phone_masked ?? '未登记')+(account.phone_verified?'（已验证）':account.registration_phone_masked?'（待验证）':'')]
     ].map(([term, value]) => `<div><dt>${term}</dt><dd>${value}</dd></div>`).join('');
   };
 

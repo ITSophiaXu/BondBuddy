@@ -3,10 +3,12 @@ import { test } from 'node:test';
 import { ApiError } from './api.js';
 import { agreementHref, registerErrorMessage, validateRegister } from './register.js';
 
-const valid = { username: 'Synthetic_user1', password: 'Synthetic-password-1', confirm: 'Synthetic-password-1', agreed: true };
+const valid = { username: 'Synthetic_user1', phone:'13800000001', password: 'Synthetic-password-1', confirm: 'Synthetic-password-1', agreed: true };
 
 test('register form checks mirror the RegisterRequest contract', () => {
   assert.equal(validateRegister(valid), '');
+  for(const phone of ['', '12800000001','abc','138 0000 0001'])assert.match(validateRegister({...valid,phone}),/手机号/);
+  assert.equal(validateRegister({...valid,phone:'+8613800000001'}),'');
   for (const username of ['ab', '1abc', 'a-b-c', 'a'.repeat(33), '用户名abc']) assert.match(validateRegister({ ...valid, username }), /用户名格式/);
   assert.equal(validateRegister({ ...valid, username: 'a'.repeat(32) }), '');
   assert.match(validateRegister({ ...valid, password: 'short', confirm: 'short' }), /8–32/);

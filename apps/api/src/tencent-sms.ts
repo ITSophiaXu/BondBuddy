@@ -35,7 +35,7 @@ export function tencentSms(config: TencentSmsConfig, http: typeof fetch = fetch)
 
 /** No demo codes or production fallback. A separate server secret protects six-digit codes at rest. */
 export function phoneVerificationFromEnv(env: NodeJS.ProcessEnv = process.env): PhoneVerification | undefined {
-  if (env.BB_SMS_PROVIDER !== 'tencent') return undefined;
+  if (env.BB_SMS_VERIFICATION_ENABLED !== '1' || env.BB_SMS_PROVIDER !== 'tencent') return undefined;
   const { BB_SMS_SECRET_ID: secretId, BB_SMS_SECRET_KEY: secretKey, BB_SMS_SDK_APP_ID: sdkAppId,
     BB_SMS_SIGN_NAME: signName, BB_SMS_BIND_TEMPLATE_ID: bindTemplate, BB_SMS_RESET_TEMPLATE_ID: resetTemplate, BB_SMS_CODE_SECRET: codeSecret } = env;
   if (!secretId || !secretKey || !sdkAppId || !signName || !bindTemplate || !resetTemplate || !codeSecret || Buffer.byteLength(codeSecret) < 32) return undefined;

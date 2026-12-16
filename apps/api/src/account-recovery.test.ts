@@ -19,7 +19,7 @@ async function setup(supportContact:string|undefined='synthetic-support') {
     const cookies=res.cookies as Array<{name:string;value:string}>;
     return {cookie:cookies.map(c=>`${c.name}=${c.value}`).join('; '),'x-bb-csrf':cookies.find(c=>c.name==='bb_csrf')!.value,origin};
   };
-  async function register(){const username=`r_${randomUUID().replaceAll('-','').slice(0,20)}`;const r=await publicPost('/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-recovery-v1'});assert.equal(r.statusCode,201,r.body);return {id:r.json().user_id,username,headers:credentials(r)};}
+  async function register(){const username=`r_${randomUUID().replaceAll('-','').slice(0,20)}`;const r=await publicPost('/api/v1/auth/register',{username,password,phone:'13800000009',accepted_terms_version:'synthetic-recovery-v1'});assert.equal(r.statusCode,201,r.body);return {id:r.json().user_id,username,headers:credentials(r)};}
   const a=await register(),b=await register(),op=await register();
   await pool.query("INSERT INTO bb_operator_grants(id,user_id,role,granted_by,reason_code) VALUES($1,$2,'account_recovery','synthetic-test','synthetic_test')",[randomUUID(),op.id]);
   const send=(who:typeof a,method:string,url:string,payload?:any)=>app.inject({method:method as any,url,headers:who.headers,payload,remoteAddress});

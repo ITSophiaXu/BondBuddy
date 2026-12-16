@@ -19,7 +19,7 @@ test('signup trial and exact topups replace new subscription sales without reiss
  const jar=(res:any)=>Object.fromEntries((res.headers['set-cookie'] as string[]).map(s=>s.split(';')[0].split('=')));
  let cookies:Record<string,string>={},owner='';
  const send=(method:string,url:string,payload?:any)=>app.inject({method:method as any,url,headers:{origin,cookie:Object.entries(cookies).map(([k,v])=>k+'='+v).join('; '),...(cookies.bb_csrf?{'x-bb-csrf':cookies.bb_csrf}:{}),[BILLING_WIRE_HEADER]:BILLING_WIRE_VERSION},payload});
- const registration={username:'synthetic_trial_new',password:'Synthetic trial password 123!',accepted_terms_version:'synthetic-trial-v1'};
+ const registration={username:'synthetic_trial_new',password:'Synthetic trial password 123!',phone:'13800000009',accepted_terms_version:'synthetic-trial-v1'};
  try{
   await t.test('registration grants nothing; binding grants once; login and duplicate registration never reissue',async()=>{
    const first=await send('POST','/api/v1/auth/register',registration);assert.equal(first.statusCode,201,first.body);cookies=jar(first);owner=first.json().user_id;

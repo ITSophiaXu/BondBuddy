@@ -64,6 +64,7 @@ const phoneFields=`<label for="verify-phone">手机号</label><input id="verify-
 
 export function mountPhoneBinding(api:ApiClient,target:HTMLElement,account:Dto<'AccountResponse'>,live:()=>boolean,changed:()=>Promise<void>){
  target.className='phone-binding';
+ if(!account.phone_verification_available){target.innerHTML='<h3>手机号验证</h3><p>短信验证暂未开放。已登记的手机号尚不能用于找回密码；新用户赠分将在完成验证后发放。日常请使用账号密码登录。</p>';return;}
  if(account.phone_verified){target.innerHTML='<p>手机号已验证，可用于忘记密码时重置密码。日常仍使用账号密码登录。</p>';return;}
  if(!account.username){target.innerHTML='<p>旧手机号账号请通过原核验渠道联系平台处理，不能仅凭新号码验证码接管。</p>';return;}
  target.innerHTML=`<h3>绑定手机号</h3><p class="settings-note">新用户赠分需验证并绑定唯一手机号后才能领取。日常使用账号密码登录，不发送登录验证码；绑定号码也可用于重置忘记的密码。</p><form novalidate>

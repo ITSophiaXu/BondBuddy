@@ -27,7 +27,7 @@ test('real PostgreSQL: username login, unique phone binding, deferred welcome an
  const auth={termsVersion:'synthetic-v1',phoneVerification:{codeSecret:'synthetic-phone-code-secret-at-least-32-bytes',transport:{async send(m:VerificationSms){inbox.set(m.challengeId,m);if(fail)throw new Error('synthetic SMS failure');}}}};
  const app=createServer({pool,allowedOrigin:origin,auth}),restarted=createServer({pool,allowedOrigin:origin,auth});
  const post=(path:string,payload:unknown,headers:any={origin},server=app)=>server.inject({method:'POST',url:'/api/v1'+path,headers,payload:payload as any});
- const register=async(username:string)=>{const r=await post('/auth/register',{username,password,accepted_terms_version:'synthetic-v1'});assert.equal(r.statusCode,201,r.body);return {username,id:r.json().user_id,headers:jar(r)};};
+ const register=async(username:string)=>{const r=await post('/auth/register',{username,password,phone:'13800000009',accepted_terms_version:'synthetic-v1'});assert.equal(r.statusCode,201,r.body);return {username,id:r.json().user_id,headers:jar(r)};};
  const challenge=async(user:Awaited<ReturnType<typeof register>>,phone:string)=>{const r=await post('/account/phone/challenges',{phone,current_password:password},user.headers);assert.equal(r.statusCode,201,r.body);assert.deepEqual(Object.keys(r.json()).sort(),['challenge_id','expires_at','retry_after_seconds']);return inbox.get(r.json().challenge_id)!;};
  const binding=(m:VerificationSms)=>({phone:m.phone,challenge_id:m.challengeId,code:m.code,current_password:password});
  const age=()=>pool.query("UPDATE bb_phone_verification_challenges SET issued_at=now()-interval '61 seconds'");

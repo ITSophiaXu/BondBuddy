@@ -141,13 +141,13 @@ test('username/password sessions preserve owner resources across relogin', {skip
   const jar=(response:any)=>Object.fromEntries((response.headers['set-cookie'] as string[]).map((v:string)=>v.split(';')[0].split('=')));
   const cookie=(c:Record<string,string>)=>Object.entries(c).map(([k,v])=>`${k}=${v}`).join('; ');
   const send=(method:string,url:string,payload?:unknown,c:Record<string,string>={},extra:Record<string,string>={})=>app.inject({method:method as any,url,headers:{origin,cookie:cookie(c),...(c.bb_csrf?{'x-bb-csrf':c.bb_csrf}:{}),...extra},payload:payload as any});
-  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,accepted_terms_version:'synthetic-v1'});
+  const register=(username:string,password:string)=>send('POST','/api/v1/auth/register',{username,password,phone:'13800000009',accepted_terms_version:'synthetic-v1'});
   const login=(username:string,password:string)=>send('POST','/api/v1/auth/login',{username,password});
   try{
     const pwd='synthetic password for Alice 123';
-    assert.equal((await send('POST','/api/v1/auth/register',{username:'Alice_One',password:pwd,accepted_terms_version:'synthetic-v1'},{},{origin:'https://evil.test'})).statusCode,403);
+    assert.equal((await send('POST','/api/v1/auth/register',{username:'Alice_One',password:pwd,phone:'13800000009',accepted_terms_version:'synthetic-v1'},{},{origin:'https://evil.test'})).statusCode,403);
     assert.equal((await register('alice_one','short')).statusCode,422);
-    assert.equal((await send('POST','/api/v1/auth/register',{username:'alice_one',password:pwd,accepted_terms_version:'old-v0'})).statusCode,422);
+    assert.equal((await send('POST','/api/v1/auth/register',{username:'alice_one',password:pwd,phone:'13800000009',accepted_terms_version:'old-v0'})).statusCode,422);
     const first=await register('Alice_One',pwd);assert.equal(first.statusCode,201,first.body);const c1=jar(first);
     assert.equal((await register('alice_one',pwd)).statusCode,409);
     await pool.query("INSERT INTO bb_users(id,phone_e164) VALUES('synthetic-legacy-phone','+8613800000009')");
