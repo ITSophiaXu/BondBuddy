@@ -52,9 +52,10 @@ def _records(root: Path, input_path=None):
     for material in sources:
         path = _workspace_path(root, material['path'])
         suffix = path.suffix.lower()
-        if suffix in {'.docx', '.xlsx'} and not is_zipfile(path):
-            # A renamed legacy .doc/.xls (OLE) is still an input the agent can open with read_material;
-            # it only cannot join the text index or the host financial inventory.
+        if suffix in {'.docx', '.xlsx'} and material['path'] != data.get('baseline_path') and not is_zipfile(path):
+            # A renamed legacy .doc/.xls (OLE) reference is still an input the agent can open with read_material;
+            # it only cannot join the text index or the host financial inventory. The editing baseline must be
+            # a real DOCX, so it still fails here.
             yield {'file': material['path'], 'location': 'unindexed', 'text': '',
                    'note': '扩展名与实际格式不符（不是 Office Open XML，可能是旧版 .doc/.xls），未建立文字索引和财务清单，须直接检查原件'}
             continue

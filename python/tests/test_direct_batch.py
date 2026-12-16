@@ -296,6 +296,12 @@ class DirectBatchTests(unittest.TestCase):
         with redirect_stdout(hits):
             search(self.root, ['资产总额'], 4)
         self.assertEqual(json.loads(hits.getvalue())['results']['资产总额'][0]['location'], 'docx/p/0')
+        # The editing baseline itself must be a real DOCX: a renamed legacy file still fails.
+        (self.root / 'scratch' / 'direct-material-index.jsonl').unlink()
+        data['baseline_path'] = 'materials/m2.docx'
+        (self.root / 'input.json').write_text(json.dumps(data), encoding='utf-8')
+        with redirect_stdout(io.StringIO()), self.assertRaises(Exception):
+            index(self.root)
 
     def test_stale_original_stops_without_writing_output(self):
         plan = {'version': 'direct-batch-v1', 'operations': [
