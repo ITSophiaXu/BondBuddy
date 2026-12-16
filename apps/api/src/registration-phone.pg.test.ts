@@ -13,7 +13,7 @@ test('registration requires a phone but never treats an unverified submission as
  try{
   const {phone,...missing}=payload;
   for(const body of [missing,{...payload,phone:''},{...payload,phone:'12800000001'},{...payload,phone:'199 0000 0001'}])assert.equal((await post('/auth/register',body)).statusCode,422);
-  assert.equal((await pool.query('SELECT count(*)::int n FROM bb_users')).rows[0].n,0);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM bb_users WHERE username=$1',[payload.username])).rows[0].n,0);
   const registered=await post('/auth/register',payload);assert.equal(registered.statusCode,201,registered.body);const id=registered.json().user_id;
   const cs=(registered.headers['set-cookie'] as string[]).map(x=>x.split(';')[0]),headers={origin,cookie:cs.join('; '),'x-bb-csrf':cs.find(x=>x.startsWith('bb_csrf='))!.slice(8)};
   const stored=(await pool.query('SELECT registration_phone_e164,phone_e164,phone_verified_at FROM bb_users WHERE id=$1',[id])).rows[0];assert.deepEqual(stored,{registration_phone_e164:'+8619900000001',phone_e164:null,phone_verified_at:null});
