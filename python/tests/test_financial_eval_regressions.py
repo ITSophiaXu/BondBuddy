@@ -93,6 +93,15 @@ class EvalFinancialRegressions(unittest.TestCase):
   old=doc();old.add_paragraph('第五节 财务信息');old.add_paragraph('最近两年及一期，发行人营业收入分别为10万元、20万元和30万元，其中主营业务收入分别为8万元、16万元和24万元。');source=doc();table(source,'合并利润表 单位：万元',[['项目','2025年1—9月','2024年度','2023年度'],['一、营业收入','40','20','10'],['净利润','4','2','1']]);locked=plan(old,source,('2023-12-31','2024-12-31','2025-06-30'),('2023-12-31','2024-12-31','2025-09-30'));baseline=copy.deepcopy(old._element)
   f.repair_document(old._element,locked,AUTHOR);text=paragraph_text(old._element.body[-2]);self.assertIn('40万元',text);self.assertIn('24万元',text);self.assertIn('2025年1—6月',text);self.assertIn('2025年1—9月',text);self.assertTrue(any(p['verdict']=='correct'and p['account']=='营业收入'and p['period']=='2025-09-30'for p in f.audit(locked,f.layout_document(old._element.body))['positions']));assert_reject(self,baseline,old._element)
 
+ def test_stock_series_replaces_relative_suffix_and_still_matches_after_repair(self):
+  old=doc();old.add_paragraph('第五节 财务信息')
+  old.add_paragraph('最近两年及一期末，发行人负债总额分别为10万元、20万元和30万元。')
+  source=doc();table(source,'合并资产负债表 单位：万元',[['项目','2025年6月末','2024年末','2023年末'],['负债合计','40','30','20']])
+  locked=plan(old,source,('2022-12-31','2023-12-31','2024-09-30'),('2023-12-31','2024-12-31','2025-06-30'))
+  report=f.repair_document(old._element,locked,AUTHOR)
+  self.assertEqual(paragraph_text(old._element.body[-2]),'2023年末、2024年末、2025年6月末，发行人负债总额分别为20万元、30万元和40万元。')
+  self.assertEqual(report['correct'],3)
+
  def test_retained_historical_series_and_updated_series_keep_distinct_dates(self):
   old=doc();old.add_paragraph('第五节 财务信息')
   old.add_paragraph('报告期各期末，发行人资产总计分别为10万元、20万元和30万元，负债合计分别为1万元、2万元和3万元。')

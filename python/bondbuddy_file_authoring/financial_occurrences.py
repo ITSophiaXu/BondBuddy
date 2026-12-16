@@ -163,7 +163,7 @@ def family(text):
     return "analysis:" + re.sub(r"表\d+(?:[—-]\d+)+[:：]?|最近[一二三四两\d]+年及一期|相关报告期|发行人|单位.*", "", c)[-80:]
 
 REPORT_RELATIVE=re.compile(r"最?近[一二三四两0-9]+年(?:及一期)?末?|报告期(?:各期末|内|末)")
-REPORT_SERIES=re.compile(r"(?:20\d{2}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*)?){2,}")
+REPORT_SERIES=re.compile(r"(?:20\d{2}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*(?=20\d{2}年))?){2,}")
 
 def clause_span(text,offset):
     lower=max(text.rfind(ch,0,offset) for ch in "。；;")+1
