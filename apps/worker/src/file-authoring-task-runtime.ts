@@ -25,6 +25,13 @@ type FileWorkspace=NonNullable<ContainedCallInput['fileWorkspace']>;
 
 export type AuthoringTask<Version extends string = string> = {
   scope:'whole'|'repair'|'part';
+  /**
+   * The call may save a recovery snapshot on interruption and resume from it after an authorized
+   * retry. Requires a recovery call id. Default: whole documents and repairs.
+   */
+  recoverable?:boolean;
+  /** Run the Word completion Stop check before collection. Default: whole documents and repairs. */
+  completionCheck?:boolean;
   id:string;
   stageName:string;
   templateVersion:string;
@@ -53,8 +60,9 @@ export type AuthoringRuntimeOptions={
 
 function checkTask(task:AuthoringTask){
   const {id,stageName,scope,outputs}=task;
+  const recoverable=task.recoverable??scope!=='part';
   if(!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||!/^[a-zA-Z0-9_-]{1,128}$/.test(stageName)
-    || (scope!=='part')!==isFileAuthoringRecoveryCallId(id) || (scope==='whole')!==(id==='file-authoring-v1')
+    || recoverable!==isFileAuthoringRecoveryCallId(id) || (scope==='whole')!==(id==='file-authoring-v1')
     || task.tools.some(name=>!trustedTools.includes(name)) || !outputs.some(o=>o.required)
     || new Set(outputs.map(o=>o.name)).size!==outputs.length
     || outputs.some(o=>!/^[-\w]+(?:\.[-\w]+)+$/.test(o.name)||o.name==='diagnostic.json'
@@ -182,8 +190,8 @@ export async function executeAuthoringTask<V extends string>(ctx:StageContext,ta
       config:{...config,model_gateway:'enforce',model_max_request_bytes:config.model_max_request_bytes??2*1024*1024,work_root:workRoot},
       buildPrompt:async()=>buildFileAuthoringInstructions(instructions),schema:{},validate,
       resultSchemaVersion:task.resultSchemaVersion,templateVersion:task.templateVersion,
-      fileWorkspace:{openAttempt,directDocx:direct,timeBudget,completionCheck:task.scope!=='part',recovery:!!savedRecovery,
-        get deadlineAt(){return deadlineAt;},prepare,collect,onFailure:task.scope==='part'?undefined:onFailure}}).run(ctx);
+      fileWorkspace:{openAttempt,directDocx:direct,timeBudget,completionCheck:task.completionCheck??task.scope!=='part',recovery:!!savedRecovery,
+        get deadlineAt(){return deadlineAt;},prepare,collect,onFailure:(task.recoverable??task.scope!=='part')?onFailure:undefined}}).run(ctx);
     if(result.kind==='deliver'||result.kind==='qa_deliver')throw Error('AUTHORING_TASK_RESULT_INVALID');
     if(result.kind!=='done')return result;
     ctx.signal.throwIfAborted();

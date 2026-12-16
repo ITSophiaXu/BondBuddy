@@ -162,7 +162,10 @@ test('plans reject collisions before dispatch, stop on pause, reject foreign rep
   const paused={kind:'pause',stage:'provider_reconcile',reason:'provider_result_pending'} as const;
   const model:typeof codexModelStage=o=>({name:o.name,run:async()=>{calls.push(o.logicalCallId);return paused;}});
   const a=part('first'),b=part('second');
-  for(const invalid of [{...b,id:a.id},{...b,stageName:a.stageName},{...b,outputs:[{...b.outputs[0],name:'../escape.txt'}]}])
+  // Recoverability is a task property and must agree with the call id: a recoverable call needs a
+  // recovery id, a whole document without recovery is not a whole document.
+  for(const invalid of [{...b,id:a.id},{...b,stageName:a.stageName},{...b,outputs:[{...b.outputs[0],name:'../escape.txt'}]},
+    {...b,recoverable:true},{...b,scope:'whole' as const,id:'file-authoring-v1',recoverable:false}])
     await assert.rejects(dispatchAuthoringTasks(ctx,[a,invalid],{config,model}),/AUTHORING_TASK_INVALID/);
   assert.deepEqual(calls,[]);
   assert.deepEqual(await dispatchAuthoringTasks(ctx,[a,b],{config,model}),paused);

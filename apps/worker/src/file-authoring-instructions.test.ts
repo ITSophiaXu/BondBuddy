@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { buildFileAuthoringInstructions, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FileAuthoringInstructionsError, selectFileAuthoringDeliveryInstructions } from './file-authoring-instructions.js';
+import { buildFileAuthoringInstructions, FILE_AUTHORING_INCREMENTAL_OUTPUT, FILE_AUTHORING_INSTRUCTIONS_MAX_BYTES, FileAuthoringInstructionsError, selectFileAuthoringDeliveryInstructions } from './file-authoring-instructions.js';
 
 const errorCode = (code: FileAuthoringInstructionsError['code']) => (error: unknown) =>
   error instanceof FileAuthoringInstructionsError && error.code === code;
@@ -39,6 +39,16 @@ test('whitespace, CRLF and non-ASCII instructions are preserved and optional tru
   assert.ok(prompt.includes(taskInstructions));
   assert.ok(prompt.includes(fixedEditInstructions));
   assert.ok(prompt.indexOf(taskInstructions) < prompt.indexOf(fixedEditInstructions));
+});
+
+test('every file task carries the shared incremental-output rule before its own task.md', () => {
+  for (const controlled of [true, false]) {
+    const prompt = buildFileAuthoringInstructions({ taskInstructions: 'Chapter or whole-document task.', controlled,
+      ...(controlled ? { fixedEditInstructions: 'Controlled interface.' } : {}) });
+    assert.ok(prompt.includes(FILE_AUTHORING_INCREMENTAL_OUTPUT));
+    assert.ok(prompt.indexOf(FILE_AUTHORING_INCREMENTAL_OUTPUT) < prompt.indexOf('BEGIN TRUSTED task.md'));
+  }
+  assert.match(FILE_AUTHORING_INCREMENTAL_OUTPUT, /整章、整表/);
 });
 
 test('missing trusted requirements fail before execution instead of silently omitting an interface', () => {
