@@ -9,7 +9,7 @@ import { taskPage } from './collection-fixtures';
 const origin = process.env.BB_E2E_BASE_URL ?? 'http://127.0.0.1:5173';
 const now = '2026-09-24T12:00:00Z';
 const projectId = 'project-synthetic-owner-a';
-type Material = { material_id: string; material_version: number; upload_id: string; role: string; filename: string; media_type: string; byte_size: number; sha256: string; state: 'persisted'; persisted_at: string; error: null };
+type Material = { material_id: string; material_version: number; upload_id: string; role: string; filename: string; media_type: string; byte_size: number; sha256: string; state: 'persisted'; persisted_at: string; error: null; source_document?:Dto<'MaterialResponse'>['source_document'] };
 type FixtureState = {
   owner: string | null;
   uploads: Map<string, { owner: string; filename: string; role: string; media_type: string; bytes: number; failedOnce: boolean }>;
@@ -124,6 +124,7 @@ async function installApi(page: Page, state: FixtureState) {
       if (upload.filename === 'slow-save.pdf' && state.releaseSlowComplete === undefined) await new Promise<void>(resolve => { state.releaseSlowComplete = resolve; });
       const body = request.postDataJSON() as { byte_size: number; sha256: string };
       const material: Material = [...state.materials.values()].find(item => item.role === upload.role && item.sha256 === body.sha256) ?? { material_id: randomUUID(), material_version: 1, upload_id: decodeURIComponent(completeMatch[1]), role: upload.role, filename: upload.filename, media_type: upload.media_type, byte_size: body.byte_size, sha256: body.sha256, state: 'persisted', persisted_at: now, error: null };
+      if(upload.media_type==='application/msword')Object.assign(material,{filename:upload.filename.replace(/\.doc$/i,'.docx'),media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',sha256:'c'.repeat(64),byte_size:120,source_document:{filename:upload.filename,media_type:'application/msword',byte_size:body.byte_size,sha256:body.sha256,converter_version:'legacy-docx-v1'}});
       state.materials.set(material.material_id, material);
       state.sequence++;
       if (state.dropNextComplete.delete(upload.filename)) return route.abort('failed');
@@ -136,6 +137,16 @@ async function installApi(page: Page, state: FixtureState) {
 function state(): FixtureState {
   return { owner: null, uploads: new Map(), materials: new Map(), sequence: 0, failNextComplete: new Set(), unavailableNextComplete: new Map(), dropNextComplete: new Set(), holdNextCreate: false, expireNextBytes: false, inspectionFailures: new Map(), byteAttempts: [], putNames: [] };
 }
+
+test('update material DOC shows conversion progress, preserves both downloads after reload, and XLS has Save As guidance',async({page})=>{
+ const s=state();await installApi(page,s);await login(page,'owner_a');let pending=true;
+ await page.route('**/materials/uploads/*/complete',async route=>pending?route.fulfill({status:202,headers:{'Retry-After':'0.2'},json:{status:'confirming',upload_id:[...s.uploads.keys()][0],processing_stage:'converting'}}):route.fallback());
+ await page.locator('[data-upload-role="audit"]').setInputFiles({name:'旧版审计附注.doc',mimeType:'application/msword',buffer:Buffer.from('synthetic DOC bytes')});
+ await expect(page.locator('[data-upload-phase="saving"]')).toContainText('正在转换旧版 Word');expect(s.materials.size).toBe(0);pending=false;
+ const row=page.locator('[data-upload-phase="persisted"]');await expect(row).toContainText('旧版审计附注.docx');await expect(row.getByRole('link',{name:'下载 DOC 原件'})).toBeVisible();await expect(row.getByRole('link',{name:'下载转换稿'})).toBeVisible();
+ await page.reload();await expect(page.getByRole('link',{name:'下载 DOC 原件'})).toBeVisible();await expect(page.getByRole('link',{name:'下载转换稿'})).toBeVisible();
+ await page.locator('[data-upload-role="audit"]').setInputFiles({name:'旧版报表.xls',mimeType:'application/vnd.ms-excel',buffer:Buffer.from('synthetic XLS bytes')});await expect(page.locator('[data-upload-phase="failed"]')).toContainText('另存为');await expect(page.locator('[data-upload-phase="failed"]')).toContainText('.xlsx');expect(s.uploads.size).toBe(1);
+});
 
 test('reference and audit upload areas share styling and audit drops keep the correct role',async({page})=>{
   const s=state();await installApi(page,s);await login(page,'owner_a');
@@ -189,11 +200,11 @@ for (const width of [1440, 390]) test(`optional materials expose examples and pr
     await expect(card).toBeVisible(); await expect(card).toContainText(label); await expect(card).toContainText('选填');
     expect(await card.evaluate(el=>el.closest('details.material-subtypes'))).toBeNull();
     await expect(card.locator('input[type=file]')).toHaveAttribute('multiple','');
-    await expect(card.locator('input[type=file]')).toHaveAttribute('accept','.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg');
+    await expect(card.locator('input[type=file]')).toHaveAttribute('accept','.doc,.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg');
   }
   const partitions=page.locator('.optional-material-partition');
   await expect(partitions.first()).toContainText('未上传这些可选材料也可继续编制');
-  await expect(partitions.first()).toContainText('Word（DOCX）、PDF、Excel（XLSX）、CSV、TXT 和图片（PNG / JPG / JPEG）');
+  await expect(partitions.first()).toContainText('Word（DOC / DOCX，DOC 自动转换）、PDF、Excel（XLSX）、CSV、TXT 和图片（PNG / JPG / JPEG）');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   if (process.env.BB_OPTIONAL_EVIDENCE) {
     const output=process.env.BB_OPTIONAL_EVIDENCE; await mkdir(output,{recursive:true});

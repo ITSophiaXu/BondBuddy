@@ -1,3 +1,4 @@
+import { materialUploadReceiptMatches, isUpdateProspectusWordFieldError, UPDATE_PROSPECTUS_WORD_MESSAGE } from '@bondbuddy/contracts';
 import {runRecoverableBillingRequest,observeAutomaticQuotes} from './billing-task-recovery.js';
 import {readDownloadBytes,type DownloadProgress} from './download-progress.js';
 import {schemas as uploadSchemas,WorkpaperZipPreparationSchema,type WorkpaperZipPreparation} from '@bondbuddy/contracts';
@@ -18,7 +19,7 @@ export type Dto<K extends SchemaName> = Static<(typeof schemas)[K]>;
 const UPLOAD_CONFIRMATION_TIMEOUT_MS = 600_000;
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public readonly details: {
-    correlationId?: string; retryable?: boolean; uploadReason?: UploadInspectionPublicReason; uploadBytesPending?: boolean; materialInputIssues?: M4InputIssue[]; trialLimit?: TrialLimitKind; prospectusSelectionRequired?: boolean; sourceProspectusRequired?: boolean; updateFinancialMaterialsRequired?: boolean; prospectusDocxOnly?: boolean; legacyOfficeUpload?: LegacyOfficeUploadFormat;
+    correlationId?: string; retryable?: boolean; uploadReason?: UploadInspectionPublicReason; uploadBytesPending?: boolean; materialInputIssues?: M4InputIssue[]; trialLimit?: TrialLimitKind; prospectusSelectionRequired?: boolean; sourceProspectusRequired?: boolean; updateFinancialMaterialsRequired?: boolean; prospectusDocxOnly?: boolean; updateProspectusWord?: boolean; legacyOfficeUpload?: LegacyOfficeUploadFormat;
   } = {}) { super(code); }
 }
 
@@ -51,6 +52,7 @@ export function parseApiError(status: number, value: unknown, fallbackCode = 'DA
   const legacyOfficeUpload = code === 'MATERIAL_FORMAT_UNSUPPORTED' ? fields.map(legacyOfficeUploadFieldFormat).find(Boolean) : undefined;
   return new ApiError(status, code, {
     ...(legacyOfficeUpload ? { legacyOfficeUpload } : {}),
+    ...(code === 'MATERIAL_FORMAT_UNSUPPORTED' && fields.some(isUpdateProspectusWordFieldError) ? { updateProspectusWord:true } : {}),
     ...(code === 'INPUT_REQUIRED' && fields.some(isUpdateFinancialMaterialsRequiredFieldError) ? {updateFinancialMaterialsRequired:true} : {}),
     ...(code === 'MATERIAL_FORMAT_UNSUPPORTED' && fields.some(isProspectusDocxOnlyFieldError)
       ? { prospectusDocxOnly: true } : {}),
@@ -78,7 +80,7 @@ export function friendlyError(error: unknown, operation: ErrorOperation = 'actio
   if (!(error instanceof ApiError)) return unknownErrorText(operation);
   const reference = errorReference(error);
   switch (error.code) {
-    case 'MATERIAL_FORMAT_UNSUPPORTED': return error.details.legacyOfficeUpload ? legacyOfficeUploadMessage(error.details.legacyOfficeUpload) : error.details.prospectusDocxOnly
+    case 'MATERIAL_FORMAT_UNSUPPORTED': return error.details.updateProspectusWord ? UPDATE_PROSPECTUS_WORD_MESSAGE : error.details.legacyOfficeUpload ? legacyOfficeUploadMessage(error.details.legacyOfficeUpload) : error.details.prospectusDocxOnly
       ? PROSPECTUS_DOCX_ONLY_MESSAGE : '文件格式不受支持，请选择此分区支持的文件。';
     case 'INPUT_REVISION_CONFLICT': return error.details.prospectusSelectionRequired
       ? PROSPECTUS_SELECTION_REQUIRED_MESSAGE
@@ -104,6 +106,8 @@ export function friendlyError(error: unknown, operation: ErrorOperation = 'actio
     case 'INPUT_REQUIRED': return error.details.sourceProspectusRequired ? SOURCE_PROSPECTUS_REQUIRED_MESSAGE : error.details.updateFinancialMaterialsRequired ? UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE : error.details.materialInputIssues?.length
       ? `${error.details.materialInputIssues.map(issue => issue.message).join(' ')} 补齐后请重新点击生成。`
       : `本次输入尚未满足执行条件，请核对项目材料；仍无法继续时联系支持。${reference}`;
+    case 'MATERIAL_CONVERSION_FAILED': return `旧版 Word 自动转换未完成。请用 Word 或 WPS 打开文件，另存为 .docx 后重新上传；请勿仅修改后缀。${reference}`;
+    case 'MATERIAL_ENCRYPTED': return `服务器无法读取加密文件。请提供未加密的副本；旧版 Word 可用 Word 或 WPS 打开并另存为 .docx 后上传。${reference}`;
     case 'MATERIAL_UNREADABLE': return `材料尚未满足当前处理条件，请保留原文件并核对材料状态。${reference}`;
     case 'CAPABILITY_NOT_READY': return `这项功能暂未开放，请联系支持。${reference}`;
     case 'CREDITS_INSUFFICIENT': return '积分不足，本次任务尚未开始。请通过原任务入口补足积分后继续。';
@@ -498,7 +502,7 @@ export class ApiClient {
       if(response.headers.get('content-type')?.split(';')[0]!=='application/json')throw new ApiError(0,'DATA_UNAVAILABLE');
       const result:unknown=await response.json();
       if(response.status===200){
-        if(!Value.Check(uploadSchemas.MaterialResponse,result)||result.sha256!==input.sha256||result.byte_size!==input.byte_size)throw new ApiError(0,'DATA_UNAVAILABLE');
+        if(!Value.Check(uploadSchemas.MaterialResponse,result)||!materialUploadReceiptMatches(input,result))throw new ApiError(0,'DATA_UNAVAILABLE');
         return result;
       }
       if(response.status!==202||!Value.Check(uploadSchemas.UploadConfirmationPending,result)||result.upload_id!==uploadId)throw new ApiError(0,'DATA_UNAVAILABLE');
