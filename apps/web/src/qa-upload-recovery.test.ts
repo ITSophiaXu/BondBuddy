@@ -75,3 +75,13 @@ test('QA saved-file identity tolerates later parsing metadata but rejects replac
  for(const changed of [{material_id:'other'},{material_version:4},{upload_id:'other'},{sha256:'b'.repeat(64)},{byte_size:89},{media_type:'application/pdf'},{role:'historical'}])
   assert.equal(qaUploadMaterialMatches(original,{...original,...changed} as Dto<'MaterialResponse'>),false);
 });
+
+test('supplement-first journal preserves material pins before a source and through later source selection',()=>{
+ const initial:QaRecoveryValue={revision:0,draft:{preparation_id:null,questions:[],materials:[],requirements:'先保留的回答要求',use_knowledge:false}};
+ const e=qaUploadEnvelope('owner','project','supplement',initial,[{...declaration(),filename:'business.docx',media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}]);
+ const store=new Store(),journal=new QaUploadJournal('owner','project',store);assert.equal(journal.save(e,null).status,'valid');assert.deepEqual(new QaUploadJournal('owner','project',store).readAll(),{status:'valid',value:[e]});
+ const saved=structuredClone(e);saved.items[0].material={...material(),filename:'business.docx',media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'};saved.items[0].applied=true;
+ const staged=qaUploadExpected(saved);assert.equal(staged.draft.source,undefined);assert.equal(staged.draft.materials.length,1);
+ const source=qaUploadEnvelope('owner','project','source',staged,[{...declaration('questions.pdf'),media_type:'application/pdf'}]);source.items[0].material={...material(),material_id:'questions',filename:'questions.pdf',media_type:'application/pdf'};source.items[0].applied=true;
+ const ready=qaUploadExpected(source);assert.deepEqual(ready.draft.materials,staged.draft.materials);assert.equal(ready.draft.requirements,initial.draft.requirements);assert.equal(ready.pending,undefined);
+});

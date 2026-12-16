@@ -119,7 +119,7 @@
 .qa-layout:has(.qa-upload-empty){grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
 .qa-layout:has(.qa-upload-empty) .qa-project-materials header,.qa-layout:has(.qa-upload-empty) .qa-prospectus-row{flex-wrap:wrap}
 .qa-layout:has(.qa-upload-empty) .qa-prospectus-row>.btn{flex-basis:100%}
-.qa-layout:has(.qa-upload-empty) .qa-deliverables{grid-column:1/-1}
+.qa-layout:has(.qa-upload-empty) .qa-document,.qa-layout:has(.qa-upload-empty) .qa-deliverables{grid-column:1/-1}
 .qa-page .qa-upload-empty{padding:28px 24px;background:#fff}.qa-page .qa-upload-empty h2{font-size:18px}.qa-page .qa-upload-empty .qa-upload-copy{margin:14px 0 20px}
 .qa-page .qa-upload-compact{padding:18px 24px}.qa-page .qa-upload-compact h2{font-size:14px}
 .qa-page .qa-document{padding:24px}.qa-document>h2{padding-bottom:18px;border-bottom:1px solid #e8ede7;margin-bottom:20px}

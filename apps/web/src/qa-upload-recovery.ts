@@ -48,7 +48,7 @@ function identity(e:Omit<QaUploadEnvelope,'digest'>|QaUploadEnvelope){return {ve
 function normalize(value:unknown,owner:string,project:string):QaUploadEnvelope|undefined{
  if(!exact(value,['version','owner','project','id','kind','digest','base','handedOff','items'],['prepareRequestId'])||value.version!==1||value.owner!==owner||value.project!==project||
   !validId(value.id)||!['source','supplement'].includes(value.kind as string)||typeof value.digest!=='string'||!/^[a-f0-9]{64}$/.test(value.digest)||typeof value.handedOff!=='boolean'||!Array.isArray(value.items))return;
- const kind=value.kind as QaUploadKind,base=normalizedBase(value.base,owner,project);if(!base||kind==='supplement'&&!base.draft.preparation_id&&!base.draft.source)return;
+ const kind=value.kind as QaUploadKind,base=normalizedBase(value.base,owner,project);if(!base)return;
  if(kind==='source'?!validId(value.prepareRequestId)||value.items.length!==1:Object.hasOwn(value,'prepareRequestId')||value.handedOff||!value.items.length||value.items.length>50)return;
  const items:QaUploadItem[]=[];let gap=false;
  for(const item of value.items){

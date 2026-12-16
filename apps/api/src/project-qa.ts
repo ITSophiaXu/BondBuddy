@@ -43,7 +43,13 @@ async function preparation(db:Db,owner:string,id:string,run:string|null){
  WHERE q.owner_user_id=$1 AND q.project_id=$2 AND q.run_id=$3 AND q.operation='prepare' AND r.state='succeeded'`,[owner,id,run])).rows[0];
  if(!row?.result||inputManifestHash(row.result)!==row.result_hash?.trim())throw new Problem(422,'INPUT_REQUIRED','请先完成问题清单解析。');return row as {manifest:QaInput;result:QaResult};
 }
+async function validateStagedDraft(db:Db,owner:string,id:string,d:QaDraft){
+ if(d.questions.length||d.included_followup_of)throw new Problem(422,'INPUT_REQUIRED','请先上传本项目的问题清单。');
+ const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
+ for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key))throw new Problem(422,'VALIDATION_FAILED','材料已变化，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
+}
 async function validateDraft(db:Db,owner:string,id:string,d:QaDraft,starting=false){
+ if(!d.preparation_id)throw new Problem(422,'INPUT_REQUIRED','请先上传本项目的问题清单。');
  const p=await preparation(db,owner,id,d.preparation_id);if(d.questions.length||starting)validateQaQuestions(d.questions,p.result);
  const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
  for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key)||key===inputManifestHash(p.manifest.source.asset))throw new Problem(422,'VALIDATION_FAILED','材料已变化，或问题清单被选为事实依据，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
@@ -158,7 +164,7 @@ export function registerProjectQa(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
   const user=await owner(r),pid=id(r),b=r.body as Static<typeof qaSchemas.QaDraftRequest>;
   await transaction(db(),async c=>{const p=await project(c,user,pid,true);if(p.archived_at)throw conflict('INPUT_REVISION_CONFLICT','请先恢复项目。');
    const old=(await c.query('SELECT revision FROM bb_project_qa_drafts WHERE owner_user_id=$1 AND project_id=$2',[user,pid])).rows[0];if((old?.revision??0)!==b.expected_revision)throw conflict('INPUT_REVISION_CONFLICT','问题清单已在其他页面修改，请刷新后核对。');
-   if(b.draft.source&&!b.draft.preparation_id)await validateDirectDraft(c,user,pid,b.draft);else await validateDraft(c,user,pid,b.draft);
+   if(b.draft.preparation_id)await validateDraft(c,user,pid,b.draft);else if(b.draft.source)await validateDirectDraft(c,user,pid,b.draft);else await validateStagedDraft(c,user,pid,b.draft);
    await c.query('INSERT INTO bb_project_qa_drafts(owner_user_id,project_id,revision,draft) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET revision=EXCLUDED.revision,draft=EXCLUDED.draft,usage_snapshot=NULL',[user,pid,b.expected_revision+1,b.draft]);await notify(c,user,pid,'project.qa_draft_saved',{revision:b.expected_revision+1});
   });return readQa(db(),user,pid,undefined,r.headers[QA_HISTORY_CAPABILITY.header]===QA_HISTORY_CAPABILITY.value,commercial);
 
