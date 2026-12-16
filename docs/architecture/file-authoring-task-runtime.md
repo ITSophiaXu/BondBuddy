@@ -51,6 +51,13 @@ flowchart TD
 
 **限制：** 生产一次仅声明一个任务。`part` 仅用于模拟多个小任务，验证输入复用与结果隔离；不注册为可授权续跑的 Word 调用，不启用整篇 Stop 钩子。没有新增 Python SDK、分章算法、引擎开关、并发调度或章节检查点。模拟任务不证明真实分章可用。
 
+**所有任务一致的执行规则（2026-12-16）：** Runtime 不再按 `scope` 区分防护，差别只来自任务自己声明的属性。
+
+- 单次输出上限：`buildFileAuthoringInstructions` 为每个文件任务（整篇、修复、章节）在 `task.md` 之前加入同一条“分小步输出、不在单次工具参数或补丁中重发整章整表”的规则（`FILE_AUTHORING_INCREMENTAL_OUTPUT`）。此前只有受控编辑的固定工具批次上限和撞上限后的续跑指令起作用。
+- `recoverable`：调用可保存中断快照、经授权后从快照续跑，必须使用可恢复调用 ID（`isFileAuthoringRecoveryCallId`）。默认整篇与修复为是、`part` 为否；`checkTask` 校验两者一致，`onFailure` 只依此传给 Adapter。
+- `completionCheck`：是否启用整篇 Word 完成度 Stop 检查，默认同上。
+- 恢复授权、计费处置与作业状态仍按现有单调用规则：一个作业的未决调用决定作业暂停或失败。分章等多调用计划需要按任务处置调用结果，见 Phase 4。
+
 ## 离线复验
 
 代码提交 `83bf417388bb532668c0737ef05022b201dd9d34`，与固定基线分开编译。Windows 执行 `npm run build` 和 `npm run check:contracts`；后者 11/11。Linux Worker 容器使用 Node 22、Python、原 Codex 沙箱预检和 LibreOffice。仅使用合成材料、模拟 CLI、一次性 PostgreSQL 16 和 Azurite；三个进程共享断外网的独立网络命名空间，没有宿主端口或真实凭据。
