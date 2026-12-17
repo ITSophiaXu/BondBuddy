@@ -313,10 +313,25 @@ test('[Phase 4] a chapter that keeps hitting the output limit keeps its original
   assert.match(retryErrors[0]??'',/每步只改一个小节/);
   const value=outcome.value as {files:Record<string,{key:string}>;summary:Record<string,any>};
   assert.deepEqual(value.summary.docir.failed_chapters,['c02']);
-  assert.match(value.summary.docir.failure_reasons.c02,/模型单次输出或请求超出上限.*保留原文/);
-  assert.match(value.summary.authoring_summary[0],/\[chapter_kept_original\] c02 .*：模型单次输出或请求超出上限/);
+  assert.match(value.summary.docir.failure_reasons.c02,/模型单次输出超出上限.*保留原文/);
+  assert.match(value.summary.authoring_summary[0],/\[chapter_kept_original\] c02 .*：模型单次输出超出上限/);
   assert.deepEqual(value.summary.docir.counts,{committed:0,no_change:3,failed:1});
   assert.deepEqual(paragraphs(documentXml(objects.get(value.files['tracked.docx'].key)!),'plain'),paragraphs(documentXml(original),'plain'));
+});
+
+test('[Phase 4] a retry after an oversized context rereads less instead of taking smaller steps',linux,async t=>{
+  const {ctx,whole,config,checkpoint,deps}=await fixture(t);
+  const calls:string[]=[],retryErrors:string[]=[];
+  const good=chapterModel(async(ws,id)=>{
+    if(id==='docir-c01-a2')retryErrors.push(JSON.stringify(JSON.parse(await readFile(join(ws,'task.json'),'utf8')).previous_errors));
+    return report(ws,taskOf(id),false);},calls);
+  const model:typeof codexModelStage=options=>options.logicalCallId==='docir-c01-a1'
+    ?{name:options.name,run:async()=>{calls.push(options.logicalCallId);return {kind:'fail',code:'MODEL_PROVIDER_PAYLOAD_TOO_LARGE'};}}:good(options);
+  const outcome=await runDocirChapters(ctx,whole,{model,config,checkpoint},()=>({}),deps(2));
+  assert.equal(outcome.kind,'done');
+  assert.deepEqual(calls.filter(c=>c.startsWith('docir-c01-')),['docir-c01-a1','docir-c01-a2']);
+  assert.match(retryErrors[0]??'',/会话上下文超出上限.*不要反复读取整章/);
+  assert.doesNotMatch(retryErrors[0]??'',/每步只改一个小节/);
 });
 
 test('[Phase 4] the run-wide budget keeps the delivery reserve and caps each chapter deadline',linux,async t=>{

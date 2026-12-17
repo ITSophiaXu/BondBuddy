@@ -63,9 +63,15 @@ const CHAPTER_FAILURES=new Set(['MODEL_TIMEOUT','MODEL_TURN_FAILED','MODEL_OUTPU
  */
 const UNKNOWN_USAGE_FAILURES=new Set(['MODEL_TIMEOUT','MODEL_TURN_FAILED','MODEL_STREAM_BROKEN','MODEL_PROCESS_EXIT_NONZERO',
   'MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_PROVIDER_PAYLOAD_TOO_LARGE']);
-const OUTPUT_SIZE_FAILURES=new Set(['MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT','MODEL_CONTEXT_ROTATION_REQUIRED','MODEL_PROVIDER_PAYLOAD_TOO_LARGE']);
-const failureReason=(code:string)=>OUTPUT_SIZE_FAILURES.has(code)?'模型单次输出或请求超出上限'
-  :code==='MODEL_TIMEOUT'?'模型调用超时':'模型调用中断';
+/** One reply exceeded the provider's output cap: the retry works in small saved steps (like whole documents). */
+const OUTPUT_LIMIT_FAILURES=new Set(['MODEL_OUTPUT_TOO_LARGE','MODEL_PROVIDER_OUTPUT_LIMIT']);
+/** The session's context grew past the request cap: the retry rereads less (more, smaller steps would make it worse). */
+const CONTEXT_FAILURES=new Set(['MODEL_PROVIDER_PAYLOAD_TOO_LARGE','MODEL_CONTEXT_ROTATION_REQUIRED']);
+const failureReason=(code:string)=>OUTPUT_LIMIT_FAILURES.has(code)?'模型单次输出超出上限'
+  :CONTEXT_FAILURES.has(code)?'模型会话上下文超出上限':code==='MODEL_TIMEOUT'?'模型调用超时':'模型调用中断';
+const retryHint=(code:string)=>OUTPUT_LIMIT_FAILURES.has(code)
+  ?'。上一次在单次工具调用中输出过多：本次每步只改一个小节或一小批块，改完即保存，不要一次重写整章。'
+  :CONTEXT_FAILURES.has(code)?'。上一次会话上下文过大被中断：本次不要反复读取整章、台账或附注全文，用工具按需检索后直接修改并保存。':'';
 /** Shortest attempt worth starting; a smaller budget keeps the chapter's original text. */
 export const DOCIR_MIN_ATTEMPT_MS=5*60_000;
 
@@ -242,8 +248,7 @@ export async function runDocirChapters(ctx:StageContext,whole:AuthoringTask<'cod
           // Only this attempt is lost (the API settled the call; siblings keep running). The next one starts
           // from the last rejected draft, if any; after an output-size failure it is told to work in small steps.
           lastFailure=`${failureReason(outcome.code)}（${outcome.code}）`;
-          errors=[{rule:'A01',block_id:null,message:`上一次执行未完成：${lastFailure}，请重新完成本章`
-            +(OUTPUT_SIZE_FAILURES.has(outcome.code)?'。上一次在单次工具调用中输出过多：本次每步只改一个小节或一小批块，改完即保存，不要一次重写整章。':'')}];
+          errors=[{rule:'A01',block_id:null,message:`上一次执行未完成：${lastFailure}，请重新完成本章`+retryHint(outcome.code)}];
           if(UNKNOWN_USAGE_FAILURES.has(outcome.code)&&++unknownUsage>=FILE_AUTHORING_CHAPTER_DISPOSITIONS.perChapter)break;
           continue;
         }
