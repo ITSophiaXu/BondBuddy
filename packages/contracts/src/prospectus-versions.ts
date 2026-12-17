@@ -1,3 +1,4 @@
+import { LegacyDocSourceSchema } from './legacy-doc.js';
 import { Type, type Static } from '@sinclair/typebox';
 
 const id = Type.String({ minLength: 1, maxLength: 128 });
@@ -5,6 +6,7 @@ const integer = Type.Integer({ minimum: 1 });
 const nullable = <T extends import('@sinclair/typebox').TSchema>(s: T) => Type.Union([s, Type.Null()]);
 const obj = <T extends import('@sinclair/typebox').TProperties>(p: T) => Type.Object(p, { additionalProperties: false });
 export const ProspectusVersionSchema = obj({
+  source_document: Type.Optional(LegacyDocSourceSchema),
   version_id: id, sequence: integer, origin: Type.Union([Type.Literal('upload'), Type.Literal('generated')]),
   filename: Type.String(), sha256: Type.String({ pattern: '^[a-f0-9]{64}$' }), created_at: Type.String({ format: 'date-time' }),
   material_id: nullable(id), material_version: nullable(integer), artifact_id: nullable(id), artifact_version: nullable(integer),
