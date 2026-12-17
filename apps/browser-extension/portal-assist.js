@@ -20,7 +20,8 @@
   const CAPTCHA_RE = /captcha|验证码|滑块验证|滑动验证|拼图验证|geetest|nc_1|yidun|tcaptcha|安全验证|人机验证|图形验证/i;
   const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const NON_BLOCKER_RE = /result|verified|passed|success/i;
-  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verify|code|password|pwd|phone|mobile|email|短信|身份证|统一社会信用代码/i;
+  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verify|code|password|pwd|phone|mobile|email|短信|身份证/i;
+  const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
   const SEARCH_HINT_RE = /search|query|keyword|kw|wd|q\b|name|entname|company|subject|企业|主体|名称|关键字|关键词|搜索|查询/i;
   const SUBMIT_HINT_RE = /search|query|submit|搜索|查询|检索|查一下|确定/i;
   const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage|»|>)$/i;
@@ -93,6 +94,8 @@
       .join(' ');
 
     if (EXCLUDE_INPUT_RE.test(meta)) return -1;
+    const compactMeta = compactText(meta);
+    if (CREDIT_CODE_ONLY_RE.test(compactMeta) && !SEARCH_HINT_RE.test(compactMeta)) return -1;
 
     let score = 10;
     if ((el.type || '').toLowerCase() === 'search') score += 40;
@@ -320,6 +323,7 @@
 
     const input = findBestSearchInput();
     const blocker = hasBlockerOnPage();
+    const filled = Boolean(input);
 
     if (input) {
       input.focus();
@@ -335,7 +339,9 @@
         if (submitBtn) submitBtn.click();
       }
       enterActiveUserControl(
-        '已填入查询词。完成验证码/查询并确认结果后，点击「截取本页并下一站」或「截取本页（继续翻页）」。',
+        filled
+          ? '已填入查询词。完成验证码/查询并确认结果后，点击「截取本页并下一站」或「截取本页（继续翻页）」。'
+          : '未自动定位到搜索框，请直接粘贴企业名称完成查询后点击截取。',
       );
       return;
     }

@@ -270,7 +270,7 @@ test('human-first priority queue stably orders CAPTCHA/login sites before WAF-on
   });
   const batch = buildIntegrityExtensionBatchJob([
     { subject, site: makeSite('nmpa'), jobId: 'j-nmpa' },
-    { subject, site: makeSite('customs-credit'), jobId: 'j-customs' },
+    { subject, site: makeSite('customs-credit'), jobId: 'j-customs-credit' },
     { subject, site: makeSite('csrc'), jobId: 'j-csrc' },
     { subject, site: makeSite('procurement-agency'), jobId: 'j-ccgp' },
     { subject, site: makeSite('mofcom'), jobId: 'j-mofcom' },
@@ -278,22 +278,22 @@ test('human-first priority queue stably orders CAPTCHA/login sites before WAF-on
 
   assert.deepEqual(
     batch.jobs.map((j) => j.siteId),
-    ['csrc', 'mofcom', 'nmpa', 'customs-credit', 'procurement-agency'],
+    ['customs-credit', 'csrc', 'mofcom', 'nmpa', 'procurement-agency'],
   );
   assert.deepEqual(
     batch.jobs.map((j) => j.requiresCooperation),
-    [true, true, false, false, false],
+    [true, true, true, false, false],
   );
 
   const initial = batchCooperationProgress(batch.jobs, new Set());
-  assert.equal(initial.remainingCooperation, 2);
-  assert.equal(initial.remainingHandsFree, 3);
-  assert.match(initial.message, /优先处理需配合验证的网站（剩余 2 站）/);
+  assert.equal(initial.remainingCooperation, 3);
+  assert.equal(initial.remainingHandsFree, 2);
+  assert.match(initial.message, /优先处理需配合验证的网站（剩余 3 站）/);
 
-  const handsFreePhase = batchCooperationProgress(batch.jobs, new Set(['j-csrc', 'j-mofcom']));
+  const handsFreePhase = batchCooperationProgress(batch.jobs, new Set(['j-customs-credit', 'j-csrc', 'j-mofcom']));
   assert.equal(handsFreePhase.remainingCooperation, 0);
-  assert.equal(handsFreePhase.remainingHandsFree, 3);
-  assert.match(handsFreePhase.message, /需配合的网站已全部完成！剩余 3 个受限官网正在自动查询与截屏/);
+  assert.equal(handsFreePhase.remainingHandsFree, 2);
+  assert.match(handsFreePhase.message, /需配合的网站已全部完成！剩余 2 个受限官网正在自动查询与截屏/);
 
   assert.equal(
     resolveIntegrityExtensionStoreUrl({

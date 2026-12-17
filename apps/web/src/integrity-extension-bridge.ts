@@ -10,6 +10,7 @@ export const INTEGRITY_EXTENSION_PING_TIMEOUT_MS = 300;
 export const CAPTCHA_OR_LOGIN_SITE_IDS: ReadonlySet<string> = new Set([
   'csrc',
   'mofcom',
+  'customs-credit',
   'industry-credit',
   'judgments',
   'execution',
@@ -24,7 +25,6 @@ export const CAPTCHA_OR_LOGIN_SITE_IDS: ReadonlySet<string> = new Set([
  */
 export const WAF_ONLY_EXTENSION_SITE_IDS: ReadonlySet<string> = new Set([
   'customs',
-  'customs-credit',
   'nmpa',
   'procurement-agency',
   'procurement-dishonest',
