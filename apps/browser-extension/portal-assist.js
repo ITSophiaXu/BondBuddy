@@ -375,11 +375,35 @@
     enterActiveUserControl();
   }
 
+  function isPreQueriedResultsUrl() {
+    try {
+      const parsed = new URL(window.location.href);
+      if (parsed.hostname.endsWith('baidu.com') && parsed.pathname === '/s' && parsed.searchParams.get('wd')) {
+        return true;
+      }
+    } catch {
+      // Ignore URL parse error.
+    }
+    return false;
+  }
+
   function attemptAutoFillAndRun(job, isRetry = false) {
     if (isBlankOrWafChallenge()) {
       statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
       renderBar();
+      return;
+    }
+
+    if (isPreQueriedResultsUrl()) {
+      chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已直达检索结果页，正在自动截屏…' });
+      if (hasBlockerOnPage()) {
+        enterActiveUserControl();
+        return;
+      }
+      statusText = `已直达「${job.siteName}」检索结果页，正在自动截屏并翻页（无需您操作）…`;
+      renderBar();
+      scheduleAutoCapture(450);
       return;
     }
 
