@@ -3,6 +3,41 @@
 
   const PROTOCOL = 'bb-integrity-ext-v1';
   const STORAGE_KEY = 'bb_active_integrity_session';
+  const BONDBUDDY_TAB_MATCHES = [
+    'https://bondbuddy.gululai.com/*',
+    'https://82.157.56.228/*',
+    'http://localhost/*',
+    'http://127.0.0.1/*',
+    'https://localhost/*',
+    'https://127.0.0.1/*',
+  ];
+
+  async function injectBridgeIntoOpenBondBuddyTabs() {
+    try {
+      const tabs = await chrome.tabs.query({ url: BONDBUDDY_TAB_MATCHES });
+      for (const tab of tabs) {
+        if (typeof tab.id !== 'number') continue;
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['bridge.js'],
+          });
+        } catch {
+          // Tab may be discarded or navigating; ignore per-tab errors cleanly.
+        }
+      }
+    } catch {
+      // Ignore query failures.
+    }
+  }
+
+  chrome.runtime.onInstalled.addListener(() => {
+    void injectBridgeIntoOpenBondBuddyTabs();
+  });
+
+  chrome.runtime.onStartup.addListener(() => {
+    void injectBridgeIntoOpenBondBuddyTabs();
+  });
   const ALLOWED_PORTAL_HOSTS = new Set([
     'credit.customs.gov.cn',
     'www.customs.gov.cn',
