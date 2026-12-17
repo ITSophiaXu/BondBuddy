@@ -14,6 +14,7 @@ export function integrityRecords(subject:IntegritySubject,siteIds:string[],propo
  return siteIds.map(id=>{
   const site=resolveIntegritySite(INTEGRITY_SITES.find(s=>s.id===id)!,subject),urls=site.links.map(l=>l.url);
   const applicable=!(subject.kind==='person'&&site.companyOnly),entry=proposal?.sites.find(s=>s.site_id===id);
+  if(applicable&&site.manualOnlyReason)return {subject_id:subject.id,site_id:id,site_name:site.name,urls,query:'',checked_at:time,status:'needs_manual',reason:site.manualOnlyReason,sources:[],search_performed:false};
   const actual=queries.filter(q=>q.includes(subject.name)&&[...q.matchAll(/\bsite:([^\s"']+)/gi)].some(match=>{
    return integrityQueryAllowed(site,q,match[1]);
   }));

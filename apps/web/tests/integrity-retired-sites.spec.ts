@@ -1,7 +1,7 @@
 import {test, expect} from '@playwright/test';
 import {fixture, install, projectId, ownerId, checkId, historicalRounds, writes} from './integrity-continuation-fixtures';
 
-const retired = ['credit-china', 'execution-dishonest', 'execution-debtor', 'execution-restriction', 'industry-credit'];
+const retired = ['credit-china', 'execution-dishonest', 'execution-debtor', 'execution-restriction'];
 const route = `/#integrity?project=${projectId}`;
 
 for (const source of ['server', 'local'] as const) test(`${source} saved selections drop retired sites and keep other legacy scope`, async ({page}) => {
@@ -22,14 +22,14 @@ for (const source of ['server', 'local'] as const) test(`${source} saved selecti
   await page.reload(); await expect(page.locator('#integrity-site-count')).toHaveText('（已选 2 个）');
 });
 
-test('current all/group selections total 49, including 3 basic credit items', async ({page}) => {
+test('current all/group selections total 54, including 6 basic credit items', async ({page}) => {
   const state = fixture(); state.workspace.draft.site_ids = [];
   await install(page, state); await page.goto(route);
-  await expect(page.locator('[name=integrity-site]')).toHaveCount(49);
+  await expect(page.locator('[name=integrity-site]')).toHaveCount(54);
   await page.locator('[data-site-group="基础征信"]').check();
-  await expect(page.locator('[name=integrity-site]:checked')).toHaveCount(3);
+  await expect(page.locator('[name=integrity-site]:checked')).toHaveCount(6);
   await page.locator('#integrity-all').click();
-  await expect(page.locator('#integrity-site-count')).toHaveText('（已选 49 个）');
+  await expect(page.locator('#integrity-site-count')).toHaveText('（已选 54 个）');
   await expect(page.locator('[name=integrity-site][value="nfra"]')).toBeChecked();
   await page.locator('#integrity-none').click();
   await expect(page.locator('[name=integrity-site]:checked')).toHaveCount(0);
