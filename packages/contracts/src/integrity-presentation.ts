@@ -72,6 +72,7 @@ export function integrityRecordPresentation(record:IntegrityRecord):IntegrityPre
   return view('搜索返回结果（关联待确认）','results','warning',summary);
  }
  if(record.status==='no_public_results')return view('搜索无返回结果','no_results');
+ if(record.status==='needs_manual'&&!d&&/本机浏览器/.test(reason))return view('需本机浏览器核查','incomplete','warning',reason);
  // Derive customer copy from the cause; raw reason/detail/status remain available for diagnosis only.
  if(d){const phase={open:'加载官网',query:'提交查询',results:'等待查询结果'}[d.phase];return view(integrityDiagnosticLabel(d),'incomplete','warning',`${specificFailure(d)?.description??diagnosticDescriptions[d.code]}\n发生阶段：${phase}${d.attempts?` · 已尝试 ${d.attempts} 次`:''}${d.elapsed_ms!==undefined?` · 总耗时 ${Math.ceil(d.elapsed_ms/1000)} 秒`:''}`);}
  // Historical free text can only support causes it explicitly records; do not guess a phase or status code.

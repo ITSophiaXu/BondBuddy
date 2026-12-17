@@ -96,7 +96,7 @@ export function integrityModelStage(options:IntegrityBrowserOptions={}):RunStage
     continue;
    }
    if(old.length){if(old.length!==input.draft.site_ids.length||old.some(r=>!input.draft.site_ids.includes(r.site_id)))throw Error('INPUT_REVISION_CONFLICT');records.push(...old);continue;}
-   const sites=input.draft.site_ids.map(id=>resolveIntegritySite(INTEGRITY_SITES.find(s=>s.id===id)!,subject)).filter(s=>!(s.companyOnly&&subject.kind==='person')&&s.links.length);
+   const sites=input.draft.site_ids.map(id=>resolveIntegritySite(INTEGRITY_SITES.find(s=>s.id===id)!,subject)).filter(s=>!(s.companyOnly&&subject.kind==='person')&&s.links.length&&!s.manualOnlyReason);
    let proposal:IntegrityProposal|null=null,events:IntegritySearchEvent[]=[];
    if(sites.length){
     const logicalCallId='integrity-'+inputManifestHash(subject.id).slice(0,24);
