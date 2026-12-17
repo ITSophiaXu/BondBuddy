@@ -423,10 +423,10 @@ test('exported material validation rejects malformed public DTOs and returns a d
   const original = material(), checked = validateUploadMaterial(declaration(), original); checked.filename = 'changed'; assert.equal(original.filename, '原始.docx');
 });
 
-for (const [ext, index] of [['docx', 0], ['pdf', 1], ['xlsx', 2], ['csv', 3], ['txt', 4], ['png', 5], ['jpg', 6], ['jpeg', 6], ['doc', 7]] as const) test('public upload media ' + ext + ' keeps original declaration despite generic browser File.type', async () => {
+for (const [ext, index] of [['docx', 0], ['pdf', 1], ['xlsx', 2], ['csv', 3], ['txt', 4], ['png', 5], ['jpg', 6], ['jpeg', 6], ['doc', 7], ['xls', 8]] as const) test('public upload media ' + ext + ' keeps original declaration despite generic browser File.type', async () => {
   const h = harness(), r = h.make(), media = M1_UPLOAD_MIME_TYPES[index];
   const input = { ...declaration(), filename: '原始.' + ext, media_type: media }; r.begin(input, undefined, 'op-a');
-  h.state.complete = async () => material({ media_type: media, filename: input.filename });
+  h.state.complete = async () => ext==='xls'?material({media_type:M1_UPLOAD_MIME_TYPES[2],filename:'原始.xlsx',byte_size:123,sha256:'b'.repeat(64),source_document:{filename:input.filename,media_type:'application/vnd.ms-excel',byte_size:input.byte_size,sha256:input.sha256,converter_version:'legacy-xlsx-v1'}}):material({ media_type: media, filename: input.filename });
   await r.resume('op-a', { file: file('renamed.' + ext, bytes, 'application/octet-stream') });
   assert.deepEqual(methods(h), ['create', 'put', 'complete']); assert.deepEqual(h.calls[0].input, input);
 });
@@ -519,4 +519,15 @@ test('direct reload with accepted bytes reuses complete without ticket or file',
 test('direct original identity is retained when the ticket endpoint is unavailable or foreign',async()=>{
  const h=harness(),r=h.make();seed(h,r,{uploadTransport:'azure_blob'});h.state.complete=async()=>{throw new ApiError(404,'NOT_FOUND');};
  await assert.rejects(h.make().resume('op-a',{file:file()}),ApiError);assert.deepEqual(methods(h),['complete']);assert.equal(r.list()[0].uploadId,'upload-a');
+});
+
+test('XLS journal survives reload with canonical XLSX receipt and refuses raw XLS success',async()=>{
+ const h=harness(),r=h.make(),input={...declaration(),filename:'原始.xls',media_type:'application/vnd.ms-excel' as const};
+ const derived=material({filename:'原始.xlsx',media_type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',byte_size:123,sha256:'b'.repeat(64),source_document:{filename:input.filename,media_type:input.media_type,byte_size:input.byte_size,sha256:input.sha256,converter_version:'legacy-xlsx-v1'}});
+ r.begin(input,undefined,'xls-op');h.state.complete=async()=>{throw new ApiError(503,'DATA_UNAVAILABLE');};
+ await assert.rejects(r.resume('xls-op',{file:file('原始.xls',bytes,'application/octet-stream')}),ApiError);
+ h.state.complete=async()=>derived;assert.deepEqual(await h.make().resume('xls-op'),derived);assert.equal(r.list()[0].stage,'saved');
+ assert.deepEqual(methods(h),['create','put','complete','complete']);
+ assert.throws(()=>validateUploadMaterial(input,material({filename:input.filename,media_type:input.media_type})),UploadRecoveryReceiptError);
+ assert.throws(()=>validateUploadMaterial(input,{...derived,source_document:{...derived.source_document,sha256:'c'.repeat(64)}}),UploadRecoveryReceiptError);
 });

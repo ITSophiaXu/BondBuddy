@@ -320,3 +320,15 @@ for(const format of ['doc','xls'] as const)test('legacy '+format+' upload reason
  assert.equal(friendlyError(error),legacyOfficeUploadMessage(format));assert.equal(uploadErrorMessage(error),legacyOfficeUploadMessage(format));
  assert.equal(parseApiError(422,{code:'VALIDATION_FAILED',field_errors:[legacyOfficeUploadFieldError(format)]}).details.legacyOfficeUpload,undefined);
 });
+
+for(const [code,app,extension,other] of [
+ ['MATERIAL_CONVERSION_FAILED','Word','.docx','.xlsx'],
+ ['MATERIAL_XLS_CONVERSION_FAILED','Excel','.xlsx','.docx']
+] as const)test(code+' gives format-specific Save As guidance',()=>{
+ const error=parseApiError(422,{code,message:'untrusted server prose'});
+ for(const message of [friendlyError(error),uploadErrorMessage(error)]){
+  assert.ok(message.includes(app));assert.ok(message.includes('另存为 '+extension));
+  assert.ok(message.includes('请勿仅修改后缀'));assert.ok(!message.includes(other));
+ }
+ assert.equal(uploadNeedsReplacement(error),true);
+});

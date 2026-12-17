@@ -4,7 +4,7 @@ import { legacyOfficeUploadFormat, legacyOfficeUploadMessage } from '@bondbuddy/
 
 export function assertQaOfficeUploadFormat(kind: string, filename: string, mediaType: string): void {
   const format = legacyOfficeUploadFormat(filename, mediaType);
-  if (kind === 'qa' && format && !(format === 'doc' && /\.doc$/i.test(filename) && mediaType === 'application/msword')) throw Object.assign(new Problem(422, 'MATERIAL_FORMAT_UNSUPPORTED', legacyOfficeUploadMessage(format)), { legacyOfficeUpload: format });
+  if (kind === 'qa' && format && !((format === 'doc' && /\.doc$/i.test(filename) && mediaType === 'application/msword') || (format==='xls' && /\.xls$/i.test(filename) && mediaType==='application/vnd.ms-excel'))) throw Object.assign(new Problem(422, 'MATERIAL_FORMAT_UNSUPPORTED', legacyOfficeUploadMessage(format)), { legacyOfficeUpload: format });
 }
 
 export function assertProjectUploadFormat(kind: string, role: string, filename: string, mediaType: string): void {

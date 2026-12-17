@@ -1845,7 +1845,7 @@ export const BEHAVIOR_CONTROLS = {
     "source": "main"
   },
   "main.a-061": {
-    "label": "下载 DOC 原件",
+    "label": "下载 原件",
     "source": "main"
   },
   "main.a-062": {
