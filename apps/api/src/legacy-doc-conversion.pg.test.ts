@@ -163,6 +163,7 @@ test('XLS rejection events pass the strict ops log consumer without pausing the 
   const u=await f.upload(Buffer.from('synthetic invalid workbook'),'invalid.xls','other');
   assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);
   assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'failed');
+  const rejected=await f.send('POST',u.path,u.completion);assert.equal(rejected.statusCode,422);assert.equal(rejected.json().code,'MATERIAL_XLS_CONVERSION_FAILED');
   const events:LogRecord[]=[];
   for(let i=0;i<10;i++){
    const forwarded=await forwardLogs(f.pool,{name:'synthetic_xls_ops',deliver:async rows=>{events.push(...rows);}},{batchSize:500});
