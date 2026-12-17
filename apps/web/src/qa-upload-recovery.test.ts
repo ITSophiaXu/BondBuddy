@@ -93,3 +93,10 @@ for(const kind of ['source','supplement'] as const)test('converted QA '+kind+' r
  if(restored.status==='valid'){const expected=qaUploadExpected(restored.value[0]),asset=kind==='source'?expected.draft.source:expected.draft.materials[0];assert.equal(asset?.pin.sha256,m.sha256);}
  const corrupt=structuredClone(next);corrupt.items[0].material!.source_document!.sha256='c'.repeat(64);assert.equal(journal.save(corrupt,next).status,'invalid');
 });
+
+test('converted XLS supplement journal restores the canonical XLSX pin and refuses raw XLS adoption',()=>{
+ const d={...declaration('original.xls'),media_type:'application/vnd.ms-excel' as const},e=qaUploadEnvelope('owner','project','supplement',base(),[d]),store=new Store(),journal=new QaUploadJournal('owner','project',store);assert.equal(journal.save(e,null).status,'valid');
+ const m:Dto<'MaterialResponse'>={...material(),filename:'original.xlsx',media_type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',sha256:'b'.repeat(64),byte_size:120,source_document:{filename:'original.xls',media_type:'application/vnd.ms-excel',sha256:'a'.repeat(64),byte_size:88,converter_version:'legacy-xlsx-v1'}};
+ const next=structuredClone(e);next.items[0].material=m;next.items[0].applied=true;assert.equal(journal.save(next,e).status,'valid');const restored=new QaUploadJournal('owner','project',store).readAll();assert.equal(restored.status,'valid');if(restored.status==='valid')assert.equal(qaUploadExpected(restored.value[0]).draft.materials[0].pin.sha256,m.sha256);
+ const wrong=structuredClone(next);wrong.items[0].material!.source_document!.sha256='c'.repeat(64);assert.equal(journal.save(wrong,next).status,'invalid');assert.throws(()=>qaUploadEnvelope('owner','project','source',base(),[d]));
+});

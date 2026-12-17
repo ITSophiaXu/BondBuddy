@@ -1,4 +1,4 @@
-import {LegacyDocSourceSchema} from './legacy-doc.js';
+import {LegacyOfficeSourceSchema} from './legacy-doc.js';
 import {Type,type Static} from '@sinclair/typebox';
 import {ProjectFileAssetSchema,ProjectFileSourceSchema,ProjectFileTextSchema,type ProjectFileAsset,type ProjectFileSource} from './project-file-workspace.js';
 import {OutcomePriceVersionSchema,CommerceMetadataFields} from './commerce.js';
@@ -19,7 +19,7 @@ export type QaCase=Static<typeof QaCaseSchema>;
 export const QaCitationSchema=obj({asset_index:Type.Integer({minimum:0}),span_id:id,quote:Type.String({minLength:1,maxLength:4000})});
 export const QaAnswerSchema=obj({question_id:id,answer:Type.String({minLength:1,maxLength:16000}),status:Type.Union([Type.Literal('draft'),Type.Literal('missing')]),missing_materials:Type.Array(Type.String({minLength:1,maxLength:2000}),{maxItems:30}),citations:Type.Array(QaCitationSchema,{maxItems:200}),case_ids:Type.Array(id,{uniqueItems:true,maxItems:8}),approach:text});
 export type QaAnswer=Static<typeof QaAnswerSchema>;
-export const QaAssetSchema=obj({filename:short,asset:ProjectFileAssetSchema,source_document:Type.Optional(LegacyDocSourceSchema)});
+export const QaAssetSchema=obj({filename:short,asset:ProjectFileAssetSchema,source_document:Type.Optional(LegacyOfficeSourceSchema)});
 export const QaDraftSchema=obj({included_followup_of:Type.Optional(id),source:Type.Optional(ProjectFileAssetSchema),preparation_id:nullable(id),questions:Type.Array(QaQuestionSchema,{maxItems:200}),materials:Type.Array(ProjectFileAssetSchema,{maxItems:50}),requirements:text,use_knowledge:Type.Boolean()});
 export type QaDraft=Static<typeof QaDraftSchema>;
 export const QaInputSchema=obj({...CommerceMetadataFields,included_followup_of:Type.Optional(id),use_knowledge:Type.Optional(Type.Boolean()),version:Type.Literal('project-qa-v1'),operation:Type.Union([Type.Literal('prepare'),Type.Literal('answer')]),project_name:short,source:QaAssetSchema,prospectus:Type.Optional(ProjectFileSourceSchema),preparation_id:nullable(id),questions:Type.Array(QaQuestionSchema,{maxItems:200}),materials:Type.Array(QaAssetSchema,{maxItems:50}),requirements:text,cases:Type.Array(QaCaseSchema,{maxItems:40}),price_version:qaPriceVersion,points:Type.Integer({minimum:0,maximum:100000000})});

@@ -11,3 +11,10 @@ test('wrong source digest, size, converter or result type cannot resolve an uplo
  assert.equal(materialUploadReceiptMatches(input,{...material,media_type:'application/pdf'}),false);assert.equal(materialUploadReceiptMatches(input,{...material,filename:'原件.doc'}),false);
 });
 test('ordinary receipt keeps its identity; no private object key is public',()=>{assert.equal(materialUploadReceiptMatches({sha256:material.sha256,byte_size:80,media_type:CONVERTED_DOCX_MEDIA_TYPE},material),true);assert.equal(Value.Check(LegacyDocSourceSchema,source),true);assert.equal(Value.Check(LegacyDocSourceSchema,{...source,object_key:'private-object'}),false);});
+test('XLS canonical receipts keep both identities and reject cross-format or forged sources',()=>{
+ const raw={filename:'financials.xls',role:'other',media_type:'application/vnd.ms-excel',byte_size:123,sha256:'a'.repeat(64)},m={filename:'financials.xlsx',role:'other',media_type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',byte_size:456,sha256:'b'.repeat(64),source_document:{filename:raw.filename,media_type:raw.media_type,byte_size:raw.byte_size,sha256:raw.sha256,converter_version:'legacy-xlsx-v1'}};
+ assert.equal(materialUploadReceiptMatches(raw,m as any),true);
+ assert.equal(materialUploadReceiptMatches(raw,raw),false);
+ for(const source of [{...m.source_document,sha256:'c'.repeat(64)},{...m.source_document,converter_version:'legacy-docx-v1'},{...m.source_document,filename:'renamed.doc'},{...m.source_document,media_type:'application/msword'}])assert.equal(materialUploadReceiptMatches(raw,{...m,source_document:source} as any),false);
+ assert.equal(materialUploadReceiptMatches(raw,{...m,media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'} as any),false);
+});
