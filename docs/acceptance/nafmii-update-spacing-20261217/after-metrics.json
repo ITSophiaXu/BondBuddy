@@ -1,0 +1,134 @@
+[
+  {
+    "name": "desktop",
+    "state": "empty",
+    "stageToMode": 24,
+    "helpToResult": 12,
+    "resultToPlan": 24,
+    "sections": [
+      {
+        "top": 849.34375,
+        "bottom": 899.53125,
+        "height": 50.1875
+      },
+      {
+        "top": 899.53125,
+        "bottom": 949.71875,
+        "height": 50.1875
+      },
+      {
+        "top": 949.71875,
+        "bottom": 999.90625,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 533.265625,
+      "bottom": 999.90625,
+      "height": 466.640625,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "24px"
+    },
+    "overflow": false
+  },
+  {
+    "name": "desktop",
+    "state": "simple",
+    "stageToMode": 24,
+    "helpToResult": 45,
+    "resultToPlan": 24,
+    "sections": [
+      {
+        "top": 849.34375,
+        "bottom": 899.53125,
+        "height": 50.1875
+      },
+      {
+        "top": 899.53125,
+        "bottom": 949.71875,
+        "height": 50.1875
+      },
+      {
+        "top": 949.71875,
+        "bottom": 999.90625,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 500.265625,
+      "bottom": 999.90625,
+      "height": 499.640625,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "24px"
+    },
+    "overflow": false
+  },
+  {
+    "name": "mobile",
+    "state": "empty",
+    "stageToMode": 24,
+    "helpToResult": 12,
+    "resultToPlan": 24,
+    "sections": [
+      {
+        "top": 693.765625,
+        "bottom": 743.953125,
+        "height": 50.1875
+      },
+      {
+        "top": 743.953125,
+        "bottom": 794.140625,
+        "height": 50.1875
+      },
+      {
+        "top": 794.140625,
+        "bottom": 844.328125,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 237.46875,
+      "bottom": 844.328125,
+      "height": 606.859375,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "24px"
+    },
+    "overflow": false
+  },
+  {
+    "name": "mobile",
+    "state": "simple",
+    "stageToMode": 24,
+    "helpToResult": 66,
+    "resultToPlan": 24,
+    "sections": [
+      {
+        "top": 693.109375,
+        "bottom": 743.296875,
+        "height": 50.1875
+      },
+      {
+        "top": 743.296875,
+        "bottom": 793.484375,
+        "height": 50.1875
+      },
+      {
+        "top": 793.484375,
+        "bottom": 843.671875,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 162.46875,
+      "bottom": 843.671875,
+      "height": 681.203125,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "24px"
+    },
+    "overflow": false
+  }
+]
