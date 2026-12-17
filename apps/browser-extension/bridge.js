@@ -17,6 +17,7 @@
     'subjectName',
     'query',
     'minPages',
+    'requiresCooperation',
   ]);
   const FORBIDDEN_KEYS = new Set([
     'identifier',
@@ -75,6 +76,7 @@
       typeof raw.minPages === 'number' && Number.isInteger(raw.minPages) && raw.minPages >= 1 && raw.minPages <= 20
         ? raw.minPages
         : 1;
+    const requiresCooperation = Boolean(raw.requiresCooperation);
 
     if (!jobId || jobId.length > 128 || !siteId || siteId.length > 128) {
       return { error: '核查任务标识不完整。' };
@@ -100,6 +102,7 @@
         subjectName,
         query,
         minPages,
+        requiresCooperation,
       },
     };
   }

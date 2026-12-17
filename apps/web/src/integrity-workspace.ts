@@ -24,6 +24,7 @@ import {beginIntegrityUpload,integrityUploadPurpose,integrityUploadPair,integrit
 import {integritySameDraft,integrityRoundFor,integrityWorkItems,integrityManualReadback} from './integrity-continuation';
 import {
  IntegrityExtensionBridge,
+ batchCooperationProgress,
  buildExtensionEvidenceNote,
  buildIntegrityExtensionBatchJob,
  buildIntegrityExtensionJob,
@@ -33,6 +34,7 @@ import {
  extractClipboardImageFile,
  formatDatetimeLocal,
  isRestrictedExtensionSite,
+ resolveIntegrityExtensionStoreUrl,
  type IntegrityExtensionCapture,
  type IntegrityExtensionState,
 } from './integrity-extension-bridge';
@@ -312,8 +314,16 @@ export class IntegrityWorkspace {
   const formatNames=(list:{name:string}[])=>list.slice(0,3).map(item=>item.name).join('、')+(list.length>3?` 等 ${list.length} 个网站`:'');
   const restrictedNames=notice.kind==='install_prompt'&&notice.restrictedSites.length?formatNames(notice.restrictedSites):'受限官网';
   const coopBlock=notice.kind==='install_prompt'&&notice.captchaSites.length
-   ?`<p class="integrity-notice"><strong>配合预期提示：</strong>其中 <strong>${esc(formatNames(notice.captchaSites))}</strong> 含有验证码、滑块或登录校验，执行期间需要您短暂配合（每站约 2 秒）；完成验证后，插件将自动截屏并继续下一站，无需手动点截取或返回。</p>`:'';
-  const d=this.modal('检测到受限官网 · 建议安装本机辅助插件',`<p>您勾选了存在强安全验证或机房 IP 限制的官网（如 <strong>${esc(restrictedNames)}</strong>）。安装 BondBuddy 辅助插件后，将自动使用您的本机浏览器完成查询与原生截屏并回传，大幅减少手工操作（不采集个人证件号、Cookie 或密码）。</p>${coopBlock}<ol><li>在 Edge 打开 <code>edge://extensions</code>（或 Chrome 打开 <code>chrome://extensions</code>）。</li><li>打开右上角「开发人员模式」。</li><li>点击「加载解压缩的扩展」，选择仓库中的 <code>apps/browser-extension</code> 目录。</li><li>加载后点击下方「重新检测插件」，核查结果页将启用「一键自动核查全部受限站」。</li></ol><div class="integrity-actions"><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn primary" id="integrity-ext-recheck">重新检测插件</button><button data-telemetry-id="integrity-workspace.button-096" type="button" class="text-button" id="integrity-ext-modal-dismiss">暂不安装，改用网页直达补证</button></div>`);
+   ?`<p class="integrity-notice"><strong>配合预期提示：</strong>其中 <strong>${esc(formatNames(notice.captchaSites))}</strong> 含有验证码、滑块或登录校验，执行时会优先处理这些网站（每站约 2 秒配合）；完成后剩余网站将全自动运行，您可随时离开。</p>`:'';
+  const storeUrl=resolveIntegrityExtensionStoreUrl({
+   edgeUrl:import.meta.env.VITE_INTEGRITY_EXTENSION_EDGE_STORE_URL,
+   chromeUrl:import.meta.env.VITE_INTEGRITY_EXTENSION_CHROME_STORE_URL,
+   userAgent:typeof navigator!=='undefined'?navigator.userAgent:'',
+  });
+  const installBody=storeUrl
+   ?`<p>点击下方按钮前往浏览器应用商店一键安装，无需任何配置；安装完成后点击「重新检测插件」即可启用「一键自动核查全部受限站」。</p><div class="integrity-actions"><a data-telemetry-id="integrity-workspace.a-097" class="btn primary" href="${esc(storeUrl)}" target="_blank" rel="noopener noreferrer">前往商店一键安装</a><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn secondary" id="integrity-ext-recheck">重新检测插件</button><button data-telemetry-id="integrity-workspace.button-096" type="button" class="text-button" id="integrity-ext-modal-dismiss">暂不安装，改用网页直达补证</button></div>`
+   :`<ol><li>点击下方「一键下载插件包 (.zip)」，将压缩包解压到任意文件夹。</li><li>在浏览器地址栏打开 <code>edge://extensions</code>（或 Chrome 打开 <code>chrome://extensions</code>），开启右上角「开发人员模式」，点击「加载解压缩的扩展」并选择刚解压的文件夹。</li></ol><div class="integrity-actions"><a data-telemetry-id="integrity-workspace.a-097" class="btn primary" download="bondbuddy-integrity-extension.zip" href="/downloads/bondbuddy-integrity-extension.zip">一键下载插件包 (.zip)</a><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn secondary" id="integrity-ext-recheck">重新检测插件</button><button data-telemetry-id="integrity-workspace.button-096" type="button" class="text-button" id="integrity-ext-modal-dismiss">暂不安装，改用网页直达补证</button></div>`;
+  const d=this.modal('检测到受限官网 · 建议安装本机辅助插件',`<p>您勾选了存在强安全验证或机房 IP 限制的官网（如 <strong>${esc(restrictedNames)}</strong>）。安装 BondBuddy 辅助插件后，将自动使用您的本机浏览器完成查询与原生截屏并回传，大幅减少手工操作（不采集个人证件号、Cookie 或密码）。</p>${coopBlock}${installBody}`);
   d.querySelector('#integrity-ext-recheck')?.addEventListener('click',()=>{
    void this.extensionBridge.ping().then(state=>{
     if(!this.live())return;
@@ -377,23 +387,29 @@ export class IntegrityWorkspace {
   });
   const byJobId=new Map<string,typeof entries[number]>(entries.map(e=>[e.jobId,e]));
   const batch=buildIntegrityExtensionBatchJob(entries.map(e=>({subject:e.item.subject,site:e.site,jobId:e.jobId})));
-  this.status(`已启动一键批量核查（共 ${entries.length} 站）：插件将依次自动打开官网、填词查询、截屏并回传。如遇滑块或登录，请完成后无需其他操作，插件会自动继续。`);
+  const finishedJobIds=new Set<string>();
+  const initialProgress=batchCooperationProgress(batch.jobs,finishedJobIds);
+  this.status(initialProgress.message||`已启动一键批量核查（共 ${entries.length} 站）：插件将依次自动打开官网、填词查询、截屏并回传。`);
   let firstCompleted:typeof entries[number]|undefined;
   try{
    const result=await this.extensionBridge.startBatchCapture(batch,{
     onProgress:info=>{if(this.live()&&info.message)this.status(info.message);},
     onItemDone:(jobId,captures)=>{
      if(!this.live())return;
+     finishedJobIds.add(jobId);
      const entry=byJobId.get(jobId);
      if(!entry||!captures.length)return;
      const key=JSON.stringify([r.round_id,entry.item.subject.id,entry.item.siteId]);
      this.extensionCaptures.set(key,[...captures]);
      if(!firstCompleted)firstCompleted=entry;
-     this.status(`已完成「${entry.site.name}」自动截屏（${captures.length} 页），继续下一站…`);
+     const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
+     this.status(nextPhase.message?`已完成「${entry.site.name}」（${captures.length} 页）。${nextPhase.message}`:`已完成「${entry.site.name}」自动截屏（${captures.length} 页）。`);
     },
     onItemSkipped:(jobId)=>{
+     finishedJobIds.add(jobId);
      const entry=byJobId.get(jobId);
-     if(this.live()&&entry)this.status(`已跳过「${entry.site.name}」，继续下一站…`);
+     const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
+     if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」。${nextPhase.message}`:`已跳过「${entry.site.name}」。`);
     },
    },this.controller.signal);
    if(!this.live())return;

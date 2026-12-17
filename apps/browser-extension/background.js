@@ -129,9 +129,14 @@
     session.closingPortalTab = false;
     await setSession(session);
 
+    const remainingJobs = session.jobs.slice(session.currentIndex);
+    const remainingCoop = remainingJobs.filter((item) => item.requiresCooperation).length;
+    const remainingHandsFree = remainingJobs.length - remainingCoop;
     const statusMsg =
       session.mode === 'batch'
-        ? `批量核查 (${session.currentIndex + 1}/${session.jobs.length})：正在打开 ${job.siteName}…`
+        ? remainingCoop > 0
+          ? `优先处理需配合验证的网站（剩余 ${remainingCoop} 站）：正在打开 ${job.siteName}，完成后剩余网站将全自动运行，您可随时离开。`
+          : `需配合的网站已全部完成！剩余 ${remainingHandsFree} 个受限官网正在自动查询与截屏（当前：${job.siteName}），您现在可以去做其他工作。`
         : `已在新标签页打开 ${job.siteName}，正在自动查询…`;
 
     if (session.mode === 'batch') {

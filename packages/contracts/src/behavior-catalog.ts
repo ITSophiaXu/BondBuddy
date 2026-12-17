@@ -1472,6 +1472,10 @@ export const BEHAVIOR_CONTROLS = {
     "label": "integrity-workspace.a-072",
     "source": "integrity-workspace"
   },
+  "integrity-workspace.a-097": {
+    "label": "一键下载插件包 (.zip)",
+    "source": "integrity-workspace"
+  },
   "integrity-workspace.button-002": {
     "label": "重试本机记录保存",
     "source": "integrity-workspace"

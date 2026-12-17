@@ -122,6 +122,7 @@ export type IntegrityExtensionJob = {
   subjectName: string;
   query: string;
   minPages: number;
+  requiresCooperation: boolean;
 };
 
 export type IntegrityExtensionBatchJob = {
@@ -218,11 +219,14 @@ export function buildIntegrityExtensionJob(
     subjectName,
     query: subjectName,
     minPages: Number.isInteger(minPages) && minPages >= 1 && minPages <= 20 ? minPages : 1,
+    requiresCooperation: isCaptchaOrLoginSite(siteId),
   };
 }
 
 /**
  * Construct a strictly bounded batch job payload for one-click hands-free execution.
+ * Stably prioritizes CAPTCHA/login sites (requiresCooperation=true) FIRST so the user
+ * finishes brief cooperation up front and can walk away for all remaining hands-free sites.
  * Every job item passes through buildIntegrityExtensionJob so personal identifiers can never leak.
  */
 export function buildIntegrityExtensionBatchJob(
@@ -236,16 +240,64 @@ export function buildIntegrityExtensionBatchJob(
   batchId?: string,
 ): IntegrityExtensionBatchJob {
   if (!items.length) throw new Error('没有可自动核查的受限网站。');
+  const built = items.map((item) =>
+    buildIntegrityExtensionJob(item.subject, item.site, {
+      jobId: item.jobId,
+      url: item.url,
+      minPages: item.minPages,
+    }),
+  );
+  const cooperationFirst = built.filter((job) => job.requiresCooperation);
+  const handsFreeAfter = built.filter((job) => !job.requiresCooperation);
   return {
     batchId: batchId ?? crypto.randomUUID(),
-    jobs: items.map((item) =>
-      buildIntegrityExtensionJob(item.subject, item.site, {
-        jobId: item.jobId,
-        url: item.url,
-        minPages: item.minPages,
-      }),
-    ),
+    jobs: [...cooperationFirst, ...handsFreeAfter],
   };
+}
+
+export function batchCooperationProgress(
+  jobs: readonly Pick<IntegrityExtensionJob, 'jobId' | 'requiresCooperation'>[],
+  finishedJobIds: ReadonlySet<string>,
+): { remainingCooperation: number; remainingHandsFree: number; message: string } {
+  const remaining = jobs.filter((job) => !finishedJobIds.has(job.jobId));
+  const remainingCooperation = remaining.filter((job) => job.requiresCooperation).length;
+  const remainingHandsFree = remaining.length - remainingCooperation;
+  if (remainingCooperation > 0) {
+    return {
+      remainingCooperation,
+      remainingHandsFree,
+      message: `优先处理需配合验证的网站（剩余 ${remainingCooperation} 站），完成后剩余网站将全自动运行，您可随时离开。`,
+    };
+  }
+  if (remainingHandsFree > 0) {
+    return {
+      remainingCooperation: 0,
+      remainingHandsFree,
+      message: `需配合的网站已全部完成！剩余 ${remainingHandsFree} 个受限官网正在自动查询与截屏，您现在可以去做其他工作。`,
+    };
+  }
+  return { remainingCooperation: 0, remainingHandsFree: 0, message: '' };
+}
+
+export function resolveIntegrityExtensionStoreUrl(options: {
+  edgeUrl?: string;
+  chromeUrl?: string;
+  userAgent?: string;
+} = {}): string | null {
+  const clean = (value?: string) => {
+    const trimmed = (value ?? '').trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' ? parsed.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+  const edge = clean(options.edgeUrl);
+  const chrome = clean(options.chromeUrl);
+  const isEdge = /Edg\//i.test(options.userAgent ?? '');
+  return isEdge ? (edge ?? chrome) : (chrome ?? edge);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -583,6 +635,7 @@ export class IntegrityExtensionBridge {
             subjectName: job.subjectName,
             query: job.query,
             minPages: job.minPages,
+            requiresCooperation: job.requiresCooperation,
           },
         },
         win.location.origin,
@@ -703,6 +756,7 @@ export class IntegrityExtensionBridge {
               subjectName: job.subjectName,
               query: job.query,
               minPages: job.minPages,
+              requiresCooperation: job.requiresCooperation,
             })),
           },
         },

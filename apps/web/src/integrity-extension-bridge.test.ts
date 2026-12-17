@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {
   INTEGRITY_EXTENSION_PROTOCOL,
   IntegrityExtensionBridge,
+  batchCooperationProgress,
   buildExtensionEvidenceNote,
   buildIntegrityExtensionBatchJob,
   buildIntegrityExtensionJob,
@@ -12,6 +13,7 @@ import {
   extractClipboardImageFile,
   getRestrictedSelectedSites,
   parseIntegrityExtensionMessage,
+  resolveIntegrityExtensionStoreUrl,
   shouldPromptExtensionInstall,
   type WindowMessageTarget,
 } from './integrity-extension-bridge.js';
@@ -185,8 +187,15 @@ test('buildIntegrityExtensionBatchJob and START_BATCH_CAPTURE never leak persona
   );
 
   assert.equal(batch.jobs.length, 2);
-  assert.equal(batch.jobs[0].minPages, 1);
-  assert.equal(batch.jobs[1].minPages, 2);
+  // Human-first priority queue: judgments (CAPTCHA/login) runs BEFORE nmpa (WAF-only)
+  assert.deepEqual(
+    batch.jobs.map((j) => j.siteId),
+    ['judgments', 'nmpa'],
+  );
+  assert.equal(batch.jobs[0].requiresCooperation, true);
+  assert.equal(batch.jobs[0].minPages, 2);
+  assert.equal(batch.jobs[1].requiresCooperation, false);
+  assert.equal(batch.jobs[1].minPages, 1);
   assert.equal(JSON.stringify(batch).includes(subjectWithSecret.identifier), false);
 
   const win = new MockWindow();
@@ -249,6 +258,51 @@ test('buildIntegrityExtensionBatchJob and START_BATCH_CAPTURE never leak persona
   const note = buildExtensionEvidenceNote('国家药品监督管理局', subjectWithSecret.name, result.capturesByJobId.get('job-nmpa')!, 0);
   assert.match(note, /国家药品监督管理局/);
   assert.equal(note.includes(subjectWithSecret.identifier), false);
+});
+
+test('human-first priority queue stably orders CAPTCHA/login sites before WAF-only sites and reports handoff progress', () => {
+  const subject = { name: '合成发行人有限公司', kind: 'company' as const };
+  const makeSite = (id: string) => ({
+    id,
+    name: id,
+    links: [{ label: '官网', url: `https://${id}.example.gov.cn/` }],
+  });
+  const batch = buildIntegrityExtensionBatchJob([
+    { subject, site: makeSite('nmpa'), jobId: 'j-nmpa' },
+    { subject, site: makeSite('customs-credit'), jobId: 'j-customs' },
+    { subject, site: makeSite('csrc'), jobId: 'j-csrc' },
+    { subject, site: makeSite('procurement-agency'), jobId: 'j-ccgp' },
+    { subject, site: makeSite('mofcom'), jobId: 'j-mofcom' },
+  ]);
+
+  assert.deepEqual(
+    batch.jobs.map((j) => j.siteId),
+    ['csrc', 'mofcom', 'nmpa', 'customs-credit', 'procurement-agency'],
+  );
+  assert.deepEqual(
+    batch.jobs.map((j) => j.requiresCooperation),
+    [true, true, false, false, false],
+  );
+
+  const initial = batchCooperationProgress(batch.jobs, new Set());
+  assert.equal(initial.remainingCooperation, 2);
+  assert.equal(initial.remainingHandsFree, 3);
+  assert.match(initial.message, /优先处理需配合验证的网站（剩余 2 站）/);
+
+  const handsFreePhase = batchCooperationProgress(batch.jobs, new Set(['j-csrc', 'j-mofcom']));
+  assert.equal(handsFreePhase.remainingCooperation, 0);
+  assert.equal(handsFreePhase.remainingHandsFree, 3);
+  assert.match(handsFreePhase.message, /需配合的网站已全部完成！剩余 3 个受限官网正在自动查询与截屏/);
+
+  assert.equal(
+    resolveIntegrityExtensionStoreUrl({
+      edgeUrl: 'https://microsoftedge.microsoft.com/addons/detail/bondbuddy/abc',
+      chromeUrl: 'https://chromewebstore.google.com/detail/bondbuddy/xyz',
+      userAgent: 'Mozilla/5.0 Edg/131.0.0.0',
+    }),
+    'https://microsoftedge.microsoft.com/addons/detail/bondbuddy/abc',
+  );
+  assert.equal(resolveIntegrityExtensionStoreUrl({ edgeUrl: 'javascript:alert(1)' }), null);
 });
 
 test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', async () => {
