@@ -1,3 +1,4 @@
+import {legacyConversionStatus} from '@bondbuddy/contracts';
 import { materialUploadReceiptMatches } from '@bondbuddy/contracts';
 import { M1_UPLOAD_LIMITS, M1_UPLOAD_MIME_TYPES, schemas } from './billing-types.js';
 import { Value } from '@sinclair/typebox/value';
@@ -244,7 +245,7 @@ export class UploadRecovery {
       status('正在核对重新选择的文件内容…');
       const file = options.file, input = record.declaration;
       const ext = file.name.split('.').at(-1)?.toLowerCase();
-      const mediaByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = { docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2], csv: M1_UPLOAD_MIME_TYPES[3], txt: M1_UPLOAD_MIME_TYPES[4], png: M1_UPLOAD_MIME_TYPES[5], jpg: M1_UPLOAD_MIME_TYPES[6], jpeg: M1_UPLOAD_MIME_TYPES[6], doc: M1_UPLOAD_MIME_TYPES[7] };
+      const mediaByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = { docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2], csv: M1_UPLOAD_MIME_TYPES[3], txt: M1_UPLOAD_MIME_TYPES[4], png: M1_UPLOAD_MIME_TYPES[5], jpg: M1_UPLOAD_MIME_TYPES[6], jpeg: M1_UPLOAD_MIME_TYPES[6], doc: M1_UPLOAD_MIME_TYPES[7],xls:M1_UPLOAD_MIME_TYPES[8] };
       // Match the original declaration, even if File.type is empty or incorrect.
       if (file.size !== input.byte_size || mediaByExtension[ext ?? ''] !== input.media_type) throw new UploadRecoveryConflictError();
       const digest = await (this.deps.digest ?? defaultDigest)(file); live(); if (digest !== input.sha256) throw new UploadRecoveryConflictError();
@@ -286,7 +287,7 @@ export class UploadRecovery {
             // and confirm the original upload; accepted bytes/materials still win.
             try {
               const material = await this.api.completeUpload(this.projectId, record.uploadId, { byte_size: record.declaration.byte_size, sha256: record.declaration.sha256 }, signal);
-              live(); if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename && !(record.declaration.media_type==='application/msword'&&material.source_document?.filename===record.declaration.filename)) throw new UploadRecoveryReceiptError();
+              live(); if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename && !(['application/msword','application/vnd.ms-excel'].includes(record.declaration.media_type)&&material.source_document?.filename===record.declaration.filename)) throw new UploadRecoveryReceiptError();
               return accepted(material);
             } catch (error) {
               live(); if (!bytesPending(error)) throw error;
@@ -294,7 +295,7 @@ export class UploadRecovery {
             }
           }
         } else {
-          save({ stage: 'confirming' }); status(record.declaration.media_type==='application/msword'?'文件已上传，正在转换旧版 Word 为 DOCX…':'正在确认上次上传的文件是否已保存…');
+          save({ stage: 'confirming' }); status(legacyConversionStatus(record.declaration.media_type)??'正在确认上次上传的文件是否已保存…');
           try { return accepted(await this.api.completeUpload(this.projectId, record.uploadId, { byte_size: record.declaration.byte_size, sha256: record.declaration.sha256 }, signal)); }
           catch (error) {
             live();
@@ -347,7 +348,7 @@ export class UploadRecovery {
       // receipt proves the declared bytes arrived, while material saving remains
       // unconfirmed until the separate complete receipt is checked and stored.
       options.progress?.(input.byte_size, input.byte_size);
-      save({ stage: 'confirming' }); status(input.media_type==='application/msword'?'文件已上传，正在转换旧版 Word 为 DOCX…':'正在确认材料保存…');
+      save({ stage: 'confirming' }); status(legacyConversionStatus(input.media_type)??'正在确认材料保存…');
       return accepted(await this.api.completeUpload(this.projectId, record.uploadId!, { byte_size: input.byte_size, sha256: input.sha256 }, signal));
     } catch (error) {
       live();
@@ -368,7 +369,7 @@ export class UploadRecovery {
           live(); waiting.throwIfAborted();
           // Reuse can legitimately name an older canonical upload. A receipt for
           // this upload itself must retain its original filename or its exact DOC source.
-          if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename && !(record.declaration.media_type==='application/msword'&&material.source_document?.filename===record.declaration.filename)) throw new UploadRecoveryReceiptError();
+          if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename && !(['application/msword','application/vnd.ms-excel'].includes(record.declaration.media_type)&&material.source_document?.filename===record.declaration.filename)) throw new UploadRecoveryReceiptError();
           return material;
         } catch (error) {
           live(); waiting.throwIfAborted();

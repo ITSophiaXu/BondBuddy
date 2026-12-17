@@ -1,3 +1,4 @@
+import {legacyUploadConverts} from '@bondbuddy/contracts';
 import { DIRECT_UPLOAD_TRANSPORT, UPLOAD_TRANSPORT_HEADER } from '@bondbuddy/contracts';
 import { refreshUploadTicket, uploadTicket } from './upload-session.js';
 import { appendProjectMaterialEvent } from './project-material-events.js';import { registerProjectQa } from './project-qa.js';
@@ -1104,13 +1105,13 @@ export function createServer(settings: Settings = {}) {
       assertQaOfficeUploadFormat(p.kind,b.filename,b.media_type);
     },
   },async (request,reply)=>{
-    const user=await owner(request),id=param(request,'project_id'),b=body<{filename:string;media_type:string;byte_size:number;sha256:string;role:string;conversion_target?:'docx'}>(request);
+    const user=await owner(request),id=param(request,'project_id'),b=body<{filename:string;media_type:string;byte_size:number;sha256:string;role:string;conversion_target?:'docx'|'xlsx'}>(request);
     await project(db(),user,id);blob();
     if(b.byte_size>MAX_BYTES)throw new Problem(422,'VALIDATION_FAILED','Upload exceeds limit');
     const suffix=b.filename.toLowerCase().split('.').at(-1);
-    const expectedExtensions:Record<string,string[]>={[PDF_MEDIA_TYPE]:['pdf'],[DOCX_MEDIA_TYPE]:['docx'],[XLSX_MEDIA_TYPE]:['xlsx'],[CSV_MEDIA_TYPE]:['csv'],[TEXT_MEDIA_TYPE]:['txt'],[PNG_MEDIA_TYPE]:['png'],[JPEG_MEDIA_TYPE]:['jpg','jpeg'],'application/msword':['doc']};
+    const expectedExtensions:Record<string,string[]>={[PDF_MEDIA_TYPE]:['pdf'],[DOCX_MEDIA_TYPE]:['docx'],[XLSX_MEDIA_TYPE]:['xlsx'],[CSV_MEDIA_TYPE]:['csv'],[TEXT_MEDIA_TYPE]:['txt'],[PNG_MEDIA_TYPE]:['png'],[JPEG_MEDIA_TYPE]:['jpg','jpeg'],'application/msword':['doc'],'application/vnd.ms-excel':['xls']};
     if(!suffix || !expectedExtensions[b.media_type]?.includes(suffix))throw new Problem(422,'MATERIAL_CONTENT_MISMATCH','Filename extension and declared type differ');
-    if(b.conversion_target&&(b.media_type!=='application/msword'||suffix!=='doc'))throw new Problem(422,'VALIDATION_FAILED','DOCX conversion requires an original DOC upload');
+    if(b.conversion_target&&!((b.conversion_target==='docx'&&b.media_type==='application/msword'&&suffix==='doc')||(b.conversion_target==='xlsx'&&b.media_type==='application/vnd.ms-excel'&&suffix==='xls')))throw new Problem(422,'VALIDATION_FAILED','Conversion target must match the original DOC or XLS format');
     const uploadId=uid(),key=`users/${user}/projects/${id}/uploads/${uploadId}`,expires=new Date(Date.now()+15*60_000);
     const transport=(settings.directBlobUploads??process.env.BB_DIRECT_BLOB_UPLOADS==='1')&&request.headers[UPLOAD_TRANSPORT_HEADER.toLowerCase()]===DIRECT_UPLOAD_TRANSPORT?DIRECT_UPLOAD_TRANSPORT:'same_origin';
     const ticket=await transaction(db(),async client=>{
@@ -1316,7 +1317,7 @@ export function createServer(settings: Settings = {}) {
     const traceId=uid();
     try {
       const storedUpload=(await db().query('SELECT u.declared_media_type,u.conversion_target,p.kind FROM bb_uploads u JOIN bb_projects p ON p.owner_user_id=u.owner_user_id AND p.id=u.project_id WHERE u.owner_user_id=$1 AND u.project_id=$2 AND u.id=$3',[user,id,uploadId])).rows[0];
-      if(storedUpload?.declared_media_type==='application/msword'&&(storedUpload.conversion_target==='docx'||['update','qa'].includes(storedUpload?.kind))||String(request.headers.prefer??'').split(',').some(v=>v.trim()==='respond-async')){
+      if(storedUpload&&legacyUploadConverts(storedUpload.declared_media_type,storedUpload.kind,storedUpload.conversion_target)||String(request.headers.prefer??'').split(',').some(v=>v.trim()==='respond-async')){
         const result=await requestUploadConfirmation(db(),blob(),user,id,uploadId,b,request.id,uploadInspectionException,traceId);
         reply.header('Cache-Control','no-store');
         if(result.statusCode===202)reply.header('Retry-After','2');

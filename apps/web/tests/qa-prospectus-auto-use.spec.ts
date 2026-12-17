@@ -28,7 +28,7 @@ async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;co
  });
  await page.route(`**/api/v1/projects/${projectId}/prospectus-versions**`,async r=>{
   const m=s.uploadMaterial;
-  if(m&&!versions.versions.some(v=>v.material_id===m.material_id))versions.versions.unshift({...(m.source_document?{source_document:m.source_document}:{}),version_id:'prospectus-new',sequence:5,origin:'upload',filename:m.filename,sha256:m.sha256,created_at:now,material_id:m.material_id,material_version:m.material_version,artifact_id:null,artifact_version:null,revision_artifact_id:null,run_id:null});
+  if(m&&!versions.versions.some(v=>v.material_id===m.material_id))versions.versions.unshift({...(m.source_document?.media_type==='application/msword'?{source_document:m.source_document}:{}),version_id:'prospectus-new',sequence:5,origin:'upload',filename:m.filename,sha256:m.sha256,created_at:now,material_id:m.material_id,material_version:m.material_version,artifact_id:null,artifact_version:null,revision_artifact_id:null,run_id:null});
   if(r.request().method()==='POST'){
    const request=r.request().postDataJSON();selections.push(request);
    const receipt=receipts.get(request.request_id);if(receipt)return r.fulfill({json:receipt});
