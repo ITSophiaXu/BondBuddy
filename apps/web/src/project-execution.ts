@@ -20,7 +20,7 @@ import { authoringStatus, authoringEventLabel, authoringCreditReceipt, retainAut
 import { taskProgress } from './task-progress';
 import { rechargeHref, withProjectContext } from './project-navigation';
 import { readContinuationBasis, renderContinuationSummary, type ContinuationBasis, type ContinuationChoice } from './authoring-continuation';
-import {isCnyPrice,displayPrice,confirmCnyTask,readCommerce,scopePending,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel} from './commerce';
+import {isCnyPrice,displayPrice,readCommerce,scopePending,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel} from './commerce';
 
 type Input = Dto<'InputRevisionResponse'>;
 type Material = Dto<'MaterialResponse'>;
@@ -697,11 +697,6 @@ export class ProjectExecution {
       if(this.preflight.billing_mode==='fixed_credits'||this.commerceEnabled){
         if(!this.quote || scopePending(this.quote.quote) || int64(this.quote.balance.available)===0n)await this.action(()=>this.loadQuote(),'other','read');
         if(!this.quote?.enabled || !this.quote.quote || scopePending(this.quote.quote) || (!isAutomaticCharge(this.quote.quote)&&(!this.quote.quote?.usage_offer&&isCnyPrice(this.quote.quote)?int64(this.quote.shortage)>0n:int64(this.quote.balance.available)===0n)))return;
-        if(this.quote.quote.usage_offer||isCnyPrice(this.quote.quote)){
-          const input=this.input,quote=this.quote;
-          if(!await confirmCnyTask('确认募集书任务费用',quote.quote!,`按已保存材料与要求执行，输入版本 ${input.input_revision}。本次仅处理所确认的目标和范围，生成工作稿。`))return;
-          if(!this.active||this.input?.input_hash!==input.input_hash||this.quote!==quote){this.message='材料或报价已变化，请重新核对。';return;}
-        }
       }
       await this.execute();
     } finally { this.starting = false; this.render(); }

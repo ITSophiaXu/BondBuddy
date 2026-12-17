@@ -23,7 +23,7 @@ async function expectLocal(page:Page,siteIds=preparedDraft().site_ids){
   for(const subject of originalSubjects().filter(subject=>subject.kind==='company'))for(const field of ['province','city'] as const)await expect(page.locator(`[data-region="${subject.id}"][data-field="${field}"]`)).toHaveValue(subject[field]);
 }
 async function expectPending(page:Page){await expect(page.locator('#integrity-recovery')).toBeVisible();await expect(page.locator('#integrity-retry-pending')).toBeEnabled();}
-async function start(page:Page){await page.locator('[name=integrity-site][value=tax]').check();await page.locator('#integrity-start').click();await expect(page.locator('#integrity-confirm')).toBeVisible();await page.locator('#integrity-confirm').click();}
+async function start(page:Page){await page.locator('[name=integrity-site][value=tax]').check();await page.locator('#integrity-start').click();await expect(page.locator('#integrity-confirm')).toHaveCount(0);}
 async function freeExport(page:Page){await page.locator('#integrity-export').click();await expect(page.locator('#integrity-export-free-confirm')).toBeVisible();await page.locator('#integrity-export-free-confirm').click();}
 async function openEvidence(page:Page,index=0,siteId='credit-china'){
   const button=evidenceButton(page,index,siteId);await button.locator('xpath=ancestor::details').evaluate((element:HTMLDetailsElement)=>{element.open=true;});await button.click();await expect(page.locator('#integrity-evidence-form')).toBeVisible();
@@ -114,14 +114,18 @@ test('free export requires explicit confirmation and freezes all current evidenc
   expect(state.checks).toEqual([]);expect(state.drafts).toEqual([]);expect(historicalRounds(state)).toEqual(history);
 });
 
-test('a paid new check confirms 5,000 and freezes the whole adopted roster without inheriting old findings',async({page})=>{
-  const state=await open(page),history=historicalRounds(state);await adopt(page);await page.locator('[name=integrity-site][value="tax"]').check();const expected={...preparedDraft(),site_ids:[...preparedDraft().site_ids,'tax']};await page.locator('#integrity-start').click();await expect(modal(page)).toContainText('5,000');for(const subject of originalSubjects())await expect(modal(page)).toContainText(subject.name);expect(writes(state)).toEqual([]);
-  await page.locator('#integrity-confirm').click();await expect.poll(()=>state.checks.length).toBe(1);expect(state.drafts).toEqual([{expected_revision:10,draft:expected}]);expect(state.checks[0]).toEqual({request_id:expect.any(String),expected_revision:11,price_version:INTEGRITY_PRICE.version,expected_points:5000});
+test('one click starts a paid check and freezes the whole roster without displaying the reservation',async({page})=>{
+  const state=await open(page),history=historicalRounds(state);await adopt(page);await page.locator('[name=integrity-site][value="tax"]').check();const expected={...preparedDraft(),site_ids:[...preparedDraft().site_ids,'tax']};await expect(page.locator('.pf-footer')).not.toContainText(/5,000|积分|预留/);await page.locator('#integrity-start').click();await expect(modal(page)).toHaveCount(0);
+  await expect.poll(()=>state.checks.length).toBe(1);expect(state.drafts).toEqual([{expected_revision:10,draft:expected}]);expect(state.checks[0]).toEqual({request_id:expect.any(String),expected_revision:11,price_version:INTEGRITY_PRICE.version,expected_points:INTEGRITY_PRICE.points});
   const accepted=[...state.accepted.values()][0];expect(accepted.round.manifest.draft).toEqual(expected);expect(accepted.round.manifest.records).toEqual([]);expect(accepted.round.manifest.evidence_ids).toEqual([]);expect(historicalRounds(state)).toEqual(history);expect(state.manuals).toEqual([]);expect(state.exports).toEqual([]);
+  await expect(page).toHaveURL(new RegExp('run='+accepted.round.run_id));await expect(page.locator('main')).not.toContainText(/预留|5,000/);expect(accepted.round.reserved_points).toBe(INTEGRITY_PRICE.points);
 });
 
-test('cancelling the paid confirmation performs no save, query, export or upload',async({page})=>{
-  const state=await open(page);await adopt(page);await page.locator('[name=integrity-site][value=tax]').check();await page.locator('#integrity-start').click();await modal(page).locator('[data-close]').click();await expectLocal(page,[...preparedDraft().site_ids,'tax']);expect(writes(state)).toEqual([]);
+test('repeated start clicks while saving submit only one check',async({page})=>{
+  const state=await open(page);await adopt(page);await page.locator('[name=integrity-site][value=tax]').check();let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/integrity/draft',async route=>{await hold;await route.fallback();});
+  await page.locator('#integrity-start').evaluate((button:HTMLButtonElement)=>{button.click();button.click();});await expect(page.locator('#integrity-start')).toBeDisabled();expect(state.checks).toEqual([]);await expect(modal(page)).toHaveCount(0);
+  release();await expect.poll(()=>state.checks.length).toBe(1);expect(state.drafts).toHaveLength(1);
 });
 
 test('local storage persistence failure blocks execution before any draft or paid POST',async({page})=>{
@@ -183,9 +187,9 @@ test('a matching-looking unrelated check is never treated as an unknown paid rec
   page.on('dialog',dialog=>void dialog.accept());await page.reload();await expectPending(page);expect(state.checks).toHaveLength(1);expect(state.accepted.size).toBe(0);
 });
 
-for(const code of ['CREDITS_INSUFFICIENT','INPUT_REVISION_CONFLICT','QUOTE_CHANGED'] as const)test(`definitive ${code} rejection retains preparation and requires another explicit 5,000 confirmation`,async({page})=>{
+for(const code of ['CREDITS_INSUFFICIENT','INPUT_REVISION_CONFLICT','QUOTE_CHANGED'] as const)test(`definitive ${code} rejection retains preparation until the next start click`,async({page})=>{
   const state=await open(page);await adopt(page);state.rejectCheck=code;await start(page);await expect.poll(()=>state.checks.length).toBe(1);await expect(page.locator('#integrity-retry-pending')).toHaveCount(0);await expect(page.locator('#integrity-preparation-controls')).toHaveJSProperty('disabled',false);await expectLocal(page,[...preparedDraft().site_ids,'tax']);
-  if(await modal(page).isVisible())await modal(page).locator('[data-close]').click();expect(state.accepted.size).toBe(0);await page.locator('#integrity-start').click();await expect(page.locator('#integrity-confirm')).toBeVisible();expect(state.checks).toHaveLength(1);await page.locator('#integrity-confirm').click();await expect.poll(()=>state.checks.length).toBe(2);expect(state.checks[1].expected_points).toBe(5000);
+  expect(state.accepted.size).toBe(0);await page.locator('#integrity-start').click();await expect(modal(page)).toHaveCount(0);await expect.poll(()=>state.checks.length).toBe(2);expect(state.checks[1].expected_points).toBe(INTEGRITY_PRICE.points);
 });
 
 test('an export evidence conflict does not silently modify or replay its original confirmation body',async({page})=>{

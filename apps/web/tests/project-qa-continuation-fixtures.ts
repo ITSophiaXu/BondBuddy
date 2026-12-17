@@ -129,8 +129,8 @@ export async function install(page:Page,state=fixture()){
           const answer=b as AnswerRequest;
           if(state.rejectAnswer){const code=state.rejectAnswer;state.rejectAnswer=undefined;return problem(route,code==='CREDITS_INSUFFICIENT'?402:409,code);}
           if(answer.expected_revision!==state.workspace.revision)return problem(route,409,'INPUT_REVISION_CONFLICT');
-          expect(answer.expected_points).toBe(state.workspace.draft.source?PROJECT_QA_LIST_PRICE.points:state.workspace.draft.questions.length*PROJECT_QA_PRICE.points);
-          expect(answer.price_version).toBe(state.workspace.draft.source?PROJECT_QA_LIST_PRICE.version:PROJECT_QA_PRICE.version);
+          expect(answer.expected_points).toBe(state.workspace.draft.source?PROJECT_QA_LIST_PRICE.points:state.workspace.draft.questions.length*LEGACY_PROJECT_QA_PRICE.points);
+          expect(answer.price_version).toBe(state.workspace.draft.source?PROJECT_QA_LIST_PRICE.version:LEGACY_PROJECT_QA_PRICE.version);
         }
         const accepted=queued(state,b,operation);state.accepted.set(key,accepted);
         if(drop==='after')return route.abort('connectionreset');
