@@ -26,6 +26,8 @@ test('only the source card changes: confirmations persist, unsupported answers b
   await card.locator('[data-source-field="market"]').selectOption('szse');
   await card.locator('[data-source-field="same_offering"][value="true"]').check();
   await expect(card.locator('[data-source-field="offering"]')).toHaveValue('private');
+  await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+  await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
   await expect(page.locator('#save-state')).toHaveText('已保存');
   await expect(page.locator('#execute-input')).toBeEnabled();
   await page.reload();
@@ -44,6 +46,8 @@ test('only the source card changes: confirmations persist, unsupported answers b
     }
     await page.setViewportSize({width:1440,height:1100});
   }
+  await card.locator('[data-source-field="same_offering"][value="false"]').check();
+  await expect(card.locator('[data-source-field="offering"]')).toBeVisible();
   await card.locator('[data-source-field="offering"]').selectOption('public');
   await card.locator('[data-source-field="same_offering"][value="true"]').check();
   await expect(page.locator('#execute-input')).toBeDisabled();
@@ -79,7 +83,12 @@ test('card prototype follows the same supported and unavailable answer states',a
   await card.locator('[data-source-field="relation"][value="same_issuer"]').check();
   await card.locator('[data-source-field="same_offering"][value="true"]').check();
   await expect(card.locator('[data-source-required-message]')).toHaveText('原稿信息已填写完整。');
-  if(process.env.BB_UPDATE_SCOPE_EVIDENCE)await card.screenshot({path:join(process.env.BB_UPDATE_SCOPE_EVIDENCE,'prototype-supported.png')});
+  await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+  await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
+  if(process.env.BB_UPDATE_SCOPE_EVIDENCE)for(const width of [1440,390]){
+    await page.setViewportSize({width,height:1100});
+    await card.screenshot({path:join(process.env.BB_UPDATE_SCOPE_EVIDENCE,`prototype-supported-${width}.png`)});
+  }
 });
 
 test('active update retains stop and status without a pause control',async({page})=>{
