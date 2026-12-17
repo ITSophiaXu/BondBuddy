@@ -45,11 +45,11 @@ export function evidence():IntegrityEvidence[]{return [
   {id:'synthetic-evidence-old',created_at:oldTime,request_id:'synthetic-evidence-request-old',subject_id:'company-a',site_id:'credit-china',queried_at:oldTime,url:'https://www.creditchina.gov.cn/',note:'旧版已包含的合成人工证据。',conclusion:'unresolved',material:structuredClone(oldPin)},
   {id:'synthetic-evidence-new',created_at:now,request_id:'synthetic-evidence-request-new',subject_id:'company-b',site_id:'local-tax',queried_at:now,url:resolveIntegritySite(INTEGRITY_SITES.find(site=>site.id==='local-tax')!,historicalDraft().subjects[1]).links[0].url,note:'旧版底稿生成后新增，尚未进入旧导出。',conclusion:'no_records',material:structuredClone(imagePin),registration:{province:'广东',city:'深圳'}}
 ];}
-function manifest(operation:'check'|'export',draft=historicalDraft()):IntegrityInput{return {version:'integrity-round-v1',operation,round_id:checkId,project_name:'合成诚信核查项目',draft,price_version:INTEGRITY_PRICE.version,points:operation==='check'?5000:0,records:operation==='export'?records():[],evidence_ids:operation==='export'?['synthetic-evidence-old']:[],collector:'official-browser-v1'};}
+function manifest(operation:'check'|'export',draft=historicalDraft()):IntegrityInput{return {version:'integrity-round-v1',operation,round_id:checkId,project_name:'合成诚信核查项目',draft,price_version:INTEGRITY_PRICE.version,points:operation==='check'?INTEGRITY_PRICE.points:0,records:operation==='export'?records():[],evidence_ids:operation==='export'?['synthetic-evidence-old']:[],collector:'official-browser-v1'};}
 function completed(operation:'check'|'export'):IntegrityRound{
   const runId=operation==='check'?checkId:exportId;
   return {run_id:runId,round_id:checkId,operation,sequence:operation==='check'?1:2,state:'succeeded',stage:null,created_at:oldTime,manifest:manifest(operation),records:records(),evidence:evidence(),
-    artifact_id:`${runId}-company-word`,artifacts:[{kind:'company',artifact_id:`${runId}-company-word`,artifact_version:operation==='check'?1:2},{kind:'person',artifact_id:`${runId}-person-word`,artifact_version:operation==='check'?1:2}],charged_points:operation==='check'?5000:0,reserved_points:0};
+    artifact_id:`${runId}-company-word`,artifacts:[{kind:'company',artifact_id:`${runId}-company-word`,artifact_version:operation==='check'?1:2},{kind:'person',artifact_id:`${runId}-person-word`,artifact_version:operation==='check'?1:2}],charged_points:operation==='check'?INTEGRITY_PRICE.points:0,reserved_points:0};
 }
 function project(id:string):Dto<'ProjectResponse'>{return {project_id:id,name:id===projectId?'合成诚信核查项目':'另一个合成诚信项目',kind:'generation',issuer_name:'合成发行人有限公司',market:'sse',offering:'private',draft_revision:3,input_revision:null,input_hash:null,updated_at:now};}
 export function material(pin:M4MaterialPin,filename:string,mediaType:Dto<'MaterialResponse'>['media_type']):Dto<'MaterialResponse'>{return {material_id:pin.material_id,material_version:pin.material_version,upload_id:`${pin.material_id}-upload-${pin.material_version}`,role:'other',filename,media_type:mediaType,byte_size:2048,sha256:pin.sha256,state:'persisted',persisted_at:oldTime,error:null};}
@@ -77,7 +77,7 @@ function queued(state:State,body:CheckRequest|ExportRequest,operation:'check'|'e
   const sequence=Math.max(...state.workspace.rounds.map(round=>round.sequence))+1,runId=`synthetic-integrity-${operation}-${sequence}`;
   const check=state.workspace.rounds.find(round=>round.run_id===roundId&&round.operation==='check');
   const input:IntegrityInput=operation==='check'?{...manifest('check',structuredClone(state.workspace.draft)),round_id:runId}:{...structuredClone(check!.manifest),operation:'export',points:0,records:structuredClone(check!.records),evidence_ids:[...(body as ExportRequest).expected_evidence_ids]};
-  const round:IntegrityRound={run_id:runId,round_id:input.round_id,operation,sequence,state:'queued',stage:'queued',created_at:now,manifest:input,records:[],evidence:operation==='export'?structuredClone(check!.evidence):[],artifact_id:null,artifacts:[],reserved_points:operation==='check'?5000:0,charged_points:0};
+  const round:IntegrityRound={run_id:runId,round_id:input.round_id,operation,sequence,state:'queued',stage:'queued',created_at:now,manifest:input,records:[],evidence:operation==='export'?structuredClone(check!.evidence):[],artifact_id:null,artifacts:[],reserved_points:operation==='check'?INTEGRITY_PRICE.points:0,charged_points:0};
   const generic:Dto<'RunResponse'>={run_id:runId,execution_request_id:`integrity${operation==='export'?'-export':''}:${body.request_id}`,project_id:projectId,input_revision:100+sequence,input_hash:sha(JSON.stringify(input)),channel:'production',test_grant_id:null,uncovered_items:[],state:'queued',stage:'queued',event_cursor:0,billing_mode:'fixed_credits',reservation_id:operation==='check'?`synthetic-reservation-${sequence}`:null,artifact_id:null,prompt_snapshot_ref:null,updated_at:now};
   state.workspace.rounds.unshift(round);return {body:structuredClone(body),round,generic,...(roundId?{checkId:roundId}:{})};
 }
@@ -128,7 +128,7 @@ export async function install(page:Page,state=fixture()){
         if(drop==='before')return route.abort('connectionreset');
         if(operation==='check'){
           if(state.rejectCheck){const code=state.rejectCheck;state.rejectCheck=undefined;return problem(route,code==='CREDITS_INSUFFICIENT'?402:409,code);}
-          expect((b as CheckRequest).expected_points).toBe(5000);expect((b as CheckRequest).price_version).toBe(INTEGRITY_PRICE.version);
+          expect((b as CheckRequest).expected_points).toBe(INTEGRITY_PRICE.points);expect((b as CheckRequest).price_version).toBe(INTEGRITY_PRICE.version);
           if((b as CheckRequest).expected_revision!==state.workspace.revision)return problem(route,409,'INPUT_REVISION_CONFLICT');
         }else{
           const check=state.workspace.rounds.find(round=>round.run_id===exportMatch![1]&&round.operation==='check');if(!check)return problem(route,404,'NOT_FOUND');

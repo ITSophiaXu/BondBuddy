@@ -28,6 +28,8 @@ test('current all/group selections total 54, including 6 basic credit items', as
   await expect(page.locator('[name=integrity-site]')).toHaveCount(54);
   await page.locator('[data-site-group="基础征信"]').check();
   await expect(page.locator('[name=integrity-site]:checked')).toHaveCount(6);
+  await expect(page.locator('#integrity-ext-modal-dismiss')).toBeVisible();
+  await page.locator('#integrity-ext-modal-dismiss').click();
   await page.locator('#integrity-all').click();
   await expect(page.locator('#integrity-site-count')).toHaveText('（已选 54 个）');
   await expect(page.locator('[name=integrity-site][value="nfra"]')).toBeChecked();
