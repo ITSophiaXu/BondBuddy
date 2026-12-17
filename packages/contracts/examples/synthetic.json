@@ -92,15 +92,15 @@
       "value": { "filename": "synthetic-scan.jpeg", "media_type": "image/jpeg", "byte_size": 1024, "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "role": "notes" }
     },
     {
-      "name": "invalid-unsupported-doc-request",
+      "name": "upload-legacy-doc-request",
       "schema": "UploadCreateRequest",
-      "valid": false,
+      "valid": true,
       "value": { "filename": "legacy.doc", "media_type": "application/msword", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "role": "historical" }
     },
     {
-      "name": "invalid-unsupported-xls-request",
+      "name": "upload-legacy-xls-request",
       "schema": "UploadCreateRequest",
-      "valid": false,
+      "valid": true,
       "value": { "filename": "legacy.xls", "media_type": "application/vnd.ms-excel", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "role": "audit" }
     },
     {
