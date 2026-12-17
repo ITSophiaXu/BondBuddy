@@ -24,7 +24,7 @@
   const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
   const SEARCH_HINT_RE = /search|query|keyword|kw|wd|q\b|name|entname|company|subject|企业|主体|名称|关键字|关键词|搜索|查询/i;
   const SUBMIT_HINT_RE = /search|query|submit|搜索|查询|检索|查一下|确定/i;
-  const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage|»|>)$/i;
+  const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage)[>»\s]*$|^[>»]$/i;
 
   function compactText(value) {
     return String(value || '').replace(/\s+/g, '').trim();
