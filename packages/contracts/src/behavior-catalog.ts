@@ -3532,6 +3532,10 @@ export const BEHAVIOR_CONTROLS = {
     "label": "下载 DOC 原件",
     "source": "prospectus-panel"
   },
+  "prospectus-panel.a-052": {
+    "label": "下载 DOC 原件",
+    "source": "prospectus-panel"
+  },
   "prospectus-panel.button-001": {
     "label": "上传历史／参考稿",
     "source": "prospectus-panel"

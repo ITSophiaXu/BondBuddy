@@ -69,7 +69,7 @@ export async function requestUploadConfirmation(pool:Pool,blobs:PrivateBlobs,own
     const outbox=uid();
     await client.query(`INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,'upload',$3,'upload.complete_requested',$4)`,[outbox,owner,uploadId,{project_id:projectId,upload_id:uploadId,request_id:requestId,trace_id:traceId}]);
     const excepted=uploadInspectionExceptionMatches(inspectionException,{ownerUserId:owner,projectId,role:u.role,byteSize:b.byte_size,sha256:b.sha256,mediaType:u.declared_media_type});
-    return (await client.query(`INSERT INTO bb_upload_confirmations(upload_id,owner_user_id,project_id,outbox_id,object_key,sha256,byte_size,inspection_excepted,upload_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[uploadId,owner,projectId,outbox,u.object_key,b.sha256,b.byte_size,excepted,{object_key:u.object_key,role:u.role,filename:u.filename,declared_media_type:u.declared_media_type,upload_transport:u.upload_transport}])).rows[0];
+    return (await client.query(`INSERT INTO bb_upload_confirmations(upload_id,owner_user_id,project_id,outbox_id,object_key,sha256,byte_size,inspection_excepted,upload_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[uploadId,owner,projectId,outbox,u.object_key,b.sha256,b.byte_size,excepted,{object_key:u.object_key,role:u.role,filename:u.filename,declared_media_type:u.declared_media_type,upload_transport:u.upload_transport,conversion_target:u.conversion_target}])).rows[0];
   });
   if(c.state==='failed')throw restoreError(c.error);
   if(c.state!=='completed')return {statusCode:202 as const,body:pending(uploadId,c.upload_identity?.declared_media_type==='application/msword')};

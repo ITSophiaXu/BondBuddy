@@ -85,3 +85,11 @@ test('supplement-first journal preserves material pins before a source and throu
  const source=qaUploadEnvelope('owner','project','source',staged,[{...declaration('questions.pdf'),media_type:'application/pdf'}]);source.items[0].material={...material(),material_id:'questions',filename:'questions.pdf',media_type:'application/pdf'};source.items[0].applied=true;
  const ready=qaUploadExpected(source);assert.deepEqual(ready.draft.materials,staged.draft.materials);assert.equal(ready.draft.requirements,initial.draft.requirements);assert.equal(ready.pending,undefined);
 });
+
+for(const kind of ['source','supplement'] as const)test('converted QA '+kind+' receipt restores the canonical pin and rejects mismatched source identity',()=>{
+ const e=qaUploadEnvelope('owner','project',kind,base(),[declaration('original.doc')]),store=new Store(),journal=new QaUploadJournal('owner','project',store);assert.equal(journal.save(e,null).status,'valid');
+ const m:Dto<'MaterialResponse'>={...material(),filename:'original.docx',media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',sha256:'b'.repeat(64),byte_size:120,source_document:{filename:'original.doc',media_type:'application/msword',sha256:'a'.repeat(64),byte_size:88,converter_version:'legacy-docx-v1'}};
+ const next=structuredClone(e);next.items[0].material=m;next.items[0].applied=true;assert.equal(journal.save(next,e).status,'valid');const restored=new QaUploadJournal('owner','project',store).readAll();assert.equal(restored.status,'valid');
+ if(restored.status==='valid'){const expected=qaUploadExpected(restored.value[0]),asset=kind==='source'?expected.draft.source:expected.draft.materials[0];assert.equal(asset?.pin.sha256,m.sha256);}
+ const corrupt=structuredClone(next);corrupt.items[0].material!.source_document!.sha256='c'.repeat(64);assert.equal(journal.save(corrupt,next).status,'invalid');
+});

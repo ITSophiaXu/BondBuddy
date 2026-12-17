@@ -1,10 +1,10 @@
 # Legacy DOC upload conversion
 
-Issue #2059. Only new DOC uploads in update projects are converted. QA retains its separate DOC/XLS rejection policy. XLS conversion is outside this change.
+Issue #2059. New DOC uploads in update and QA projects are converted. QA question lists, adopted prospectuses and supplements all use the conversion lane; core saved inputs still require validated DOCX. QA uploads set immutable `conversion_target=docx` for DOC, including QA attached to another project kind; unrelated upload clients retain their prior behavior. XLS conversion is outside this change.
 
 ## Runtime and release order
 
-1. Apply additive migration `0188_legacy_doc_conversion.sql` before replacing application processes. It adds provenance and conversion-cache columns and extends reuse/tombstone guards. Existing materials are not rewritten.
+1. Apply additive migrations `0188_legacy_doc_conversion.sql` and `0189_upload_doc_conversion_target.sql` before replacing application processes. It adds provenance and conversion-cache columns and extends reuse/tombstone guards. Existing materials are not rewritten.
 2. Build API and worker from the same commit using `deploy/m1/Dockerfile`. Both need LibreOffice Writer and `olefile==0.47`. API uses Python from `/opt/template-preview/bin`; worker uses its existing Python environment. `BB_LEGACY_DOC_PYTHON` can explicitly select Python; otherwise the converter uses `BONDBUDDY_WORD_PYTHON` or `python3` from PATH.
 3. Run the existing confirmation consumer with `BB_UPLOAD_CONFIRMATION_ENABLED=1`. The split main deployment already supplies a disk-backed `BB_UPLOAD_SPOOL_DIR` and spool budget. Keep this directory off RAM-backed `/tmp`. No model job or model credentials are needed to convert a file.
 4. Update web after the API and confirmation consumer are ready. Verify a DOC becomes a usable DOCX and is only then adopted as a historical source. Download both identities, refresh during confirmation, and exercise an invalid DOC. Preserve #2022's financial format restrictions and section-level format help when integrating its unmerged commits.

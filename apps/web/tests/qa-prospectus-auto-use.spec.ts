@@ -8,7 +8,7 @@ import {oldArtifact,newMaterial,projectId,now,assertFixture} from './project-qa-
 
 // Real QA page and upload client, synthetic HTTP only; no model, database or billing.
 const filename='合成本项目募集说明书.docx';
-async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;conflict?:boolean;failUpload?:boolean;inline?:boolean}={}){
+async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;conflict?:boolean;failUpload?:boolean;inline?:boolean;convertDoc?:boolean}={}){
  const s=fixture();s.allowUploads=true;
  const old=structuredClone(s.workspace.prospectus!);
  s.workspace.draft.materials=options.first?[structuredClone(newMaterial)]:[structuredClone(oldArtifact),structuredClone(newMaterial)];
@@ -20,11 +20,15 @@ async function setup(page:Page,options:{first?:boolean;dropSelection?:boolean;co
  await install(page,s);
  await page.route('**/materials/uploads/*/complete',async r=>{
   if(failUpload){return r.fulfill({status:503,json:{code:'DATA_UNAVAILABLE'}});}
+  if(options.convertDoc&&s.uploadMaterial?.media_type==='application/msword'){
+   const raw=s.uploadMaterial;s.uploadMaterial={...raw,filename:raw.filename.replace(/\.doc$/i,'.docx'),media_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',sha256:'b'.repeat(64),byte_size:120,source_document:{filename:raw.filename,media_type:'application/msword',sha256:raw.sha256,byte_size:raw.byte_size,converter_version:'legacy-docx-v1'}};
+   const m=s.uploadMaterial;s.workspace.materials.push({filename:m.filename,source_document:m.source_document,asset:{kind:'material',pin:{source_project_id:projectId,material_id:m.material_id,material_version:m.material_version,sha256:m.sha256}}});return r.fulfill({json:m});
+  }
   return r.fallback();
  });
  await page.route(`**/api/v1/projects/${projectId}/prospectus-versions**`,async r=>{
   const m=s.uploadMaterial;
-  if(m&&!versions.versions.some(v=>v.material_id===m.material_id))versions.versions.unshift({version_id:'prospectus-new',sequence:5,origin:'upload',filename:m.filename,sha256:m.sha256,created_at:now,material_id:m.material_id,material_version:m.material_version,artifact_id:null,artifact_version:null,revision_artifact_id:null,run_id:null});
+  if(m&&!versions.versions.some(v=>v.material_id===m.material_id))versions.versions.unshift({...(m.source_document?{source_document:m.source_document}:{}),version_id:'prospectus-new',sequence:5,origin:'upload',filename:m.filename,sha256:m.sha256,created_at:now,material_id:m.material_id,material_version:m.material_version,artifact_id:null,artifact_version:null,revision_artifact_id:null,run_id:null});
   if(r.request().method()==='POST'){
    const request=r.request().postDataJSON();selections.push(request);
    const receipt=receipts.get(request.request_id);if(receipt)return r.fulfill({json:receipt});
@@ -147,4 +151,11 @@ test('inline QA prospectus failure retries the original upload without opening a
  const x=await setup(page,{first:true,inline:true,failUpload:true});await page.locator('#qa-prospectus-upload').setInputFiles({name:filename,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('Synthetic upload retry only.')});
  await expect(page.locator('#save-prospectus-version')).toBeEnabled({timeout:15000});await expect(page.locator('#qa-prospectus-inline-upload .material-file-row')).toBeVisible();await expect(page.locator('.qa-modal:visible')).toHaveCount(0);expect(x.selections).toEqual([]);
  x.resumeUpload();await page.locator('#save-prospectus-version').click();await selected(page);expect(x.s.uploads).toHaveLength(1);expect(x.s.uploadBytes).toBe(1);expect(x.selections).toHaveLength(1);
+});
+
+for(const width of [1440,390])test('DOC prospectus becomes a canonical QA source and retains original download '+width,async({page})=>{
+ await page.setViewportSize({width,height:1000});const x=await setup(page,{first:true,inline:true,convertDoc:true});
+ await page.locator('#qa-prospectus-upload').setInputFiles({name:filename.replace('.docx','.doc'),mimeType:'application/msword',buffer:Buffer.from('Synthetic DOC transport, conversion is mocked')});await selected(page);
+ await expect(page.locator('.qa-prospectus-row').getByRole('link',{name:'下载 DOC 原件'})).toBeVisible();expect(x.s.workspace.prospectus!.asset.pin.sha256).toBe('b'.repeat(64));
+ await page.locator('#qa-save').click();await expect.poll(()=>x.s.drafts.length).toBe(1);await page.reload();await expect(page.locator('.qa-prospectus-row').getByRole('link',{name:'下载转换稿'})).toBeVisible();expect(x.s.answers).toEqual([]);expect(x.s.prepares).toEqual([]);expect(x.s.uploads).toHaveLength(1);
 });

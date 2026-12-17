@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from 'pg';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Static} from '@sinclair/typebox';
 import {QA_HISTORY_CAPABILITY,PROJECT_QA_LIST_PRICE,LEGACY_PROJECT_QA_PRICE,OUTCOME_PRICE_VERSION,isOutcomePriceVersion,qaSchemas,qaProspectusIssue,qaCoreDocumentIssue,type QaDraft,type QaInput,type QaResult,type QaWorkspace,type QaQuestion} from '@bondbuddy/contracts';
-import {project,transaction,uid,conflict,Problem,date,assertCanonicalBusinessRunIdle} from './data.js';
+import {materialSourceDto,project,transaction,uid,conflict,Problem,date,assertCanonicalBusinessRunIdle} from './data.js';
 import {inputManifestHash} from './production-rule-pin.js';
 import {creditBalanceExact,lockCreditAccount,reserveCreditLots} from './billing.js';
 import {enqueue} from './queue.js';
@@ -21,7 +21,7 @@ export async function qaMaterials(db:Db,owner:string,id:string){
  const rows=(await db.query(`SELECT m.* FROM bb_material_versions m WHERE m.owner_user_id=$1 AND m.deleted_at IS NULL AND NOT m.internal_template
  AND NOT EXISTS(SELECT 1 FROM bb_project_qa_runs q WHERE q.owner_user_id=m.owner_user_id AND q.manifest#>>'{source,asset,pin,material_id}'=m.id) AND m.project_id IN(SELECT members.id FROM bb_projects p CROSS JOIN LATERAL(${memberProjectsSql('p')}) members WHERE p.owner_user_id=$1 AND p.id=$2)
  ORDER BY m.persisted_at DESC,m.id LIMIT 300`,[owner,id])).rows;
- const materials:QaInput['materials']=rows.map(m=>({filename:m.filename,asset:{kind:'material',pin:{source_project_id:m.project_id,material_id:m.id,material_version:m.version,sha256:m.sha256.trim()}}}));
+ const materials:QaInput['materials']=rows.map(m=>({...(m.source_document?{source_document:materialSourceDto(m.source_document)}:{}),filename:m.filename,asset:{kind:'material',pin:{source_project_id:m.project_id,material_id:m.id,material_version:m.version,sha256:m.sha256.trim()}}}));
  const current=await projectFileSource(db,owner,id);
  if(current&&!materials.some(m=>inputManifestHash(m.asset)===inputManifestHash(current.asset)))materials.unshift({filename:current.filename,asset:current.asset});
  return materials;
