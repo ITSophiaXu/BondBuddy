@@ -472,7 +472,8 @@ export class ProjectExecution {
     }
     this.conversation.setEditingVisible(!editsFrozen && !this.restoring && !activeRun && (!this.run || this.nextRequested));
     this.actions.closest('.authoring-actions')?.classList.toggle('is-preparing', !this.restoring && !activeRun && (!this.run || this.nextRequested));
-    const modeLabel = nafmiiUpdateLabel(resolveNafmiiUpdate(this.draft.fields.market, this.draft.fields.update_details).plan);
+    const choice=this.draft.fields.update_details.nafmii_update;
+    const modeLabel = this.draft.fields.market==='nafmii'&&choice?.version==='nafmii-update-v2'&&choice.update_mode==='chapter_eight'?'第八章简易更新':nafmiiUpdateLabel(resolveNafmiiUpdate(this.draft.fields.market, this.draft.fields.update_details).plan);
     const modeNode = document.querySelector<HTMLElement>('[data-update-mode-label]'); if (modeNode) modeNode.textContent = this.run && !this.nextRequested ? '募集书更新' : modeLabel;
     const block = this.startBlock(), blocked = block.reason;
     this.button('complete-source-information').hidden = !block.sourceGap || !this.materialsEditable;

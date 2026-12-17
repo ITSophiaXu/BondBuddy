@@ -62,7 +62,7 @@ export function nafmiiMaterialIssue(market:string|null,value:NafmiiUpdate|null|u
  if(market!=='nafmii'||value?.version!=='nafmii-update-v2'||value.plan.has_guarantee!==true)return '';
  if(!value.plan.guarantor_name?.trim())return '有担保时，请填写担保人名称。';
  if(!materials.some(m=>m.role==='guarantorMaterials'&&!m.deleted_at&&(m.state===undefined||m.state==='persisted'))||!value.plan.guarantor_audit_confirmed)
-  return '有担保时，须在“担保人财务、评级及资质材料”上传本报告期审计报告（含附注），并在项目信息中确认。';
+  return '有担保时，须在“担保人财务、评级及资质材料”上传本报告期审计报告（含附注），并在对应材料下方确认。';
  return '';
 }
 export function nafmiiUpdateLabel(plan:NafmiiUpdatePlan|null|undefined):string{return plan?.mode==='chapter_eight'?'第八章简易更新':'全文更新';}

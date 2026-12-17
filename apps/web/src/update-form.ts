@@ -192,7 +192,14 @@ export function revealUpdateFormErrors(form: HTMLFormElement, value: ProjectCrea
 export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCreate) => void, initialDetails?: UpdateDetails) {
   if (initialDetails) retainedDetails.set(form, structuredClone(initialDetails));
   originalTarget.set(form, targetKey(readUpdateForm(form)));
-  const emit = () => {
+  const emit = (fieldName?:string) => {
+    const details=retainedDetails.get(form),n=details?.nafmii_update;
+    if(details&&n?.version==='nafmii-update-v2'){
+      const periodChanged=['reporting_year','reporting_quarter'].includes(fieldName??'');
+      const baseline=periodChanged||['market','offering','nafmii_project_stage','nafmii_update_mode'].includes(fieldName??'');
+      const guarantor=periodChanged||['nafmii_has_guarantee','nafmii_guarantor_name'].includes(fieldName??'');
+      if(baseline||guarantor)retainedDetails.set(form,{...details,nafmii_update:{...n,latest_baseline_confirmed:baseline?false:n.latest_baseline_confirmed,plan:{...n.plan,guarantor_audit_confirmed:guarantor?false:n.plan.guarantor_audit_confirmed}}});
+    }
     const value = readUpdateForm(form);
     syncNafmiiUpdate(form, value);
     const preview = form.querySelector<HTMLOutputElement>('#generated-project-name');
@@ -213,13 +220,10 @@ export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCr
     if (event.target instanceof HTMLElement) revealErrorGroup(event.target);
     revealUpdateFormErrors(form, readUpdateForm(form), false);
   }, true);
-  form.addEventListener('input', event => { if (!(event as InputEvent).isComposing) emit(); });
-  form.addEventListener('compositionend', emit);
+  form.addEventListener('input', event => { if (!(event as InputEvent).isComposing) emit((event.target as HTMLInputElement).name); });
+  form.addEventListener('compositionend', event=>emit((event.target as HTMLInputElement).name));
   form.addEventListener('change', event => {
     const target = event.target as HTMLInputElement;
-    if (['nafmii_project_stage','nafmii_update_mode','reporting_year','reporting_quarter'].includes(target.name))
-      form.querySelector<HTMLInputElement>('[name="nafmii_latest_baseline"]')!.checked = false;
-    if (target.name === 'nafmii_has_guarantee') form.querySelector<HTMLInputElement>('[name="nafmii_guarantor_audit_confirmed"]')!.checked = false;
     if (target.name === 'market') {
       const result = changeMarket(readUpdateForm(form), marketValue(target.value));
       const select = form.querySelector<HTMLSelectElement>('#offering')!;
@@ -228,7 +232,7 @@ export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCr
     }
     const value = readUpdateForm(form);
     if (target.hasAttribute('data-purpose')) form.querySelector(`[data-purpose-hint="${target.dataset.purpose}"]`)!.textContent = purposeHint(target.value as UpdateDetails['funding_uses'][number]['purpose']);
-    emit();
+    emit(target.name);
   });
   form.addEventListener('click', event => {
     const target = (event.target as HTMLElement).closest<HTMLButtonElement>('#add-purpose, [data-remove-purpose]');
