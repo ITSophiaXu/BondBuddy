@@ -90,10 +90,16 @@
   async function focusTab(tabId, windowId) {
     try {
       if (typeof windowId === 'number') {
-        await chrome.windows.update(windowId, { focused: true });
+        const win = await chrome.windows.get(windowId);
+        if (!win.focused) {
+          await chrome.windows.update(windowId, { focused: true });
+        }
       }
       if (typeof tabId === 'number') {
-        await chrome.tabs.update(tabId, { active: true });
+        const tab = await chrome.tabs.get(tabId);
+        if (!tab.active) {
+          await chrome.tabs.update(tabId, { active: true });
+        }
       }
     } catch {
       // Tab or window may have been closed.
@@ -145,15 +151,43 @@
     return nextPage;
   }
 
+  async function closeExtraTabsQuietly(session) {
+    const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
+    session.extraTabIds = [];
+    for (const tid of extras) {
+      if (typeof tid === 'number' && tid !== session.portalTabId) {
+        try {
+          await chrome.tabs.remove(tid);
+        } catch {
+          // Already closed.
+        }
+      }
+    }
+  }
+
   async function openCurrentJobTab(session) {
     const job = currentJobOf(session);
     if (!job) return;
-    const portalTab = await chrome.tabs.create({
-      url: job.url,
-      windowId: session.bondBuddyWindowId,
-      active: true,
-    });
-    session.portalTabId = portalTab.id;
+    await closeExtraTabsQuietly(session);
+
+    let reused = false;
+    if (typeof session.portalTabId === 'number') {
+      try {
+        await chrome.tabs.update(session.portalTabId, { url: job.url });
+        reused = true;
+      } catch {
+        session.portalTabId = null;
+      }
+    }
+    if (!reused) {
+      const portalTab = await chrome.tabs.create({
+        url: job.url,
+        windowId: session.bondBuddyWindowId,
+        active: true,
+      });
+      session.portalTabId = portalTab.id;
+    }
+
     session.autoFillAttempted = false;
     session.userIntervened = Boolean(job.requiresCooperation);
     session.captureCount = 0;
@@ -192,6 +226,7 @@
   }
 
   async function closePortalTabQuietly(session) {
+    await closeExtraTabsQuietly(session);
     if (typeof session.portalTabId !== 'number') return;
     const tabId = session.portalTabId;
     session.closingPortalTab = true;
@@ -212,9 +247,8 @@
     const lastUrl = session.lastUrl || job.url;
     const completedAt = new Date().toISOString();
 
-    await closePortalTabQuietly(session);
-
     if (session.mode === 'single') {
+      await closePortalTabQuietly(session);
       await setSession(null);
       if (skippedReason) {
         notifyBondBuddy(session.bondBuddyTabId, {
@@ -235,7 +269,7 @@
       return;
     }
 
-    // Batch mode
+    // Batch mode: reuse the SINGLE portalTabId across sites; only close & return to BondBuddy once at the end!
     if (skippedReason) {
       session.skippedCount = (session.skippedCount || 0) + 1;
       notifyBondBuddy(session.bondBuddyTabId, {
@@ -265,6 +299,7 @@
         skippedCount: session.skippedCount || 0,
         completedAt: new Date().toISOString(),
       };
+      await closePortalTabQuietly(session);
       await setSession(null);
       notifyBondBuddy(session.bondBuddyTabId, summary);
       await focusTab(session.bondBuddyTabId, session.bondBuddyWindowId);
@@ -347,10 +382,16 @@
     void (async () => {
       const session = await getSession();
       if (!session || typeof newTab.id !== 'number') return;
-      // Follow target="_blank" result tabs spawned from the managed portal tab (e.g. www.mofcom -> search.mofcom).
+      // Follow target="_blank" result tabs spawned from the managed portal tab (e.g. www.mofcom -> search.mofcom),
+      // tracking the previous tab in extraTabIds so only the single active portal tab stays open when advancing.
       if (newTab.openerTabId && newTab.openerTabId === session.portalTabId) {
         const candidateUrl = newTab.pendingUrl || newTab.url || '';
         if (!candidateUrl || isAllowedPortalUrl(candidateUrl)) {
+          const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
+          if (typeof session.portalTabId === 'number' && !extras.includes(session.portalTabId)) {
+            extras.push(session.portalTabId);
+          }
+          session.extraTabIds = extras;
           session.portalTabId = newTab.id;
           await setSession(session);
         }

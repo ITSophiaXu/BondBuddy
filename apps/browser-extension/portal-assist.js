@@ -154,7 +154,69 @@
         return el;
       }
     }
+    // Adjacent icon-only search trigger (e.g. MOFCOM homepage magnifying glass icon next to input).
+    const inputRect = input.getBoundingClientRect();
+    const inputCenterY = inputRect.top + inputRect.height / 2;
+    const iconCandidates = [...scope.querySelectorAll('button, a, span, i, img, svg, div[onclick]')];
+    for (const el of iconCandidates) {
+      if (el === input || !isVisible(el) || el.closest(`#${HOST_ID}`)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 80 || rect.height > 64) continue;
+      const centerY = rect.top + rect.height / 2;
+      if (Math.abs(centerY - inputCenterY) > Math.max(inputRect.height, 44)) continue;
+      const gapRight = rect.left - inputRect.right;
+      const gapLeft = inputRect.left - rect.right;
+      const adjacent = (gapRight >= -inputRect.width * 0.25 && gapRight <= 64) || (gapLeft >= -inputRect.width * 0.25 && gapLeft <= 64);
+      if (!adjacent) continue;
+      const tag = el.tagName.toLowerCase();
+      const attrs = `${el.id || ''} ${el.className || ''} ${el.getAttribute('src') || ''} ${el.getAttribute('alt') || ''}`;
+      if (
+        tag === 'button' ||
+        tag === 'a' ||
+        tag === 'i' ||
+        tag === 'svg' ||
+        tag === 'img' ||
+        el.hasAttribute('onclick') ||
+        /search|icon|btn|magnif|submit|query/i.test(attrs) ||
+        window.getComputedStyle(el).cursor === 'pointer'
+      ) {
+        return el;
+      }
+    }
     return null;
+  }
+
+  function submitSearchInput(input) {
+    const submitBtn = findSubmitButton(input);
+    if (submitBtn) {
+      submitBtn.click();
+      return true;
+    }
+    if (input.form) {
+      if (typeof input.form.requestSubmit === 'function') {
+        input.form.requestSubmit();
+      } else {
+        input.form.submit();
+      }
+      return true;
+    }
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    }
+    return false;
+  }
+
+  function focusCaptchaInputIfPresent() {
+    const candidates = document.querySelectorAll(
+      '#captchaValue, input[id*="captcha" i], input[name*="captcha" i], input[id*="yzm" i], input[name*="yzm" i], input[placeholder*="验证码"]',
+    );
+    for (const el of candidates) {
+      if (el instanceof HTMLInputElement && isVisible(el) && !el.disabled && !el.readOnly && !el.closest(`#${HOST_ID}`)) {
+        el.focus();
+        return true;
+      }
+    }
+    return false;
   }
 
   function findNextPageControl() {
@@ -331,16 +393,19 @@
     }
 
     if (blocker || userControlMode) {
-      // On cooperation sites, still click the search button when there is no upfront blocker (e.g. CSRC)
-      // so the slider/CAPTCHA modal pops up for the user, while keeping persistent user control!
+      // If there is NO CAPTCHA on the current page (e.g. MOFCOM homepage before redirecting to search.mofcom.gov.cn,
+      // or CSRC before clicking 搜索 to pop up the slider), submit automatically so the user lands directly on the CAPTCHA!
       if (!blocker && input) {
-        const submitBtn = findSubmitButton(input);
-        chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已自动填入查询词。' });
-        if (submitBtn) submitBtn.click();
+        chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已自动填入查询词并触发查询。' });
+        submitSearchInput(input);
+      } else if (blocker) {
+        focusCaptchaInputIfPresent();
       }
       enterActiveUserControl(
         filled
-          ? '已填入查询词。完成验证码/查询并确认结果后，点击「截取本页并下一站」或「截取本页（继续翻页）」。'
+          ? blocker
+            ? '已填入查询词并定位到验证码框。完成验证并确认结果后，点击「截取本页并下一站」或「截取本页（继续翻页）」。'
+            : '已填入查询词并触发查询。如出现验证码请完成验证，确认结果后点击「截取本页并下一站」或「截取本页（继续翻页）」。'
           : '未自动定位到搜索框，请直接粘贴企业名称完成查询后点击截取。',
       );
       return;
@@ -355,22 +420,9 @@
 
     const beforeUrl = window.location.href;
     const beforeText = extractPageExcerpt();
-    const submitBtn = findSubmitButton(input);
-    statusText = '已自动填入查询词并提交，结果加载后将自动截屏回传…';
     chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: statusText });
     renderBar();
-
-    if (submitBtn) {
-      submitBtn.click();
-    } else if (input.form) {
-      if (typeof input.form.requestSubmit === 'function') {
-        input.form.requestSubmit();
-      } else {
-        input.form.submit();
-      }
-    } else {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-    }
+    submitSearchInput(input);
 
     // Handle SPA / in-page submit or async CAPTCHA popup on WAF-only sites.
     setTimeout(() => {
@@ -578,10 +630,19 @@
         renderBar();
         setTimeout(() => attemptAutoFillAndRun(currentJob), 250);
       } else if (userControlMode) {
+        // After homepage redirects to a CAPTCHA search page (e.g. www.mofcom -> search.mofcom),
+        // ensure the query box is populated if empty and focus the CAPTCHA input immediately.
+        const input = findBestSearchInput();
+        if (input && !input.value.trim()) {
+          setNativeValue(input, currentJob.query);
+        }
+        const focusedCaptcha = hasBlockerOnPage() && focusCaptchaInputIfPresent();
         statusText =
           captureCount > 0
             ? `已截 ${captureCount} 页。翻页后可继续点「截取本页（继续翻页）」，或点「完成此站」进入下一站。`
-            : '结果页已加载。核对结果后，请点击「截取本页并下一站」或「截取本页（继续翻页）」。';
+            : focusedCaptcha
+              ? '已定位到验证码输入框。请输入验证码并查询，确认结果后点击「截取本页并下一站」。'
+              : '结果页已加载。核对结果后，请点击「截取本页并下一站」或「截取本页（继续翻页）」。';
         renderBar();
       } else if (isBlankOrWafChallenge()) {
         statusText = '检测到官网安全检查/加载中，正在等待结果页完成…';

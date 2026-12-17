@@ -404,9 +404,10 @@ export class IntegrityWorkspace {
   const byJobId=new Map<string,typeof entries[number]>(entries.map(e=>[e.jobId,e]));
   const batch=buildIntegrityExtensionBatchJob(entries.map(e=>({subject:e.item.subject,site:e.site,jobId:e.jobId})));
   const finishedJobIds=new Set<string>();
+  const completedEntries:{entry:typeof entries[number];captures:IntegrityExtensionCapture[]}[]=[];
+  const skippedEntries:{siteName:string;subjectName:string}[]=[];
   const initialProgress=batchCooperationProgress(batch.jobs,finishedJobIds);
   this.status(initialProgress.message||`已启动一键批量核查（共 ${entries.length} 站）：插件将依次自动打开官网、填词查询、截屏并回传。`);
-  let firstCompleted:typeof entries[number]|undefined;
   try{
    const result=await this.extensionBridge.startBatchCapture(batch,{
     onProgress:info=>{if(this.live()&&info.message)this.status(info.message);},
@@ -417,35 +418,101 @@ export class IntegrityWorkspace {
      if(!entry||!captures.length)return;
      const key=JSON.stringify([r.round_id,entry.item.subject.id,entry.item.siteId]);
      this.extensionCaptures.set(key,[...captures]);
-     if(!firstCompleted)firstCompleted=entry;
+     completedEntries.push({entry,captures:[...captures]});
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
      this.status(nextPhase.message?`已完成「${entry.site.name}」（${captures.length} 页）。${nextPhase.message}`:`已完成「${entry.site.name}」自动截屏（${captures.length} 页）。`);
     },
     onItemSkipped:(jobId)=>{
      finishedJobIds.add(jobId);
      const entry=byJobId.get(jobId);
+     if(entry)skippedEntries.push({siteName:entry.site.name,subjectName:entry.item.subject.name});
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
      if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」。${nextPhase.message}`:`已跳过「${entry.site.name}」。`);
     },
    },this.controller.signal);
    if(!this.live())return;
-   if(result.status==='cancelled'){
-    this.status('已停止批量核查，已完成站点的截图已保留在对应事项中。');
+   if(!completedEntries.length){
+    this.status(result.status==='cancelled'?'已停止批量核查，未收到新的截图。':'批量核查已结束，未收到新的截图。');
     return;
    }
-   this.status(`一键批量核查完成：成功回传 ${result.completedCount} 站${result.skippedCount?`，跳过 ${result.skippedCount} 站`:''}。请核对截图并保存补充证据。`);
-   if(firstCompleted){
-    const key=JSON.stringify([r.round_id,firstCompleted.item.subject.id,firstCompleted.item.siteId]);
-    const captures=this.extensionCaptures.get(key)??[];
-    const first=captures[0];
-    if(first){
-     this.evidenceModal(r,firstCompleted.item.subject,firstCompleted.item.siteId,{
-      prefill:{url:first.url,time:formatDatetimeLocal(first.queried_at),note:buildExtensionEvidenceNote(firstCompleted.site.name,firstCompleted.item.subject.name,captures,0)},
-      autoUploadFile:dataUrlToPngFile(first.dataUrl,`${firstCompleted.item.siteId}-page-${first.page}.png`),
-      hint:`批量核查已回传 ${result.completedCount} 站真实截图，当前自动上传「${firstCompleted.site.name}」第 1 页；核对后即可保存补充证据。`,
-     });
+   const savedSummary:{siteName:string;subjectName:string;pages:number}[]=[];
+   const failedSummary:{siteName:string;subjectName:string;error:string}[]=[];
+   const recovery=this.uploads();
+   for(let i=0;i<completedEntries.length;i++){
+    const {entry,captures}=completedEntries[i];
+    let savedPages=0;
+    let siteError='';
+    for(let pageIdx=0;pageIdx<captures.length;pageIdx++){
+     const capture=captures[pageIdx];
+     if(!this.live())return;
+     this.status(`正在自动保存截图证据（${i+1} / ${completedEntries.length}）：${entry.site.name} 第 ${pageIdx+1}/${captures.length} 页…`);
+     try{
+      const file=dataUrlToPngFile(capture.dataUrl,`${entry.item.siteId}-page-${capture.page}.png`);
+      const queriedIso=Number.isFinite(Date.parse(capture.queried_at))?new Date(capture.queried_at).toISOString():new Date().toISOString();
+      const note=buildExtensionEvidenceNote(entry.site.name,entry.item.subject.name,captures,pageIdx);
+      const draftForm:IntegrityEvidenceDraft={
+       roundId:r.round_id,
+       subjectId:entry.item.subject.id,
+       siteId:entry.item.siteId,
+       url:capture.url,
+       time:formatDatetimeLocal(queriedIso),
+       note,
+       conclusion:'unresolved',
+       ...(entry.item.siteId.startsWith('local-')?{registration:{province:entry.item.subject.province,city:entry.item.subject.city}}:{}),
+      };
+      const record=await beginIntegrityUpload(recovery,draftForm,file,this.controller.signal,()=>this.live());
+      const material=await recovery.resume(record.id,{file,signal:this.controller.signal});
+      await recovery.forget(record.id);
+      if(!this.live())return;
+      const pin:M4MaterialPin={
+       source_project_id:this.id!,
+       material_id:material.material_id,
+       material_version:material.material_version,
+       sha256:material.sha256,
+      };
+      const manualReq:IntegrityManual={
+       request_id:crypto.randomUUID(),
+       subject_id:entry.item.subject.id,
+       site_id:entry.item.siteId,
+       queried_at:queriedIso,
+       url:capture.url,
+       note,
+       conclusion:'unresolved',
+       material:pin,
+       ...(draftForm.registration?{registration:draftForm.registration}:{}),
+      };
+      const fresh=await this.request<Workspace>('POST',`/runs/${encodeURIComponent(r.round_id)}/evidence`,manualReq);
+      if(Value.Check(IntegrityWorkspaceSchema,fresh)){
+       this.server=structuredClone(fresh);
+       this.state!.rounds=fresh.rounds;
+      }
+      savedPages+=1;
+     }catch(err){
+      siteError=this.error(err,'save');
+      break;
+     }
+    }
+    if(savedPages>0&&!siteError){
+     savedSummary.push({siteName:entry.site.name,subjectName:entry.item.subject.name,pages:savedPages});
+    }else{
+     failedSummary.push({siteName:entry.site.name,subjectName:entry.item.subject.name,error:siteError||'保存失败'});
     }
    }
+   await this.refresh();
+   if(!this.live())return;
+   const latestRound=this.state!.rounds.find(x=>x.run_id===r.run_id)??r;
+   const runStillActive=!terminal.has(latestRound.state);
+   const nextStepText=runStillActive
+    ?`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！云端常规官网仍在后台核查，全部完成后点击「重新导出底稿 · 免费」即可下载完整 Word。`
+    :`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！现在点击「重新导出底稿 · 免费」即可生成包含全部官网原图的完整 Word 底稿。`;
+   this.status(nextStepText);
+   const savedListHtml=savedSummary.length
+    ?`<ul>${savedSummary.map(item=>`<li>✓ ${esc(item.siteName)}（${esc(item.subjectName)}）· ${item.pages} 页已保存</li>`).join('')}</ul>`:'';
+   const skippedListHtml=skippedEntries.length
+    ?`<p class="muted">已跳过 ${skippedEntries.length} 站：${skippedEntries.map(s=>esc(s.siteName)).join('、')}</p>`:'';
+   const failedListHtml=failedSummary.length
+    ?`<p role="alert">以下 ${failedSummary.length} 站自动保存未完成，可在对应事项点击「查看查询记录」重试：</p><ul>${failedSummary.map(f=>`<li>✗ ${esc(f.siteName)}：${esc(f.error)}</li>`).join('')}</ul>`:'';
+   this.modal('本机插件批量核查已完成',`<p>${esc(nextStepText)}</p>${savedListHtml}${skippedListHtml}${failedListHtml}`);
   }catch(e){
    if(!this.live()||(e instanceof DOMException&&e.name==='AbortError'))return;
    this.status(`批量核查中断：${e instanceof Error?e.message:'请改用单站核查或手动粘贴截图。'}`);
