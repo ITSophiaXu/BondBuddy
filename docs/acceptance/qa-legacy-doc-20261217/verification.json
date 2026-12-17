@@ -1,0 +1,43 @@
+{
+  "test_commit": "5f53fb2cb3605e0b24feb8b73e161af4239bedd4",
+  "development_base": "5748fdda812c504505975b7755eddb2ec023933f",
+  "pr": 2066,
+  "checks": {
+    "browser": {
+      "pass": 48,
+      "fail": 0
+    },
+    "real_libreoffice_postgres_storage_api": {
+      "pass": 18,
+      "fail": 0,
+      "skipped": 0
+    },
+    "upload_recovery_unit": {
+      "pass": 144,
+      "fail": 0
+    },
+    "contracts": {
+      "pass": 6,
+      "fail": 0
+    }
+  },
+  "new_migration": "0189_upload_doc_conversion_target.sql",
+  "prerequisite_migration": "0188_legacy_doc_conversion.sql",
+  "qa_extension_deployed": false,
+  "user_acceptance": "pending",
+  "model_calls_initiated": 0,
+  "production_changed": false,
+  "artifacts": {
+    "api-conversion.log": "295bba7de920f33eddd8d5ca97a73e6a89d6a9c956b1a3b4fdab5cccd3c2c77b",
+    "browser.log": "b262a10f12e491177e8152af2b1752b67ea833f87439ad083623f42938c014b2",
+    "contract-examples.log": "6b1c3eef90733620282d82399f5d58561442cd3f4dbcbbbe14d6e24812e22c26",
+    "contracts.log": "e86ba9c1d576a090efe5a0a73cdb1ca43838a2f6c677eec517d95841f7b94a78",
+    "migrations.log": "5eafcc82b601f14df9b8d21b8ec319324894560c26624e95ef6c196c31e39650",
+    "prototype-converted-1440.png": "2afc7311723e59e394edc6027a763dedffb6f8b012b48fb1001d66a9c77f7810",
+    "prototype-converted-390.png": "eacd6455ff10fa638d0ceac0bebffcc5dd9f4932dc28870d5eee905605068a80",
+    "qa-converted-1440.png": "052d97ed14ec89b0a110d44ef26f322d851a83aa907b69dacae5581ea361edcf",
+    "qa-converted-390.png": "19194599a14a07325bb94ab77d5f45db4518a6b0285bccc41a3f71bbf4efc11e",
+    "upload-recovery-unit.log": "7186c285697383c2991d27b8d7189b0a4cb02cd9959bf3aa547e2173bf7409e7",
+    "web-build.log": "442330b0f75cae21510784f24bb5e4a4eefaecaf44f9a747234089b5f03721b3"
+  }
+}

@@ -1,0 +1,118 @@
+TAP version 13
+# Subtest: real DOC conversion keeps originals and adopts only validated DOCX same-origin
+ok 1 - real DOC conversion keeps originals and adopts only validated DOCX same-origin
+  ---
+  duration_ms: 18050.775148
+  type: 'test'
+  ...
+# Subtest: real DOC conversion keeps originals and adopts only validated DOCX direct
+ok 2 - real DOC conversion keeps originals and adopts only validated DOCX direct
+  ---
+  duration_ms: 12311.699435
+  type: 'test'
+  ...
+# Subtest: identical DOC with a different name reuses material and resolves original receipt
+ok 3 - identical DOC with a different name reuses material and resolves original receipt
+  ---
+  duration_ms: 11646.421078
+  type: 'test'
+  ...
+# Subtest: stored conversion survives failed final proof and retry without writing it again
+ok 4 - stored conversion survives failed final proof and retry without writing it again
+  ---
+  duration_ms: 12909.490728
+  type: 'test'
+  ...
+# Subtest: invalid DOC has manual-conversion error and never registers or adopts a material
+ok 5 - invalid DOC has manual-conversion error and never registers or adopts a material
+  ---
+  duration_ms: 3884.557662
+  type: 'test'
+  ...
+# Subtest: deleting converted material queues both identities and purges both after retention
+ok 6 - deleting converted material queues both identities and purges both after retention
+  ---
+  duration_ms: 10409.104753
+  type: 'test'
+  ...
+# Subtest: project QA converts DOC before saving question source and prospectus, kind=qa direct=false
+ok 7 - project QA converts DOC before saving question source and prospectus, kind=qa direct=false
+  ---
+  duration_ms: 19558.018868
+  type: 'test'
+  ...
+# Subtest: project QA converts DOC before saving question source and prospectus, kind=qa direct=true
+ok 8 - project QA converts DOC before saving question source and prospectus, kind=qa direct=true
+  ---
+  duration_ms: 23671.659195
+  type: 'test'
+  ...
+# Subtest: project QA converts DOC before saving question source and prospectus, kind=generation direct=false
+ok 9 - project QA converts DOC before saving question source and prospectus, kind=generation direct=false
+  ---
+  duration_ms: 17434.348799
+  type: 'test'
+  ...
+# Subtest: project QA conversion failure leaves draft and materials unchanged
+ok 10 - project QA conversion failure leaves draft and materials unchanged
+  ---
+  duration_ms: 2705.387589
+  type: 'test'
+  ...
+# Subtest: encrypted DOC fails before import, with no material, run or model call
+ok 11 - encrypted DOC fails before import, with no material, run or model call
+  ---
+  duration_ms: 3240.169257
+  type: 'test'
+  ...
+# Subtest: busy converter returns to durable retry and releases spool capacity
+ok 12 - busy converter returns to durable retry and releases spool capacity
+  ---
+  duration_ms: 8275.996755
+  type: 'test'
+  ...
+# Subtest: role copy retains original until the final live reference is deleted
+ok 13 - role copy retains original until the final live reference is deleted
+  ---
+  duration_ms: 6498.963561
+  type: 'test'
+  ...
+# Subtest: a failed post-conversion confirmation cleans up raw and orphan derivative after grace
+ok 14 - a failed post-conversion confirmation cleans up raw and orphan derivative after grace
+  ---
+  duration_ms: 9393.438326
+  type: 'test'
+  ...
+# Subtest: reupload after deletion creates a fresh derivative instead of reviving a retired key
+ok 15 - reupload after deletion creates a fresh derivative instead of reviving a retired key
+  ---
+  duration_ms: 13808.588606
+  type: 'test'
+  ...
+# Subtest: changed derivative cannot pass the stored conversion identity or be silently overwritten
+ok 16 - changed derivative cannot pass the stored conversion identity or be silently overwritten
+  ---
+  duration_ms: 7086.889232
+  type: 'test'
+  ...
+# Subtest: expired conversion lease cannot adopt; the replacement lease safely resumes persisted work
+ok 17 - expired conversion lease cannot adopt; the replacement lease safely resumes persisted work
+  ---
+  duration_ms: 12067.184042
+  type: 'test'
+  ...
+# Subtest: QA new Office uploads reject XLS and mismatched DOC declarations before reservation/transfer and preserve completed receipts
+ok 18 - QA new Office uploads reject XLS and mismatched DOC declarations before reservation/transfer and preserve completed receipts
+  ---
+  duration_ms: 4879.101962
+  type: 'test'
+  ...
+1..18
+# tests 18
+# suites 0
+# pass 18
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 240250.98311

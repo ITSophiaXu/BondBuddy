@@ -129,3 +129,10 @@ docs/runbooks/*
 !docs/acceptance/legacy-doc-conversion-20261216/README.md
 !docs/acceptance/legacy-doc-conversion-20261216/*.png
 !docs/runbooks/legacy-doc-conversion.md
+
+# Synthetic QA DOC conversion evidence (no customer documents or runtime settings).
+!docs/acceptance/qa-legacy-doc-20261217/
+!docs/acceptance/qa-legacy-doc-20261217/README.md
+!docs/acceptance/qa-legacy-doc-20261217/*.png
+!docs/acceptance/qa-legacy-doc-20261217/*.json
+!docs/acceptance/qa-legacy-doc-20261217/*.log
