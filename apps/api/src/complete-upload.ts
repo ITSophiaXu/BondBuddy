@@ -103,7 +103,7 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
         await client.query("INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,'upload',$3,'upload.received',$4)",[uid(),user,uploadId,{project_id:id,byte_size:verifiedBlob!.byteSize}]);
       }
       const normalized=prepared.normalized;
-      if(u.declared_media_type==='application/msword'&&uploadProject.kind==='update'&&!normalized)throw new Problem(503,'DATA_UNAVAILABLE','Converted DOCX is not ready');
+      if(u.declared_media_type==='application/msword'&&(u.conversion_target==='docx'||['update','qa'].includes(uploadProject.kind))&&!normalized)throw new Problem(503,'DATA_UNAVAILABLE','Converted DOCX is not ready');
       const canonical=normalized??{filename:u.filename,mediaType:media,byteSize:b.byte_size,sha256:b.sha256,objectKey:u.object_key};
       if(normalized){
         const proof=prepared.proofs[normalized.objectKey];if(!proof||proof.sha256!==normalized.sha256||proof.byteSize!==normalized.byteSize)throw new Problem(503,'DATA_UNAVAILABLE','Converted DOCX proof is missing');
@@ -167,7 +167,7 @@ export async function prepareStoredUpload(pool:Pool,blobs:PrivateBlobs,user:stri
   if(u.state==='deleting'||u.state==='purged')throw missing();
   if(u.state!=='received'&&!(u.state==='uploading'&&u.upload_transport===DIRECT_UPLOAD_TRANSPORT))throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});
   assertProjectUploadFormat(p.kind,u.role,u.filename,u.declared_media_type);
-  if(u.declared_media_type==='application/msword'&&p.kind==='update')return prepareConvertedDocUpload(pool,blobs,u,b,beforeMaterialRead);
+  if(u.declared_media_type==='application/msword'&&(u.conversion_target==='docx'||['update','qa'].includes(p.kind)))return prepareConvertedDocUpload(pool,blobs,u,b,beforeMaterialRead);
   const direct=u.upload_transport===DIRECT_UPLOAD_TRANSPORT;
   const version=direct&&blobs.headVersion?await boundedVersion(blobs,u.object_key):null;
   if(direct&&!version)throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});

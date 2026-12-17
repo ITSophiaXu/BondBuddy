@@ -4,7 +4,7 @@ import {formatPoints,PROJECT_QA_PRICE} from '@bondbuddy/contracts';
 import {usageBillingReceipt,usageLimitText} from './usage-billing.js';
 import {uploadActivity,uploadTransfer,uploadProgressHtml,uploadFileRowHtml,type FileUploadProgress} from './upload-progress';
 import {billingRecoveryHeaders} from './billing-recovery-wire.js';
-import {qaCoreDocumentIssue,legacyOfficeUploadFormat,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
+import {qaCoreUploadIssue,qaCoreDocumentIssue,legacyOfficeUploadFormat,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
 import {serializeInt64} from '@bondbuddy/contracts';
 import {int64} from '@bondbuddy/contracts';
 import {isAutomaticCharge,displayCharge} from './commerce';
@@ -27,7 +27,7 @@ import {QaRecoveryCache,type QaRecoveryValue,type QaRecoveryPending} from './qa-
 import {qaAssetKey as key,qaSameDraft,qaPreparationFor,qaFollowupFor} from './qa-continuation';
 import {UploadRecovery,UploadRecoveryNeedsFileError} from './upload-recovery';
 import {QaUploadJournal,qaUploadEnvelope,qaUploadContext,qaUploadRecordMatches,qaUploadAsset,qaUploadMaterialMatches,qaUploadExpected,qaUploadSame,qaUploadMedia,qaUploadAccept,qaUploadFormats,qaUploadIssue,type QaUploadEnvelope,type QaUploadKind} from './qa-upload-recovery';
-import {QaReferenceMaterials,qaReferenceSummary} from './qa-reference-materials';
+import {QaReferenceMaterials,qaReferenceSummary,qaMaterialConversion} from './qa-reference-materials';
 import './file-workspace.css';
 import './project-qa-workspace.css';
 import {cny,isCnyPrice,displayPrice,scopeReady,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel,guardScopeExpiry} from './commerce';
@@ -260,8 +260,10 @@ export class ProjectQaWorkspace {
  }
  private documentUploadCard(kind:'source'|'prospectus',filename:string|undefined,status:string,extra='',actions=''){
   const prospectus=kind==='prospectus',title=prospectus?'募集说明书':'问题清单',inputId=prospectus?'qa-prospectus-upload':'qa-upload',formatsId=prospectus?'qa-prospectus-formats':'qa-source-formats';
-  return `<section class="panel qa-upload qa-input-card ${prospectus?'qa-project-materials':''}" aria-label="${prospectus?'项目资料':'问题清单上传'}"><div class="qa-input-heading"><div class="qa-upload-icon" aria-hidden="true">${prototypeIcon('file')}</div><div class="qa-upload-copy"><h2>${title}</h2><p>${prospectus?'作为本轮回答的必需资料，与问题清单和其他材料一起使用。':'上传需回答的问题清单，结合本项目材料逐题回答。'}</p></div></div><div class="qa-input-file ${prospectus?'qa-prospectus-row':''}">${filename?`<strong>${esc(filename)}</strong>`:'<span class="muted">尚未上传'+title+'</span>'}${status?`<p>${esc(status)}</p>`:''}</div>
-   ${uploadPicker(`<input id="${inputId}" type="file" accept="${qaUploadAccept('source')}" aria-describedby="${formatsId}" aria-label="上传${title}" ${this.locked()||this.busy||this.hasUploads()?'disabled':''}>`,{label:(filename?'更换':'选择')+title})}
+  const asset=prospectus?this.state!.prospectus?.asset:this.state!.draft.source;
+  const material=asset?this.state!.materials.find(m=>key(m.asset)===key(asset)):undefined;
+  return `<section class="panel qa-upload qa-input-card ${prospectus?'qa-project-materials':''}" aria-label="${prospectus?'项目资料':'问题清单上传'}"><div class="qa-input-heading"><div class="qa-upload-icon" aria-hidden="true">${prototypeIcon('file')}</div><div class="qa-upload-copy"><h2>${title}</h2><p>${prospectus?'作为本轮回答的必需资料，与问题清单和其他材料一起使用。':'上传需回答的问题清单，结合本项目材料逐题回答。'}</p></div></div><div class="qa-input-file ${prospectus?'qa-prospectus-row':''}">${filename?`<strong>${esc(filename)}</strong>`:'<span class="muted">尚未上传'+title+'</span>'}${status?`<p>${esc(status)}</p>`:''}${qaMaterialConversion(material)}</div>
+   ${uploadPicker(`<input data-telemetry-id="project-qa-workspace.input-007" id="${inputId}" type="file" accept="${qaUploadAccept('source')}" aria-describedby="${formatsId}" aria-label="上传${title}" ${this.locked()||this.busy||this.hasUploads()?'disabled':''}>`,{label:(filename?'更换':'选择')+title})}
    <div class="qa-input-hints"><p>上传仅保存材料，点击“开始回答”后处理。</p><p id="${formatsId}">${qaUploadFormats('source')}</p><p>PDF 请先转换为 .docx，并核对文字、表格和排版。</p>${prospectus?'<div id="qa-prospectus-inline-upload"></div>':''}${extra}</div><footer class="qa-input-actions">${actions}</footer></section>`;
  }
  private projectMaterials(run?:QaRun){
@@ -785,8 +787,8 @@ export class ProjectQaWorkspace {
   this.scanUploads();return result.value;
  }
  private uploadItem(e:QaUploadEnvelope,index:number){
-  const item=e.items[index],legacy=!item.material?legacyOfficeUploadFormat(item.declaration.filename,item.declaration.media_type):undefined;
-  const formatIssue=e.kind==='source'?qaCoreDocumentIssue(item.declaration.filename,'source',item.declaration.media_type):null;
+  const item=e.items[index],legacy=!item.material&&legacyOfficeUploadFormat(item.declaration.filename,item.declaration.media_type)==='xls'?'xls':undefined;
+  const formatIssue=e.kind==='source'?qaCoreUploadIssue(item.declaration.filename,'source',item.declaration.media_type):null;
   const state=item.applied?'已加入原准备，待清理本机上传记录':e.handedOff?'旧版处理请求已保留，请核对原请求':item.material?'服务器已确认保存原文件；尚需确认加入当前准备':legacy?'文件格式不受支持，尚未继续上传。':'重试会先确认保存结果，需要原文件时再重新选择。';
   const actions=item.applied||e.handedOff||legacy||formatIssue?'':`<button class="bb-upload-action bb-upload-action--primary btn secondary" data-qa-upload-action="resume" data-operation="${esc(item.id)}" ${index>0&&!e.items[index-1].applied||!!this.pending?'disabled':''}>确认原上传并加入准备</button>${this.uploadNeedsFile.has(item.id)?`<label data-upload-picker class="bb-upload-picker bb-upload-picker--compact btn secondary">重新选择原文件<input type="file" data-qa-upload-reselect="${esc(item.id)}" accept="${qaUploadAccept(e.kind)}" aria-label="重新选择原文件 ${esc(item.declaration.filename)}"><span data-upload-picker-error role="alert" hidden></span></label>`:''}`;
   const progress=this.fileProgress.get(item.id),error=this.uploadErrors.get(item.id)??(legacy?legacyOfficeUploadMessage(legacy):formatIssue??undefined);
@@ -824,7 +826,7 @@ export class ProjectQaWorkspace {
    const base=this.snapshot(),declarations:Dto<'UploadCreateRequest'>[]=[];
    for(const file of files){const media=qaUploadMedia(file.name,kind)!;
     const sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('');
-    if(!this.live())return;declarations.push({filename:file.name,media_type:media,role:'other',sha256,byte_size:file.size});
+    if(!this.live())return;declarations.push({...(media==='application/msword'?{conversion_target:'docx' as const}:{}),filename:file.name,media_type:media,role:'other',sha256,byte_size:file.size});
    }
    if(!this.cacheMatches()||!qaUploadSame(base,this.snapshot()))throw new UserFacingError('准备内容已在文件核对期间改变，未开始上传。');
    envelope=qaUploadEnvelope(this.owner,this.id!,kind,base,declarations);envelope=this.retainUpload(envelope,null);
@@ -852,8 +854,8 @@ export class ProjectQaWorkspace {
   let e=this.originalEnvelope(envelopeId),item=e.items[index];if(!item)throw new UserFacingError('无法核实原上传文件。');
   if(item.applied||e.handedOff){await this.cleanUploads(e);return;}
   const legacy=legacyOfficeUploadFormat(item.declaration.filename,item.declaration.media_type);
-  if(!item.material&&legacy)throw new UserFacingError(legacyOfficeUploadMessage(legacy)+' 请先取消本次上传，再选择转换后的文件。');
-  if(e.kind==='source'){const issue=qaCoreDocumentIssue(item.declaration.filename,'source',item.declaration.media_type);if(issue)throw new UserFacingError(issue);}
+  if(!item.material&&legacy==='xls')throw new UserFacingError(legacyOfficeUploadMessage(legacy)+' 请先取消本次上传，再选择转换后的文件。');
+  if(e.kind==='source'){const issue=qaCoreUploadIssue(item.declaration.filename,'source',item.declaration.media_type);if(issue)throw new UserFacingError(issue);}
   if(index>0&&!e.items[index-1].applied)throw new UserFacingError('请先完成这一批中的前一份原材料。');
   const core=this.uploadCore.get(e.kind)!;const record=core.list().find(r=>r.id===item.id);
   if(!record||!qaUploadRecordMatches(e,index,record))throw new UserFacingError('原上传记录已丢失或关联不一致，已停止；不会重新建立上传或套用当前准备。');
@@ -864,6 +866,7 @@ export class ProjectQaWorkspace {
   catch(error){if(error instanceof UploadRecoveryNeedsFileError)this.uploadNeedsFile.add(item.id);throw error;}
   if(!this.live())return;
   e=this.originalEnvelope(envelopeId);item=e.items[index];
+  if(e.kind==='source'){const issue=qaCoreDocumentIssue(material.filename,'source',material.media_type);if(issue)throw new UserFacingError(issue);}
   if(item.material&&!qaUploadMaterialMatches(item.material,material))throw new UserFacingError('原文件的已保存版本发生变化，未替换引用。');
   if(!item.material){const next=structuredClone(e);next.items[index].material=material;e=this.retainUpload(next,e);item=e.items[index];}
   this.uploadErrors.delete(item.id);this.uploadNeedsFile.delete(item.id);this.uploadFiles.delete(item.id);
@@ -873,7 +876,7 @@ export class ProjectQaWorkspace {
   if(local.status!=='valid'||(!qaUploadSame(local.value,expected)&&!qaUploadSame(local.value,next))||(!qaUploadSame(snapshot,expected)&&!qaUploadSame(snapshot,next)))throw new UserFacingError('原问题、材料或回答要求已在其他页面改变。文件已保存，但没有覆盖当前准备。');
   const saved=this.cache!.save(next,local.value);if(saved.status!=='valid')throw new UserFacingError('材料已保存，但原准备的本机保存尚未确认；请保留记录后重试。');
   this.cached=saved.value;this.adoptLocal(saved.value);this.dirty=true;this.server=structuredClone(fresh);
-  const asset=qaUploadAsset(this.id!,material);if(!this.state!.materials.some(m=>key(m.asset)===key(asset)))this.state!.materials.push({filename:material.filename,asset});
+  const asset=qaUploadAsset(this.id!,material);if(!this.state!.materials.some(m=>key(m.asset)===key(asset)))this.state!.materials.push({filename:material.filename,asset,...(material.source_document?{source_document:material.source_document}:{})});
   const accepted=structuredClone(e);accepted.items[index].applied=true;e=this.retainUpload(accepted,e);
   await core.forget(item.id);if(!this.live())return;
   await this.cleanUploads(e);

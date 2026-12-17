@@ -367,8 +367,8 @@ export class UploadRecovery {
           const material = await this.api.completeUpload(this.projectId, record.uploadId!, { byte_size: record.declaration.byte_size, sha256: record.declaration.sha256 }, waiting);
           live(); waiting.throwIfAborted();
           // Reuse can legitimately name an older canonical upload. A receipt for
-          // this upload itself must retain its original filename.
-          if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename) throw new UploadRecoveryReceiptError();
+          // this upload itself must retain its original filename or its exact DOC source.
+          if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename && !(record.declaration.media_type==='application/msword'&&material.source_document?.filename===record.declaration.filename)) throw new UploadRecoveryReceiptError();
           return material;
         } catch (error) {
           live(); waiting.throwIfAborted();

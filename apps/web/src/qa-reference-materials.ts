@@ -3,6 +3,11 @@ import {qaAssetKey as key} from './qa-continuation';
 import {esc} from './ui';
 import './qa-reference-materials.css';
 
+export function qaMaterialConversion(material?:QaWorkspace['materials'][number]){
+ if(!material?.source_document||material.asset.kind!=='material')return '';
+ const pin=material.asset.pin,base='/api/v1/projects/'+encodeURIComponent(pin.source_project_id)+'/materials/'+encodeURIComponent(pin.material_id);
+ return '<div class="qa-converted-source"><small>已由 DOC 自动转换为 DOCX，请核对文字、表格和排版。</small> <a data-telemetry-id="qa-reference-materials.a-005" href="'+base+'/original?version='+pin.material_version+'">下载 DOC 原件</a> · <a data-telemetry-id="qa-reference-materials.a-006" href="'+base+'/download?version='+pin.material_version+'">下载转换稿</a></div>';
+}
 type Materials=QaWorkspace['materials'];
 type View={open:Map<string,boolean>;scroll:number;focus:string|null};
 export function qaReferenceInfo(asset:ProjectFileAsset,materials:Materials){
@@ -44,7 +49,7 @@ export class QaReferenceMaterials {
   const rows=[...unique.map(m=>({asset:m.asset,missing:false})),...missing.map(asset=>({asset,missing:true}))];
   const row=(asset:ProjectFileAsset,missing:boolean,index:number)=>{
    const info=qaReferenceInfo(asset,available),chosen=selected.some(a=>key(a)===key(asset));
-   return '<article class="qa-reference-row'+(missing?' qa-reference-unavailable':'')+'" data-qa-reference-row data-qa-reference-key="'+esc(key(asset))+'" data-qa-reference-available="'+(!missing)+'"><label><input type="checkbox" data-qa-material="'+(missing?'missing':index)+'" data-material-key="'+esc(key(asset))+'" data-qa-reference-focus="'+esc('choice:'+key(asset))+'"'+(chosen?' checked':'')+(atLimit&&!chosen?' disabled aria-describedby="qa-reference-limit"':'')+'><span><strong>'+esc(info.name)+'</strong><small>'+info.kind+' · '+(asset.kind==='material'?'材料':'成果')+'版本 V'+info.version+'</small></span></label>'+(missing?'<p class="qa-warning">原材料版本暂不可用。原引用已保留，请恢复此版本或明确取消勾选；不会改用同名新版本。</p>':info.reason?'<p class="muted">'+esc(info.reason)+'</p>':'')+'</article>';
+   return '<article class="qa-reference-row'+(missing?' qa-reference-unavailable':'')+'" data-qa-reference-row data-qa-reference-key="'+esc(key(asset))+'" data-qa-reference-available="'+(!missing)+'"><label><input data-telemetry-id="qa-reference-materials.input-003" type="checkbox" data-qa-material="'+(missing?'missing':index)+'" data-material-key="'+esc(key(asset))+'" data-qa-reference-focus="'+esc('choice:'+key(asset))+'"'+(chosen?' checked':'')+(atLimit&&!chosen?' disabled aria-describedby="qa-reference-limit"':'')+'><span><strong>'+esc(info.name)+'</strong><small>'+info.kind+' · '+(asset.kind==='material'?'材料':'成果')+'版本 V'+info.version+'</small></span></label>'+qaMaterialConversion(available.find(m=>key(m.asset)===key(asset)))+(missing?'<p class="qa-warning">原材料版本暂不可用。原引用已保留，请恢复此版本或明确取消勾选；不会改用同名新版本。</p>':info.reason?'<p class="muted">'+esc(info.reason)+'</p>':'')+'</article>';
   };
   return '<section class="qa-materials"><div class="qa-material-upload">'+uploadHtml+'</div><details class="qa-reference-panel" data-qa-reference-panel data-qa-reference-scope="'+esc(scope)+'" data-qa-reference-focus="panel" tabindex="-1"'+(view.open.get('panel')||missing.length?' open':'')+'><summary data-qa-reference-count data-qa-reference-focus="panel-summary">参考材料 · '+selected.length+' 份</summary>'+(atLimit?'<p id="qa-reference-limit" data-qa-reference-limit class="qa-warning">已使用 50 份材料，添加前请先取消一份。</p>':'')+'<div class="qa-reference-list" data-qa-reference-list role="region" aria-label="参考材料">'+rows.map((m,i)=>row(m.asset,m.missing,i)).join('')+(rows.length?'':'<p>尚未添加参考材料。</p>')+'</div></details></section>';
  }

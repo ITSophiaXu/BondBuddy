@@ -5,13 +5,14 @@ import {Pool} from 'pg';
 import {BlobServiceClient} from '@azure/storage-blob';
 import {legacyOfficeUploadFieldError} from '@bondbuddy/contracts';
 import {createServer} from './server.js';
+import {runUploadConfirmationOnce} from './upload-confirmation.js';
 import {azureBlobs,digest} from './data.js';
 import {DOCX,PDF,XLSX,docxSample,pdfSample,xlsxSample} from './upload-safety.samples.js';
 import {isolatedTestDatabase} from './test-database.js';
 
 const connection=await isolatedTestDatabase();
 const blobConnection=process.env.BB_TEST_AZURITE_CONNECTION_STRING;
-test('QA new Office uploads reject legacy formats before reservation/transfer and preserve completed receipts',
+test('QA new Office uploads reject XLS and mismatched DOC declarations before reservation/transfer and preserve completed receipts',
  {skip:!connection||!blobConnection},async()=>{
  const pool=new Pool({connectionString:connection}),owner=`qa-upload-${randomUUID()}`,container=`qa-office-${randomUUID()}`;
  const blobs=azureBlobs(blobConnection!,container),origin='http://bondbuddy.test';
@@ -24,7 +25,7 @@ test('QA new Office uploads reject legacy formats before reservation/transfer an
   assert.equal(created.statusCode,201,created.body);const projectId=created.json().project_id,base=`/api/v1/projects/${projectId}/materials/uploads`;
   const declaration={role:'other',byte_size:32,sha256:'a'.repeat(64)};
   for(const [filename,media_type,format] of [
-   ['questions.doc','application/msword','doc'],['QUESTIONS.DOC','application/msword','doc'],
+
    ['old.xls','application/vnd.ms-excel','xls'],['OLD.XLS',XLSX,'xls'],['renamed.docx','application/msword','doc'],
   ] as const)rejects(await send('POST',base,{...declaration,filename,media_type}),format);
   assert.equal(Number((await pool.query('SELECT count(*) n FROM bb_uploads WHERE project_id=$1',[projectId])).rows[0].n),0);
@@ -40,7 +41,7 @@ test('QA new Office uploads reject legacy formats before reservation/transfer an
     VALUES($1,$2,$3,$4,$5,$6,$7,'other',$8,now()+interval '15 minutes',$9)`,[id,owner,projectId,'legacy.'+format,format==='doc'?'application/msword':'application/vnd.ms-excel',bytes.length,digest(bytes),key,state]);
    return {id,bytes,key,identity:{byte_size:bytes.length,sha256:digest(bytes)}};
   };
-  for(const format of ['doc','xls'] as const){const u=await seed(format,'uploading');
+  for(const format of ['xls'] as const){const u=await seed(format,'uploading');
    rejects(await send('POST',`${base}/${u.id}/session`,u.identity),format);
    rejects(await send('PUT',`${base}/${u.id}/bytes`,u.bytes),format);
    await pool.query("UPDATE bb_uploads SET state='received' WHERE id=$1",[u.id]);
@@ -51,7 +52,7 @@ test('QA new Office uploads reject legacy formats before reservation/transfer an
   const old=await seed('doc','completed');await blobs.put(old.key,old.bytes,'application/msword');
   await pool.query(`INSERT INTO bb_material_versions(id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state)
    VALUES($1,1,$2,$3,$1,'other','legacy.doc','application/msword',$4,$5,$6,'persisted')`,[old.id,owner,projectId,old.bytes.length,digest(old.bytes),old.key]);
-  const replay=await send('POST',`${base}/${old.id}/complete`,old.identity);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().material_id,old.id);
+  let replay=await send('POST',`${base}/${old.id}/complete`,old.identity);if(replay.statusCode===202){assert.equal(await runUploadConfirmationOnce(pool,blobs),'completed');replay=await send('POST',`${base}/${old.id}/complete`,old.identity);}assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().material_id,old.id);
   assert.equal(Number((await pool.query('SELECT count(*) n FROM bb_runs WHERE project_id=$1',[projectId])).rows[0].n),0);
  }finally{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(blobConnection!).getContainerClient(container).deleteIfExists();}
 });
