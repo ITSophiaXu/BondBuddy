@@ -1,3 +1,4 @@
+import { nafmiiUpdateInstructions } from './nafmii-update-instructions.js';
 import { authoringBaselinePin, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
 import { withPerformanceSpan } from '@bondbuddy/api/performance-trace';
 import { mkdir,writeFile,readFile,copyFile,lstat,realpath } from 'node:fs/promises';
@@ -117,7 +118,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     if(direct&&!selectedRules)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
     const deliveryPolicy=revisionOnly?'generated_revision_v1':undefined;
     const taskSource=await readFile(join(helpers,direct?'direct-task.md':'task.md'),'utf8');
-    let taskInstructions=Buffer.from(selectFileAuthoringDeliveryInstructions(taskSource,deliveryPolicy)+(direct?'\n\n'+selectedRules:''));
+    let taskInstructions=Buffer.from(selectFileAuthoringDeliveryInstructions(taskSource,deliveryPolicy)+(direct?'\n\n'+selectedRules:'')+nafmiiUpdateInstructions(input.manifest));
     const fixedEditInstructions=controlled?Buffer.from(selectFileAuthoringDeliveryInstructions(await readFile(join(helpers,'fixed-edit.md'),'utf8'),deliveryPolicy)):undefined;
     const logicalCallId=options.directRepair?`file-authoring-direct-${options.directRepair.kind}-repair-v1`:options.repair?`file-authoring-size-repair-${options.repair.round}`:'file-authoring-v1';
     let savedRecovery:ReturnType<typeof authorizedFileAuthoringRecovery>,deadlineAt:string|undefined;
@@ -159,6 +160,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         knowledge.push({...k,markdown:undefined,local_path:path});
       }
       const data={version:'codex-file-input-v1',...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),revision_author:`BondBuddy-${ctx.run.input_hash.trim().slice(0,12)}`,input_hash:ctx.run.input_hash.trim(),...qualityContext(input,source),
+        ...(input.manifest.authoring.nafmii_update ? {nafmii_update:input.manifest.authoring.nafmii_update} : {}),
         requirements:input.requirements,materials,knowledge,source_review:input.manifest.authoring.review_result??null,previous_output:input.manifest.authoring.previous_output??null,
         baseline_path:materials.find(m=>m.editing_baseline)?.path??null,baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
         ...(source?.mediaType===DOCX?{baseline_sha256:source.pin.sha256}:{}),

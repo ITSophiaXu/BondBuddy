@@ -83,6 +83,7 @@ export * from './project-message-set-pin.js'; // #76 active project-message set 
 export * from './upload-inspection-errors.js';
 export * from './update-project.js';
 export * from './update-financial-materials.js';
+export * from './nafmii-update.js';
 import { adminSchemas, ADMIN_LOG_FILTERS } from './admin-logs.js';
 export * from './admin-logs.js';
 import { adminDashboardSchemas } from './admin-dashboard.js';

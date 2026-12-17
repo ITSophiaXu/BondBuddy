@@ -41,7 +41,7 @@ test('real action updates share one current summary and only completed identitie
   const current=task('running',9),first=actionEvent(1,'read_materials');
   current.events=[first,actionEvent(2,'read_materials','completed',first.payload.action!.action_id),actionEvent(3,'read_materials'),actionEvent(4,'read_materials','completed',String(3).padStart(64,'0')),actionEvent(5,'check_financial'),actionEvent(5,'check_financial'),actionEvent(10,'search_public')];
   const progress=reviewTaskProgress(current);assert.equal(progress.title,'正在核对财务数据');assert.deepEqual(progress.completed,[{code:'read_materials',label:'已读取材料'}]);
-  const html=reviewTaskHtml(current,'2026-10-04T09:00:00Z');assert.match(html,/<details class="review-task-events"><summary>已完成 1 项动作/);assert.doesNotMatch(html,/已执行财务数据核对|检索公开依据|2026|09:|<time|预计|百分比/);
+  const html=reviewTaskHtml(current,'2026-10-04T09:00:00Z');assert.match(html,/<details class="review-task-events"><summary\b[^>]*>已完成 1 项动作/);assert.doesNotMatch(html,/已执行财务数据核对|检索公开依据|2026|09:|<time|预计|百分比/);
   current.events.push(actionEvent(6,'check_financial','completed',String(5).padStart(64,'0')));assert.equal(reviewTaskProgress(current).title,'已执行财务数据核对');assert.equal(reviewTaskProgress(current).completed.length,2);
 });
 test('paused, stopped and terminal state take precedence over late action; old stages create no completion history',()=>{

@@ -30,3 +30,8 @@
 @media(max-width:1100px){.update-grid{grid-template-columns:1fr}}@media(max-width:900px){.supplement-panel{position:static}}
 @media(max-width:600px){.update-form .update-optional-content{padding-left:0}.update-form .update-optional-section[data-update-invalid=true]>.update-optional-content{padding-left:10px}.update-form .update-group-error{flex-basis:100%;padding-left:24px}.update-form .update-optional-section>summary{gap:6px 8px}}
 .financial-upload-guidance{padding:12px 14px;margin:12px 0;background:#f2f7e9;border-radius:6px;font-size:12px;line-height:1.8;overflow-wrap:anywhere}.financial-upload-guidance ul{padding-left:20px;margin:6px 0}.financial-upload-guidance p{margin:4px 0 0;color:#64745c}
+
+.update-form [data-nafmii-confirm] label{display:flex;align-items:flex-start;gap:8px;line-height:1.75}
+.update-form [data-nafmii-confirm] input{width:auto;flex:none;margin-top:3px;padding:0;accent-color:var(--green)}
+
+.update-form [data-nafmii-result]{grid-column:1/-1}

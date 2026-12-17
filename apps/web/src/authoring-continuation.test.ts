@@ -208,7 +208,7 @@ test('summary uses actual irregular periods, scope and pending status without re
   assert.doesNotMatch(html, /2025-01-01|2024-01-01|已覆盖|已审计|已核验/);
   assert.match(html, /上交所 · 普通私募公司债/);
   assert.match(html, /已保存材料<\/dt><dd>1 份/);
-  assert.match(html, /<details><summary>查看已保存材料（1 份）<\/summary>/);
+  assert.match(html, /<details><summary\b[^>]*>查看已保存材料（1 份）<\/summary>/);
   assert.match(html, /财务材料.pdf · 材料版本 3/);
 });
 

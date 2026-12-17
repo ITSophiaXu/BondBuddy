@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SourceProspectus, UpdateDetails, ProjectMessageSetPin, Market, Offering, FormatTemplatePin, SourceFormatPolicy, UnifiedAuthoringInput, ProspectusVersions } from '@bondbuddy/contracts';
-import { isMarketOffering, sourceProspectusInputGaps, sourceProspectusUpdateScopeIssues, recommendFormatTemplate, sameFormatTemplate, hasAuthoringSource, SOURCE_PROSPECTUS_REQUIRED_MESSAGE, type SourceMaterialPin, type SourceUpdateTarget } from '@bondbuddy/contracts';
+import { resolveNafmiiUpdate, isMarketOffering, sourceProspectusInputGaps, sourceProspectusUpdateScopeIssues, recommendFormatTemplate, sameFormatTemplate, hasAuthoringSource, SOURCE_PROSPECTUS_REQUIRED_MESSAGE, type SourceMaterialPin, type SourceUpdateTarget } from '@bondbuddy/contracts';
 import type { PoolClient } from 'pg';
 import { nafmiiMtnDraftRulePack, nafmiiMtnChapterTemplate, nafmiiCpDraftRulePack, nafmiiCpChapterTemplate, nafmiiScpDraftRulePack, nafmiiScpChapterTemplate } from '@bondbuddy/domain';
 import { conflict, digest, missing, Problem } from './data.js';
@@ -85,8 +85,10 @@ export async function lockUnifiedAuthoring(project: { market: Market | null; off
       throw conflict('INPUT_REVISION_CONFLICT', 'Source declaration does not match selected material version');
     sources.push(structuredClone(source));
   }
+  const decision = resolveNafmiiUpdate(project.market, project.update_details);
+  if (decision.message) throw new Problem(422, 'INPUT_REQUIRED', decision.message);
   const knowledge = await loadAuthoringKnowledge(project);
-  return { version: 'unified_v1' as const, source_prospectuses: sources, requirements: messages.members, knowledge,
+  return { version: 'unified_v1' as const, ...(decision.plan ? {nafmii_update: decision.plan} : {}), source_prospectuses: sources, requirements: messages.members, knowledge,
     format_policy: lockSourceFormatPolicy(project.update_details, materials, adoptedSource),
     knowledge_status: 'authoring_reference_not_compliance_approval' as const };
 }
@@ -96,7 +98,7 @@ export async function loadAuthoringKnowledge(project: { market: Market | null; o
   const knowledge: { path: string; sha256: string; markdown: string }[] = [];
   if (project.market && project.offering && isMarketOffering(project.market, project.offering)) {
     const paths = project.market === 'nafmii'
-      ? ['knowledge/nafmii/APPLICABILITY.md', ...(['ppn', 'dfi'].includes(project.offering!) ? [`knowledge/nafmii/drafts/${project.offering}/README.md`] : []),
+      ? ['knowledge/nafmii/APPLICABILITY.md', ...(purpose === 'authoring' ? ['knowledge/nafmii/update-20261217.md'] : []), ...(['ppn', 'dfi'].includes(project.offering!) ? [`knowledge/nafmii/drafts/${project.offering}/README.md`] : []),
         ...(project.offering === 'ppn' && purpose === 'authoring' ? ['knowledge/nafmii/drafts/ppn/writing-20261013/writing-framework.md'] : [])]
       : [`knowledge/exchange-bonds/drafts/${project.market}-${project.offering}/README.md`, 'knowledge/exchange-bonds/共通方法与差异.md', 'knowledge/exchange-bonds/冲突与未覆盖项.md'];
     for (const path of paths) {
