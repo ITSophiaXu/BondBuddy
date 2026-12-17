@@ -119,7 +119,13 @@ def _render_context_files(cdir: Path, knowledge: dict, ctx: dict, manifest: dict
     return errors
 
 
-def prepare(input_path: Path, materials_root: Path, out: Path, run_id: str) -> dict:
+# Chapters longer than this (characters of text and table cells) become several tasks, cut at second-level
+# headings and, inside an oversized second-level section, at third-level headings. The longest chapter
+# set the whole run's time (Renqiu June 财务会计信息 58k chars: 46-76 minutes as one task).
+SEGMENT_LIMIT = 15000
+
+
+def prepare(input_path: Path, materials_root: Path, out: Path, run_id: str, segment_limit: int = SEGMENT_LIMIT) -> dict:
     """Split, extract and plan once. Deterministic for the same locked input, so a new lease may redo it."""
     project = project_from_input(read_json(input_path), materials_root)
     prep = out / "prep"
@@ -127,7 +133,7 @@ def prepare(input_path: Path, materials_root: Path, out: Path, run_id: str) -> d
         shutil.rmtree(prep)
     prep.mkdir(parents=True)
     write_json(out / "project.json", project)
-    manifest, doc_blocks = convert(Path(project["base"]["prospectus"]), prep)
+    manifest, doc_blocks = convert(Path(project["base"]["prospectus"]), prep, segment_limit)
     ledger, notes, quality = extract(project["materials"]["financials"])
     validate(ledger, "ledger")
     validate(notes, "notes")
@@ -188,7 +194,7 @@ def prepare(input_path: Path, materials_root: Path, out: Path, run_id: str) -> d
 
 # ------------------------------------------------------------------ one chapter
 def _task(prep: Path, task_id: str) -> dict:
-    if not re.fullmatch(r"c\d{2}(-s\d{2})?", task_id):
+    if not re.fullmatch(r"c\d{2}(-s[1-9]\d*)?", task_id):
         raise ValueError("DOCIR_TASK_INVALID")
     return read_json(prep / "tasks" / f"{task_id}.json")
 
@@ -335,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--materials-root", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--run-id", required=True)
+    p.add_argument("--segment-limit", type=int, default=SEGMENT_LIMIT, help="0 keeps one task per chapter")
     w = sub.add_parser("workspace")
     w.add_argument("--out", type=Path, required=True)
     w.add_argument("--task", required=True)
@@ -361,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--author", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
-        result = prepare(args.input, args.materials_root, args.out, args.run_id)
+        result = prepare(args.input, args.materials_root, args.out, args.run_id, args.segment_limit)
     elif args.cmd == "workspace":
         errors = read_json(args.errors) if args.errors else []
         result = workspace(args.out / "prep", args.task, args.ws, args.attempt, errors, args.previous, args.shared_data)

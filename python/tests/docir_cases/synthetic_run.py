@@ -16,14 +16,14 @@ CHAPTERS = [
 ]
 
 
-def write(root: Path) -> Path:
+def write(root: Path, chapters=None) -> Path:
     shared, host = root / "shared", root / "host"
     (shared / "materials").mkdir(parents=True, exist_ok=True)
     (shared / "knowledge").mkdir(exist_ok=True)
     host.mkdir(parents=True, exist_ok=True)
     doc = Document()
     doc.add_paragraph("虚构发行人2025年面向专业投资者非公开发行公司债券募集说明书")
-    for title, paras in CHAPTERS:
+    for title, paras in chapters or CHAPTERS:
         doc.add_heading(title, level=1)
         for p in paras:
             doc.add_paragraph(p)

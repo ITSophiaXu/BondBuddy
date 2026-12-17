@@ -70,7 +70,18 @@ class RealRunTest(unittest.TestCase):
         ids = [b for c in manifest["chapters"] for b in c["block_ids"]]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(len(ids), manifest["document"]["block_count"])
-        self.assertEqual(len(self.summary["tasks"]), manifest["document"]["chapter_count"])
+        chapters = manifest["chapters"]
+        self.assertEqual(len(self.summary["tasks"]), sum(max(1, len(c["segments"])) for c in chapters))
+        # [Phase 4/4] Chapters above the host limit run as segments that cover every block exactly once.
+        for c in chapters:
+            if c["char_count"] > host.SEGMENT_LIMIT:
+                self.assertGreater(len(c["segments"]), 1, c["key"])
+            if c["segments"]:
+                cards = [json.loads((self.out / "prep" / "tasks" / f"{c['key']}-{s['key']}.json").read_text(encoding="utf-8"))
+                         for s in c["segments"]]
+                ids = [b for card in cards for b in card["scope"]["block_ids"]]
+                self.assertEqual(len(ids), len(set(ids)), c["key"])
+                self.assertEqual(ids, c["block_ids"], c["key"])
 
     def test_unchanged_chapters_export_without_revisions(self):
         tracked = self.out / "same.docx"

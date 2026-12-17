@@ -21,6 +21,7 @@ from .util import norm_space, sha256_file, validate, write_json
 
 CHAPTER_RE = re.compile(r"^第[一二三四五六七八九十百]+[节章]")
 SECOND_RE = re.compile(r"^[一二三四五六七八九十]+、")
+THIRD_RE = re.compile(r"^[（(][一二三四五六七八九十]+[）)]")
 PAGE_TAIL_RE = re.compile(r"[\t\s.…·]+\d+$")
 PROTECTED = {qn("w:drawing"): "img", qn("w:pict"): "img", qn("w:object"): "obj",
              qn("w:footnoteReference"): "fn", qn("w:endnoteReference"): "fn", qn("w:txbxContent"): "txbx"}
@@ -183,14 +184,22 @@ def render_block(b: dict) -> str:
 
 
 def segments_for(chapter_blocks: list[dict], limit: int) -> list[dict]:
-    """Split a large chapter into consecutive ranges at second-level headings (一、二、...)."""
+    """Split a large chapter into consecutive ranges at second-level headings (一、二、...), and inside a
+    second-level section that alone exceeds the limit, at third-level headings ((一)、(二)...)."""
     total = sum(block_chars(b) for b in chapter_blocks)
     if limit <= 0 or total <= limit:
         return []
-    cuts = [0] + [i for i, b in enumerate(chapter_blocks) if i and b["kind"] == "p" and SECOND_RE.match(norm_space(b["text"]))
-                  and len(b["text"]) <= 40]
-    parts, start, size = [], 0, 0
+    def heading_at(rule):
+        return [i for i, b in enumerate(chapter_blocks) if i and b["kind"] == "p" and rule.match(norm_space(b["text"]))
+                and len(b["text"]) <= 40]
     sizes = [block_chars(b) for b in chapter_blocks]
+    cuts = [0] + heading_at(SECOND_RE)
+    # A second-level section that alone exceeds the limit is cut further at its third-level headings
+    # ((一)、(二)...), e.g. 管理层讨论与分析 (38k chars in Renqiu June) into its analyses.
+    third = heading_at(THIRD_RE)
+    ends = cuts[1:] + [len(chapter_blocks)]
+    cuts = sorted(set(cuts) | {i for a, z in zip(cuts, ends) if sum(sizes[a:z]) > limit for i in third if a < i < z})
+    parts, start, size = [], 0, 0
     bounds = cuts[1:] + [len(chapter_blocks)]
     seg_start = 0
     for i, end in enumerate(bounds):
@@ -203,7 +212,8 @@ def segments_for(chapter_blocks: list[dict], limit: int) -> list[dict]:
     segs = []
     for k, (a, b_) in enumerate(parts, 1):
         first, last = chapter_blocks[a], chapter_blocks[b_ - 1]
-        heading = next((x["text"] for x in chapter_blocks[a:b_] if x["kind"] == "p" and SECOND_RE.match(norm_space(x["text"]))), first["text"][:30])
+        heading = next((x["text"] for x in chapter_blocks[a:b_] if x["kind"] == "p"
+                        and (SECOND_RE.match(norm_space(x["text"])) or THIRD_RE.match(norm_space(x["text"])))), first["text"][:30])
         segs.append({"key": f"s{k}", "first_block": first["id"], "last_block": last["id"],
                      "from_heading": heading[:40], "char_count": sum(sizes[a:b_])})
     return segs
