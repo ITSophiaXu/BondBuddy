@@ -142,3 +142,9 @@ docs/acceptance/legacy-xls-conversion-20261217/*
 !docs/acceptance/legacy-xls-conversion-20261217/README.md
 !docs/acceptance/legacy-xls-conversion-20261217/verification.json
 !docs/acceptance/legacy-xls-conversion-20261217/*.jpg
+
+# User-confirmed direct task start decision and synthetic UX evidence.
+!docs/product-decisions/2026-12-17-direct-task-start.md
+!docs/acceptance/direct-task-start-20261217/
+!docs/acceptance/direct-task-start-20261217/*.png
+!docs/acceptance/direct-task-start-20261217/README.md
