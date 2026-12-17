@@ -321,8 +321,9 @@ for (const direct of [false, true]) test(direct
     (f.ctx.lease.checkpoint.stages as Record<string,FileAuthoringRecovery>)[FILE_AUTHORING_RECOVERY_STAGE]=expired;f.authorize(expired,'file_authoring_context_rotation');
     assert.deepEqual(await stage().run(f.ctx),{kind:'fail',code:'MODEL_TIMEOUT'});
     assert.equal(turns,3,'the expired deadline is checked during preparation before any new provider call');
-    const reuse=fileAuthoringStage({load:async()=>input,config,model:()=>({name:'model_generation',run:async()=>({kind:'done',value:'already-completed'})})});
-    assert.deepEqual(await reuse.run(f.ctx),{kind:'done',value:'already-completed'},'deadline expiry cannot block reuse of a completed result');
+    const value={version:'codex-file-word-v1',input_hash:f.ctx.run.input_hash,summary:{missing_files:['tracked.docx']},files:{},error:'WORD_QUALITY_REJECTED'};
+    const reuse=fileAuthoringStage({load:async()=>input,config,model:()=>({name:'model_generation',run:async()=>({kind:'done',value})})});
+    assert.deepEqual(await reuse.run(f.ctx),{kind:'done',value},'deadline expiry cannot block reuse of a completed rejection');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

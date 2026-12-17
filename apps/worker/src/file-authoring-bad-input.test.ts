@@ -47,9 +47,9 @@ test('corrected source produces its real source-bound manifest and reaches the s
       await options.fileWorkspace!.prepare(root);supplierCalls++;
       const manifest=JSON.parse(await readFile(join(root,'template-manifest.json'),'utf8'));
       assert.equal(manifest.baseline_sha256,digest(source));assert.equal(manifest.nodes[0].text,'SYNTHETIC corrected source');
-      return {kind:'done',value:{synthetic:true}};
+      return {kind:'stopped'};
     }})});
-    assert.equal((await stage.run(ctx)).kind,'done');assert.equal(supplierCalls,1);
+    assert.equal((await stage.run(ctx)).kind,'stopped');assert.equal(supplierCalls,1);
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
@@ -78,9 +78,9 @@ test('stage never disguises IO, cancellation or unexpected errors as a bad sourc
     const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{throw error;}})});
     await assert.rejects(stage.run(ctx),actual=>actual===error);
   }
-  const controller=new AbortController();ctx.signal=controller.signal;controller.abort();
+  const controller=new AbortController();ctx.signal=controller.signal;
   const aborted=new AuthoringSourceUnreadable();
-  const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{throw aborted;}})});
+  const stage=fileAuthoringStage({load:async()=>input,config:loadCodexAdapterConfig({}),model:()=>({name:'model_generation',run:async()=>{controller.abort();throw aborted;}})});
   await assert.rejects(stage.run(ctx),error=>error===aborted);
 });
 
@@ -105,9 +105,9 @@ test('knowledge preparation preserves source names, directories and pinned bytes
           assert.equal(locked.knowledge[i].sha256,digest(await readFile(join(root,expected))));
         }
         await assert.rejects(readFile(join(root,'knowledge/k0.md')),{code:'ENOENT'});
-        return {kind:'done',value:'synthetic knowledge prepared'};
+        return {kind:'stopped'};
       }})});
-    assert.equal((await stage.run(ctx)).kind,'done');
+    assert.equal((await stage.run(ctx)).kind,'stopped');
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
@@ -153,7 +153,7 @@ test('knowledge recovery keeps pinned legacy and named paths without accepting c
     model:options=>({name:'model_generation',run:async()=>{
       await options.fileWorkspace!.prepare(directory);
       initial=await readFile(join(directory,'input.json'));
-      return {kind:'done',value:'synthetic recovery prepared'};
+      return {kind:'stopped'};
     }})});
   try{
     await prepare(root).run(ctx);
@@ -180,7 +180,7 @@ test('knowledge recovery keeps pinned legacy and named paths without accepting c
         const result=await prepare(directory).run(ctx);
         if(mode==='changed')assert.deepEqual(result,{kind:'fail',code:'INPUT_REVISION_CONFLICT'});
         else{
-          assert.equal(result.kind,'done');
+          assert.equal(result.kind,'stopped');
           assert.deepEqual(await readFile(join(directory,'input.json')),bytes);
           assert.equal(await readFile(join(directory,localPath),'utf8'),markdown);
         }

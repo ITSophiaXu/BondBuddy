@@ -1,6 +1,6 @@
 # [Phase 1/4] Workspace 重构
 
-**状态：重新开发中。离线专项已通过，扩大回归仍有基线失败；未做真实案例 E2E，不放行 Phase 2。**
+**Phase 1 状态：离线专项已通过，扩大回归仍有基线失败；真实案例 E2E 尚未放行。** 2026-12-15 用户单独允许基于本阶段 PR 推进 [Phase 2 开发与 PR](./file-authoring-task-runtime.md)，不代表本阶段已通过验收。下文调用图、路径归属及复验记录对应 Phase 1 基线。
 
 阶段总纲：[File Authoring 四阶段实施与验收](./file-authoring-roadmap.md) · [Worker 开发约定](../../apps/worker/README.md)
 
