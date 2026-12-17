@@ -95,6 +95,50 @@ class DirectBatchTests(unittest.TestCase):
         self.assertEqual([(e['i'], e['code']) for e in report['errors']],
                          [(1,'OLD_MISMATCH'), (2,'OUT_OF_RANGE'), (3,'DUPLICATE_LOCATION')])
 
+    def test_period_parenthetical_detection(self):
+        count = direct_batch._period_parentheticals
+        for text in ('资产总额（2024年末、2025年末、2026年6月末）分别为',
+                     '现金流量净额（2024年度、2025年度、2026年1—6月）分别为',
+                     '净额(2024年度、2025年度及2026年1-6月)分别为', '余额（2025年12月31日）为'):
+            self.assertEqual(count(text), 1, text)
+        for text in ('2026年6月末（未经审计）', '邹平国信招商发展有限公司（以下简称“公司”）',
+                     '（所有者权益变动表“所有者投入和减少资本—其他”项）', '（2025年度净利润9,650.19万元）',
+                     '报告期各期末，资产总额分别为'):
+            self.assertEqual(count(text), 0, text)
+
+    def _apply_plan(self, operations):
+        (self.root / 'scratch/edit-plan.json').write_text(
+            json.dumps({'version':'direct-batch-v1', 'operations':operations}, ensure_ascii=False), encoding='utf-8')
+        return subprocess.run([sys.executable, direct_batch.__file__, 'apply'], cwd=self.root,
+                              capture_output=True, text=True, encoding='utf-8')
+
+    def test_added_period_parenthetical_is_rejected(self):
+        run = self._apply_plan([{'location':'docx/p/0', 'old':'2023年末资产总额100万元',
+                                 'new':'报告期各期末，资产总额（2024年末、2025年末、2026年6月末）分别为100万元'}])
+        self.assertNotEqual(run.returncode, 0)
+        report = json.loads(run.stdout)
+        self.assertEqual([(e['i'], e['code']) for e in report['errors']], [(0, 'ADDED_PERIOD_PARENTHETICAL')])
+        self.assertFalse((self.root / 'output/tracked.docx').exists())
+
+    def test_standalone_date_is_not_a_repeated_reporting_period(self):
+        run = self._apply_plan([{'location':'docx/p/0', 'old':'2023年末资产总额100万元',
+                                 'new':'报告期内经营稳定。资产总额（2025年6月末）为120万元。'}])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_existing_or_non_period_parentheticals_still_apply(self):
+        source = self.root / 'materials/m0.docx'
+        document = Document()
+        for text in ('资产总额（2023年末）为100万元', '净利润（2025年度净利润9,650.19万元）', '发行人'):
+            document.add_paragraph(text)
+        document.save(source)
+        run = self._apply_plan([
+            {'location':'docx/p/0', 'old':'资产总额（2023年末）为100万元', 'new':'资产总额（2026年6月末）为120万元'},
+            {'location':'docx/p/1', 'old':'净利润（2025年度净利润9,650.19万元）', 'new':'归属于母公司股东的净利润9,643.56万元'},
+            {'location':'docx/p/2', 'old':'发行人', 'new':'发行人（以下简称“公司”）2026年6月末（未经审计）'},
+        ])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue((self.root / 'output/tracked.docx').is_file())
+
     def test_merge_offsets_and_every_editable_cell_round_trip(self):
         source = self.root / 'materials/m0.docx'
         doc = Document()

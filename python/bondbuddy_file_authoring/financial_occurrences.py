@@ -162,8 +162,8 @@ def family(text):
     for dt in reversed(periods(c)):c=c[:dt["span"][0]]+c[dt["span"][1]:]
     return "analysis:" + re.sub(r"表\d+(?:[—-]\d+)+[:：]?|最近[一二三四两\d]+年及一期|相关报告期|发行人|单位.*", "", c)[-80:]
 
-REPORT_RELATIVE=re.compile(r"最近[一二三四两0-9]+年(?:及一期)?|近[一二三四两0-9]+年(?:及一期)?|报告期内")
-REPORT_SERIES=re.compile(r"(?:20\d{2}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*)?){2,}")
+REPORT_RELATIVE=re.compile(r"最?近[一二三四两0-9]+年(?:及一期)?末?|报告期(?:各期末|内|末)")
+REPORT_SERIES=re.compile(r"(?:20\d{2}年(?:度|末|(?:\d{1,2}[-—–]\d{1,2}|\d{1,2})月末?)(?:[、，,及和]\s*(?=20\d{2}年))?){2,}")
 
 def clause_span(text,offset):
     lower=max(text.rfind(ch,0,offset) for ch in "。；;")+1
@@ -1542,8 +1542,8 @@ def repair_prose_clauses(root,plan,report,patcher,author):
         for p in ps:clauses[clause_span(raw,p["target"]["span"][0])].append(p)
         for (lo,hi),group in clauses.items():
             if all(p["verdict"]=="correct" for p in group):continue
-            original_spans={tuple(p.get("clause_span",())) for p in group}
-            blocked=[u for x in group for u in unknown[x["block"]] if tuple(u["clause_span"]) in original_spans]
+            original_spans={(p["block"],tuple(p.get("clause_span",()))) for p in group}
+            blocked=[u for block,span in original_spans for u in unknown[block] if tuple(u["clause_span"])==span]
             if blocked:
                 series_groups=defaultdict(list)
                 for entry in group:series_groups[tuple(entry.get("group") or ())].append(entry)
@@ -1553,28 +1553,37 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                 # would otherwise make its old values look like current values.
                 unknown_groups=defaultdict(list)
                 for entry in blocked:unknown_groups[tuple(entry.get("group") or ())].append(entry)
+                observed_amounts=prose_amounts(raw)
+                by_span={tuple(m["span"]):m for m in observed_amounts}
                 for entries in unknown_groups.values():
                     if not entries or not all(e.get("implicit_periods") and e.get("source_periods") for e in entries):continue
                     first=min(entries,key=lambda e:e["span"][0]);dates=first["source_periods"]
-                    known=next((e for e in group if e["block"]==first["block"]),None)
-                    if not known:continue
+                    if len(entries)!=len(dates) or dates==first.get("target_periods"):continue
                     original_amounts=prose_amounts(first["text"]);index=next((i for i,m in enumerate(original_amounts) if m["span"][0]==first["span"][0]),None)
-                    observed_amounts=prose_amounts(raw)
-                    if index is None or index>=len(observed_amounts):continue
-                    original=original_amounts[index];actual=observed_amounts[index]
-                    if actual["value"]!=original["value"] or actual["unit"]!=original["unit"]:continue
+                    if index is None or index+len(entries)>len(original_amounts) or len(original_amounts)!=len(observed_amounts):continue
+                    # A shared comparison year is not proof that the whole series stayed historical.
+                    series=sorted(entries,key=lambda e:e["span"][0])
+                    if any(original_amounts[i]["span"][0]!=entry["span"][0]
+                           or observed_amounts[i]["value"]!=original_amounts[i]["value"]
+                           or observed_amounts[i]["unit"]!=original_amounts[i]["unit"]
+                           for i,entry in enumerate(series,index)):continue
+                    actual=observed_amounts[index]
                     old_ends=set(dates)
                     if any(dt["end"] in set(first.get("target_periods") or ())-old_ends for dt in periods(raw[lo:hi])):continue
                     offset=actual["span"][0]
                     label=reference_account(first["account"])
                     aliases=[a for a in {*ALIASES,label} if account(a)==label]
-                    labels=list(re.finditer("|".join(re.escape(a) for a in sorted(aliases,key=len,reverse=True)),raw[lo:offset]))
+                    # A ratio must not borrow the preceding monetary series' label.
+                    begin=max(lo,observed_amounts[index-1]["span"][1]) if index else lo
+                    labels=list(re.finditer("|".join(re.escape(a) for a in sorted(aliases,key=len,reverse=True)),raw[begin:offset]))
                     if not labels:continue
-                    at=lo+labels[-1].end();flow=label in FLOW or label.endswith(("收入","成本"))
+                    at=begin+labels[-1].end();flow=label in FLOW or label.endswith(("收入","成本"))
+                    if periods(raw[at:offset]):continue
                     text="（"+"、".join(period_text(pe,flow,first.get("source_starts",{}).get(pe)) for pe in dates)+"）"
                     changes.append((at-lo,at-lo,text))
                 # A known series can have its own explicit dates while an unknown
                 # series in the same sentence keeps the original report dates.
+                mixed_periods=bool(changes)
                 for entries in series_groups.values():
                     if len(entries)<2 or not all(e.get("implicit_periods") and e.get("expected") is not None and e["target"].get("span") for e in entries):continue
                     if any(tuple(u.get("group") or ())==tuple(entries[0].get("group") or ()) for u in blocked):continue
@@ -1584,13 +1593,22 @@ def repair_prose_clauses(root,plan,report,patcher,author):
                     if not labels:continue
                     at=lo+labels[-1].end();dates=first.get("target_periods") or []
                     if not dates:continue
-                    text="（"+"、".join(period_text(pe,all(e.get("start") for e in entries),next((e.get("start") for e in entries if e["period"]==pe),None)) for pe in dates)+"）"
-                    changes.append((at-lo,at-lo,text))
+                    if len(entries)!=len(dates):continue
+                    # An unresolved neighbour alone does not justify restating the report window.
+                    explicit=periods(raw[at:offset])
+                    if explicit and [dt["end"] for dt in explicit]!=dates:continue
+                    if not explicit and (mixed_periods or not REPORT_RELATIVE.search(raw[lo:at])):
+                        text="（"+"、".join(period_text(pe,all(e.get("start") for e in entries),next((e.get("start") for e in entries if e["period"]==pe),None)) for pe in dates)+"）"
+                        changes.append((at-lo,at-lo,text))
+                        local_ids.append(first["id"])
                     for entry in entries:
                         start,end=entry["target"]["span"]
-                        changes.append((start-lo,end-lo,display(entry["expected"],entry["unit"],entry["precision"])+(entry["unit"] if entry.get("unit_suffix",True) else "")))
-                    local_ids.extend(e["id"] for e in entries if e["verdict"]!="correct")
-                if changes:
+                        value=display(entry["expected"],entry["unit"],entry["precision"])
+                        actual=by_span.get((start,end))
+                        if not actual or actual["unit"]!=entry["unit"] or actual["value"]==decimal(value):continue
+                        changes.append((start-lo,end-lo,value+(entry["unit"] if actual["unit_suffix"] else "")))
+                        if entry["id"] not in local_ids:local_ids.append(entry["id"])
+                if changes and local_ids:
                     clause=raw[lo:hi]
                     for start,end,text in sorted(set(changes),reverse=True):clause=clause[:start]+text+clause[end:]
                     ops.append((lo,hi,clause));ids.extend(local_ids)
