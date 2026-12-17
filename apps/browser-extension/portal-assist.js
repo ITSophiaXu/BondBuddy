@@ -20,7 +20,7 @@
   const CAPTCHA_RE = /captcha|验证码|滑块验证|滑动验证|拼图验证|geetest|nc_1|yidun|tcaptcha|安全验证|人机验证|图形验证/i;
   const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const NON_BLOCKER_RE = /result|verified|passed|success/i;
-  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verify|code|password|pwd|phone|mobile|email|短信|身份证/i;
+  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verifycode|checkcode|imgcode|authcode|vcode|randcode|smscode|password|pwd|phone|mobile|email|短信|身份证/i;
   const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
   const SEARCH_HINT_RE = /search|query|keyword|kw|wd|q\b|name|entname|company|subject|企业|主体|名称|关键字|关键词|搜索|查询/i;
   const SUBMIT_HINT_RE = /search|query|submit|搜索|查询|检索|查一下|确定/i;
@@ -375,7 +375,7 @@
     enterActiveUserControl();
   }
 
-  function attemptAutoFillAndRun(job) {
+  function attemptAutoFillAndRun(job, isRetry = false) {
     if (isBlankOrWafChallenge()) {
       statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
@@ -384,6 +384,15 @@
     }
 
     const input = findBestSearchInput();
+    if (!input && !isRetry) {
+      // Async SPAs (e.g. Vue/React government portals) may mount the search input slightly after document load.
+      setTimeout(() => {
+        if (currentJob && currentJob.jobId === job.jobId) {
+          attemptAutoFillAndRun(job, true);
+        }
+      }, 650);
+      return;
+    }
     const blocker = hasBlockerOnPage();
     const filled = Boolean(input);
 
