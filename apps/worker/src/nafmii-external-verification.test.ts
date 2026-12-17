@@ -29,7 +29,7 @@ test('generation performs one bounded metadata-only call, pins actual evidence a
  let calls=0,writes=0;const ctx={run:{id:'run',owner_user_id:'owner',project_id:'project',input_hash:'a'.repeat(64)},lease:{},checkpoint:{},pool:{query:async()=>({rows:[{events,content_sha256:inputManifestHash(events)}]})}} as unknown as StageContext;
  const options={config:loadCodexAdapterConfig({BB_CODEX_PATH:'codex'}),checkpoint:async()=>{writes++;}} as Parameters<typeof collectNafmiiExternalVerification>[2];
  const result=await collectNafmiiExternalVerification(ctx,input,{...options,model:op=>({name:op.name,run:async c=>{
-  calls++;const prompt=await op.buildPrompt(c);assert.ok(prompt.includes('合成发行人'));assert.equal(prompt.includes('客户财务材料123'),false);assert.equal(typeof op.config==='function'?op.config().web_search:op.config.web_search,'live');
+  calls++;const prompt=await op.buildPrompt(c);assert.ok(prompt.includes('合成发行人'));assert.equal(prompt.includes('客户财务材料123'),false);assert.equal(prompt.includes('2024-03-31'),false,'public search receives no private reporting date');assert.equal(typeof op.config==='function'?op.config().web_search:op.config.web_search,'live');
   const value={checks:[{task_id:task.id,sources:[{url:'https://www.gsxt.gov.cn/example',quote:'合成发行人工商登记原文'}],notes:''}]};assert.equal(op.validate(value),true);return {kind:'done',value};
  }})});
  assert.ok('report' in result&&result.report?.checks[0].search_performed);assert.equal(writes,1);
