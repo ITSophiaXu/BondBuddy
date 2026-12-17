@@ -17,10 +17,11 @@ import {qaModelEvidenceContext,qaAnswerInstructions} from './project-qa-evidence
 import {qaAnswerOutput} from './project-qa-protocol.js';
 import {checkpointStage} from '@bondbuddy/api/queue';
 import {QA_ANSWER_TEMPLATE,reusableQaAnswer} from './project-qa-recovery.js';
+import {qaPdfEvidence} from './project-qa-pdf.js';
 export {qaPromptEvidence} from './project-qa-evidence.js';
 const prefix=(ctx:StageContext)=>`owners/${ctx.run.owner_user_id}/projects/${ctx.run.project_id}/runs/${ctx.run.id}/qa/`;
 const max=100*1024*1024;
-async function python(ctx:StageContext,args:string[]){await promisify(execFile)(process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',['-B','-m','bondbuddy_file_authoring.project_qa',...args],{cwd:projectFilesRoot,env:{...process.env,PYTHONPATH:join(projectFilesRoot,'python'),PYTHONDONTWRITEBYTECODE:'1'},signal:ctx.signal,timeout:180000,maxBuffer:2*1024*1024});}
+async function python(ctx:StageContext,args:string[]){await promisify(execFile)(process.env.BONDBUDDY_WORD_PYTHON??process.env.BONDBUDDY_TEST_PYTHON??'python3',['-B','-m',args[0]?.startsWith('pdf-')?'bondbuddy_file_authoring.qa_pdf':'bondbuddy_file_authoring.project_qa',...args],{cwd:projectFilesRoot,env:{...process.env,PYTHONPATH:join(projectFilesRoot,'python'),PYTHONDONTWRITEBYTECODE:'1'},signal:ctx.signal,timeout:180000,maxBuffer:2*1024*1024});}
 async function store(ctx:StageContext,path:string){const bytes=await readFile(path);if(!bytes.length||bytes.length>max)throw Error('FILE_OUTPUT_STORE_FAILED');const sha256=digest(bytes),key=prefix(ctx)+sha256+'/document.docx';await ctx.blobs.put(key,bytes,'application/vnd.openxmlformats-officedocument.wordprocessingml.document');const readback=await ctx.blobs.getIfExistsBounded(key,max);if(!readback||digest(readback)!==sha256)throw Error('FILE_OUTPUT_STORE_FAILED');return {key,sha256,byte_size:bytes.length};}
 async function sourceBytes(ctx:StageContext,asset:QaInput['source']['asset']){const row=await readProjectFileAsset(ctx.pool,ctx.run.owner_user_id,asset),bytes=await ctx.blobs.getIfExistsBounded(row.object_key,max);if(!bytes||digest(bytes)!==asset.pin.sha256)throw Error('INPUT_REVISION_CONFLICT');return {bytes,media:row.media_type};}
 async function lock(ctx:StageContext,c:import('pg').PoolClient){const row=await c.query("SELECT 1 FROM bb_runs r JOIN bb_jobs j ON j.run_id=r.id AND j.owner_user_id=r.owner_user_id WHERE r.id=$1 AND r.owner_user_id=$2 AND j.id=$3 AND j.lease_token=$4 AND j.state='running' AND j.lease_until>now() AND NOT r.state=ANY($5::text[]) FOR UPDATE OF r,j",[ctx.run.id,ctx.run.owner_user_id,ctx.lease.jobId,ctx.lease.token,['cancelled','failed','succeeded']]);if(!row.rowCount)throw Error('LEASE_LOST');}
@@ -109,7 +110,17 @@ export function projectQaModelStage(options:{model?:typeof codexModelStage;confi
     for(const [i,material] of input.materials.entries()){
      const source=await sourceBytes(ctx,material.asset),ext=source.media==='application/pdf'?'.pdf':source.media==='application/msword'?'.doc':source.media.includes('spreadsheet')?'.xlsx':source.media.includes('wordprocessingml')?'.docx':'.unsupported',path=join(dir,'evidence-'+i+ext);
      await writeFile(path,source.bytes,{mode:0o600});
-     try{await python(ctx,['evidence',path,join(dir,'evidence.json')]);const snapshot=JSON.parse(await readFile(join(dir,'evidence.json'),'utf8'));evidence.push({filename:material.filename,snapshot});warnings.push(...snapshot.warnings.map((w:string)=>material.filename+'：'+w));}
+     try{
+      let snapshot;
+      if(ext==='.pdf')snapshot=await qaPdfEvidence({source:path,sha256:material.asset.pin.sha256,prefix:prefix(ctx)+'pdf-evidence/',blobs:ctx.blobs,signal:ctx.signal,python:args=>python(ctx,args),reserveRemote:async page=>{
+       const stage='qa_ocr_'+digest(material.asset.pin.sha256+':'+page).slice(0,40);
+       if((ctx.lease.checkpoint?.stages as Record<string,unknown>|undefined)?.[stage])return false;
+       await checkpointStage(ctx.pool,ctx.lease,stage,{version:'qa-pdf-ocr-v1',source_sha256:material.asset.pin.sha256,page,status:'submitted'},false);
+       return true;
+      }});
+      else {await python(ctx,['evidence',path,join(dir,'evidence.json')]);snapshot=JSON.parse(await readFile(join(dir,'evidence.json'),'utf8'));}
+      evidence.push({filename:material.filename,snapshot});warnings.push(...snapshot.warnings.map((w:string)=>material.filename+'：'+w));
+     }
      catch(e){if(ctx.signal?.aborted)return {kind:'stopped'};const warning=material.filename+'：未能提取可引用文本，请提供可检索文件或补充对应业务说明。';warnings.push(warning);evidence.push({filename:material.filename,snapshot:{version:'project-file-text-v1',format:'docx',sha256:material.asset.pin.sha256,spans:[],warnings:[warning],coverage:'partial'}});}
     }
     const prospectusIndex=input.prospectus?input.materials.findIndex(m=>qaSameAsset(m.asset,input.prospectus!.asset)):-1;
