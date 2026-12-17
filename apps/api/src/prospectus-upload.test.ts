@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Pool } from 'pg';
 import { BlobServiceClient } from '@azure/storage-blob';
-import { PROSPECTUS_DOCX_ONLY_FIELD_ERROR } from '@bondbuddy/contracts';
+import { UPDATE_PROSPECTUS_WORD_FIELD_ERROR } from '@bondbuddy/contracts';
 import { createServer } from './server.js';
 import { azureBlobs, digest } from './data.js';
 import { DOCX, PDF, docxSample, pdfSample } from './upload-safety.samples.js';
@@ -34,7 +34,7 @@ test('Word-only update sources cover new and pending uploads without changing sa
   };
   const rejected=(r:Awaited<ReturnType<typeof send>>)=>{
     assert.equal(r.statusCode,422,r.body);assert.equal(r.json().code,'MATERIAL_FORMAT_UNSUPPORTED');
-    assert.deepEqual(r.json().field_errors,[PROSPECTUS_DOCX_ONLY_FIELD_ERROR]);
+    assert.deepEqual(r.json().field_errors,[UPDATE_PROSPECTUS_WORD_FIELD_ERROR]);
   };
   try{
     const project=await create('update'),base=`/api/v1/projects/${project}`;

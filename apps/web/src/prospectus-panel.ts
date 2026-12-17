@@ -16,7 +16,7 @@ import '../../../product-prototype/public/file-generation-ux.css';
 
 const referenceTitle='历史／参考募集书（必填）';
 const referenceDescription='上传本企业历史稿或相似企业募集书，作为本次更新的原稿或结构参考。';
-const referenceUploadHint='仅支持 Word（.docx） · 每次一份，单份不超过 100 MB · 选择或拖入后自动保存并采用为原稿。';
+const referenceUploadHint='支持 Word（.doc、.docx），旧版 .doc 将自动转换 · 每次一份，单份不超过 100 MB · 选择或拖入后自动保存并采用为原稿。';
 
 export class ProspectusPanel {
   private uploadProgress?:FileUploadProgress; private uploadProgressError?:string;
@@ -40,7 +40,7 @@ export class ProspectusPanel {
   private readOnly=false;
   private controller=new AbortController();
   private downloads=new ArtifactDownloads();
-  private message='';
+  private message=''; private messageIsError=false;
   private refreshRead=0;
   private savedVersionId?:string;
   private qaSyncPending=false;
@@ -171,8 +171,8 @@ export class ProspectusPanel {
       const retained=verified&&v.origin==='upload'&&v.delete_block_reason==='used';
       return `<div class="prospectus-version reference-file ${selected?'is-selected':''}" data-prospectus-version="${esc(v.version_id)}">
         <span class="prospectus-file-icon" aria-hidden="true">${icon('file')}</span>
-        <div class="prospectus-version-info"><strong>${esc(v.filename)}</strong><div class="reference-file-meta"><span class="reference-selection ${selected?'is-selected':''}" data-prospectus-selection-state>${state}</span><small>${esc(v.filename.split('.').at(-1)?.toUpperCase()??'')} · V${v.sequence} · ${esc(date(v.created_at))}</small></div>${verified?this.versionReference(v):''}${retained?'<small class="reference-retained">已作为编制依据保留</small>':''}</div>
-        <div class="prospectus-version-actions">${verified&&!selected&&!pending?`<button data-telemetry-id="prospectus-panel.button-004" type="button" class="btn secondary" data-use-version="${esc(v.version_id)}">改用此版</button>`:''}<button data-telemetry-id="prospectus-panel.button-005" type="button" class="text-button" data-download-version="${esc(v.version_id)}">${v.origin==='generated'?(v.artifact_variant==='revision'?'下载修订版':'下载清洁版'):'下载原文件'}</button>${v.revision_artifact_id&&v.artifact_variant!=='revision'?`<button data-telemetry-id="prospectus-panel.button-006" type="button" class="text-button" data-download-revision="${esc(v.version_id)}">下载修订版</button>`:''}${canDelete?`<button data-telemetry-id="prospectus-panel.button-007" type="button" class="text-button prospectus-delete" data-delete-version="${esc(v.version_id)}">删除</button>`:''}</div>
+        <div class="prospectus-version-info"><strong>${esc(v.filename)}</strong><div class="reference-file-meta"><span class="reference-selection ${selected?'is-selected':''}" data-prospectus-selection-state>${state}</span><small>${esc(v.filename.split('.').at(-1)?.toUpperCase()??'')} · V${v.sequence} · ${esc(date(v.created_at))}</small></div>${v.source_document&&v.material_id?`<small>已由 DOC 自动转换为 DOCX，请核对版式。</small><a data-telemetry-id="prospectus-panel.a-051" class="text-button" href="/api/v1/projects/${encodeURIComponent(this.id)}/materials/${encodeURIComponent(v.material_id)}/original?version=${v.material_version}">下载 DOC 原件</a>`:''}${verified?this.versionReference(v):''}${retained?'<small class="reference-retained">已作为编制依据保留</small>':''}</div>
+        <div class="prospectus-version-actions">${verified&&!selected&&!pending?`<button data-telemetry-id="prospectus-panel.button-004" type="button" class="btn secondary" data-use-version="${esc(v.version_id)}">改用此版</button>`:''}<button data-telemetry-id="prospectus-panel.button-005" type="button" class="text-button" data-download-version="${esc(v.version_id)}">${v.origin==='generated'?(v.artifact_variant==='revision'?'下载修订版':'下载清洁版'):v.source_document?'下载转换稿':'下载原文件'}</button>${v.revision_artifact_id&&v.artifact_variant!=='revision'?`<button data-telemetry-id="prospectus-panel.button-006" type="button" class="text-button" data-download-revision="${esc(v.version_id)}">下载修订版</button>`:''}${canDelete?`<button data-telemetry-id="prospectus-panel.button-007" type="button" class="text-button prospectus-delete" data-delete-version="${esc(v.version_id)}">删除</button>`:''}</div>
       </div>`;
     };
     const uploads=this.state!.versions.filter(v=>v.origin==='upload').sort((a,b)=>Number(b.version_id===current?.version_id)-Number(a.version_id===current?.version_id)||b.sequence-a.sequence);
@@ -228,7 +228,7 @@ export class ProspectusPanel {
       ${otherSaved.length&&!saved&&!updating?`<aside class="prospectus-saved-notice" data-prospectus-saved-notice><div><strong>${current?'还有其他已保存版本可核对':updating?'参考稿已保存，尚未用于本次更新':'募集书已保存，尚未设置项目当前稿'}</strong><p>${current?`当前仍选用 V${current.sequence}，另有 ${otherSaved.length} 个之后保存的版本，可按需要查看或继续使用当前稿。`:`已有 ${otherSaved.length} 个已保存版本，可查看后${updating?'选择用于本次更新；上传错了可删除':'选择项目当前稿'}。`}查看不会切换当前稿或启动任务。</p></div><button data-telemetry-id="prospectus-panel.button-022" type="button" class="btn secondary" data-prospectus-saved-review>查看已保存版本</button></aside>`:''}
       ${updating?this.updateFiles(verified,current):`<details class="${generation?'prospectus-history':''}" ${generation&&!this.state.versions.length?'hidden':''} data-prospectus-history data-prospectus-saved-id="${esc(this.savedVersionId??'')}" ${historyOpen||!generation&&newlySaved||this.pendingSelection?.attempted?'open':''}><summary data-telemetry-id="prospectus-panel.summary-023" tabindex="0" data-prospectus-history-summary>${generation?icon('clock'):''}版本历史（${this.state.versions.length}）${generation?icon('down'):''}</summary><p>${this.purpose==='qa'?'上传成功后自动选用；也可改用已保存版本。已提交任务保留原依据。':generation?'“使用此版继续”会将该版本设为项目当前稿，后续新任务将使用此版；已提交任务保留原依据。':updating?'选择一份用于本次更新。仅保存的稿件不会参与更新；未使用的上传可删除。':'“项目当前稿”是项目的默认选择；本轮复核稿和已提交任务各自保留其依据。'}版本序号表示保存顺序。</p>${this.state.versions.map(v=>`<div class="prospectus-version" data-prospectus-version="${esc(v.version_id)}"><div class="prospectus-version-info"><strong>V${v.sequence} · ${esc(v.filename)}</strong><small>${v.origin==='upload'?'用户上传':'BondBuddy 更新'} · ${esc(date(v.created_at))}</small><small data-prospectus-selection-state>${!verified?'当前稿状态待核对':v.version_id===current?.version_id?this.pendingSelection?.attempted?'上次读取的项目当前稿':'项目当前稿':this.pendingSelection?.attempted?'已保存；项目当前稿状态待确认':'已保存，未设为项目当前稿'}</small>${verified?this.versionReference(v):''}</div><div class="prospectus-version-actions">${verified&&v.version_id===current?.version_id?`<span class="prospectus-current">${this.pendingSelection?.attempted?'上次读取的项目当前稿':'项目当前稿'}</span>`:`<button data-telemetry-id="prospectus-panel.button-024" type="button" class="text-button" data-use-version="${esc(v.version_id)}">${this.purpose==='qa'?'用于本轮问答':generation?'使用此版继续':updating?'用于本次更新':'采用此版'}</button>`}<button data-telemetry-id="prospectus-panel.button-025" type="button" class="text-button" data-download-version="${esc(v.version_id)}">${v.origin==='generated'?(v.artifact_variant==='revision'?'下载修订版':'下载清洁版'):'下载原文件'}</button>${v.revision_artifact_id&&v.artifact_variant!=='revision'?`<button data-telemetry-id="prospectus-panel.button-026" type="button" class="text-button" data-download-revision="${esc(v.version_id)}">下载修订版</button>`:''}${verified?removeButton(v):''}</div></div>`).join('')||'<p>尚无版本记录。</p>'}</details>`}
       <${(generation||updating)?'section':'details'} class="prospectus-upload-editor" ${(generation||updating)?selectedFile||recoveryRows.length||this.pendingUpload?'':'hidden':recoveryRows.length?'open':''}>${(generation||updating)?'':`<summary data-telemetry-id="prospectus-panel.summary-027">${updating?'上传历史／参考稿':'上传募集书新版本'}</summary>`}<p>${updating?'选文件后自动保存历史稿、待修改稿，或母子公司、相似企业的参考稿。上传成功即自动采用为本次原稿，再填写原稿信息；新上传稿替换当前原稿，其他版本保留。参考企业的事实不会作为本发行人的事实。':'选文件后自动上传并保存，再选择是否采用为当前稿；旧版保留。保存和采用不会启动付费更新。原稿信息仍需按文件填写。'}</p><div class="prospectus-upload"><input data-telemetry-id="prospectus-panel.input-028" id="prospectus-version-file" aria-label="募集书新版本文件" type="file" accept="${this.uploadAccept}" hidden/><button data-telemetry-id="prospectus-panel.button-029" type="button" class="bb-upload-action bb-upload-action--primary btn secondary" id="save-prospectus-version" hidden>重试上传</button></div>${recoveryRows.map(r=>`<div class="prospectus-version bb-upload-file"><div><strong>${esc(r.declaration.filename)}</strong><small>${r.stage==='saved'?'文件已保存，版本记录待确认':'原上传待确认'}；${updating?'确认成功后自动采用为原稿':'确认不会采用为当前稿'}。若需字节，请在上方重选原文件。</small></div><button data-telemetry-id="prospectus-panel.button-030" type="button" class="bb-upload-action bb-upload-action--primary text-button" data-resume-prospectus="${esc(r.id)}">确认原上传</button></div>`).join('')}</${(generation||updating)?'section':'details'}>
-      <div data-file-upload-progress></div><p id="prospectus-status" role="status">${esc(this.message)}</p>${this.qaSyncPending?'<button data-telemetry-id="prospectus-panel.button-031" type="button" class="bb-upload-action bb-upload-action--primary btn primary" id="retry-qa-prospectus-sync">重试同步问答资料</button>':''}${this.pendingSelection?.attempted?'<button data-telemetry-id="prospectus-panel.button-032" type="button" class="bb-upload-action bb-upload-action--primary text-button" id="retry-prospectus-selection">重试确认采用结果</button>':''}</section>`;
+      <div data-file-upload-progress></div><p id="prospectus-status" role="${this.messageIsError?'alert':'status'}">${esc(this.message)}</p>${this.qaSyncPending?'<button data-telemetry-id="prospectus-panel.button-031" type="button" class="bb-upload-action bb-upload-action--primary btn primary" id="retry-qa-prospectus-sync">重试同步问答资料</button>':''}${this.pendingSelection?.attempted?'<button data-telemetry-id="prospectus-panel.button-032" type="button" class="bb-upload-action bb-upload-action--primary text-button" id="retry-prospectus-selection">重试确认采用结果</button>':''}</section>`;
     if(selectedFile){
       this.host.querySelector('#prospectus-version-file')!.replaceWith(selectedFile);
       const details=selectedFile.closest('details');if(details&&uploadOpen)details.open=true;
@@ -327,7 +327,7 @@ export class ProspectusPanel {
       ${recovering?`<p class="pf-source-help pf-recovery-help">重试可继续处理；取消不会删除已保存的文件。</p><button data-telemetry-id="prospectus-panel.button-044" class="bb-upload-picker bb-upload-picker--compact btn secondary pf-source-reselect" id="choose-prospectus-version" type="button" ${this.generationNeedsFile?'':'hidden'}>${icon('upload')}重新选择原文件</button>`:''}</div>
       <div id="pf-source-existing" ${mode==='project'?'':'hidden'}><label for="pf-project-source">选择募集说明书版本</label><select data-telemetry-id="prospectus-panel.select-045" id="pf-project-source"><option value="">请选择募集说明书版本</option>${state.versions.map(v=>`<option value="${esc(v.version_id)}" ${v.version_id===current?.version_id?'selected':''}>V${v.sequence} · ${esc(v.filename)}${v.version_id===current?.version_id?' · 项目当前版本':''}</option>`).join('')}</select></div>
       ${current?`<section class="pf-selected-source" aria-label="本次生成依据"><span class="pf-selected-label">已选择 · V${current.sequence}</span><strong>${esc(current.filename)}</strong></section>`:''}
-      <div data-file-upload-progress></div><p id="prospectus-status" role="status">${esc(this.message)}</p>${this.pendingSelection?.attempted?'<button data-telemetry-id="prospectus-panel.button-046" type="button" class="bb-upload-action bb-upload-action--primary btn primary" id="retry-prospectus-selection">重试确认采用结果</button>':''}</section>`;
+      <div data-file-upload-progress></div><p id="prospectus-status" role="${this.messageIsError?'alert':'status'}">${esc(this.message)}</p>${this.pendingSelection?.attempted?'<button data-telemetry-id="prospectus-panel.button-046" type="button" class="bb-upload-action bb-upload-action--primary btn primary" id="retry-prospectus-selection">重试确认采用结果</button>':''}</section>`;
     if(selectedFile)this.host.querySelector('#prospectus-version-file')!.replaceWith(selectedFile);
     const input=this.host.querySelector<HTMLInputElement>('#prospectus-version-file')!,drop=this.host.querySelector<HTMLElement>('#choose-prospectus-version')!;
     drop.addEventListener('click',()=>input.click());
@@ -345,11 +345,13 @@ export class ProspectusPanel {
     this.disableControls();this.paintUploadProgress();
   }
   private get docxOnly(){return this.purpose==='qa'||this.purpose==='update'||this.state?.upload_docx_only===true;}
-  private get uploadAccept(){return this.docxOnly?'.docx':'.docx,.pdf';}
-  private get uploadFormats(){return this.docxOnly?'仅支持 Word（.docx）':'支持 Word（.docx）和 PDF';}
+  private get legacyDocAllowed(){return this.purpose!=='qa'&&this.docxOnly;}
+  private get uploadAccept(){return this.legacyDocAllowed?'.doc,.docx':this.docxOnly?'.docx':'.docx,.pdf';}
+  private get uploadFormats(){return this.legacyDocAllowed?'支持 Word（.doc、.docx），旧版 .doc 自动转换':this.docxOnly?'仅支持 Word（.docx）':'支持 Word（.docx）和 PDF';}
   private uploadFileError(file:File){
     if(this.purpose==='qa'){const issue=qaCoreDocumentIssue(file.name,'prospectus');if(issue)return issue;}
-    if(this.docxOnly&&!/\.docx$/i.test(file.name))return PROSPECTUS_DOCX_ONLY_MESSAGE;
+    if(this.legacyDocAllowed&&/\.doc$/i.test(file.name))return !file.size||file.size>M1_UPLOAD_LIMITS.fileBytes?'请上传不超过 100 MB 的 Word 文件。':'';
+    if(this.docxOnly&&!/\.docx$/i.test(file.name))return this.legacyDocAllowed?'历史／参考募集书仅支持 Word（.doc、.docx），旧版 .doc 会自动转换。':PROSPECTUS_DOCX_ONLY_MESSAGE;
     return !/\.(docx|pdf)$/i.test(file.name)||!file.size||file.size>M1_UPLOAD_LIMITS.fileBytes
       ? this.docxOnly?'请上传不超过 100 MB 的 Word（.docx）文件。':'请上传不超过 100 MB 的 DOCX 或 PDF 文件。':'';
   }
@@ -357,7 +359,7 @@ export class ProspectusPanel {
   private fileError(){const file=this.host.querySelector<HTMLInputElement>('#prospectus-version-file')?.files?.[0];return file?this.uploadFileError(file):'';}
   private status(s:string,error=false,progress?:FileUploadProgress){
     if(this.controller.signal.aborted)return;
-    this.message=s;
+    this.message=s;this.messageIsError=error;
     if(this.uploadProgress){this.uploadProgress=progress??uploadActivity(s);this.uploadProgressError=error?s:undefined;this.paintUploadProgress();}
     const panelStatus=this.host.querySelector<HTMLElement>('#prospectus-status');if(panelStatus){panelStatus.textContent=s;panelStatus.dataset.tone=error?'error':'info';panelStatus.setAttribute('role',error?'alert':'status');}
     const dialogStatus=this.dialog?.querySelector('[role="status"]');if(dialogStatus)dialogStatus.textContent=s;
@@ -518,10 +520,10 @@ export class ProspectusPanel {
         const sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await file!.arrayBuffer()))].map(n=>n.toString(16).padStart(2,'0')).join('');
         this.controller.signal.throwIfAborted();
         if(this.readOnly)return;
-        id=recovery.begin({filename:file!.name,byte_size:file!.size,sha256,media_type:ext==='docx'?M1_UPLOAD_MIME_TYPES[0]:M1_UPLOAD_MIME_TYPES[1],role:'historical'},{purpose:this.purpose}).id;
+        id=recovery.begin({filename:file!.name,byte_size:file!.size,sha256,media_type:ext==='doc'?M1_UPLOAD_MIME_TYPES[7]:ext==='docx'?M1_UPLOAD_MIME_TYPES[0]:M1_UPLOAD_MIME_TYPES[1],role:'historical'},{purpose:this.purpose}).id;
       }
       const original=recovery.list().find(r=>r.id===id);
-      if(!original||original.declaration.role!=='historical'||![M1_UPLOAD_MIME_TYPES[0],M1_UPLOAD_MIME_TYPES[1]].includes(original.declaration.media_type as typeof M1_UPLOAD_MIME_TYPES[0]))throw new UserFacingError('原上传不符合募集书文件类型和角色，请保留记录并核对。');
+      if(!original||original.declaration.role!=='historical'||![M1_UPLOAD_MIME_TYPES[0],M1_UPLOAD_MIME_TYPES[1],M1_UPLOAD_MIME_TYPES[7]].includes(original.declaration.media_type as typeof M1_UPLOAD_MIME_TYPES[0]))throw new UserFacingError('原上传不符合募集书文件类型和角色，请保留记录并核对。');
       if(this.purpose==='qa'){const issue=qaCoreDocumentIssue(original.declaration.filename,'prospectus',original.declaration.media_type);if(issue)throw new UserFacingError(issue);}
       const pending:NonNullable<ProspectusPanel['pendingUpload']>=this.pendingUpload={id,file,uncertain:true};
       let material:Awaited<ReturnType<ApiClient['completeUpload']>>;
@@ -529,6 +531,10 @@ export class ProspectusPanel {
         material=await recovery.resume(id,{file,signal:this.controller.signal,status:s=>this.status(s),progress:(bytes,total)=>{const p=uploadTransfer(bytes,total);this.status(p.message,false,p);}});
         pending.uncertain=false;
       }catch(e){
+        if(original.declaration.media_type==='application/msword'&&e instanceof ApiError&&['MATERIAL_CONVERSION_FAILED','MATERIAL_ENCRYPTED'].includes(e.code)){
+          await recovery.forget(id);this.pendingUpload=undefined;this.inlineFile=undefined;this.uploadProgress=undefined;this.uploadProgressError=undefined;
+          const input=this.host.querySelector<HTMLInputElement>('#prospectus-version-file');if(input)input.value='';
+        }
         if(this.purpose==='generation'&&e instanceof UploadRecoveryNeedsFileError)this.generationNeedsFile=true;
         this.render();
         throw e;

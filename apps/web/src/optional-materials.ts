@@ -15,4 +15,4 @@ export const OPTIONAL_MATERIAL_GUIDANCE: Partial<Record<UploadRole, { label?: st
   other: { label: '其他补充材料', hint: '上述类别未涵盖的专项说明、证明文件等。' },
 };
 
-export const OPTIONAL_MATERIAL_FORMATS = '支持 Word（DOCX）、PDF、Excel（XLSX）、CSV、TXT 和图片（PNG / JPG / JPEG）。每类可多选或拖入多份文件。';
+export const OPTIONAL_MATERIAL_FORMATS = '支持 Word（DOC / DOCX，DOC 自动转换）、PDF、Excel（XLSX）、CSV、TXT 和图片（PNG / JPG / JPEG）。每类可多选或拖入多份文件。';

@@ -974,3 +974,7 @@ Private audit keeps full pre/post evidence and rollback IDs. The backward-compat
 
 
 Source disagreements also distinguish explicitly comparable main/closing balances from unresolved note measurement or subset bases. The latter remain unverified and veto unsafe correction; they are not labelled as proven financial contradictions merely because their account names match.
+
+### Legacy DOC upload normalization (#2059)
+
+New DOC uploads in update projects use the existing persistent upload-confirmation outbox. Before material registration/adoption, a bounded LibreOffice Writer process converts a verified original to DOCX, followed by strict OOXML inspection and object-store readback. The immutable upload retains the raw identity; the material and downstream consumers use the canonical DOCX identity. Optional contract `source_document` binds the two without exposing object keys. Migration 0188 extends reuse/retention guards for both identities; copies retain provenance and pin their original. QA admission remains unchanged, and XLS conversion is excluded. See [conversion runtime/rollback notes](runbooks/legacy-doc-conversion.md) and [local evidence](acceptance/legacy-doc-conversion-20261216/README.md). Code availability does not imply deployment or layout acceptance.

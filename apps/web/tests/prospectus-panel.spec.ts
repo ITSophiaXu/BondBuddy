@@ -47,8 +47,8 @@ async function setup(page:Page,{versions=false,purpose='update',retry=false,docx
       if(transfer[2]==='bytes'&&method==='PUT'){expect(request.postDataBuffer()).toEqual(bytes);session.received=true;return route.fulfill({status:204});}
       if(transfer[2]==='complete'&&method==='POST'){
         checked('UploadCompleteRequest',body);expect(body).toEqual({sha256:session.input.sha256,byte_size:session.input.byte_size});expect(session.received).toBe(true);
-        if(!session.material){session.material={material_id:'material-3',material_version:1,upload_id:transfer[1],role:'historical',filename:session.input.filename,media_type:session.input.media_type,byte_size:session.input.byte_size,sha256:session.input.sha256,state:'persisted',persisted_at:now,error:null};
-          state.versions.unshift({...version(1),version_id:'v3',sequence:3,filename:session.input.filename,material_id:'material-3'});if(purpose==='update'){state.current_version_id='v3';state.selection_revision++;}}
+        if(!session.material){const converted=session.input.media_type==='application/msword';session.material={material_id:'material-3',material_version:1,upload_id:transfer[1],role:'historical',filename:converted?session.input.filename.replace(/\.doc$/i,'.docx'):session.input.filename,media_type:converted?mime:session.input.media_type,byte_size:converted?120:session.input.byte_size,sha256:converted?'b'.repeat(64):session.input.sha256,state:'persisted',persisted_at:now,error:null,...(converted?{source_document:{filename:session.input.filename,media_type:'application/msword' as const,byte_size:session.input.byte_size,sha256:session.input.sha256,converter_version:'legacy-docx-v1' as const}}:{})};
+          state.versions.unshift({...version(1),version_id:'v3',sequence:3,filename:session.material.filename,sha256:session.material.sha256,...(session.material.source_document?{source_document:session.material.source_document}:{}),material_id:'material-3'});if(purpose==='update'){state.current_version_id='v3';state.selection_revision++;}}
         if(dropComplete){dropComplete=false;return route.abort('connectionreset');}
         return reply(route,'MaterialResponse',session.material);
       }
@@ -149,7 +149,7 @@ test('reference drag feedback survives child transitions and clears on leaving o
 
 test('reference drops reject invalid files and suppress a second upload while saving',async({page})=>{
   const f=await setup(page),picker=page.locator('.reference-upload-picker');
-  for(const [names,empty,message] of [[['a.pdf','b.pdf'],false,'每次请选择一份'],[['错误.txt'],false,'仅支持 Word'],[['历史稿.pdf'],false,'仅支持 Word'],[['旧稿.doc'],false,'仅支持 Word'],[['空文件.docx'],true,'请上传不超过 100 MB']] as const){
+  for(const [names,empty,message] of [[['a.pdf','b.pdf'],false,'每次请选择一份'],[['错误.txt'],false,'仅支持 Word'],[['历史稿.pdf'],false,'仅支持 Word'],[['空文件.docx'],true,'请上传不超过 100 MB']] as const){
     const data=await dragFiles(page,[...names],empty);await picker.dispatchEvent('drop',{dataTransfer:data});await data.dispose();
     await expect(page.getByRole('alert')).toContainText(message);expect(f.calls.filter(c=>c.method!=='GET')).toEqual([]);
   }
@@ -171,10 +171,10 @@ async function selectFile(page:Page,name='合成新稿.docx'){const chooser=page
 
 for(const purpose of ['update','project','generation','qa'])test(purpose+' enforces the owning update project Word-only policy',async({page})=>{
   const f=await setup(page,{purpose,docxOnly:true});
-  await expect(page.locator('#prospectus-version-file')).toHaveAttribute('accept','.docx');
-  for(const name of ['历史稿.pdf','旧版Word.doc']){
+  await expect(page.locator('#prospectus-version-file')).toHaveAttribute('accept',purpose==='qa'?'.docx':'.doc,.docx');
+  for(const name of purpose==='qa'?['历史稿.pdf','旧版Word.doc']:['历史稿.pdf']){
     await selectFile(page,name);
-    await expect(page.getByRole('alert')).toContainText('仅支持 Word（.docx）');
+    await expect(page.getByRole('alert')).toContainText(purpose==='qa'?'仅支持 Word（.docx）':'仅支持 Word（.doc、.docx）');
     expect(f.calls.filter(c=>c.method!=='GET')).toEqual([]);
   }
   await selectFile(page,'历史稿.DOCX');
@@ -188,6 +188,23 @@ test('non-update projects still upload PDF through the shared panel',async({page
   await selectFile(page,'一致性检查稿.pdf');
   await expect.poll(()=>f.state.versions.some(v=>v.filename==='一致性检查稿.pdf')).toBe(true);
   expect(f.calls.find(c=>c.path.endsWith('/materials/uploads'))?.body.media_type).toBe('application/pdf');
+});
+
+test('DOC conversion survives refresh, blocks adoption while pending, then exposes original and conversion',async({page})=>{
+ const f=await setup(page);let pending=true,polled=0;
+ await page.route('**/materials/uploads/*/complete',async route=>{if(pending){polled++;return route.fulfill({status:202,headers:{'Retry-After':'0.2'},json:{status:'confirming',upload_id:'upload-1',processing_stage:'converting'}});}return route.fallback();});
+ await selectFile(page,'旧版募集书.doc');await expect(page.locator('#prospectus-status')).toContainText('正在转换旧版 Word');expect(f.state.current_version_id).toBe(null);expect(f.state.versions).toHaveLength(0);
+ await expect.poll(()=>polled).toBeGreaterThan(0);await f.reenter();await page.locator('[data-resume-prospectus]').click();await expect(page.locator('#prospectus-status')).toContainText('正在转换旧版 Word');pending=false;
+ await expect(page.locator('.reference-file.is-selected')).toContainText('旧版募集书.docx');await expect(page.getByRole('link',{name:'下载 DOC 原件'})).toHaveAttribute('href',base+'/materials/material-3/original?version=1');await expect(page.getByRole('button',{name:'下载转换稿'})).toBeVisible();
+ expect(f.calls.filter(c=>c.method==='PUT')).toHaveLength(1);expect(f.calls.filter(c=>/runs|authoring|wallet/.test(c.path))).toEqual([]);
+ for(const width of [1440,390]){await page.setViewportSize({width,height:960});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const out=process.env.BB_REFERENCE_EVIDENCE;if(out)await page.locator('.prospectus-panel').screenshot({path:`${out}/implementation-converted-${width}.png`});}
+});
+
+test('failed DOC conversion explains manual Save As and allows a new DOCX upload',async({page})=>{
+ const f=await setup(page);let fail=true;
+ await page.route('**/materials/uploads/*/complete',async route=>{if(fail){fail=false;return route.fulfill({status:422,json:{code:'MATERIAL_CONVERSION_FAILED',retryable:false,field_errors:[],correlation_id:'synthetic-conversion'}});}return route.fallback();});
+ await selectFile(page,'损坏的旧稿.doc');await expect(page.getByRole('alert')).toContainText('用 Word 或 WPS 打开文件，另存为 .docx 后重新上传');expect(await page.evaluate(()=>window.panelFixture.hasUnconfirmed())).toBe(false);expect(f.state.versions).toHaveLength(0);
+ await selectFile(page,'手动另存后的募集书.docx');await expect(page.locator('.reference-file.is-selected')).toContainText('手动另存后的募集书.docx');expect(f.calls.filter(c=>c.method==='PUT')).toHaveLength(2);
 });
 async function adopt(page:Page,id:string){await history(page).evaluate(el=>(el as HTMLDetailsElement).open=true);await page.locator('[data-use-version="'+id+'"]').click();await expect(page.locator('dialog[open]')).toBeVisible();}
 
@@ -214,8 +231,8 @@ for(const purpose of ['update','consistency'])test(purpose+' drops one file and 
 });
 
 test('unknown upload receipt retries the original session and keeps the automatically adopted source',async({page})=>{
-  const f=await setup(page,{retry:true});await selectFile(page);await expect(page.locator('[data-resume-prospectus]')).toBeVisible();await expect(page.locator('.prospectus-selected-file')).toContainText('合成新稿.docx');
-  await page.getByRole('button',{name:'确认原上传',exact:true}).click();await expect(page.locator('#prospectus-status')).toContainText(/已保存并自动采用/);expect(f.state.current_version_id).toBe('v3');expect(f.state.selection_revision).toBe(1);expect(f.calls.filter(c=>c.path.endsWith('/prospectus-versions/current'))).toHaveLength(0);
+  const f=await setup(page,{retry:true});await selectFile(page);
+  await expect(page.locator('#prospectus-status')).toContainText(/已保存并自动采用/);expect(f.state.current_version_id).toBe('v3');expect(f.state.selection_revision).toBe(1);expect(f.calls.filter(c=>c.path.endsWith('/prospectus-versions/current'))).toHaveLength(0);
   expect(f.calls.filter(c=>c.method==='PUT')).toHaveLength(1);expect(f.calls.filter(c=>c.path.endsWith('/materials/uploads'))).toHaveLength(1);const completions=f.calls.filter(c=>c.path.endsWith('/complete'));expect(completions).toHaveLength(2);expect(completions[0].body).toEqual(completions[1].body);
   await expect(page.locator('.reference-file.is-selected')).toContainText('本次更新已选用');await expect(page.locator('[data-use-version="v3"]')).toHaveCount(0);
   expect(await page.evaluate(()=>window.panelFixture.sourceSelectionMessage())).toBe('');
@@ -360,13 +377,16 @@ test('uploaded references remain visible on reentry and only previous generated 
 
 test('reference upload visual comparison at desktop and mobile widths',async({page})=>{
   const out=process.env.BB_REFERENCE_EVIDENCE;if(!out)return;await mkdir(out,{recursive:true});
-  for(const width of [1440,390,320])for(const saved of [false,true]){
+  for(const width of [1440,390,320])for(const mode of ['empty','saved','converted']){
+    const saved=mode!=='empty';
     const f=await setup(page);await page.setViewportSize({width,height:960});
-    if(saved){f.state.versions=[version(1)];f.state.current_version_id='v1';f.state.selection_revision=1;await page.evaluate(()=>window.panelFixture.refresh());await history(page).evaluate(el=>(el as HTMLDetailsElement).open=true);}
+    if(saved){f.state.versions=[{...version(1),...(mode==='converted'?{source_document:{filename:'合成历史募集书.doc',media_type:'application/msword' as const,byte_size:bytes.length,sha256,converter_version:'legacy-docx-v1' as const}}:{})}];f.state.current_version_id='v1';f.state.selection_revision=1;await page.evaluate(()=>window.panelFixture.refresh());await history(page).evaluate(el=>(el as HTMLDetailsElement).open=true);}
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    await page.locator('.prospectus-panel').screenshot({path:`${out}/implementation-${saved?'saved':'empty'}-${width}.png`});
-    await page.goto(prototypeRoot+`prospectus-reference.html?state=${saved?'saved':'empty'}`);
-    await page.locator('.prospectus-panel').screenshot({path:`${out}/prototype-${saved?'saved':'empty'}-${width}.png`});
+    await page.locator('.prospectus-panel').screenshot({path:`${out}/implementation-${mode}-${width}.png`});
+    await page.goto(prototypeRoot+`prospectus-reference.html?state=${mode}`);
+    await expect(page.locator('.reference-file')).toHaveCount(saved?1:0);
+    await expect(page.locator('#choose')).toBeEnabled();
+    await page.locator('.prospectus-panel').screenshot({path:`${out}/prototype-${mode}-${width}.png`});
   }
 });
 

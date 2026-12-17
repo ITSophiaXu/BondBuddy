@@ -1,3 +1,4 @@
+import { materialUploadReceiptMatches } from '@bondbuddy/contracts';
 import { M1_UPLOAD_LIMITS, M1_UPLOAD_MIME_TYPES, schemas } from './billing-types.js';
 import { Value } from '@sinclair/typebox/value';
 import { UserFacingError } from './user-facing-error.js';
@@ -74,13 +75,13 @@ function jsonContext(value: unknown, depth = 0, seen = new Set<object>()): value
 }
 function declaration(value: unknown): asserts value is Dto<'UploadCreateRequest'> {
   if (!Value.Check(schemas.UploadCreateRequest, value) || value.byte_size > M1_UPLOAD_LIMITS.fileBytes ||
-    (['historical', 'reference'].includes(value.role) && !M1_UPLOAD_MIME_TYPES.slice(0, 2).includes(value.media_type as typeof M1_UPLOAD_MIME_TYPES[0]))) throw new UploadRecoveryReceiptError();
+    (['historical', 'reference'].includes(value.role) && ![...M1_UPLOAD_MIME_TYPES.slice(0, 2),'application/msword'].includes(value.media_type))) throw new UploadRecoveryReceiptError();
 }
 /** Receipt identity comes from the scoped API call; old upload IDs/names are legal deduplication receipts. */
 export function validateUploadMaterial(input: Dto<'UploadCreateRequest'>, value: unknown): Dto<'MaterialResponse'> {
   declaration(input);
   if (!Value.Check(schemas.MaterialResponse, value) || !isDateTime(value.persisted_at) || value.state !== 'persisted' || value.error !== null ||
-    value.sha256 !== input.sha256 || value.byte_size !== input.byte_size || value.role !== input.role || value.media_type !== input.media_type) throw new UploadRecoveryReceiptError();
+    !materialUploadReceiptMatches(input,value)) throw new UploadRecoveryReceiptError();
   return clone(value);
 }
 function browserStore(): UploadRecoveryStorage {
@@ -285,7 +286,7 @@ export class UploadRecovery {
             // and confirm the original upload; accepted bytes/materials still win.
             try {
               const material = await this.api.completeUpload(this.projectId, record.uploadId, { byte_size: record.declaration.byte_size, sha256: record.declaration.sha256 }, signal);
-              live(); if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename) throw new UploadRecoveryReceiptError();
+              live(); if (material.upload_id === record.uploadId && material.filename !== record.declaration.filename && !(record.declaration.media_type==='application/msword'&&material.source_document?.filename===record.declaration.filename)) throw new UploadRecoveryReceiptError();
               return accepted(material);
             } catch (error) {
               live(); if (!bytesPending(error)) throw error;
@@ -293,7 +294,7 @@ export class UploadRecovery {
             }
           }
         } else {
-          save({ stage: 'confirming' }); status('正在确认上次上传的文件是否已保存…');
+          save({ stage: 'confirming' }); status(record.declaration.media_type==='application/msword'?'文件已上传，正在转换旧版 Word 为 DOCX…':'正在确认上次上传的文件是否已保存…');
           try { return accepted(await this.api.completeUpload(this.projectId, record.uploadId, { byte_size: record.declaration.byte_size, sha256: record.declaration.sha256 }, signal)); }
           catch (error) {
             live();
@@ -346,7 +347,7 @@ export class UploadRecovery {
       // receipt proves the declared bytes arrived, while material saving remains
       // unconfirmed until the separate complete receipt is checked and stored.
       options.progress?.(input.byte_size, input.byte_size);
-      save({ stage: 'confirming' }); status('正在确认材料保存…');
+      save({ stage: 'confirming' }); status(input.media_type==='application/msword'?'文件已上传，正在转换旧版 Word 为 DOCX…':'正在确认材料保存…');
       return accepted(await this.api.completeUpload(this.projectId, record.uploadId!, { byte_size: input.byte_size, sha256: input.sha256 }, signal));
     } catch (error) {
       live();

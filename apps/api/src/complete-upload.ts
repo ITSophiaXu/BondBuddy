@@ -1,3 +1,4 @@
+import {prepareConvertedDocUpload,type NormalizedDoc} from './legacy-doc-conversion.js';
 import { Pool, type PoolClient } from 'pg';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ const XLSX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.spreadshe
 export type UploadDeclaration = { byte_size:number; sha256:string };
 export type PreparedUpload = {
   proofs:Record<string,BlobDigest>;
+  normalized?:NormalizedDoc;
   source?:{ objectKey:string; mediaType:string; signatureAssessment:SignatureAssessment|null; excepted:boolean; scannedPdfAllowed?:boolean };
 };
 export type CompletionOptions = {
@@ -100,9 +102,17 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
         await client.query("UPDATE bb_uploads SET state='received',received_sha256=$4,received_bytes=$5 WHERE owner_user_id=$1 AND project_id=$2 AND id=$3 AND state='uploading'",[user,id,uploadId,verifiedBlob!.sha256,verifiedBlob!.byteSize]);
         await client.query("INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,'upload',$3,'upload.received',$4)",[uid(),user,uploadId,{project_id:id,byte_size:verifiedBlob!.byteSize}]);
       }
+      const normalized=prepared.normalized;
+      if(u.declared_media_type==='application/msword'&&uploadProject.kind==='update'&&!normalized)throw new Problem(503,'DATA_UNAVAILABLE','Converted DOCX is not ready');
+      const canonical=normalized??{filename:u.filename,mediaType:media,byteSize:b.byte_size,sha256:b.sha256,objectKey:u.object_key};
+      if(normalized){
+        const proof=prepared.proofs[normalized.objectKey];if(!proof||proof.sha256!==normalized.sha256||proof.byteSize!==normalized.byteSize)throw new Problem(503,'DATA_UNAVAILABLE','Converted DOCX proof is missing');
+        await assertUploadVersion(blobs,{object_key:normalized.objectKey,sha256:normalized.sha256,byte_size:normalized.byteSize},proof);verifiedBlob=proof;media=normalized.mediaType;
+      }
       const duplicate=await client.query(`SELECT * FROM bb_material_versions
         WHERE owner_user_id=$1 AND project_id=$2 AND role=$3 AND sha256=$4 AND byte_size=$5 AND media_type=$6 AND deleted_at IS NULL
-        ORDER BY persisted_at,id,version LIMIT 1`,[user,id,u.role,b.sha256,b.byte_size,media]);
+          AND ($7::text IS NULL OR source_document->>'sha256'=$7)
+        ORDER BY persisted_at,id,version LIMIT 1`,[user,id,u.role,canonical.sha256,canonical.byteSize,media,normalized?b.sha256:null]);
       if(duplicate.rows[0]){
         const priorAssessment=duplicate.rows[0].signature_assessment;
         // New PDF uploads do not assess signatures. Reuse an identical old material
@@ -116,10 +126,10 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
         return result;
       }
       const capacity=(await client.query('SELECT count(*)::int AS files,COALESCE(sum(byte_size),0)::bigint AS bytes FROM bb_material_versions WHERE owner_user_id=$1 AND project_id=$2 AND deleted_at IS NULL AND NOT internal_template',[user,id])).rows[0];
-      if(capacity.files>=M1_UPLOAD_LIMITS.projectFiles||Number(capacity.bytes)+b.byte_size>M1_UPLOAD_LIMITS.projectBytes)
+      if(capacity.files>=M1_UPLOAD_LIMITS.projectFiles||Number(capacity.bytes)+canonical.byteSize>M1_UPLOAD_LIMITS.projectBytes)
         throw new Problem(422,'VALIDATION_FAILED','Project material limit: 60 files / 500 MiB');
       const materialId=uid();
-      const inserted=await client.query("INSERT INTO bb_material_versions(id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state,signature_assessment) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'persisted',$11::jsonb) RETURNING *",[materialId,user,id,uploadId,u.role,u.filename,media,b.byte_size,b.sha256,u.object_key,signatureAssessment===null?null:JSON.stringify(signatureAssessment)]);
+      const inserted=await client.query("INSERT INTO bb_material_versions(id,version,owner_user_id,project_id,upload_id,role,filename,media_type,byte_size,sha256,object_key,state,signature_assessment,source_document) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'persisted',$11::jsonb,$12::jsonb) RETURNING *",[materialId,user,id,uploadId,u.role,canonical.filename,media,canonical.byteSize,canonical.sha256,canonical.objectKey,signatureAssessment===null?null:JSON.stringify(signatureAssessment),normalized?JSON.stringify(normalized.sourceDocument):null]);
       await client.query("UPDATE bb_uploads SET state='completed' WHERE owner_user_id=$1 AND id=$2",[user,uploadId]);
       await recordUploadIntegrity(client,inserted.rows[0],verifiedBlob!);
       await client.query('INSERT INTO bb_outbox(id,owner_user_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,$3,$4,$5,$6)',[uid(),user,'material',materialId,'material.persisted',{material_id:materialId,material_version:1,project_id:id}]);
@@ -157,6 +167,7 @@ export async function prepareStoredUpload(pool:Pool,blobs:PrivateBlobs,user:stri
   if(u.state==='deleting'||u.state==='purged')throw missing();
   if(u.state!=='received'&&!(u.state==='uploading'&&u.upload_transport===DIRECT_UPLOAD_TRANSPORT))throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});
   assertProjectUploadFormat(p.kind,u.role,u.filename,u.declared_media_type);
+  if(u.declared_media_type==='application/msword'&&p.kind==='update')return prepareConvertedDocUpload(pool,blobs,u,b,beforeMaterialRead);
   const direct=u.upload_transport===DIRECT_UPLOAD_TRANSPORT;
   const version=direct&&blobs.headVersion?await boundedVersion(blobs,u.object_key):null;
   if(direct&&!version)throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});

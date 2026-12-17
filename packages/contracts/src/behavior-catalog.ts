@@ -1844,6 +1844,14 @@ export const BEHAVIOR_CONTROLS = {
     "label": "查看任务进度与结果",
     "source": "main"
   },
+  "main.a-061": {
+    "label": "下载 DOC 原件",
+    "source": "main"
+  },
+  "main.a-062": {
+    "label": "下载转换稿",
+    "source": "main"
+  },
   "main.admin-audit-upcoming": {
     "label": "审计日志即将上线",
     "source": "main"
@@ -3519,6 +3527,10 @@ export const BEHAVIOR_CONTROLS = {
   "project-qa-workspace.textarea-034": {
     "label": "project-qa-workspace.textarea-034",
     "source": "project-qa-workspace"
+  },
+  "prospectus-panel.a-051": {
+    "label": "下载 DOC 原件",
+    "source": "prospectus-panel"
   },
   "prospectus-panel.button-001": {
     "label": "上传历史／参考稿",
