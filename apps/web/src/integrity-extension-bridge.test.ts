@@ -14,6 +14,7 @@ import {
   getRestrictedSelectedSites,
   parseIntegrityExtensionMessage,
   resolveIntegrityExtensionStoreUrl,
+  shouldAutoStartRestrictedBatch,
   shouldPromptExtensionInstall,
   type WindowMessageTarget,
 } from './integrity-extension-bridge.js';
@@ -303,6 +304,52 @@ test('human-first priority queue stably orders CAPTCHA/login sites before WAF-on
     'https://microsoftedge.microsoft.com/addons/detail/bondbuddy/abc',
   );
   assert.equal(resolveIntegrityExtensionStoreUrl({ edgeUrl: 'javascript:alert(1)' }), null);
+
+  // Auto-start triggers only once for an active running check with extension + unattached restricted sites
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'check',
+      done: false,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'check',
+      done: false,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'check',
+      done: true,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'export',
+      done: false,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: false,
+    }),
+    false,
+  );
 });
 
 test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', async () => {

@@ -279,6 +279,24 @@ export function batchCooperationProgress(
   return { remainingCooperation: 0, remainingHandsFree: 0, message: '' };
 }
 
+export function shouldAutoStartRestrictedBatch(input: {
+  operation: 'check' | 'export';
+  done: boolean;
+  extensionAvailable: boolean;
+  writable: boolean;
+  restrictedCount: number;
+  alreadyAutoStarted: boolean;
+}): boolean {
+  return (
+    input.operation === 'check' &&
+    !input.done &&
+    input.extensionAvailable &&
+    input.writable &&
+    input.restrictedCount > 0 &&
+    !input.alreadyAutoStarted
+  );
+}
+
 export function resolveIntegrityExtensionStoreUrl(options: {
   edgeUrl?: string;
   chromeUrl?: string;
