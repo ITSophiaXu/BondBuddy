@@ -1,0 +1,100 @@
+{
+  "code_commit": "50864a04f423bdb38d2febe8e000f4183f848166",
+  "base_commit": "6720ec1856a2cbec47fd7a51bd7ce719be079571",
+  "full_integration_commit": "64a1fa3847c8d1c74e931df9bbc2628c1f40d8b8",
+  "full_integration": {
+    "status": "passed",
+    "role": "xls",
+    "counts": {
+      "tests": 27,
+      "pass": 27,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "isolated_db": true,
+    "private_azurite": true,
+    "external_network": false,
+    "agent_model_calls": 0
+  },
+  "final_xls_integration": {
+    "status": "passed",
+    "role": "xls",
+    "counts": {
+      "tests": 10,
+      "pass": 10,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "isolated_db": true,
+    "private_azurite": true,
+    "external_network": false,
+    "agent_model_calls": 0
+  },
+  "python_tests": 18,
+  "web_upload_unit_tests": 179,
+  "receipt_qa_contract_tests": 7,
+  "browser_tests": 7,
+  "synthetic_screenshot_checks": 3,
+  "customer_sample": {
+    "version": "legacy-xlsx-v1",
+    "original_numeric_caches_preserved": 106,
+    "original_sha256": "4a999f871578645efd15dcdfc9219e49deb4c257f0c04172fa0838ba2673cfa8",
+    "xlsx_sha256": "087fb1a8a0d8b5d58133ec5b4f729eb24fbee0b833db50ab6dbc06fc9833e5e1",
+    "original_unchanged": true,
+    "sheets": 7,
+    "original_formulas": 353,
+    "all_cells_and_formula_caches_verified": true,
+    "model_calls": 0,
+    "converter_code_commit": "2c23d635a600d99868858aabb22c65739876d697",
+    "customer_bytes_committed": false
+  },
+  "log_hashes": {
+    "python-final.log": {
+      "sha256": "b204b7e824ba19a1a4e3e69e39cf16ca58850d24bca209b973319c5d9113aba3",
+      "byte_size": 2479
+    },
+    "upload-final.tap": {
+      "sha256": "0446dcce2903651a2d433f6c308c0b1b33047e1b79022f71bfec79dc9acbcc64",
+      "byte_size": 40762
+    },
+    "contracts-final.tap": {
+      "sha256": "60631e811cc10ae847857fb496f36b7ea109f473c26f10a976cdc8d575bb5494",
+      "byte_size": 1636
+    },
+    "contracts-examples-final.log": {
+      "sha256": "9519e4a782bc6ba09624afa3249009795f1a52e19ededc0c40d92ce177ab97e1",
+      "byte_size": 16854
+    },
+    "db-integration-final-b02.log": {
+      "sha256": "d871d9a5a3afa05ccd2eb66595ca9703c612fcfc3333eafbcf9b71293cc51a85",
+      "byte_size": 14804
+    },
+    "db-integration-final-xls.log": {
+      "sha256": "d4f99d08d85af02ab0cefba329af9d71962cf2176d213663a2af9b001d3ba3f5",
+      "byte_size": 10792
+    },
+    "browser-final.log": {
+      "sha256": "f3861aba8e2f1a032bff61c87aa818d8173a123af35e7df00d6d5b238aba5e24",
+      "byte_size": 1382
+    },
+    "ui-evidence.log": {
+      "sha256": "9204cf6e427513461f9d558e1821d9081106b2d9c55524bde10ad521d7384dcb",
+      "byte_size": 724
+    },
+    "api-build-final.log": {
+      "sha256": "3ed161a1847c2967a14e816e8809b4290a2b292a60fe6ba8334e397764a97248",
+      "byte_size": 58
+    },
+    "web-build-final.log": {
+      "sha256": "5905eace39e913042690c18be185edddda0fde1bc9e51630e26bb3b16efd1ec2",
+      "byte_size": 2206
+    }
+  },
+  "model_calls": 0,
+  "deployed": false,
+  "user_acceptance": "pending"
+}
