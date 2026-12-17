@@ -51,7 +51,7 @@ export class IntegrityWorkspace {
  private cache?:IntegrityRecoveryCache;private journal?:IntegrityRecoveryJournal;private cached:IntegrityRecoveryValue|null=null;private pending?:IntegrityRecoveryPending;private evidenceDraft?:IntegrityEvidenceDraft;private sourceRun?:string;private problem='';private message='';private conflict=false;private detached=false;private journalChoices:IntegrityRecoveryValue[]=[];private filter='all';private expanded=new Set<string>();private openedRound?:string;private focusPair?:string;
  private confirmed?:{previous:IntegrityRecoveryValue;next:IntegrityRecoveryValue;runId?:string;draft?:Workspace};private foreignCompleted=false;private selectedFile?:{key:string;file:File};private pendingDraftMismatch=false;
  private evidenceUploads?:UploadRecovery;
- private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;
+ private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;private extensionModalAutoShown=false;
  constructor(private api:ApiClient,private shell:(html:string,section:string)=>void,private current:()=>boolean,private id?:string,private owner?:string){window.addEventListener('storage',this.storageChanged);}
  private storageChanged=()=>{if(!this.state||!this.live()||this.cacheMatches())return;this.problem='另一页面已更改本机准备。原请求仍保存在独立记录中，请重新读取并核对。';this.dialog?.close();this.paint();};
  private live(){return this.current()&&!this.controller.signal.aborted;}
@@ -163,8 +163,7 @@ export class IntegrityWorkspace {
   for(const subject of this.state!.draft.subjects){const region=inferIntegrityRegion(subject);if(region.province!==subject.province){Object.assign(subject,region);this.changed();}}
   const d=this.state!.draft;
   this.shell(`${this.header(2)}${this.sourceRun?`<p class="integrity-notice">已采用历史名单与网站范围，来源：${esc(this.historyLabel(this.sourceRun))}。请核对后保存；尚未开始新核查。</p>`:""}<fieldset id="integrity-preparation-controls" ${this.locked()?"disabled":""}><legend class="sr-only">名单与网站范围准备</legend><section class="panel integrity-panel integrity-roster-panel"><div class="pf-section-head"><div><h2>核查对象名单 <small id="integrity-subject-count">${d.subjects.length}</small></h2><p>直接在行内编辑企业与人员，保存后可在本项目继续使用。</p></div><div class="integrity-actions"><button data-telemetry-id="integrity-workspace.button-027" class="btn secondary" id="integrity-issuer">带入发行人</button><button data-telemetry-id="integrity-workspace.button-028" class="btn secondary" id="integrity-add">＋ 添加企业</button><button data-telemetry-id="integrity-workspace.button-029" class="btn secondary" id="integrity-person">＋ 添加人员</button></div></div><div class="integrity-roster" id="integrity-roster">${this.subjectRows()}</div><p class="integrity-roster-help">人员识别信息用于内部核对，不会传入公开搜索，底稿仅显示尾号。</p><details class="integrity-batch"><summary data-telemetry-id="integrity-workspace.summary-030">批量添加名单</summary><p>每行一个对象，使用制表符分隔：类型（企业或人员）、名称、关系或职务、身份标识（选填）。最多 100 个对象。</p><label>批量名单<textarea data-telemetry-id="integrity-workspace.textarea-031" id="integrity-batch" rows="4" placeholder="企业&#9;企业全称&#9;子公司&#10;人员&#9;姓名&#9;董事"></textarea></label><button data-telemetry-id="integrity-workspace.button-032" class="btn secondary" id="integrity-import">添加到名单</button><p id="integrity-batch-status" role="status"></p></details></section>
-  <section class="panel integrity-panel integrity-sites-panel">${integritySitePicker(d.site_ids)}
-   <div id="integrity-ext-install-slot">${this.extensionInstallPromptHtml(d.site_ids)}</div>
+  <section class="panel integrity-panel integrity-sites-panel"><div id="integrity-ext-install-slot">${this.extensionInstallPromptHtml(d.site_ids)}</div>${integritySitePicker(d.site_ids)}
    <div class="integrity-registration"><h3>企业注册地 · 自动识别与匹配</h3><p>优先使用已有注册地；企业名称含明确省份时自动带入，可直接修改。深圳、大连、宁波、厦门、青岛单独匹配。</p><div id="integrity-regions">${this.regionRows()}</div></div>
    <p class="integrity-contact">网站还在持续补充，找不到所需网站？<button data-telemetry-id="integrity-workspace.button-033" class="text-button" id="integrity-contact">联系我们加网站 →</button></p></section>
   <section class="panel integrity-panel integrity-notes-panel"><label for="integrity-notes">本轮核查说明 <span>选填</span></label><textarea data-telemetry-id="integrity-workspace.textarea-034" id="integrity-notes" rows="3" maxlength="12000" placeholder="补充核查范围与需要关注的事项">${esc(d.notes)}</textarea></section><section class="panel integrity-panel"><h2>生成核查底稿文件</h2><p>包含核查汇总、各网站查询记录、取证索引、待办说明与签字页。</p><ul><li>3-1-1 发行人诚信信息汇总清单及查询记录</li><li>1-5-3-4 董事及高级管理人员诚信信息汇总清单及查询记录</li></ul><p>按名单分别生成企业、人员底稿，归档至 4 底稿文件 / 4.3 诚信核查。</p></section><p id="integrity-status" role="status" hidden></p>
@@ -186,7 +185,15 @@ export class IntegrityWorkspace {
    const b=(e.target as Element).closest<HTMLButtonElement>('[data-remove]');if(!b||this.busy)return;const index=d.subjects.findIndex(s=>s.id===b.dataset.remove);if(index<0)return;
    d.subjects.splice(index,1);this.changed();this.paintSubjects(d.subjects[Math.min(index,d.subjects.length-1)]?.id);if(!d.subjects.length)document.querySelector<HTMLButtonElement>('#integrity-add')!.focus();
   });
-  bindIntegritySitePicker(()=>d.site_ids,ids=>{d.site_ids=ids;this.changed();this.updateCount();this.refreshExtensionInstallPrompt();});
+  bindIntegritySitePicker(()=>d.site_ids,ids=>{
+   const hadRestricted=d.site_ids.some(isRestrictedExtensionSite);
+   const hasRestricted=ids.some(isRestrictedExtensionSite);
+   d.site_ids=ids;this.changed();this.updateCount();this.refreshExtensionInstallPrompt();
+   if(!hadRestricted&&hasRestricted&&!this.extensionState.available&&!this.extensionPromptDismissed&&!this.extensionModalAutoShown){
+    this.extensionModalAutoShown=true;
+    this.openExtensionInstallModal(ids);
+   }
+  });
   this.bindExtensionInstallPrompt();
   document.querySelector('#integrity-regions')!.addEventListener('input',e=>{const n=e.target;if(!(n instanceof HTMLInputElement||n instanceof HTMLSelectElement)||!n.dataset.region)return;const s=d.subjects.find(s=>s.id===n.dataset.region);if(!s||(n.dataset.field!=='province'&&n.dataset.field!=='city'))return;s[n.dataset.field]=n.value;this.changed();document.getElementById('integrity-region-'+s.id)!.innerHTML=this.regional(s);});
   document.querySelector('#integrity-notes')!.addEventListener('input',e=>{d.notes=(e.target as HTMLTextAreaElement).value;this.changed();});
@@ -297,20 +304,34 @@ export class IntegrityWorkspace {
    this.refreshExtensionInstallPrompt();
   });
   document.querySelector('#integrity-ext-open-guide')?.addEventListener('click',()=>{
-   const d=this.modal('安装 BondBuddy 诚信核查辅助插件',`<p>插件仅在您本机浏览器运行，用于受限官网自动填词、无感原生截屏并回传至 BondBuddy，不采集个人证件号、Cookie 或密码。</p><ol><li>在 Edge 打开 <code>edge://extensions</code>（或 Chrome 打开 <code>chrome://extensions</code>）。</li><li>打开右上角「开发人员模式」。</li><li>点击「加载解压缩的扩展」，选择 <code>apps/browser-extension</code> 目录。</li><li>加载后点击下方「重新检测插件」，核查结果页将启用「一键自动核查全部受限站」。</li></ol><div class="integrity-actions"><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn primary" id="integrity-ext-recheck">重新检测插件</button></div>`);
-   d.querySelector('#integrity-ext-recheck')?.addEventListener('click',()=>{
-    void this.extensionBridge.ping().then(state=>{
-     if(!this.live())return;
-     this.extensionState=state;
-     if(state.available){
-      d.close();
-      this.refreshExtensionInstallPrompt();
-      this.status(`已检测到 BondBuddy 诚信核查助手 v${state.version}，结果页将支持一键自动核查受限站。`);
-     }else{
-      const status=d.querySelector('[role=status]');if(status)status.textContent='尚未检测到插件，请确认已在扩展页启用并刷新当前标签页。';
-     }
-    });
+   if(this.state)this.openExtensionInstallModal(this.state.draft.site_ids);
+  });
+ }
+ private openExtensionInstallModal(siteIds:readonly string[]){
+  const notice=describeRestrictedSiteNotice(siteIds,INTEGRITY_SITES,false,false);
+  const formatNames=(list:{name:string}[])=>list.slice(0,3).map(item=>item.name).join('、')+(list.length>3?` 等 ${list.length} 个网站`:'');
+  const restrictedNames=notice.kind==='install_prompt'&&notice.restrictedSites.length?formatNames(notice.restrictedSites):'受限官网';
+  const coopBlock=notice.kind==='install_prompt'&&notice.captchaSites.length
+   ?`<p class="integrity-notice"><strong>配合预期提示：</strong>其中 <strong>${esc(formatNames(notice.captchaSites))}</strong> 含有验证码、滑块或登录校验，执行期间需要您短暂配合（每站约 2 秒）；完成验证后，插件将自动截屏并继续下一站，无需手动点截取或返回。</p>`:'';
+  const d=this.modal('检测到受限官网 · 建议安装本机辅助插件',`<p>您勾选了存在强安全验证或机房 IP 限制的官网（如 <strong>${esc(restrictedNames)}</strong>）。安装 BondBuddy 辅助插件后，将自动使用您的本机浏览器完成查询与原生截屏并回传，大幅减少手工操作（不采集个人证件号、Cookie 或密码）。</p>${coopBlock}<ol><li>在 Edge 打开 <code>edge://extensions</code>（或 Chrome 打开 <code>chrome://extensions</code>）。</li><li>打开右上角「开发人员模式」。</li><li>点击「加载解压缩的扩展」，选择仓库中的 <code>apps/browser-extension</code> 目录。</li><li>加载后点击下方「重新检测插件」，核查结果页将启用「一键自动核查全部受限站」。</li></ol><div class="integrity-actions"><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn primary" id="integrity-ext-recheck">重新检测插件</button><button data-telemetry-id="integrity-workspace.button-096" type="button" class="text-button" id="integrity-ext-modal-dismiss">暂不安装，改用网页直达补证</button></div>`);
+  d.querySelector('#integrity-ext-recheck')?.addEventListener('click',()=>{
+   void this.extensionBridge.ping().then(state=>{
+    if(!this.live())return;
+    this.extensionState=state;
+    if(state.available){
+     d.close();
+     this.refreshExtensionInstallPrompt();
+     this.status(`已检测到 BondBuddy 诚信核查助手 v${state.version}，结果页将支持一键自动核查受限站。`);
+    }else{
+     const status=d.querySelector('[role=status]');if(status)status.textContent='尚未检测到插件，请确认已在扩展页启用并刷新当前标签页。';
+    }
    });
+  });
+  d.querySelector('#integrity-ext-modal-dismiss')?.addEventListener('click',()=>{
+   this.extensionPromptDismissed=true;
+   try{sessionStorage.setItem('bb-integrity-ext-prompt-dismissed','1');}catch{/* ignore */}
+   d.close();
+   this.refreshExtensionInstallPrompt();
   });
  }
  private paintRound(r:IntegrityRound){

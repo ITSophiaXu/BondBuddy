@@ -1676,6 +1676,10 @@ export const BEHAVIOR_CONTROLS = {
     "label": "一键自动核查全部受限站（ 站）",
     "source": "integrity-workspace"
   },
+  "integrity-workspace.button-096": {
+    "label": "暂不安装，改用网页直达补证",
+    "source": "integrity-workspace"
+  },
   "integrity-workspace.form-039": {
     "label": "项目名称 发行人全称 市场 品种 创建项目并准备核查",
     "source": "integrity-workspace"
