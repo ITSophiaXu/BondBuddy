@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {qaPdfEvidence,recognizeQaPdfPage,qaRemotePage} from './project-qa-pdf.js';
@@ -63,6 +63,23 @@ test('fallback page limit and missing/nonofficial credentials do not trigger ext
 test('provider boxes are stripped while exact words, decimals and Markdown table cells remain',()=>{
  const page=qaRemotePage('<｜ref｜>Article 1<｜/ref｜><｜box｜>[[0,0,100,100]]<｜/box｜>\n| Revenue | 125.50 |',9,true);
  assert.deepEqual(page.spans.map(s=>s.text),['Article 1','| Revenue | 125.50 |']);assert.match(page.spans[0].location,/第 9 页/);
+});
+test('real official synthetic response strips class labels and preserves HTML cell identity',async()=>{
+ const fixture=JSON.parse(await readFile(new URL('../test-fixtures/deepseek-ocr-synthetic.json',import.meta.url),'utf8'));
+ const result=qaRemotePage(fixture.pages[0].text,1,true);
+ assert.equal(result.spans[0].text.trim(),'公司章程（合成测试页）');
+ assert.equal(result.spans.filter(s=>s.location.startsWith('表格 ')).length,10);
+ assert.ok(result.spans.some(s=>s.text==='0'&&s.location.startsWith('表格 1001 / 行 4 / 列 2 /')));
+ assert.ok(result.spans.some(s=>s.text==='-12.30'&&s.location.startsWith('表格 1001 / 行 5 / 列 2 /')));
+ assert.ok(result.spans.some(s=>s.text.includes('2026年1月1日至2036年12月31日')));
+ assert.ok(result.spans.every(s=>!/^\s*(title|text|table)\s/.test(s.text)&&!/<\/?(?:table|tr|td)>/.test(s.text)));
+});
+test('HTML merged headers, empty cells, zero and entities retain their distinct coordinates',()=>{
+ const result=qaRemotePage('<table><tr><th rowspan="2">项目</th><th colspan="2">金额</th></tr><tr><td>0</td><td></td></tr><tr><td>应收&lt;款</td><td>-12.30</td><td>&#48;</td></tr></table>',5,true);
+ assert.ok(result.spans.some(s=>s.text==='项目'&&s.location.includes('合并范围 2×1')));
+ assert.ok(result.spans.some(s=>s.text==='0'&&s.location.startsWith('表格 5001 / 行 2 / 列 2 /')));
+ assert.ok(result.spans.some(s=>s.text===''&&s.location.startsWith('表格 5001 / 行 2 / 列 3 /')));
+ assert.ok(result.spans.some(s=>s.text==='应收<款'));
 });
 test('a durable lease intent also blocks resend when the object-store intent was never saved',async()=>{
  const f=await fixture();try{const result=await qaPdfEvidence({...f,reserveRemote:async()=>false});assert.equal(f.counts().remoteCalls,0);assert.match(result.warnings.join(' '),/不自动重复提交/);}finally{await f.clean();}
