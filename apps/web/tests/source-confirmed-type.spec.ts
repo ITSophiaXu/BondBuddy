@@ -33,8 +33,11 @@ for (const [market, offering, first] of [['sse', 'private', 'relation'], ['nafmi
     await page.goto(`/#/projects/${projectId}?step=materials`);
     const card = page.locator(`[data-source-material="${historicalId}"]`);
     const choose = (field: string) => card.locator(`[data-source-field="${field}"][value="${field === 'relation' ? 'same_issuer' : 'true'}"]`).check();
+    await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+    await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
+    await expect(card.locator('[data-source-required-message]')).toHaveText('请确认历史募集书与本次募集书是否为同一个企业。');
     await choose(first);
-    await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+    await expect(card.locator('[data-source-field="market"]')).toBeHidden();
     await choose(first === 'relation' ? 'same_offering' : 'relation');
     for (const [field, value] of [['market', market], ['offering', offering]]) {
       const control = card.locator(`[data-source-field="${field}"]`);
