@@ -388,10 +388,11 @@ test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', asy
   assert.equal(copiedText, '合成发行人有限公司');
   assert.equal(openedUrl, 'https://neris.csrc.gov.cn/shixinchaxun/');
 
-  // Single-site builder also never leaks identifier
+  // Single-site builder also never leaks identifier and maps mofcom homepage to search.mofcom.gov.cn
   const singleJob = buildIntegrityExtensionJob(
     { name: '合成人员', kind: 'person', identifier: '999999199001019999' } as never,
-    { id: 'csrc', name: '证监会失信平台', links: [{ label: '官网', url: 'https://neris.csrc.gov.cn/shixinchaxun/' }] },
+    { id: 'mofcom', name: '商务部', links: [{ label: '官网', url: 'https://www.mofcom.gov.cn/' }] },
   );
   assert.equal(JSON.stringify(singleJob).includes('999999199001019999'), false);
+  assert.equal(singleJob.url, 'https://search.mofcom.gov.cn/');
 });

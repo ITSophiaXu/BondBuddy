@@ -185,6 +185,24 @@ export type WindowMessageTarget = {
 
 const MULTI_PAGE_SITE_IDS = new Set(['baidu', 'baidu-negative', 'judgments']);
 
+/**
+ * Direct search-entry URLs for portals whose root homepage is a news portal that requires
+ * an extra navigation step before reaching the official search & CAPTCHA page.
+ */
+function resolveExtensionEntryUrl(siteId: string, rawUrl: string): string {
+  if (siteId === 'mofcom') {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname === 'www.mofcom.gov.cn' && (parsed.pathname === '/' || parsed.pathname === '')) {
+        return 'https://search.mofcom.gov.cn/';
+      }
+    } catch {
+      // Fall through to validation below.
+    }
+  }
+  return rawUrl;
+}
+
 function isHttpUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
@@ -206,7 +224,7 @@ export function buildIntegrityExtensionJob(
   const subjectName = subject.name.trim();
   const siteId = site.id.trim();
   const siteName = site.name.trim();
-  const url = (options.url ?? site.links[0]?.url ?? '').trim();
+  const url = resolveExtensionEntryUrl(siteId, (options.url ?? site.links[0]?.url ?? '').trim());
   if (!subjectName) throw new Error('核查对象名称不能为空。');
   if (!siteId || !siteName) throw new Error('核查网站信息不完整。');
   if (!isHttpUrl(url)) throw new Error('核查网站链接无效。');
