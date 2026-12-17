@@ -15,12 +15,18 @@ test('only the source card changes: confirmations persist, unsupported answers b
   await expect(card.locator('[data-source-field="relation"]:checked')).toHaveCount(0);
   await expect(card.locator('[data-source-field="same_offering"]:checked')).toHaveCount(0);
   await expect(card.locator('select[data-source-field="relation"]')).toHaveCount(0);
+  await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+  await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
   await expect(page.locator('#execute-input')).toBeDisabled();
   await card.locator('[data-source-field="relation"][value="different_issuer"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+  await expect(card.locator('[data-source-field="offering"]')).toBeVisible();
   await expect(card.locator('[data-source-issuer-soon]')).toBeVisible();
   await expect(page.locator('#execute-input')).toBeDisabled();
   await card.locator('[data-source-field="relation"][value="same_issuer"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeHidden();
   await card.locator('[data-source-field="same_offering"][value="false"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   await expect(card.locator('[data-source-offering-soon]')).toContainText('即将上线');
   await expect(page.locator('#execute-input')).toBeDisabled();
   await card.locator('[data-source-field="market"]').selectOption('szse');
@@ -80,6 +86,10 @@ test('sidebar placeholders and direct feature URLs stay on the current page with
 test('card prototype follows the same supported and unavailable answer states',async({page})=>{
   await page.goto('/@fs/'+resolve('../../product-prototype/public/source-update-scope.html').replaceAll('\\','/'));
   const card=page.locator('.source-prospectus');await expect(card).toBeVisible();
+  await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+  await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
+  await card.locator('[data-source-field="same_offering"][value="false"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   await card.locator('[data-source-field="relation"][value="same_issuer"]').check();
   await card.locator('[data-source-field="same_offering"][value="true"]').check();
   await expect(card.locator('[data-source-required-message]')).toHaveText('原稿信息已填写完整。');
@@ -89,6 +99,25 @@ test('card prototype follows the same supported and unavailable answer states',a
     await page.setViewportSize({width,height:1100});
     await card.screenshot({path:join(process.env.BB_UPDATE_SCOPE_EVIDENCE,`prototype-supported-${width}.png`)});
   }
+});
+
+test('type dropdowns expand only for an explicit different answer and retain that rule after reload',async({page})=>{
+  const s=fixture();
+  s.project.update_details!.source_prospectuses=s.materials.filter(m=>['historical','reference'].includes(m.role)).map(m=>sourceDeclaration(m));
+  const original=s.project.update_details!.source_prospectuses.find(p=>p.material_id===historicalId)!;delete original.update_confirmation;
+  await install(page,s);await page.goto(`/#/projects/${projectId}?step=materials`);
+  const card=page.locator(`[data-source-material="${historicalId}"]`),market=card.locator('[data-source-field="market"]');
+  await expect(market).toBeHidden();
+  await expect(market).not.toHaveAttribute('required','');
+  await card.locator('[data-source-field="same_offering"][value="false"]').check();await expect(market).toBeVisible();
+  await card.locator('[data-source-field="relation"][value="different_issuer"]').check();
+  await card.locator('[data-source-field="same_offering"][value="true"]').check();await expect(market).toBeVisible();
+  await expect(market).toHaveAttribute('required','');
+  await expect(page.locator('#save-state')).toHaveText('已保存');
+  await page.reload();await expect(market).toBeVisible();
+  await card.locator('[data-source-field="relation"][value="same_issuer"]').check();await expect(market).toBeHidden();
+  await expect(page.locator('#save-state')).toHaveText('已保存');
+  await page.reload();await expect(market).toBeHidden();expectNoExecution(s);
 });
 
 test('active update retains stop and status without a pause control',async({page})=>{
