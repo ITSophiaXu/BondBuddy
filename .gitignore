@@ -136,3 +136,9 @@ docs/runbooks/*
 !docs/acceptance/qa-legacy-doc-20261217/*.png
 !docs/acceptance/qa-legacy-doc-20261217/*.json
 !docs/acceptance/qa-legacy-doc-20261217/*.log
+# Synthetic-only legacy XLS PR validation evidence.
+!docs/acceptance/legacy-xls-conversion-20261217/
+docs/acceptance/legacy-xls-conversion-20261217/*
+!docs/acceptance/legacy-xls-conversion-20261217/README.md
+!docs/acceptance/legacy-xls-conversion-20261217/verification.json
+!docs/acceptance/legacy-xls-conversion-20261217/*.jpg

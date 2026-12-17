@@ -6,7 +6,8 @@ import './qa-reference-materials.css';
 export function qaMaterialConversion(material?:QaWorkspace['materials'][number]){
  if(!material?.source_document||material.asset.kind!=='material')return '';
  const pin=material.asset.pin,base='/api/v1/projects/'+encodeURIComponent(pin.source_project_id)+'/materials/'+encodeURIComponent(pin.material_id);
- return '<div class="qa-converted-source"><small>已由 DOC 自动转换为 DOCX，请核对文字、表格和排版。</small> <a data-telemetry-id="qa-reference-materials.a-005" href="'+base+'/original?version='+pin.material_version+'">下载 DOC 原件</a> · <a data-telemetry-id="qa-reference-materials.a-006" href="'+base+'/download?version='+pin.material_version+'">下载转换稿</a></div>';
+ const from=material.source_document.media_type==='application/vnd.ms-excel'?'XLS':'DOC',to=from==='XLS'?'XLSX':'DOCX';
+ return '<div class="qa-converted-source"><small>已由 '+from+' 自动转换为 '+to+'，请核对内容和排版。</small> <a data-telemetry-id="qa-reference-materials.a-005" href="'+base+'/original?version='+pin.material_version+'">下载 '+from+' 原件</a> · <a data-telemetry-id="qa-reference-materials.a-006" href="'+base+'/download?version='+pin.material_version+'">下载转换稿</a></div>';
 }
 type Materials=QaWorkspace['materials'];
 type View={open:Map<string,boolean>;scroll:number;focus:string|null};
