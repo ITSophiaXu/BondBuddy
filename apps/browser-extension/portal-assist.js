@@ -557,20 +557,24 @@
         </div>
         <div class="meta"></div>
         <div class="status" role="status" data-bb-status></div>
-        <div class="actions">
+        ${
+          userControlMode
+            ? `<div class="actions">
           <button type="button" class="capture" data-bb-action="capture-next" ${busy ? 'disabled' : ''}>${batchMode ? '截取本页并下一站' : '截取本页并回传'}</button>
           <button type="button" class="skip" data-bb-action="capture-more" ${busy ? 'disabled' : ''}>截取本页（继续翻页）</button>
           ${captureCount > 0 ? `<button type="button" class="skip" data-bb-action="finish" ${busy ? 'disabled' : ''}>完成此站</button>` : ''}
           ${batchMode ? `<button type="button" class="cancel" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
           <button type="button" class="cancel" data-bb-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
-        </div>
+        </div>`
+            : ''
+        }
       </div>
     `;
 
     shadow.querySelector('.meta').textContent = `${currentJob.siteName} · ${currentJob.subjectName}`;
     shadow.querySelector('[data-bb-status]').textContent = statusText;
 
-    shadow.querySelector('[data-bb-action="capture-next"]').addEventListener('click', () => {
+    shadow.querySelector('[data-bb-action="capture-next"]')?.addEventListener('click', () => {
       autoCapturedThisPage = true;
       performNativeCapture((res) => {
         if (res && res.ok) {
@@ -584,7 +588,7 @@
       });
     });
 
-    shadow.querySelector('[data-bb-action="capture-more"]').addEventListener('click', () => {
+    shadow.querySelector('[data-bb-action="capture-more"]')?.addEventListener('click', () => {
       performNativeCapture(null, { stayForPagination: true });
     });
 
@@ -604,7 +608,7 @@
       });
     });
 
-    shadow.querySelector('[data-bb-action="cancel"]').addEventListener('click', () => {
+    shadow.querySelector('[data-bb-action="cancel"]')?.addEventListener('click', () => {
       if (busy) return;
       chrome.runtime.sendMessage({ type: 'ASSIST_CANCEL' }, () => {
         void chrome.runtime.lastError;
