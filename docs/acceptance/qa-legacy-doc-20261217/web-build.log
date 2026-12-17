@@ -23,7 +23,7 @@ dist/assets/schema-formats-QIJOijMO.js          371.73 kB │ gzip: 100.02 kB
 dist/assets/main-CNNgdUk8.js                  1,868.81 kB │ gzip: 514.39 kB
 
 ✓ built in 1.37s
-[plugin builtin:vite-reporter] 
+[plugin builtin:vite-reporter]
 (!) Some chunks are larger than 500 kB after minification. Consider:
 - Using dynamic import() to code-split the application
 - Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting

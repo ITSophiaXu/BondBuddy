@@ -38,6 +38,7 @@
     "qa-converted-1440.png": "052d97ed14ec89b0a110d44ef26f322d851a83aa907b69dacae5581ea361edcf",
     "qa-converted-390.png": "19194599a14a07325bb94ab77d5f45db4518a6b0285bccc41a3f71bbf4efc11e",
     "upload-recovery-unit.log": "7186c285697383c2991d27b8d7189b0a4cb02cd9959bf3aa547e2173bf7409e7",
-    "web-build.log": "442330b0f75cae21510784f24bb5e4a4eefaecaf44f9a747234089b5f03721b3"
-  }
+    "web-build.log": "e41996842fe4cb2b102825eff440d864703c6256369229b5dcf97be873a88a5c"
+  },
+  "log_normalization": "web-build.log removes trailing line whitespace only; original command log retained in local work directory"
 }
