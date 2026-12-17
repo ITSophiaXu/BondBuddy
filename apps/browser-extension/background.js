@@ -564,7 +564,33 @@
       if (track.tabId === tabId) {
         track.tabId = null;
         if (track.name === 'auto') track.windowId = null;
-        await finishTrackItemAndAdvance(session, track, 'portal_tab_closed');
+        await closeExtraTabsQuietly(track);
+        if (session.mode === 'single') {
+          const job = currentJobOf(track);
+          await setSession(null);
+          if (job) {
+            notifyBondBuddy(session.bondBuddyTabId, {
+              type: 'CAPTURE_CANCELLED',
+              jobId: job.jobId,
+              reason: 'portal_tab_closed',
+            });
+          }
+          return;
+        }
+        // User manually closed the portal tab with ×: stop this track cleanly and NEVER respawn another tab.
+        for (let i = track.currentIndex; i < track.jobs.length; i += 1) {
+          const remainingJob = track.jobs[i];
+          session.skippedCount = (session.skippedCount || 0) + 1;
+          notifyBondBuddy(session.bondBuddyTabId, {
+            type: 'BATCH_ITEM_SKIPPED',
+            batchId: session.batchId,
+            jobId: remainingJob.jobId,
+            reason: 'portal_tab_closed',
+          });
+        }
+        track.currentIndex = track.jobs.length;
+        track.done = true;
+        await finalizeBatchIfBothDone(session);
       } else {
         track.extraTabIds = (track.extraTabIds || []).filter((id) => id !== tabId);
         await setSession(session);
