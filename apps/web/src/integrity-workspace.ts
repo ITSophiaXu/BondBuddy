@@ -34,7 +34,9 @@ import {
  extractClipboardImageFile,
  formatDatetimeLocal,
  isRestrictedExtensionSite,
+ resolveAllowedEvidenceUrlAndNote,
  resolveIntegrityExtensionStoreUrl,
+ shouldAutoStartRestrictedBatch,
  type IntegrityExtensionCapture,
  type IntegrityExtensionState,
 } from './integrity-extension-bridge';
@@ -43,7 +45,7 @@ import './integrity-workspace.css';
 
 const steps=['选择项目','名单与网站范围','核查结果与底稿'];
 const terminal=new Set(['succeeded','failed','cancelled','rejected','test_completed']);
-const links=(site:{links:{url:string;label:string}[]})=>site.links.map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} ↗</a>`).join(' · ');
+const links=(site:{links:{url:string;label:string}[]})=>site.links.map(l=>`<a data-telemetry-id="integrity-workspace.a-001" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} ↗</a>`).join(' · ');
 const statusChip=(view:ReturnType<typeof integrityRecordPresentation>)=>`<span class="pf-chip integrity-status-${view.tone}">${esc(view.label)}</span>`;
 const provinces=(value:string)=>`<option value="">请选择注册地</option>${INTEGRITY_PROVINCES.map(p=>`<option ${p===value?'selected':''}>${esc(p)}</option>`).join('')}`;
 const canonical=(value:unknown):string=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical((value as Record<string,unknown>)[k])).join(',')+'}':JSON.stringify(value)??'null';
@@ -53,7 +55,7 @@ export class IntegrityWorkspace {
  private cache?:IntegrityRecoveryCache;private journal?:IntegrityRecoveryJournal;private cached:IntegrityRecoveryValue|null=null;private pending?:IntegrityRecoveryPending;private evidenceDraft?:IntegrityEvidenceDraft;private sourceRun?:string;private problem='';private message='';private conflict=false;private detached=false;private journalChoices:IntegrityRecoveryValue[]=[];private filter='all';private expanded=new Set<string>();private openedRound?:string;private focusPair?:string;
  private confirmed?:{previous:IntegrityRecoveryValue;next:IntegrityRecoveryValue;runId?:string;draft?:Workspace};private foreignCompleted=false;private selectedFile?:{key:string;file:File};private pendingDraftMismatch=false;
  private evidenceUploads?:UploadRecovery;
- private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;private extensionModalAutoShown=false;
+ private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;private extensionModalAutoShown=false;private autoStartedBatchRuns=new Set<string>();private batchRunning=false;
  constructor(private api:ApiClient,private shell:(html:string,section:string)=>void,private current:()=>boolean,private id?:string,private owner?:string){window.addEventListener('storage',this.storageChanged);}
  private storageChanged=()=>{if(!this.state||!this.live()||this.cacheMatches())return;this.problem='另一页面已更改本机准备。原请求仍保存在独立记录中，请重新读取并核对。';this.dialog?.close();this.paint();};
  private live(){return this.current()&&!this.controller.signal.aborted;}
@@ -88,15 +90,15 @@ export class IntegrityWorkspace {
  private summary(d:IntegrityDraft){return `<p>${d.subjects.length} 个对象 · ${d.site_ids.length} 个网站</p><ul>${d.subjects.map(s=>`<li>${s.kind==='company'?'企业':'人员'}：${esc(s.name)} · ${esc(s.role)} · ${esc(s.province)} ${esc(s.city)}</li>`).join('')}</ul><p>网站：${d.site_ids.map(id=>esc(INTEGRITY_SITES.find(s=>s.id===id)?.name??id)).join('、')}</p><p>说明：${esc(d.notes||'未填写')}</p>`;}
  private historyLabel(runId:string){const r=this.state!.rounds.find(r=>r.run_id===runId);return r?`${date(r.created_at)} · 第 ${r.sequence} 次${r.operation==='export'?'底稿导出':'核查'}`:'已保存的历史核查';}
  private recoveryHtml(){
-  if(this.confirmed)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>服务器已确认，本机保存待恢复</h2><p>本次请求已确认，无需再次提交。${esc(this.problem)}</p>${this.confirmed.runId?`<p>已确认任务：${esc(this.confirmed.runId)}</p>`:''}<button class="btn secondary" id="integrity-finish-confirmed">重试本机记录保存</button></section>`;
-  if(this.foreignCompleted)return '<section class="panel integrity-recovery" id="integrity-recovery"><h2>原请求已确认，另一页面的准备已保留</h2><button class="btn secondary" id="integrity-recheck-cache">读取当前本机准备</button></section>';
+  if(this.confirmed)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>服务器已确认，本机保存待恢复</h2><p>本次请求已确认，无需再次提交。${esc(this.problem)}</p>${this.confirmed.runId?`<p>已确认任务：${esc(this.confirmed.runId)}</p>`:''}<button data-telemetry-id="integrity-workspace.button-002" class="btn secondary" id="integrity-finish-confirmed">重试本机记录保存</button></section>`;
+  if(this.foreignCompleted)return '<section class="panel integrity-recovery" id="integrity-recovery"><h2>原请求已确认，另一页面的准备已保留</h2><button data-telemetry-id="integrity-workspace.button-003" class="btn secondary" id="integrity-recheck-cache">读取当前本机准备</button></section>';
   const pending=this.pending;
-  if(pending?.kind==='draft'&&this.pendingDraftMismatch)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>原名单保存尚未确认，请选择后续准备</h2><p>服务器修订 ${this.server!.revision}，原请求修订 ${pending.request.expected_revision}。不会重发原保存。</p><details open><summary>原本机名单</summary>${this.summary(pending.request.draft)}</details><details><summary>服务器当前名单</summary>${this.summary(this.server!.draft)}</details><button class="btn secondary" id="integrity-refresh-pending">只读重新核对</button><button class="btn secondary" id="integrity-rebase-pending-draft">保留本机准备，重新确认保存</button><button class="text-button" id="integrity-server-pending-draft">采用服务器当前准备</button></section>`;
-  if(pending)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>原${{draft:'名单保存',check:'收费核查',export:'免费导出',evidence:'补充证据'}[pending.kind]}结果待确认</h2><p>原请求已保存在本机。刷新或打开历史不会自动提交。请核对后继续。</p>${pending.kind==='check'?`<p>重试可能首次开始核查并预留 <strong>${displayPrice(pending.price,pending.request.expected_points)}</strong>；已受理时返回原任务。</p>`:pending.kind==='export'?`<p>原核查轮：${esc(pending.roundId)} · 原证据 ${pending.request.expected_evidence_ids.length} 份 · 免费，不重新查询。</p>`:pending.kind==='evidence'?`<p>原核查轮：${esc(pending.roundId)} · ${esc(pending.request.subject_id)} / ${esc(pending.request.site_id)}</p><p>${esc(pending.request.queried_at)} · ${esc(pending.request.url)}</p><p>${esc(pending.request.note)}</p>`:''}<details><summary>核对原名单与范围</summary>${this.summary(this.state!.draft)}</details><p>${esc(this.problem)}</p>${pending.kind==='draft'?'<button class="btn secondary" id="integrity-refresh-pending">只读核对原保存结果</button>':`<button class="btn primary" id="integrity-retry-pending">${pending.kind==='check'?'确认重试原核查 · '+displayPrice(pending.price,pending.request.expected_points)+'':pending.kind==='export'?'重试原免费导出':'重试原证据保存 · 免费'}</button>${pending.kind==='evidence'?'<button class="btn secondary" id="integrity-refresh-pending">只读核对证据回执</button>':''}`}${this.problem?'<button class="btn secondary" id="integrity-recheck-cache">重新读取恢复记录</button>':''}</section>`;
-  if(this.journalChoices.length)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>发现独立保存的原请求</h2><p>请先核对原请求。选择后仍需明确重试，不会自动执行。</p>${this.journalChoices.map((v,i)=>`<article><p>${esc(v.pending!.kind)} · 原修订 ${v.revision}</p><details><summary>原名单与范围</summary>${this.summary(v.draft)}</details><button class="btn secondary" data-integrity-journal="${i}">采用此原请求，继续核对</button></article>`).join('')}</section>`;
-  if(this.conflict)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>核对本机与服务器名单</h2><details open><summary>本机准备</summary>${this.summary(this.state!.draft)}</details><details><summary>服务器准备 · 修订 ${this.server!.revision}</summary>${this.summary(this.server!.draft)}</details><button class="btn secondary" id="integrity-keep-local">保留本机准备，在最新修订上继续</button><button class="text-button" id="integrity-use-server">使用服务器准备</button></section>`;
-  if(this.problem)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>请先核对本机保存</h2><p>${esc(this.problem)}</p><button class="btn secondary" id="integrity-recheck-cache">重新读取恢复记录</button></section>`;
-  if(this.selectedFile)return '<p class="integrity-notice">本页有尚未上传的证据文件。保存补证后可离开；刷新无法恢复文件字节。<button class="text-button" id="integrity-discard-file">取消选择此本地文件</button></p>';
+  if(pending?.kind==='draft'&&this.pendingDraftMismatch)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>原名单保存尚未确认，请选择后续准备</h2><p>服务器修订 ${this.server!.revision}，原请求修订 ${pending.request.expected_revision}。不会重发原保存。</p><details open><summary data-telemetry-id="integrity-workspace.summary-004">原本机名单</summary>${this.summary(pending.request.draft)}</details><details><summary data-telemetry-id="integrity-workspace.summary-005">服务器当前名单</summary>${this.summary(this.server!.draft)}</details><button data-telemetry-id="integrity-workspace.button-006" class="btn secondary" id="integrity-refresh-pending">只读重新核对</button><button data-telemetry-id="integrity-workspace.button-007" class="btn secondary" id="integrity-rebase-pending-draft">保留本机准备，重新确认保存</button><button data-telemetry-id="integrity-workspace.button-008" class="text-button" id="integrity-server-pending-draft">采用服务器当前准备</button></section>`;
+  if(pending)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>原${{draft:'名单保存',check:'收费核查',export:'免费导出',evidence:'补充证据'}[pending.kind]}结果待确认</h2><p>原请求已保存在本机。刷新或打开历史不会自动提交。请核对后继续。</p>${pending.kind==='check'?`<p>重试可能首次开始核查并预留 <strong>${displayPrice(pending.price,pending.request.expected_points)}</strong>；已受理时返回原任务。</p>`:pending.kind==='export'?`<p>原核查轮：${esc(pending.roundId)} · 原证据 ${pending.request.expected_evidence_ids.length} 份 · 免费，不重新查询。</p>`:pending.kind==='evidence'?`<p>原核查轮：${esc(pending.roundId)} · ${esc(pending.request.subject_id)} / ${esc(pending.request.site_id)}</p><p>${esc(pending.request.queried_at)} · ${esc(pending.request.url)}</p><p>${esc(pending.request.note)}</p>`:''}<details><summary data-telemetry-id="integrity-workspace.summary-009">核对原名单与范围</summary>${this.summary(this.state!.draft)}</details><p>${esc(this.problem)}</p>${pending.kind==='draft'?'<button data-telemetry-id="integrity-workspace.button-010" class="btn secondary" id="integrity-refresh-pending">只读核对原保存结果</button>':`<button data-telemetry-id="integrity-workspace.button-011" class="btn primary" id="integrity-retry-pending">${pending.kind==='check'?'确认重试原核查 · '+displayPrice(pending.price,pending.request.expected_points)+'':pending.kind==='export'?'重试原免费导出':'重试原证据保存 · 免费'}</button>${pending.kind==='evidence'?'<button data-telemetry-id="integrity-workspace.button-012" class="btn secondary" id="integrity-refresh-pending">只读核对证据回执</button>':''}`}${this.problem?'<button data-telemetry-id="integrity-workspace.button-013" class="btn secondary" id="integrity-recheck-cache">重新读取恢复记录</button>':''}</section>`;
+  if(this.journalChoices.length)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>发现独立保存的原请求</h2><p>请先核对原请求。选择后仍需明确重试，不会自动执行。</p>${this.journalChoices.map((v,i)=>`<article><p>${esc(v.pending!.kind)} · 原修订 ${v.revision}</p><details><summary data-telemetry-id="integrity-workspace.summary-014">原名单与范围</summary>${this.summary(v.draft)}</details><button data-telemetry-id="integrity-workspace.button-015" class="btn secondary" data-integrity-journal="${i}">采用此原请求，继续核对</button></article>`).join('')}</section>`;
+  if(this.conflict)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>核对本机与服务器名单</h2><details open><summary data-telemetry-id="integrity-workspace.summary-016">本机准备</summary>${this.summary(this.state!.draft)}</details><details><summary data-telemetry-id="integrity-workspace.summary-017">服务器准备 · 修订 ${this.server!.revision}</summary>${this.summary(this.server!.draft)}</details><button data-telemetry-id="integrity-workspace.button-018" class="btn secondary" id="integrity-keep-local">保留本机准备，在最新修订上继续</button><button data-telemetry-id="integrity-workspace.button-019" class="text-button" id="integrity-use-server">使用服务器准备</button></section>`;
+  if(this.problem)return `<section class="panel integrity-recovery" id="integrity-recovery"><h2>请先核对本机保存</h2><p>${esc(this.problem)}</p><button data-telemetry-id="integrity-workspace.button-020" class="btn secondary" id="integrity-recheck-cache">重新读取恢复记录</button></section>`;
+  if(this.selectedFile)return '<p class="integrity-notice">本页有尚未上传的证据文件。保存补证后可离开；刷新无法恢复文件字节。<button data-telemetry-id="integrity-workspace.button-021" class="text-button" id="integrity-discard-file">取消选择此本地文件</button></p>';
   return '';
  }
  private bindRecovery(){
@@ -143,13 +145,13 @@ export class IntegrityWorkspace {
   if(!this.id){this.entry=new ProjectEntry(this.api,this.shell,()=>this.live(),{section:'integrity',title:'诚信核查',eyebrow:'INTEGRITY CHECK',description:'选择项目，准备企业与人员名单，查询公开记录并形成核查底稿。',steps,next:'下一步：名单与网站范围',onNew:()=>this.newProject(),open:async id=>{if(this.live())location.hash='integrity?project='+encodeURIComponent(id);}});await this.entry.render();return;}
   this.shell('<p role="status">正在读取诚信核查…</p>','integrity');
   try{const [project,fresh]=await Promise.all([this.api.project(this.id,this.controller.signal),this.read()]);if(this.live()){this.project=project;this.cache=new IntegrityRecoveryCache(this.owner??'',this.id);this.journal=new IntegrityRecoveryJournal(this.owner??'',this.id);this.restore(fresh);this.scanJournal();this.paint();}}
-  catch(e){if(this.live())this.shell(`<h1>诚信核查暂时无法打开</h1><p role="alert">${esc(this.error(e,'read'))}</p><a class="btn secondary" href="#integrity">重新选择项目</a>`,'integrity');}
+  catch(e){if(this.live())this.shell(`<h1>诚信核查暂时无法打开</h1><p role="alert">${esc(this.error(e,'read'))}</p><a data-telemetry-id="integrity-workspace.a-022" class="btn secondary" href="#integrity">重新选择项目</a>`,'integrity');}
  }
- private header(step:number){return `<a class="back-link" href="#tasks">← 返回任务进度与结果</a><header class="page-head"><div><p class="eyebrow">INTEGRITY CHECK</p><h1>诚信核查</h1><p>按项目准备名单与网站范围，保留查询记录与核查底稿。</p></div></header>${projectFlowSteps(steps,step,'诚信核查流程')}<div class="pf-source-strip pf-project-strip"><div><strong>${esc(this.project!.name)}</strong><small>${esc(this.project!.issuer_name??'')}</small></div><a class="text-button" href="#integrity">更换项目</a><a class="text-button" href="${esc(this.filesHref())}">项目文件 →</a></div>`;}
+ private header(step:number){return `<a data-telemetry-id="integrity-workspace.a-023" class="back-link" href="#tasks">← 返回任务进度与结果</a><header class="page-head"><div><p class="eyebrow">INTEGRITY CHECK</p><h1>诚信核查</h1><p>按项目准备名单与网站范围，保留查询记录与核查底稿。</p></div></header>${projectFlowSteps(steps,step,'诚信核查流程')}<div class="pf-source-strip pf-project-strip"><div><strong>${esc(this.project!.name)}</strong><small>${esc(this.project!.issuer_name??'')}</small></div><a data-telemetry-id="integrity-workspace.a-024" class="text-button" href="#integrity">更换项目</a><a data-telemetry-id="integrity-workspace.a-025" class="text-button" href="${esc(this.filesHref())}">项目文件 →</a></div>`;}
  private paint(){
   clearTimeout(this.timer);if(!this.live()||!this.state)return;
   const runId=new URLSearchParams(location.hash.split('?')[1]).get('run'),round=this.state.rounds.find(r=>r.run_id===runId);
-  if(runId&&!round){this.shell(`${this.header(3)}<p role="alert">本项目没有此核查记录，或记录已超出本页历史范围。</p><a href="${esc(this.href())}">返回名单</a>`,'integrity');return;}
+  if(runId&&!round){this.shell(`${this.header(3)}<p role="alert">本项目没有此核查记录，或记录已超出本页历史范围。</p><a data-telemetry-id="integrity-workspace.a-026" href="${esc(this.href())}">返回名单</a>`,'integrity');return;}
   if(round)this.paintRound(round);else this.paintDraft();
   const main=document.querySelector('main');if(main){const content=document.createElement('div');content.innerHTML=this.recoveryHtml();const anchor=main.querySelector('.pf-project-strip');if(anchor)anchor.after(...content.childNodes);else main.prepend(...content.childNodes);}this.bindRecovery();
   this.status(this.message);
@@ -167,10 +169,10 @@ export class IntegrityWorkspace {
   this.shell(`${this.header(2)}${this.sourceRun?`<p class="integrity-notice">已采用历史名单与网站范围，来源：${esc(this.historyLabel(this.sourceRun))}。请核对后保存；尚未开始新核查。</p>`:""}<fieldset id="integrity-preparation-controls" ${this.locked()?"disabled":""}><legend class="sr-only">名单与网站范围准备</legend><section class="panel integrity-panel integrity-roster-panel"><div class="pf-section-head"><div><h2>核查对象名单 <small id="integrity-subject-count">${d.subjects.length}</small></h2><p>直接在行内编辑企业与人员，保存后可在本项目继续使用。</p></div><div class="integrity-actions"><button data-telemetry-id="integrity-workspace.button-027" class="btn secondary" id="integrity-issuer">带入发行人</button><button data-telemetry-id="integrity-workspace.button-028" class="btn secondary" id="integrity-add">＋ 添加企业</button><button data-telemetry-id="integrity-workspace.button-029" class="btn secondary" id="integrity-person">＋ 添加人员</button></div></div><div class="integrity-roster" id="integrity-roster">${this.subjectRows()}</div><p class="integrity-roster-help">人员识别信息用于内部核对，不会传入公开搜索，底稿仅显示尾号。</p><details class="integrity-batch"><summary data-telemetry-id="integrity-workspace.summary-030">批量添加名单</summary><p>每行一个对象，使用制表符分隔：类型（企业或人员）、名称、关系或职务、身份标识（选填）。最多 100 个对象。</p><label>批量名单<textarea data-telemetry-id="integrity-workspace.textarea-031" id="integrity-batch" rows="4" placeholder="企业&#9;企业全称&#9;子公司&#10;人员&#9;姓名&#9;董事"></textarea></label><button data-telemetry-id="integrity-workspace.button-032" class="btn secondary" id="integrity-import">添加到名单</button><p id="integrity-batch-status" role="status"></p></details></section>
   <section class="panel integrity-panel integrity-sites-panel"><div id="integrity-ext-install-slot">${this.extensionInstallPromptHtml(d.site_ids)}</div>${integritySitePicker(d.site_ids)}
    <div class="integrity-registration"><h3>企业注册地 · 自动识别与匹配</h3><p>优先使用已有注册地；企业名称含明确省份时自动带入，可直接修改。深圳、大连、宁波、厦门、青岛单独匹配。</p><div id="integrity-regions">${this.regionRows()}</div></div>
-   <p class="integrity-contact">网站还在持续补充，找不到所需网站？<button class="text-button" id="integrity-contact">联系我们加网站 →</button></p></section>
-  <section class="panel integrity-panel integrity-notes-panel"><label for="integrity-notes">本轮核查说明 <span>选填</span></label><textarea id="integrity-notes" rows="3" maxlength="12000" placeholder="补充核查范围与需要关注的事项">${esc(d.notes)}</textarea></section><section class="panel integrity-panel"><h2>生成核查底稿文件</h2><p>包含核查汇总、各网站查询记录、取证索引、待办说明与签字页。</p><ul><li>3-1-1 发行人诚信信息汇总清单及查询记录</li><li>1-5-3-4 董事及高级管理人员诚信信息汇总清单及查询记录</li></ul><p>按名单分别生成企业、人员底稿，归档至 4 底稿文件 / 4.3 诚信核查。</p></section><p id="integrity-status" role="status" hidden></p>
-  <footer class="pf-footer"><button class="btn secondary" id="integrity-save">保存名单与范围</button><div><span>本轮 <strong>${this.currentPrice()}</strong> · 同轮重新导出免费</span><button class="btn primary" id="integrity-start" ${d.subjects.length&&d.site_ids.length?'':'disabled'}>开始诚信核查</button></div></footer>
-  </fieldset>${this.state!.rounds.length?`<section class="panel integrity-panel"><h2>核查历史与底稿</h2>${this.state!.rounds.map(r=>`<a class="integrity-history" href="${esc(this.href({run:r.run_id}))}"><span><strong>${r.operation==='check'?'诚信核查':'核查底稿导出'} · 第 ${r.sequence} 次任务</strong><small>${esc(date(r.created_at))} · ${r.manifest.draft.subjects.length} 个对象 · ${r.manifest.draft.site_ids.length} 个网站</small></span><span>${esc((runStateLabel[r.state as keyof typeof runStateLabel]??r.state))} →</span></a>`).join('')}</section>`:''}`,'integrity');
+   <p class="integrity-contact">网站还在持续补充，找不到所需网站？<button data-telemetry-id="integrity-workspace.button-033" class="text-button" id="integrity-contact">联系我们加网站 →</button></p></section>
+  <section class="panel integrity-panel integrity-notes-panel"><label for="integrity-notes">本轮核查说明 <span>选填</span></label><textarea data-telemetry-id="integrity-workspace.textarea-034" id="integrity-notes" rows="3" maxlength="12000" placeholder="补充核查范围与需要关注的事项">${esc(d.notes)}</textarea></section><section class="panel integrity-panel"><h2>生成核查底稿文件</h2><p>包含核查汇总、各网站查询记录、取证索引、待办说明与签字页。</p><ul><li>3-1-1 发行人诚信信息汇总清单及查询记录</li><li>1-5-3-4 董事及高级管理人员诚信信息汇总清单及查询记录</li></ul><p>按名单分别生成企业、人员底稿，归档至 4 底稿文件 / 4.3 诚信核查。</p></section><p id="integrity-status" role="status" hidden></p>
+  <footer class="pf-footer"><button data-telemetry-id="integrity-workspace.button-035" class="btn secondary" id="integrity-save">保存名单与范围</button><div><span>本轮 <strong>${this.currentPrice()}</strong> · 同轮重新导出免费</span><button data-telemetry-id="integrity-workspace.button-036" class="btn primary" id="integrity-start" ${d.subjects.length&&d.site_ids.length?'':'disabled'}>开始诚信核查</button></div></footer>
+  </fieldset>${this.state!.rounds.length?`<section class="panel integrity-panel"><h2>核查历史与底稿</h2>${this.state!.rounds.map(r=>`<a data-telemetry-id="integrity-workspace.a-037" class="integrity-history" href="${esc(this.href({run:r.run_id}))}"><span><strong>${r.operation==='check'?'诚信核查':'核查底稿导出'} · 第 ${r.sequence} 次任务</strong><small>${esc(date(r.created_at))} · ${r.manifest.draft.subjects.length} 个对象 · ${r.manifest.draft.site_ids.length} 个网站</small></span><span>${esc((runStateLabel[r.state as keyof typeof runStateLabel]??r.state))} →</span></a>`).join('')}</section>`:''}`,'integrity');
   document.querySelector('#integrity-add')!.addEventListener('click',()=>this.addSubject('company'));
   document.querySelector('#integrity-person')!.addEventListener('click',()=>this.addSubject('person'));
   document.querySelector('#integrity-issuer')!.addEventListener('click',()=>{const name=this.project!.issuer_name?.trim()??'',existing=d.subjects.find(s=>s.kind==='company'&&(name?s.name.trim()===name:s.role==='发行人'));if(existing){this.subjectField(existing.id,'name')?.focus();this.status('发行人已在名单中，可直接在该行编辑。');return;}this.addSubject('company',name,'发行人');});
@@ -207,21 +209,21 @@ export class IntegrityWorkspace {
  private changed(){if(this.pending)return;this.dirty=true;this.persist();const controls=document.querySelector<HTMLFieldSetElement>('#integrity-preparation-controls');if(controls)controls.disabled=this.locked();}
  private updateCount(){document.querySelector('#integrity-site-count')!.textContent=`（已选 ${this.state!.draft.site_ids.length} 个）`;document.querySelector<HTMLButtonElement>('#integrity-start')!.disabled=!this.state!.draft.subjects.length||!this.state!.draft.site_ids.length;}
  private async save(){if(this.locked())throw new UserFacingError('请先核对未确认的请求或名单版本。');if(!this.validateSubjects())throw new UserFacingError('请先修正名单中标出的内容，或移除不需要的行。');this.state!.draft={...this.state!.draft,subjects:this.state!.draft.subjects.map(s=>({...s,name:s.name.trim(),role:s.role.trim(),identifier:s.identifier.trim()}))};this.pendingDraftMismatch=false;this.pending={kind:'draft',request:{expected_revision:this.state!.revision,draft:structuredClone(this.state!.draft)}};if(!this.persist()){this.paint();throw new UserFacingError(this.problem);}await this.sendPending();if(this.pending)throw new UserFacingError('原名单保存结果尚未确认。');}
- private modal(title:string,body:string){this.dialog?.remove();const d=document.createElement('dialog');d.className='pf-modal integrity-modal';d.innerHTML=`<header><h2>${esc(title)}</h2><button class="icon-btn" data-close aria-label="关闭">×</button></header>${body}<p role="status"></p>`;document.body.append(d);d.showModal();d.querySelector('[data-close]')!.addEventListener('click',()=>{if(!this.busy)d.close();});d.addEventListener('cancel',e=>{if(this.busy)e.preventDefault();});d.addEventListener('close',()=>d.remove());this.dialog=d;return d;}
+ private modal(title:string,body:string){this.dialog?.remove();const d=document.createElement('dialog');d.className='pf-modal integrity-modal';d.innerHTML=`<header><h2>${esc(title)}</h2><button data-telemetry-id="integrity-workspace.button-038" class="icon-btn" data-close aria-label="关闭">×</button></header>${body}<p role="status"></p>`;document.body.append(d);d.showModal();d.querySelector('[data-close]')!.addEventListener('click',()=>{if(!this.busy)d.close();});d.addEventListener('cancel',e=>{if(this.busy)e.preventDefault();});d.addEventListener('close',()=>d.remove());this.dialog=d;return d;}
  private newProject(){
-  const d=this.modal('新建项目',`<form><label>项目名称<input name="name" required maxlength="200"></label><label>发行人全称<input name="issuer_name" required maxlength="200"></label><label>市场<select name="market">${Object.entries(MARKET_LABELS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>品种<select name="offering"></select></label><button class="btn primary">创建项目并准备核查</button></form>`);
+  const d=this.modal('新建项目',`<form data-telemetry-id="integrity-workspace.form-039"><label>项目名称<input data-telemetry-id="integrity-workspace.input-040" name="name" required maxlength="200"></label><label>发行人全称<input data-telemetry-id="integrity-workspace.input-041" name="issuer_name" required maxlength="200"></label><label>市场<select data-telemetry-id="integrity-workspace.select-042" name="market">${Object.entries(MARKET_LABELS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>品种<select data-telemetry-id="integrity-workspace.select-043" name="offering"></select></label><button data-telemetry-id="integrity-workspace.button-044" class="btn primary">创建项目并准备核查</button></form>`);
   const market=d.querySelector<HTMLSelectElement>('[name=market]')!,offering=d.querySelector<HTMLSelectElement>('[name=offering]')!,key=crypto.randomUUID();const sync=()=>{offering.innerHTML=MARKET_OFFERINGS[market.value as keyof typeof MARKET_OFFERINGS].map(v=>`<option value="${v}">${OFFERING_LABELS[v]}</option>`).join('');};sync();market.addEventListener('change',sync);
   d.querySelector('form')!.addEventListener('submit',e=>{e.preventDefault();const f=new FormData(e.target as HTMLFormElement);void this.act(async()=>{const p=await this.api.request<Dto<'ProjectResponse'>>('POST','/projects',{creation_request_id:key,kind:'generation',name:f.get('name'),issuer_name:f.get('issuer_name'),market:market.value,offering:offering.value},{},this.controller.signal);if(this.live()){d.close();location.hash='integrity?project='+encodeURIComponent(p.project_id);}},'submit');});
  }
  private subjectRows(){
   return this.state!.draft.subjects.map((s,i)=>`<div class="integrity-subject" data-subject-row="${esc(s.id)}"><span class="integrity-row-number">${String(i+1).padStart(2,'0')}</span>
-   <label>对象类型<select data-subject="${esc(s.id)}" data-field="kind" aria-label="对象 ${i+1} 类型"><option value="company" ${s.kind==='company'?'selected':''}>企业</option><option value="person" ${s.kind==='person'?'selected':''}>人员</option></select></label>
-   <label>名称 / 姓名<input data-subject="${esc(s.id)}" data-field="name" aria-label="对象 ${i+1} 名称" aria-describedby="integrity-subject-error-${esc(s.id)}" value="${esc(s.name)}" required maxlength="200" placeholder="填写完整名称"></label>
-   <label>关系 / 职务<input data-subject="${esc(s.id)}" data-field="role" aria-label="对象 ${i+1} 关系" value="${esc(s.role)}" maxlength="200" placeholder="如发行人、董事"></label>
-   <label>${s.kind==='company'?'统一社会信用代码':'识别信息'} <span class="muted">选填</span><input data-subject="${esc(s.id)}" data-field="identifier" aria-label="对象 ${i+1} 识别信息" aria-describedby="integrity-subject-error-${esc(s.id)}" value="${esc(s.identifier)}" maxlength="${s.kind==='company'?18:200}" placeholder="${s.kind==='company'?'18 位信用代码':'任职公司等消歧信息'}"></label>
-   <button type="button" class="icon-btn" data-remove="${esc(s.id)}" aria-label="移除对象 ${i+1}" title="移除此行">×</button><p class="integrity-subject-error" id="integrity-subject-error-${esc(s.id)}" role="alert" hidden></p></div>`).join('')||'<div class="collection-empty"><h3>添加本轮需要核查的对象</h3><p>可先带入发行人，再补充相关企业与人员。</p></div>';
+   <label>对象类型<select data-telemetry-id="integrity-workspace.select-045" data-subject="${esc(s.id)}" data-field="kind" aria-label="对象 ${i+1} 类型"><option value="company" ${s.kind==='company'?'selected':''}>企业</option><option value="person" ${s.kind==='person'?'selected':''}>人员</option></select></label>
+   <label>名称 / 姓名<input data-telemetry-id="integrity-workspace.input-046" data-subject="${esc(s.id)}" data-field="name" aria-label="对象 ${i+1} 名称" aria-describedby="integrity-subject-error-${esc(s.id)}" value="${esc(s.name)}" required maxlength="200" placeholder="填写完整名称"></label>
+   <label>关系 / 职务<input data-telemetry-id="integrity-workspace.input-047" data-subject="${esc(s.id)}" data-field="role" aria-label="对象 ${i+1} 关系" value="${esc(s.role)}" maxlength="200" placeholder="如发行人、董事"></label>
+   <label>${s.kind==='company'?'统一社会信用代码':'识别信息'} <span class="muted">选填</span><input data-telemetry-id="integrity-workspace.input-048" data-subject="${esc(s.id)}" data-field="identifier" aria-label="对象 ${i+1} 识别信息" aria-describedby="integrity-subject-error-${esc(s.id)}" value="${esc(s.identifier)}" maxlength="${s.kind==='company'?18:200}" placeholder="${s.kind==='company'?'18 位信用代码':'任职公司等消歧信息'}"></label>
+   <button data-telemetry-id="integrity-workspace.button-049" type="button" class="icon-btn" data-remove="${esc(s.id)}" aria-label="移除对象 ${i+1}" title="移除此行">×</button><p class="integrity-subject-error" id="integrity-subject-error-${esc(s.id)}" role="alert" hidden></p></div>`).join('')||'<div class="collection-empty"><h3>添加本轮需要核查的对象</h3><p>可先带入发行人，再补充相关企业与人员。</p></div>';
  }
- private regionRows(){return this.state!.draft.subjects.filter(s=>s.kind==='company').map(s=>`<div class="integrity-region"><strong id="integrity-region-name-${esc(s.id)}">${esc(s.name.trim()||'未填写企业名称')}</strong><label>省 / 自治区 / 直辖市<select data-region="${esc(s.id)}" data-field="province">${provinces(s.province)}</select></label><label>城市<input data-region="${esc(s.id)}" data-field="city" value="${esc(s.city)}" placeholder="如：深圳市" maxlength="60"></label><div id="integrity-region-${esc(s.id)}">${this.regional(s)}</div></div>`).join('')||'<p>添加企业后在这里填写注册地。</p>';}
+ private regionRows(){return this.state!.draft.subjects.filter(s=>s.kind==='company').map(s=>`<div class="integrity-region"><strong id="integrity-region-name-${esc(s.id)}">${esc(s.name.trim()||'未填写企业名称')}</strong><label>省 / 自治区 / 直辖市<select data-telemetry-id="integrity-workspace.select-050" data-region="${esc(s.id)}" data-field="province">${provinces(s.province)}</select></label><label>城市<input data-telemetry-id="integrity-workspace.input-051" data-region="${esc(s.id)}" data-field="city" value="${esc(s.city)}" placeholder="如：深圳市" maxlength="60"></label><div id="integrity-region-${esc(s.id)}">${this.regional(s)}</div></div>`).join('')||'<p>添加企业后在这里填写注册地。</p>';}
  private subjectField(id:string,field:string){return document.querySelector<HTMLInputElement|HTMLSelectElement>(`[data-subject="${CSS.escape(id)}"][data-field="${field}"]`);}
  private paintSubjects(focusId?:string,field='name'){
   // Replace only the roster and registration rows: pending batch text, notes and scope stay intact.
@@ -269,7 +271,7 @@ export class IntegrityWorkspace {
    const revision=this.state!.revision,draft=structuredClone(this.state!.draft),commercial=isCnyPrice(this.state!.price);
    const quote=commercial?await this.request<Dto<'IntegrityQuoteResponse'>>('POST','/quote',{expected_revision:revision}):undefined;
    if(!this.live()||this.state!.revision!==revision||canonical(this.state!.draft)!==canonical(draft))throw new ApiError(409,'QUOTE_CHANGED');
-   if(quote&&!scopeReady(quote)){const pending=this.modal(scopeStatusLabel(quote),scopeLifecycleHtml(quote)+'<button class="btn primary" id="integrity-refresh-scope">刷新范围报价</button>');pending.querySelector('#integrity-refresh-scope')!.addEventListener('click',()=>{pending.close();this.confirmStart();});return;}
+   if(quote&&!scopeReady(quote)){const pending=this.modal(scopeStatusLabel(quote),scopeLifecycleHtml(quote)+'<button data-telemetry-id="integrity-workspace.button-052" class="btn primary" id="integrity-refresh-scope">刷新范围报价</button>');pending.querySelector('#integrity-refresh-scope')!.addEventListener('click',()=>{pending.close();this.confirmStart();});return;}
    const price=quote??this.state!.price,points=quote?.points??this.state!.price.points,priceVersion=quote?.price_version??this.state!.price.version,total=displayPrice(price,points);
    const submit=async()=>{
     if(quote&&!scopeReady(quote))throw new ApiError(409,'QUOTE_EXPIRED');
@@ -278,7 +280,7 @@ export class IntegrityWorkspace {
     this.pending={kind:'check',...(commercial?{price:copyCommercePrice(price)}:{}),request:{request_id,expected_revision:revision,price_version:priceVersion,expected_points:points,...(quote?.scope_quote_id?{scope_quote_id:quote.scope_quote_id}:{})}};await this.sendPending();
    };
    if(isAutomaticCharge(price)){await submit();return;}
-   const d=this.modal('开始本轮诚信核查',`${this.summary(draft)}<p>本轮费用 <strong>${total}</strong>，开始时预留，底稿交付后结算。未完成交付将释放预留。</p>${scopeLinesHtml(price)}<p>新轮重新查询全部所列对象和网站，不沿用旧查询时间、结论或人工证据。部分网站受限仍可能交付并收取本轮费用；注册地缺失与人员不适用项会如实记录。同轮重新导出免费。</p><button class="btn primary" id="integrity-confirm">确认并开始 · ${total}</button>`);
+   const d=this.modal('开始本轮诚信核查',`${this.summary(draft)}<p>本轮费用 <strong>${total}</strong>，开始时预留，底稿交付后结算。未完成交付将释放预留。</p>${scopeLinesHtml(price)}<p>新轮重新查询全部所列对象和网站，不沿用旧查询时间、结论或人工证据。部分网站受限仍可能交付并收取本轮费用；注册地缺失与人员不适用项会如实记录。同轮重新导出免费。</p><button data-telemetry-id="integrity-workspace.button-053" class="btn primary" id="integrity-confirm">确认并开始 · ${total}</button>`);
    d.querySelector('#integrity-confirm')!.addEventListener('click',()=>void this.act(submit,'submit'));
    if(quote){d.querySelector('#integrity-confirm')!.before(document.createRange().createContextualFragment(scopeLifecycleHtml(quote)));guardScopeExpiry(d,[quote],'#integrity-confirm');}
   },'save');
@@ -344,17 +346,26 @@ export class IntegrityWorkspace {
    this.refreshExtensionInstallPrompt();
   });
  }
+ private hasAutoStartedBatch(runId:string){
+  if(this.autoStartedBatchRuns.has(runId))return true;
+  try{if(sessionStorage.getItem('bb-integrity-ext-autostart:'+runId)==='1'){this.autoStartedBatchRuns.add(runId);return true;}}catch{/* ignore */}
+  return false;
+ }
+ private markAutoStartedBatch(runId:string){
+  this.autoStartedBatchRuns.add(runId);
+  try{sessionStorage.setItem('bb-integrity-ext-autostart:'+runId,'1');}catch{/* ignore */}
+ }
  private paintRound(r:IntegrityRound){
   this.detectExtensionOnce();
   const done=terminal.has(r.state),work=integrityWorkItems(r),bound=integrityRoundFor(r,this.state!.rounds),writable=!bound.error&&!bound.originalMissing&&!work.error&&!this.locked();
   const pending=work.items.filter(i=>i.pending),total=work.items.length,attached=work.items.filter(i=>i.pending&&i.evidence.length).length,included=r.manifest.evidence_ids.length,newEvidence=r.evidence.length-included;
-  const restrictedPending=pending.filter(item=>{const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,item.subject);return !(item.subject.kind==='person'&&site.companyOnly)&&isRestrictedExtensionSite(item.siteId)&&site.links.length>0;});
+  const restrictedUnattached=work.items.filter(item=>{const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,item.subject);return !(item.subject.kind==='person'&&site.companyOnly)&&isRestrictedExtensionSite(item.siteId)&&item.evidence.length===0&&site.links.length>0&&(!item.record||item.record.status==='needs_manual'||item.record.status==='query_failed');});
   if(this.openedRound!==r.run_id){this.openedRound=r.run_id;this.expanded=new Set(r.manifest.draft.subjects.slice(0,1).map(s=>s.id));}
-  this.shell(`${this.header(3)}<section class="panel integrity-panel"><div class="pf-section-head"><div><h2>${r.operation==='export'?'核查底稿导出':'本轮诚信核查'} · ${esc(runStateLabel[r.state as keyof typeof runStateLabel]??r.state)}</h2><p>${esc(date(r.created_at))} · ${r.manifest.draft.subjects.length} 个对象 · ${r.manifest.draft.site_ids.length} 个网站</p></div><div class="integrity-actions">${r.artifacts.map(a=>`<button class="btn primary" data-integrity-download="${esc(a.artifact_id)}">下载${a.kind==='company'?'企业':'人员'}核查底稿</button>`).join('')}<a class="btn secondary" href="${esc(this.href())}">返回名单与历史</a></div></div><p id="integrity-status" role="status" hidden></p><p>${int64(r.charged_points)>0n?`本轮已结算 ${displayCharge(r.manifest,r.charged_points)}`:int64(r.reserved_points)>0n?`已预留 ${displayCharge(r.manifest,r.reserved_points)}，交付后结算`:r.operation==='export'?'同轮重新导出 · 包含在原任务内':'本轮未结算费用'}</p>
-   ${bound.error||work.error?`<p role="alert">${esc(bound.error??work.error)}</p>`:''}${bound.originalMissing?`<p role="alert">原核查轮不在当前历史范围，请先打开原轮核对后查看或导出。</p><a href="${esc(this.href({run:r.round_id}))}">打开原核查轮 →</a>`:''}
+  this.shell(`${this.header(3)}<section class="panel integrity-panel"><div class="pf-section-head"><div><h2>${r.operation==='export'?'核查底稿导出':'本轮诚信核查'} · ${esc(runStateLabel[r.state as keyof typeof runStateLabel]??r.state)}</h2><p>${esc(date(r.created_at))} · ${r.manifest.draft.subjects.length} 个对象 · ${r.manifest.draft.site_ids.length} 个网站</p></div><div class="integrity-actions">${r.artifacts.map(a=>`<button data-telemetry-id="integrity-workspace.button-054" class="btn primary" data-integrity-download="${esc(a.artifact_id)}">下载${a.kind==='company'?'企业':'人员'}核查底稿</button>`).join('')}<a data-telemetry-id="integrity-workspace.a-055" class="btn secondary" href="${esc(this.href())}">返回名单与历史</a></div></div><p id="integrity-status" role="status" hidden></p><p>${int64(r.charged_points)>0n?`本轮已结算 ${displayCharge(r.manifest,r.charged_points)}`:int64(r.reserved_points)>0n?`已预留 ${displayCharge(r.manifest,r.reserved_points)}，交付后结算`:r.operation==='export'?'同轮重新导出 · 包含在原任务内':'本轮未结算费用'}</p>
+   ${bound.error||work.error?`<p role="alert">${esc(bound.error??work.error)}</p>`:''}${bound.originalMissing?`<p role="alert">原核查轮不在当前历史范围，请先打开原轮核对后查看或导出。</p><a data-telemetry-id="integrity-workspace.a-056" href="${esc(this.href({run:r.round_id}))}">打开原核查轮 →</a>`:''}
    <div class="integrity-progress"><progress value="${work.items.filter(i=>i.record).length}" max="${total||1}"></progress><span>${work.items.filter(i=>i.record).length} / ${total} 项已有原查询记录 · ${pending.length} 项原查询待核实</span></div><p class="muted">人工证据不覆盖原查询状态，也不代表事项已解决。${attached} 项待核实事项已附人工证据；结论仍需人工核对。</p><p>${included} 份人工证据已进入此版底稿 · ${Math.max(0,newEvidence)} 份新增证据尚未包含。${newEvidence>0?'免费重新导出后可生成包含新增证据的版本。':''}</p>
    <div class="integrity-actions">${!done?`${r.state==='paused'||r.state==='awaiting_input'?`<button data-telemetry-id="integrity-workspace.button-057" class="btn secondary" data-run-action="resume" ${this.locked()?'disabled':''}>继续任务</button>`:''}<button data-telemetry-id="integrity-workspace.button-058" class="text-button" data-run-action="cancel" ${this.locked()?'disabled':''}>停止本轮</button>`:''}${done?`<button data-telemetry-id="integrity-workspace.button-059" class="btn secondary" id="integrity-export" ${writable?'':'disabled'}>重新导出底稿 · 免费</button>`:''}<button data-telemetry-id="integrity-workspace.button-060" class="btn secondary" id="integrity-use-round" ${writable?'':'disabled'}>采用此轮名单准备新核查</button></div><p class="muted">查看和导出沿用本轮记录，不重新查询。采用名单后可修改准备内容，新核查仍需单独确认本次范围与费用。</p>${['failed','cancelled'].includes(r.state)?'<p role="alert">本轮未完成交付，预留费用会释放。已有记录仍保留，可免费导出。</p>':''}</section>
-   <section class="integrity-workbar"><label>查看事项<select data-telemetry-id="integrity-workspace.select-061" id="integrity-filter"><option value="all" ${this.filter==='all'?'selected':''}>全部 ${total} 项</option><option value="pending" ${this.filter==='pending'?'selected':''}>原查询待核实 ${pending.length} 项</option></select></label><button data-telemetry-id="integrity-workspace.button-062" class="btn secondary" id="integrity-next-pending" ${pending.length?'':'disabled'}>下一项未完成查询</button>${this.extensionState.available&&restrictedPending.length&&writable?`<button data-telemetry-id="integrity-workspace.button-095" class="btn primary" id="integrity-batch-ext-check">一键自动核查全部受限站（${restrictedPending.length} 站）</button>`:''}${this.evidenceDraft&&!this.pending?'<button data-telemetry-id="integrity-workspace.button-063" class="text-button" id="integrity-resume-evidence">继续未保存的补证</button>':''}</section>
+   <section class="integrity-workbar"><label>查看事项<select data-telemetry-id="integrity-workspace.select-061" id="integrity-filter"><option value="all" ${this.filter==='all'?'selected':''}>全部 ${total} 项</option><option value="pending" ${this.filter==='pending'?'selected':''}>原查询待核实 ${pending.length} 项</option></select></label><button data-telemetry-id="integrity-workspace.button-062" class="btn secondary" id="integrity-next-pending" ${pending.length?'':'disabled'}>下一项未完成查询</button>${this.extensionState.available&&restrictedUnattached.length&&writable?`<button data-telemetry-id="integrity-workspace.button-095" class="btn primary" id="integrity-batch-ext-check">一键自动核查全部受限站（${restrictedUnattached.length} 站）</button>`:''}${this.evidenceDraft&&!this.pending?'<button data-telemetry-id="integrity-workspace.button-063" class="text-button" id="integrity-resume-evidence">继续未保存的补证</button>':''}</section>
    <div id="integrity-records">${r.manifest.draft.subjects.map((s,index)=>{const items=work.items.filter(i=>i.subject.id===s.id&&(this.filter!=='pending'||i.pending));if(!items.length)return '';return `<details class="panel integrity-query" data-integrity-subject="${esc(s.id)}" ${this.expanded.has(s.id)?'open':''}><summary data-telemetry-id="integrity-workspace.summary-064"><strong>${esc(s.name)}</strong><span>${s.kind==='company'?'企业':'人员'} · ${esc(s.role||'角色待补充')}</span></summary><div class="integrity-table-wrap"><table><thead><tr><th>核查网站 / 查询条件</th><th>查询状态</th><th>取证记录</th></tr></thead><tbody>${items.map(item=>{const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,s),record=item.record,applicable=!(s.kind==='person'&&site.companyOnly),assistable=item.pending&&applicable&&writable&&site.links.length>0;return `<tr><td><strong>${esc(site.name)}</strong><small>${esc(s.name)}</small>${links(site)}</td><td>${record?statusChip(integrityRecordPresentation(record)):`<span class="pf-chip">${s.kind==='person'&&site.companyOnly?'网站仅适用企业 · 无查询记录':done?'未执行':'等待查询'}</span>`}<small>${esc(record?integrityRecordPresentation(record).description:'本轮尚无该项查询记录。')}</small></td><td>${record?.browser?.captures.length?`<small>${record.browser.captures.length} 张官网截图</small>`:''}${record?.sources.length?`<small>${record.sources.length} 条公开来源</small>`:''}<small>${item.evidence.length} 份人工证据（未独立核验）</small>${this.evidenceDraft?.uploadOperationId&&!this.evidenceDraft.material&&sameIntegrityUploadPair(this.evidenceDraft,{roundId:r.round_id,subjectId:s.id,siteId:item.siteId})?'<small>原文件上传尚待确认</small>':''}<small>此版已包含 ${item.includedEvidenceCount} 份 · 新增 ${item.newEvidenceCount} 份</small><div class="integrity-row-actions"><button data-telemetry-id="integrity-workspace.button-065" class="text-button" data-evidence="${index}:${item.siteId}">查看查询记录</button>${assistable?(this.extensionState.available?`<button data-telemetry-id="integrity-workspace.button-087" class="text-button integrity-ext-action" data-ext-check="${index}:${item.siteId}">本机浏览器插件核查</button>`:`<button data-telemetry-id="integrity-workspace.button-088" class="text-button integrity-ext-action" data-copy-open="${index}:${item.siteId}">复制名称并打开官网</button>`):''}</div></td></tr>`;}).join('')}</tbody></table></div></details>`;}).join('')||'<p class="panel integrity-panel">当前筛选下没有待处理事项。</p>'}</div>`,'integrity');
   document.querySelectorAll<HTMLDetailsElement>('[data-integrity-subject]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)this.expanded.add(d.dataset.integritySubject!);else this.expanded.delete(d.dataset.integritySubject!);}));
   document.querySelector<HTMLSelectElement>('#integrity-filter')!.addEventListener('change',e=>{this.filter=(e.target as HTMLSelectElement).value;this.paint();});
@@ -371,15 +382,21 @@ export class IntegrityWorkspace {
    });}finally{b.textContent=label;b.removeAttribute('aria-busy');}
   },'download')));
   document.querySelectorAll<HTMLButtonElement>('[data-run-action]').forEach(b=>b.addEventListener('click',()=>void this.act(async()=>{if(this.locked())return;await this.api.runAction(r.run_id,b.dataset.runAction as 'pause'|'resume'|'cancel',this.controller.signal);await this.refresh();})));
-  document.querySelector('#integrity-use-round')?.addEventListener('click',()=>{if(!writable)return;const prepared={...structuredClone(r.manifest.draft),site_ids:removeRetiredIntegritySites(r.manifest.draft.site_ids)};const d=this.modal('采用此轮名单准备新核查',`${this.summary(prepared)}<p>将替换当前准备名单、网站范围和说明，仅带入当前可用网站，原核查记录及底稿保留。采用只保存到本机，不查询网站。新一轮仍需确认本次范围与费用。</p>${this.dirty?'<details><summary>当前尚未保存的名单将被替换</summary>'+this.summary(this.state!.draft)+'</details>':''}<button class="btn primary" id="integrity-adopt-confirm">采用到本轮准备</button>`);d.querySelector('#integrity-adopt-confirm')!.addEventListener('click',()=>{this.state!.draft=structuredClone(prepared);this.sourceRun=r.run_id;this.dirty=true;if(this.persist()){d.close();location.hash=this.href();}else d.querySelector('[role=status]')!.textContent=this.problem;});});
-  document.querySelector('#integrity-export')?.addEventListener('click',()=>{if(!writable||!bound.original||!terminal.has(bound.original.state))return;const evidenceIds=bound.original.evidence.map(e=>e.id),d=this.modal('免费重新导出本轮底稿',`<p>沿用原核查轮的完整名单和查询记录，包含当前 ${evidenceIds.length} 份人工证据。本次导出包含在原任务内，不重新查询官网，旧版底稿仍保留。</p><p>企业、人员分别生成底稿；PDF / Word 原件列入证据索引，不合并正文。</p><button class="btn primary" id="integrity-export-free-confirm">确认导出新版本 · 免费</button>`);d.querySelector('#integrity-export-free-confirm')!.addEventListener('click',()=>void this.act(async()=>{this.pending={kind:'export',roundId:bound.roundId!,request:{request_id:crypto.randomUUID(),expected_evidence_ids:evidenceIds}};await this.sendPending();},'submit'));});
+  document.querySelector('#integrity-use-round')?.addEventListener('click',()=>{if(!writable)return;const prepared={...structuredClone(r.manifest.draft),site_ids:removeRetiredIntegritySites(r.manifest.draft.site_ids)};const d=this.modal('采用此轮名单准备新核查',`${this.summary(prepared)}<p>将替换当前准备名单、网站范围和说明，仅带入当前可用网站，原核查记录及底稿保留。采用只保存到本机，不查询网站。新一轮仍需确认本次范围与费用。</p>${this.dirty?'<details><summary data-telemetry-id="integrity-workspace.summary-066">当前尚未保存的名单将被替换</summary>'+this.summary(this.state!.draft)+'</details>':''}<button data-telemetry-id="integrity-workspace.button-067" class="btn primary" id="integrity-adopt-confirm">采用到本轮准备</button>`);d.querySelector('#integrity-adopt-confirm')!.addEventListener('click',()=>{this.state!.draft=structuredClone(prepared);this.sourceRun=r.run_id;this.dirty=true;if(this.persist()){d.close();location.hash=this.href();}else d.querySelector('[role=status]')!.textContent=this.problem;});});
+  document.querySelector('#integrity-export')?.addEventListener('click',()=>{if(!writable||!bound.original||!terminal.has(bound.original.state))return;const evidenceIds=bound.original.evidence.map(e=>e.id),d=this.modal('免费重新导出本轮底稿',`<p>沿用原核查轮的完整名单和查询记录，包含当前 ${evidenceIds.length} 份人工证据。本次导出包含在原任务内，不重新查询官网，旧版底稿仍保留。</p><p>企业、人员分别生成底稿；PDF / Word 原件列入证据索引，不合并正文。</p><button data-telemetry-id="integrity-workspace.button-068" class="btn primary" id="integrity-export-free-confirm">确认导出新版本 · 免费</button>`);d.querySelector('#integrity-export-free-confirm')!.addEventListener('click',()=>void this.act(async()=>{this.pending={kind:'export',roundId:bound.roundId!,request:{request_id:crypto.randomUUID(),expected_evidence_ids:evidenceIds}};await this.sendPending();},'submit'));});
   document.querySelectorAll<HTMLButtonElement>('[data-evidence]').forEach(b=>b.addEventListener('click',()=>{const [index,siteId]=b.dataset.evidence!.split(':');this.evidenceModal(r,r.manifest.draft.subjects[Number(index)],siteId);}));
   document.querySelectorAll<HTMLButtonElement>('[data-ext-check]').forEach(b=>b.addEventListener('click',()=>{const [index,siteId]=b.dataset.extCheck!.split(':');void this.runExtensionCapture(r,r.manifest.draft.subjects[Number(index)],siteId);}));
   document.querySelectorAll<HTMLButtonElement>('[data-copy-open]').forEach(b=>b.addEventListener('click',()=>{const [index,siteId]=b.dataset.copyOpen!.split(':');void this.runCopyOpenFallback(r,r.manifest.draft.subjects[Number(index)],siteId);}));
-  document.querySelector('#integrity-batch-ext-check')?.addEventListener('click',()=>{void this.runBatchExtensionCapture(r,restrictedPending);});
+  document.querySelector('#integrity-batch-ext-check')?.addEventListener('click',()=>{void this.runBatchExtensionCapture(r,restrictedUnattached);});
+  if(!this.batchRunning&&shouldAutoStartRestrictedBatch({operation:r.operation,done,extensionAvailable:this.extensionState.available,writable,restrictedCount:restrictedUnattached.length,alreadyAutoStarted:this.hasAutoStartedBatch(r.run_id)})){
+   this.markAutoStartedBatch(r.run_id);
+   void this.runBatchExtensionCapture(r,restrictedUnattached);
+  }
   if(!done)this.poll();
  }
  private async runBatchExtensionCapture(r:IntegrityRound,items:ReturnType<typeof integrityWorkItems>['items']){
+  if(this.batchRunning)return;
+  this.batchRunning=true;
   const entries=items.map(item=>{
    const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,item.subject);
    const jobId:string=crypto.randomUUID();
@@ -388,9 +405,10 @@ export class IntegrityWorkspace {
   const byJobId=new Map<string,typeof entries[number]>(entries.map(e=>[e.jobId,e]));
   const batch=buildIntegrityExtensionBatchJob(entries.map(e=>({subject:e.item.subject,site:e.site,jobId:e.jobId})));
   const finishedJobIds=new Set<string>();
+  const completedEntries:{entry:typeof entries[number];captures:IntegrityExtensionCapture[]}[]=[];
+  const skippedEntries:{siteName:string;subjectName:string}[]=[];
   const initialProgress=batchCooperationProgress(batch.jobs,finishedJobIds);
   this.status(initialProgress.message||`已启动一键批量核查（共 ${entries.length} 站）：插件将依次自动打开官网、填词查询、截屏并回传。`);
-  let firstCompleted:typeof entries[number]|undefined;
   try{
    const result=await this.extensionBridge.startBatchCapture(batch,{
     onProgress:info=>{if(this.live()&&info.message)this.status(info.message);},
@@ -401,38 +419,110 @@ export class IntegrityWorkspace {
      if(!entry||!captures.length)return;
      const key=JSON.stringify([r.round_id,entry.item.subject.id,entry.item.siteId]);
      this.extensionCaptures.set(key,[...captures]);
-     if(!firstCompleted)firstCompleted=entry;
+     completedEntries.push({entry,captures:[...captures]});
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
      this.status(nextPhase.message?`已完成「${entry.site.name}」（${captures.length} 页）。${nextPhase.message}`:`已完成「${entry.site.name}」自动截屏（${captures.length} 页）。`);
     },
     onItemSkipped:(jobId)=>{
      finishedJobIds.add(jobId);
      const entry=byJobId.get(jobId);
+     if(entry)skippedEntries.push({siteName:entry.site.name,subjectName:entry.item.subject.name});
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
      if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」。${nextPhase.message}`:`已跳过「${entry.site.name}」。`);
     },
    },this.controller.signal);
    if(!this.live())return;
-   if(result.status==='cancelled'){
-    this.status('已停止批量核查，已完成站点的截图已保留在对应事项中。');
+   if(!completedEntries.length){
+    this.status(result.status==='cancelled'?'已停止批量核查，未收到新的截图。':'批量核查已结束，未收到新的截图。');
     return;
    }
-   this.status(`一键批量核查完成：成功回传 ${result.completedCount} 站${result.skippedCount?`，跳过 ${result.skippedCount} 站`:''}。请核对截图并保存补充证据。`);
-   if(firstCompleted){
-    const key=JSON.stringify([r.round_id,firstCompleted.item.subject.id,firstCompleted.item.siteId]);
-    const captures=this.extensionCaptures.get(key)??[];
-    const first=captures[0];
-    if(first){
-     this.evidenceModal(r,firstCompleted.item.subject,firstCompleted.item.siteId,{
-      prefill:{url:first.url,time:formatDatetimeLocal(first.queried_at),note:buildExtensionEvidenceNote(firstCompleted.site.name,firstCompleted.item.subject.name,captures,0)},
-      autoUploadFile:dataUrlToPngFile(first.dataUrl,`${firstCompleted.item.siteId}-page-${first.page}.png`),
-      hint:`批量核查已回传 ${result.completedCount} 站真实截图，当前自动上传「${firstCompleted.site.name}」第 1 页；核对后即可保存补充证据。`,
-     });
+   const savedSummary:{siteName:string;subjectName:string;pages:number}[]=[];
+   const failedSummary:{siteName:string;subjectName:string;error:string}[]=[];
+   const recovery=this.uploads();
+   for(let i=0;i<completedEntries.length;i++){
+    const {entry,captures}=completedEntries[i];
+    let savedPages=0;
+    let siteError='';
+    for(let pageIdx=0;pageIdx<captures.length;pageIdx++){
+     const capture=captures[pageIdx];
+     if(!this.live())return;
+     this.status(`正在自动保存截图证据（${i+1} / ${completedEntries.length}）：${entry.site.name} 第 ${pageIdx+1}/${captures.length} 页…`);
+     try{
+      const file=dataUrlToPngFile(capture.dataUrl,`${entry.item.siteId}-page-${capture.page}.png`);
+      const queriedIso=Number.isFinite(Date.parse(capture.queried_at))?new Date(capture.queried_at).toISOString():new Date().toISOString();
+      const rawNote=buildExtensionEvidenceNote(entry.site.name,entry.item.subject.name,captures,pageIdx);
+      const {url:evidenceUrl,note}=resolveAllowedEvidenceUrlAndNote(entry.site,capture.url,rawNote);
+      const draftForm:IntegrityEvidenceDraft={
+       roundId:r.round_id,
+       subjectId:entry.item.subject.id,
+       siteId:entry.item.siteId,
+       url:evidenceUrl,
+       time:formatDatetimeLocal(queriedIso),
+       note,
+       conclusion:'unresolved',
+       ...(entry.item.siteId.startsWith('local-')?{registration:{province:entry.item.subject.province,city:entry.item.subject.city}}:{}),
+      };
+      const record=await beginIntegrityUpload(recovery,draftForm,file,this.controller.signal,()=>this.live());
+      const material=await recovery.resume(record.id,{file,signal:this.controller.signal});
+      await recovery.forget(record.id);
+      if(!this.live())return;
+      const pin:M4MaterialPin={
+       source_project_id:this.id!,
+       material_id:material.material_id,
+       material_version:material.material_version,
+       sha256:material.sha256,
+      };
+      const manualReq:IntegrityManual={
+       request_id:crypto.randomUUID(),
+       subject_id:entry.item.subject.id,
+       site_id:entry.item.siteId,
+       queried_at:queriedIso,
+       url:evidenceUrl,
+       note,
+       conclusion:'unresolved',
+       material:pin,
+       ...(draftForm.registration?{registration:draftForm.registration}:{}),
+      };
+      const fresh=await this.request<Workspace>('POST',`/runs/${encodeURIComponent(r.round_id)}/evidence`,manualReq);
+      if(Value.Check(IntegrityWorkspaceSchema,fresh)){
+       this.server=structuredClone(fresh);
+       this.state!.rounds=fresh.rounds;
+      }
+      savedPages+=1;
+     }catch(err){
+      siteError=this.error(err,'save');
+      break;
+     }
+    }
+    if(savedPages>0&&!siteError){
+     savedSummary.push({siteName:entry.site.name,subjectName:entry.item.subject.name,pages:savedPages});
+    }else{
+     failedSummary.push({siteName:entry.site.name,subjectName:entry.item.subject.name,error:siteError||'保存失败'});
     }
    }
+   await this.refresh();
+   if(!this.live())return;
+   const latestRound=this.state!.rounds.find(x=>x.run_id===r.run_id)??r;
+   const runStillActive=!terminal.has(latestRound.state);
+   const partial=result.status==='cancelled'||skippedEntries.length>0||failedSummary.length>0;
+   const nextStepText=partial
+    ?`已自动保存已完成的 ${savedSummary.length} 个受限官网截图！剩余未核查的受限站可随时点击「一键自动核查全部受限站」继续。`
+    :runStillActive
+     ?`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！云端常规官网仍在后台核查，全部完成后点击「重新导出底稿 · 免费」即可下载完整 Word。`
+     :`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！现在点击「重新导出底稿 · 免费」即可生成包含全部官网原图的完整 Word 底稿。`;
+   this.status(nextStepText);
+   const savedListHtml=savedSummary.length
+    ?`<ul>${savedSummary.map(item=>`<li>✓ ${esc(item.siteName)}（${esc(item.subjectName)}）· ${item.pages} 页已保存</li>`).join('')}</ul>`:'';
+   const skippedListHtml=skippedEntries.length
+    ?`<p class="muted">已跳过 ${skippedEntries.length} 站：${skippedEntries.map(s=>esc(s.siteName)).join('、')}</p>`:'';
+   const failedListHtml=failedSummary.length
+    ?`<p role="alert">以下 ${failedSummary.length} 站自动保存未完成，可在对应事项点击「查看查询记录」重试：</p><ul>${failedSummary.map(f=>`<li>✗ ${esc(f.siteName)}：${esc(f.error)}</li>`).join('')}</ul>`:'';
+   this.modal('本机插件批量核查已完成',`<p>${esc(nextStepText)}</p>${savedListHtml}${skippedListHtml}${failedListHtml}`);
   }catch(e){
    if(!this.live()||(e instanceof DOMException&&e.name==='AbortError'))return;
    this.status(`批量核查中断：${e instanceof Error?e.message:'请改用单站核查或手动粘贴截图。'}`);
+  }finally{
+   this.batchRunning=false;
   }
  }
  private detectExtensionOnce(){
@@ -568,7 +658,7 @@ export class IntegrityWorkspace {
      const orphaned=this.uploads().list().filter(record=>sameIntegrityUploadPair(integrityUploadPair(record),form));
      if(!orphaned.length){host.replaceChildren();return;}
      if(!form.material)saveButton.disabled=true;
-     host.innerHTML=orphaned.map(record=>`<div class="integrity-notice"><strong>${esc(record.declaration.filename)}</strong><p>此文件的待处理记录与当前补证表单未关联。原表单未恢复，也不会采用文件。可移除本机记录，再重新选择文件。</p><button type="button" class="bb-upload-action text-button" data-integrity-stop-orphan="${esc(record.id)}">移除本机待处理记录</button></div>`).join('');
+     host.innerHTML=orphaned.map(record=>`<div class="integrity-notice"><strong>${esc(record.declaration.filename)}</strong><p>此文件的待处理记录与当前补证表单未关联。原表单未恢复，也不会采用文件。可移除本机记录，再重新选择文件。</p><button data-telemetry-id="integrity-workspace.button-084" type="button" class="bb-upload-action text-button" data-integrity-stop-orphan="${esc(record.id)}">移除本机待处理记录</button></div>`).join('');
      host.querySelectorAll<HTMLButtonElement>('[data-integrity-stop-orphan]').forEach(button=>button.addEventListener('click',()=>void runUpload(async()=>{
       if(this.locked()||!collect())throw new UserFacingError(this.problem||'请先核对原补证记录。');
       const recovery=this.uploads(),id=button.dataset.integrityStopOrphan!,record=recovery.list().find(record=>record.id===id);
@@ -582,7 +672,7 @@ export class IntegrityWorkspace {
    if(form.material){host.replaceChildren();return;}
    let name='原文件',problem='';
    try{name=integrityUploadRecord(this.uploads(),form).declaration.filename;}catch(error){problem=this.error(error,'read');}
-   host.innerHTML=`<div class="integrity-notice bb-upload-file"><strong>${esc(name)}</strong><p>文件保存结果待确认。确认后可继续填写并保存补充证据。</p>${problem?`<p role="alert">${esc(problem)}</p>`:''}<button type="button" class="bb-upload-action bb-upload-action--primary btn secondary" id="integrity-confirm-upload">确认原上传</button><button type="button" class="bb-upload-action text-button" id="integrity-stop-upload">取消本次上传</button></div>`;
+   host.innerHTML=`<div class="integrity-notice bb-upload-file"><strong>${esc(name)}</strong><p>文件保存结果待确认。确认后可继续填写并保存补充证据。</p>${problem?`<p role="alert">${esc(problem)}</p>`:''}<button data-telemetry-id="integrity-workspace.button-085" type="button" class="bb-upload-action bb-upload-action--primary btn secondary" id="integrity-confirm-upload">确认原上传</button><button data-telemetry-id="integrity-workspace.button-086" type="button" class="bb-upload-action text-button" id="integrity-stop-upload">取消本次上传</button></div>`;
    host.querySelector('#integrity-confirm-upload')!.addEventListener('click',()=>void runUpload(async()=>{await transfer(fileInput.files?.[0]??this.selectedFile?.file);uploadStatus('原文件已确认并保留到此项补证。请核对实际查询时间、说明和结论，再点击“保存补充证据”。');}));
    host.querySelector('#integrity-stop-upload')!.addEventListener('click',()=>void runUpload(async()=>{
     if(this.locked()||!collect())throw new UserFacingError(this.problem||'请先核对原补证记录。');

@@ -13,7 +13,9 @@ import {
   extractClipboardImageFile,
   getRestrictedSelectedSites,
   parseIntegrityExtensionMessage,
+  resolveAllowedEvidenceUrlAndNote,
   resolveIntegrityExtensionStoreUrl,
+  shouldAutoStartRestrictedBatch,
   shouldPromptExtensionInstall,
   type WindowMessageTarget,
 } from './integrity-extension-bridge.js';
@@ -269,7 +271,7 @@ test('human-first priority queue stably orders CAPTCHA/login sites before WAF-on
   });
   const batch = buildIntegrityExtensionBatchJob([
     { subject, site: makeSite('nmpa'), jobId: 'j-nmpa' },
-    { subject, site: makeSite('customs-credit'), jobId: 'j-customs' },
+    { subject, site: makeSite('customs-credit'), jobId: 'j-customs-credit' },
     { subject, site: makeSite('csrc'), jobId: 'j-csrc' },
     { subject, site: makeSite('procurement-agency'), jobId: 'j-ccgp' },
     { subject, site: makeSite('mofcom'), jobId: 'j-mofcom' },
@@ -277,22 +279,22 @@ test('human-first priority queue stably orders CAPTCHA/login sites before WAF-on
 
   assert.deepEqual(
     batch.jobs.map((j) => j.siteId),
-    ['csrc', 'mofcom', 'nmpa', 'customs-credit', 'procurement-agency'],
+    ['customs-credit', 'csrc', 'mofcom', 'nmpa', 'procurement-agency'],
   );
   assert.deepEqual(
     batch.jobs.map((j) => j.requiresCooperation),
-    [true, true, false, false, false],
+    [true, true, true, false, false],
   );
 
   const initial = batchCooperationProgress(batch.jobs, new Set());
-  assert.equal(initial.remainingCooperation, 2);
-  assert.equal(initial.remainingHandsFree, 3);
-  assert.match(initial.message, /优先处理需配合验证的网站（剩余 2 站）/);
+  assert.equal(initial.remainingCooperation, 3);
+  assert.equal(initial.remainingHandsFree, 2);
+  assert.match(initial.message, /优先处理需配合验证的网站（剩余 3 站）/);
 
-  const handsFreePhase = batchCooperationProgress(batch.jobs, new Set(['j-csrc', 'j-mofcom']));
+  const handsFreePhase = batchCooperationProgress(batch.jobs, new Set(['j-customs-credit', 'j-csrc', 'j-mofcom']));
   assert.equal(handsFreePhase.remainingCooperation, 0);
-  assert.equal(handsFreePhase.remainingHandsFree, 3);
-  assert.match(handsFreePhase.message, /需配合的网站已全部完成！剩余 3 个受限官网正在自动查询与截屏/);
+  assert.equal(handsFreePhase.remainingHandsFree, 2);
+  assert.match(handsFreePhase.message, /需配合的网站已全部完成！剩余 2 个受限官网正在自动查询与截屏/);
 
   assert.equal(
     resolveIntegrityExtensionStoreUrl({
@@ -303,6 +305,52 @@ test('human-first priority queue stably orders CAPTCHA/login sites before WAF-on
     'https://microsoftedge.microsoft.com/addons/detail/bondbuddy/abc',
   );
   assert.equal(resolveIntegrityExtensionStoreUrl({ edgeUrl: 'javascript:alert(1)' }), null);
+
+  // Auto-start triggers only once for an active running check with extension + unattached restricted sites
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'check',
+      done: false,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'check',
+      done: false,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'check',
+      done: true,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoStartRestrictedBatch({
+      operation: 'export',
+      done: false,
+      extensionAvailable: true,
+      writable: true,
+      restrictedCount: 3,
+      alreadyAutoStarted: false,
+    }),
+    false,
+  );
 });
 
 test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', async () => {
@@ -341,10 +389,31 @@ test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', asy
   assert.equal(copiedText, '合成发行人有限公司');
   assert.equal(openedUrl, 'https://neris.csrc.gov.cn/shixinchaxun/');
 
-  // Single-site builder also never leaks identifier
+  // Single-site builder also never leaks identifier and maps mofcom homepage to search.mofcom.gov.cn
   const singleJob = buildIntegrityExtensionJob(
     { name: '合成人员', kind: 'person', identifier: '999999199001019999' } as never,
-    { id: 'csrc', name: '证监会失信平台', links: [{ label: '官网', url: 'https://neris.csrc.gov.cn/shixinchaxun/' }] },
+    { id: 'mofcom', name: '商务部', links: [{ label: '官网', url: 'https://www.mofcom.gov.cn/' }] },
   );
   assert.equal(JSON.stringify(singleJob).includes('999999199001019999'), false);
+  assert.equal(singleJob.url, 'https://search.mofcom.gov.cn/');
+
+  // Official search subdomain redirect falls back to canonical portal URL for API validation while preserving exact URL in note
+  const mofcomSite = {
+    id: 'mofcom',
+    name: '中华人民共和国商务部',
+    group: '金融监管',
+    topic: '商务领域监管与信用公告',
+    links: [{ label: '官网入口', url: 'https://www.mofcom.gov.cn/' }],
+  };
+  const redirected = resolveAllowedEvidenceUrlAndNote(
+    mofcomSite,
+    'https://search.mofcom.gov.cn/search/?acSuggest=test',
+    '基础说明',
+  );
+  assert.equal(redirected.url, 'https://www.mofcom.gov.cn/');
+  assert.match(redirected.note, /实际访问网址：https:\/\/search\.mofcom\.gov\.cn\/search\/\?acSuggest=test/);
+
+  const exact = resolveAllowedEvidenceUrlAndNote(mofcomSite, 'https://www.mofcom.gov.cn/article/1', '基础说明');
+  assert.equal(exact.url, 'https://www.mofcom.gov.cn/article/1');
+  assert.equal(exact.note, '基础说明');
 });

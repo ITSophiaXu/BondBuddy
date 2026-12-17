@@ -10,6 +10,7 @@
   let batchMode = false;
   let batchIndex = 0;
   let batchTotal = 1;
+  let userControlMode = false;
   let busy = false;
   let statusText = '正在初始化自动核查…';
   let watcher = null;
@@ -19,7 +20,8 @@
   const CAPTCHA_RE = /captcha|验证码|滑块验证|滑动验证|拼图验证|geetest|nc_1|yidun|tcaptcha|安全验证|人机验证|图形验证/i;
   const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const NON_BLOCKER_RE = /result|verified|passed|success/i;
-  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verify|code|password|pwd|phone|mobile|email|短信|身份证|统一社会信用代码/i;
+  const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verifycode|checkcode|imgcode|authcode|vcode|randcode|smscode|password|pwd|phone|mobile|email|短信|身份证/i;
+  const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
   const SEARCH_HINT_RE = /search|query|keyword|kw|wd|q\b|name|entname|company|subject|企业|主体|名称|关键字|关键词|搜索|查询/i;
   const SUBMIT_HINT_RE = /search|query|submit|搜索|查询|检索|查一下|确定/i;
   const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage|»|>)$/i;
@@ -92,6 +94,8 @@
       .join(' ');
 
     if (EXCLUDE_INPUT_RE.test(meta)) return -1;
+    const compactMeta = compactText(meta);
+    if (CREDIT_CODE_ONLY_RE.test(compactMeta) && !SEARCH_HINT_RE.test(compactMeta)) return -1;
 
     let score = 10;
     if ((el.type || '').toLowerCase() === 'search') score += 40;
@@ -130,12 +134,12 @@
 
   function findSubmitButton(input) {
     const scope = input.form || input.parentElement?.parentElement || document;
-    const primary = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')];
+    const primary = [...scope.querySelectorAll('button, input[type="submit"], input[type="image"], input[type="button"], [role="button"], a')];
     for (const btn of primary) {
       if (!isVisible(btn) || btn.closest(`#${HOST_ID}`)) continue;
-      const compact = compactText(`${btn.textContent || ''} ${btn.value || ''} ${btn.getAttribute('aria-label') || ''}`);
+      const compact = compactText(`${btn.textContent || ''} ${btn.value || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('alt') || ''}`);
       const attrs = `${btn.id || ''} ${btn.className || ''}`;
-      if (btn.type === 'submit' || SUBMIT_HINT_RE.test(compact) || SUBMIT_HINT_RE.test(attrs)) {
+      if (btn.type === 'submit' || btn.type === 'image' || SUBMIT_HINT_RE.test(compact) || SUBMIT_HINT_RE.test(attrs)) {
         return btn;
       }
     }
@@ -150,7 +154,69 @@
         return el;
       }
     }
+    // Adjacent icon-only search trigger (e.g. MOFCOM homepage magnifying glass icon next to input).
+    const inputRect = input.getBoundingClientRect();
+    const inputCenterY = inputRect.top + inputRect.height / 2;
+    const iconCandidates = [...scope.querySelectorAll('button, a, span, i, img, svg, div[onclick]')];
+    for (const el of iconCandidates) {
+      if (el === input || !isVisible(el) || el.closest(`#${HOST_ID}`)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 80 || rect.height > 64) continue;
+      const centerY = rect.top + rect.height / 2;
+      if (Math.abs(centerY - inputCenterY) > Math.max(inputRect.height, 44)) continue;
+      const gapRight = rect.left - inputRect.right;
+      const gapLeft = inputRect.left - rect.right;
+      const adjacent = (gapRight >= -inputRect.width * 0.25 && gapRight <= 64) || (gapLeft >= -inputRect.width * 0.25 && gapLeft <= 64);
+      if (!adjacent) continue;
+      const tag = el.tagName.toLowerCase();
+      const attrs = `${el.id || ''} ${el.className || ''} ${el.getAttribute('src') || ''} ${el.getAttribute('alt') || ''}`;
+      if (
+        tag === 'button' ||
+        tag === 'a' ||
+        tag === 'i' ||
+        tag === 'svg' ||
+        tag === 'img' ||
+        el.hasAttribute('onclick') ||
+        /search|icon|btn|magnif|submit|query/i.test(attrs) ||
+        window.getComputedStyle(el).cursor === 'pointer'
+      ) {
+        return el;
+      }
+    }
     return null;
+  }
+
+  function submitSearchInput(input) {
+    const submitBtn = findSubmitButton(input);
+    if (submitBtn) {
+      submitBtn.click();
+      return true;
+    }
+    if (input.form) {
+      if (typeof input.form.requestSubmit === 'function') {
+        input.form.requestSubmit();
+      } else {
+        input.form.submit();
+      }
+      return true;
+    }
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    }
+    return false;
+  }
+
+  function focusCaptchaInputIfPresent() {
+    const candidates = document.querySelectorAll(
+      '#captchaValue, input[id*="captcha" i], input[name*="captcha" i], input[id*="yzm" i], input[name*="yzm" i], input[placeholder*="验证码"]',
+    );
+    for (const el of candidates) {
+      if (el instanceof HTMLInputElement && isVisible(el) && !el.disabled && !el.readOnly && !el.closest(`#${HOST_ID}`)) {
+        el.focus();
+        return true;
+      }
+    }
+    return false;
   }
 
   function findNextPageControl() {
@@ -208,38 +274,42 @@
     return host;
   }
 
-  function performNativeCapture(onDone) {
+  function performNativeCapture(onDone, options = {}) {
     if (busy || !currentJob) return;
     busy = true;
-    statusText = '正在自动截取原生像素 PNG…';
+    statusText = options.stayForPagination ? '正在截取本页，完成后可继续翻页…' : '正在截取原生像素 PNG…';
     renderBar();
     const host = ensureHost();
     const excerpt = extractPageExcerpt();
     host.style.visibility = 'hidden';
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        chrome.runtime.sendMessage({ type: 'ASSIST_CAPTURE_PAGE', textExcerpt: excerpt }, (res) => {
-          host.style.visibility = 'visible';
-          busy = false;
-          if (chrome.runtime.lastError || !res || !res.ok) {
-            statusText =
-              (res && res.error) ||
-              (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
-              '自动截屏失败，可点击「立即截取」重试。';
-            renderBar();
-            if (onDone) onDone({ ok: false });
-            return;
-          }
-          captureCount = res.count;
+    setTimeout(() => {
+      chrome.runtime.sendMessage({ type: 'ASSIST_CAPTURE_PAGE', textExcerpt: excerpt }, (res) => {
+        host.style.visibility = 'visible';
+        busy = false;
+        if (chrome.runtime.lastError || !res || !res.ok) {
+          statusText =
+            (res && res.error) ||
+            (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
+            '截屏失败，请重试。';
+          renderBar();
+          if (onDone) onDone({ ok: false });
+          return;
+        }
+        captureCount = res.count;
+        if (options.stayForPagination) {
+          statusText = `已截第 ${captureCount} 页。可点击官网「下一页」后继续截取，或点击「完成此站」进入下一站。`;
+        } else if (userControlMode) {
+          statusText = `已截第 ${captureCount} 页，正在进入下一站…`;
+        } else {
           statusText = res.needMorePages
             ? `已自动截取第 ${captureCount} 页，正在自动翻页…`
             : `已自动截取 ${captureCount} 页，正在回传 BondBuddy…`;
-          renderBar();
-          if (onDone) onDone(res);
-        });
+        }
+        renderBar();
+        if (onDone) onDone(res);
       });
-    });
+    }, 90);
   }
 
   function runAutoCaptureStep() {
@@ -288,43 +358,24 @@
     }, delayMs);
   }
 
-  function watchForHumanVerification() {
+  function enterActiveUserControl(message) {
     if (!currentJob) return;
-    let sawBlocker = hasBlockerOnPage();
-    const startUrl = window.location.href;
-    statusText = '请完成验证/登录后无需其他操作，插件将自动截屏并继续下一站。';
+    stopWatcher();
+    userControlMode = true;
+    statusText = message || '完成验证码/查询并核对结果后，请点击下方「截取本页并下一站」或「截取本页（继续翻页）」。';
     chrome.runtime.sendMessage({
       type: 'ASSIST_NEEDS_HUMAN',
       stage: 'captcha_detected',
-      message: `${currentJob.siteName} 需要人工完成验证码/登录，完成后将自动截屏并继续。`,
+      message: `${currentJob.siteName} 等待您完成验证并点击悬浮条截屏。`,
     });
     renderBar();
-
-    stopWatcher();
-    watcher = new MutationObserver(() => {
-      if (!currentJob || autoCapturedThisPage || busy) return;
-      const blockerNow = hasBlockerOnPage();
-      if (blockerNow) {
-        sawBlocker = true;
-        return;
-      }
-      // Only auto-capture after a real blocker transitions visible -> hidden, or after URL navigates to results.
-      if (sawBlocker || window.location.href !== startUrl) {
-        stopWatcher();
-        statusText = '检测到验证已完成，正在等待结果稳定并自动截屏…';
-        renderBar();
-        scheduleAutoCapture(400);
-      }
-    });
-    watcher.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style', 'class', 'hidden'],
-    });
   }
 
-  function attemptAutoFillAndRun(job) {
+  function watchForHumanVerification() {
+    enterActiveUserControl();
+  }
+
+  function attemptAutoFillAndRun(job, isRetry = false) {
     if (isBlankOrWafChallenge()) {
       statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
@@ -333,20 +384,44 @@
     }
 
     const input = findBestSearchInput();
+    if (!input && !isRetry) {
+      // Async SPAs (e.g. Vue/React government portals) may mount the search input slightly after document load.
+      setTimeout(() => {
+        if (currentJob && currentJob.jobId === job.jobId) {
+          attemptAutoFillAndRun(job, true);
+        }
+      }, 650);
+      return;
+    }
     const blocker = hasBlockerOnPage();
+    const filled = Boolean(input);
 
     if (input) {
       input.focus();
       setNativeValue(input, job.query);
     }
 
-    if (blocker) {
-      watchForHumanVerification();
+    if (blocker || userControlMode) {
+      // If there is NO CAPTCHA on the current page (e.g. MOFCOM homepage before redirecting to search.mofcom.gov.cn,
+      // or CSRC before clicking 搜索 to pop up the slider), submit automatically so the user lands directly on the CAPTCHA!
+      if (!blocker && input) {
+        chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已自动填入查询词并触发查询。' });
+        submitSearchInput(input);
+      } else if (blocker) {
+        focusCaptchaInputIfPresent();
+      }
+      enterActiveUserControl(
+        filled
+          ? blocker
+            ? '已填入查询词并定位到验证码框。完成验证并确认结果后，点击「截取本页并下一站」或「截取本页（继续翻页）」。'
+            : '已填入查询词并触发查询。如出现验证码请完成验证，确认结果后点击「截取本页并下一站」或「截取本页（继续翻页）」。'
+          : '未自动定位到搜索框，请直接粘贴企业名称完成查询后点击截取。',
+      );
       return;
     }
 
     if (!input) {
-      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「立即截取」。';
+      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「截取本页并下一站」。';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'manual_needed', message: statusText });
       renderBar();
       return;
@@ -354,44 +429,30 @@
 
     const beforeUrl = window.location.href;
     const beforeText = extractPageExcerpt();
-    const submitBtn = findSubmitButton(input);
-    statusText = '已自动填入查询词并提交，结果加载后将自动截屏回传…';
     chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: statusText });
     renderBar();
+    submitSearchInput(input);
 
-    if (submitBtn) {
-      submitBtn.click();
-    } else if (input.form) {
-      if (typeof input.form.requestSubmit === 'function') {
-        input.form.requestSubmit();
-      } else {
-        input.form.submit();
-      }
-    } else {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-    }
-
-    // Handle SPA / in-page submit or async CAPTCHA popup (e.g. CSRC slider modal appearing after click).
+    // Handle SPA / in-page submit or async CAPTCHA popup on WAF-only sites.
     setTimeout(() => {
-      if (!currentJob || autoCapturedThisPage) return;
+      if (!currentJob || autoCapturedThisPage || userControlMode) return;
       if (hasBlockerOnPage()) {
-        watchForHumanVerification();
+        enterActiveUserControl();
         return;
       }
       if (window.location.href !== beforeUrl || extractPageExcerpt() !== beforeText) {
         scheduleAutoCapture(450);
       } else {
-        // Re-check once more in case an async CAPTCHA modal or XHR result arrives slightly later.
         setTimeout(() => {
-          if (!currentJob || autoCapturedThisPage) return;
+          if (!currentJob || autoCapturedThisPage || userControlMode) return;
           if (hasBlockerOnPage()) {
-            watchForHumanVerification();
+            enterActiveUserControl();
             return;
           }
           if (window.location.href !== beforeUrl || extractPageExcerpt() !== beforeText) {
             scheduleAutoCapture(350);
           } else {
-            watchForHumanVerification();
+            enterActiveUserControl();
           }
         }, 1200);
       }
@@ -491,14 +552,16 @@
       </style>
       <div class="bar" role="region" aria-label="BondBuddy 诚信核查助手">
         <div class="head">
-          <span class="title">BondBuddy 自动核查助手</span>
+          <span class="title">${userControlMode ? 'BondBuddy 核查助手' : '全自动核查中 · 无需您操作'}</span>
           <span class="count" data-bb-count>${batchBadge}已截 ${captureCount}${minPagesHint}</span>
         </div>
         <div class="meta"></div>
         <div class="status" role="status" data-bb-status></div>
         <div class="actions">
-          <button type="button" class="capture" data-bb-action="capture" ${busy ? 'disabled' : ''}>立即截取</button>
-          ${batchMode ? `<button type="button" class="skip" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过本站</button>` : ''}
+          <button type="button" class="capture" data-bb-action="capture-next" ${busy ? 'disabled' : ''}>${batchMode ? '截取本页并下一站' : '截取本页并回传'}</button>
+          <button type="button" class="skip" data-bb-action="capture-more" ${busy ? 'disabled' : ''}>截取本页（继续翻页）</button>
+          ${captureCount > 0 ? `<button type="button" class="skip" data-bb-action="finish" ${busy ? 'disabled' : ''}>完成此站</button>` : ''}
+          ${batchMode ? `<button type="button" class="cancel" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
           <button type="button" class="cancel" data-bb-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
         </div>
       </div>
@@ -507,15 +570,29 @@
     shadow.querySelector('.meta').textContent = `${currentJob.siteName} · ${currentJob.subjectName}`;
     shadow.querySelector('[data-bb-status]').textContent = statusText;
 
-    shadow.querySelector('[data-bb-action="capture"]').addEventListener('click', () => {
-      autoCapturedThisPage = false;
+    shadow.querySelector('[data-bb-action="capture-next"]').addEventListener('click', () => {
+      autoCapturedThisPage = true;
       performNativeCapture((res) => {
-        if (res && res.ok && !res.needMorePages) {
+        if (res && res.ok) {
           chrome.runtime.sendMessage({ type: 'ASSIST_FINISH' }, () => {
             void chrome.runtime.lastError;
             teardownBar();
           });
+        } else {
+          autoCapturedThisPage = false;
         }
+      });
+    });
+
+    shadow.querySelector('[data-bb-action="capture-more"]').addEventListener('click', () => {
+      performNativeCapture(null, { stayForPagination: true });
+    });
+
+    shadow.querySelector('[data-bb-action="finish"]')?.addEventListener('click', () => {
+      if (busy || captureCount < 1) return;
+      chrome.runtime.sendMessage({ type: 'ASSIST_FINISH' }, () => {
+        void chrome.runtime.lastError;
+        teardownBar();
       });
     });
 
@@ -554,17 +631,35 @@
       batchMode = Boolean(message.batchMode);
       batchIndex = typeof message.batchIndex === 'number' ? message.batchIndex : 0;
       batchTotal = typeof message.batchTotal === 'number' ? message.batchTotal : 1;
+      userControlMode = Boolean(message.userIntervened || message.job.requiresCooperation);
       autoCapturedThisPage = false;
 
       if (message.autoFill) {
-        statusText = '正在自动定位搜索框并填入查询词…';
+        statusText = userControlMode
+          ? '正在自动定位搜索框并填入查询词…'
+          : `正在自动查询并截屏「${currentJob.siteName}」（第 ${batchIndex + 1}/${batchTotal} 站），无需您介入，完成后将自动进入下一站…`;
         renderBar();
         setTimeout(() => attemptAutoFillAndRun(currentJob), 250);
+      } else if (userControlMode) {
+        // After homepage redirects to a CAPTCHA search page (e.g. www.mofcom -> search.mofcom),
+        // ensure the query box is populated if empty and focus the CAPTCHA input immediately.
+        const input = findBestSearchInput();
+        if (input && !input.value.trim()) {
+          setNativeValue(input, currentJob.query);
+        }
+        const focusedCaptcha = hasBlockerOnPage() && focusCaptchaInputIfPresent();
+        statusText =
+          captureCount > 0
+            ? `已截 ${captureCount} 页。翻页后可继续点「截取本页（继续翻页）」，或点「完成此站」进入下一站。`
+            : focusedCaptcha
+              ? '已定位到验证码输入框。请输入验证码并查询，确认结果后点击「截取本页并下一站」。'
+              : '结果页已加载。核对结果后，请点击「截取本页并下一站」或「截取本页（继续翻页）」。';
+        renderBar();
       } else if (isBlankOrWafChallenge()) {
         statusText = '检测到官网安全检查/加载中，正在等待结果页完成…';
         renderBar();
       } else if (hasBlockerOnPage()) {
-        watchForHumanVerification();
+        enterActiveUserControl();
       } else {
         statusText = '页面已加载，正在自动截取原生像素截图…';
         renderBar();
