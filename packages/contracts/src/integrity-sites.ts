@@ -1,5 +1,5 @@
 import { REGION_PORTALS } from './integrity-regions.js';
-export type IntegritySite = { id: string; name: string; group: string; topic: string; companyOnly?: boolean; legacy?: boolean; queryTerms?: string[]; links: { label: string; url: string }[] };
+export type IntegritySite = { id: string; name: string; group: string; topic: string; companyOnly?: boolean; legacy?: boolean; queryTerms?: string[]; manualOnlyReason?: string; links: { label: string; url: string }[] };
 const site = (id: string, name: string, group: string, topic: string, url: string, companyOnly = false): IntegritySite => ({ id, name, group, topic, companyOnly, links: [{ label: '官网入口', url }] });
 // Website inventory follows http://127.0.0.1:4318/ (2026-10-19).
 // Links are portal entry points, not an assertion that automated search is available.
@@ -30,15 +30,19 @@ const PREVIOUS_SITES: IntegritySite[] = [
 const basic = '基础征信', finance = '金融监管', other = '其他领域';
 const scoped = (id: string, name: string, group: string, topic: string, url: string, queryTerms: string[], companyOnly = false): IntegritySite =>
   ({ ...site(id, name, group, topic, url, companyOnly), queryTerms });
+const manual = (id: string, name: string, group: string, topic: string, url: string, manualOnlyReason: string, options: { companyOnly?: boolean; queryTerms?: string[] } = {}): IntegritySite =>
+  ({ ...site(id, name, group, topic, url, options.companyOnly ?? false), ...(options.queryTerms?.length ? { queryTerms: options.queryTerms } : {}), manualOnlyReason });
 const CATALOG_SITES: IntegritySite[] = [
   site('credit-china', '信用中国', basic, '公共信用、行政处罚及严重失信信息', 'https://www.creditchina.gov.cn/'),
   scoped('execution-dishonest', '中国执行信息网-失信被执行人', basic, '失信被执行人名单', 'https://zxgk.court.gov.cn/shixin/', ['失信']),
   scoped('execution-debtor', '中国执行信息网-被执行人信息', basic, '被执行人案件信息', 'https://zxgk.court.gov.cn/zhixing/', ['被执行人信息']),
   scoped('execution-restriction', '中国执行信息网-限制消费信息', basic, '限制消费人员信息', 'https://zxgk.court.gov.cn/xgl/', ['限制消费', '限高']),
+  manual('execution', '中国执行信息公开网-综合查询被执行人', basic, '综合查询被执行人、失信及限制消费执行信息', 'http://zxgk.court.gov.cn/zhzxgk/', '该网站需通过图形/滑块验证码及反爬校验，已跳过服务端无头浏览器采集；请使用本机浏览器插件配合完成验证并自动截图，或直接打开官网核查。'),
+  manual('judgments', '中国裁判文书网', basic, '公开裁判文书及涉诉记录（按当事人名称、报告期裁判日期区间筛选并完整翻页核查）', 'http://wenshu.court.gov.cn/', '该网站需登录及人机校验，已跳过服务端无头浏览器采集；请使用本机浏览器插件或直接打开官网，按当事人名称与报告期裁判日期筛选并完整翻页核查后补充截图。'),
   site('bankruptcy', '全国企业破产重整案件信息网', basic, '企业破产与重整案件', 'https://pccz.court.gov.cn/', true),
   site('tax', '国家税务总局', basic, '税务监管公告', 'https://www.chinatax.gov.cn/'),
   scoped('tax-dishonest', '重大税收违法失信案件信息公布栏', basic, '从税务总局门户查询重大税收违法失信案件公布信息', 'https://www.chinatax.gov.cn/', ['重大税收违法', '税收违法失信']),
-  site('industry-credit', '全国行业信用公共服务平台', basic, '行业信用评价与信用信息', 'https://www.bcp12312.org.cn/', true),
+  manual('industry-credit', '全国行业信用公共服务平台', basic, '行业信用评价与信用信息', 'http://www.bcp12312.org.cn/', '该网站存在 HTTPS 证书异常及验证码/登录限制，已跳过服务端无头浏览器采集；请使用本机浏览器插件或直接打开官网完成核查并补充截图。', { companyOnly: true }),
 
   site('pbc', '中国人民银行', finance, '人民银行行政处罚与监管公告', 'https://www.pbc.gov.cn/'),
   site('nfra', '国家金融监督管理总局', finance, '金融监管处罚与公开信息', 'https://www.nfra.gov.cn/'),
@@ -58,6 +62,7 @@ const CATALOG_SITES: IntegritySite[] = [
   site('commerce-credit', '商务信用服务平台', finance, '商务信用记录与企业信用信息', 'https://www.bcpcn.com/', true),
   scoped('cfa-credit', '中国期货业协会-期货公司诚信记录信息', finance, '从期货业协会门户查询期货公司诚信记录', 'https://www.cfachina.org/', ['诚信记录'], true),
   scoped('cfa-discipline', '中国期货业协会-纪律惩戒', finance, '从期货业协会门户查询纪律惩戒', 'https://www.cfachina.org/', ['纪律惩戒', '纪律处分']),
+  manual('shcpe', '上海票据交易所-持续逾期名单', finance, '票据承兑人持续逾期名单及信用披露信息', 'https://disclosure.shcpe.com.cn/#/notice/noticeTicket/vip', '该网站对云服务器出口存在访问与前端鉴权限制，已跳过服务端无头浏览器采集；请使用本机浏览器插件或直接打开上海票据交易所披露平台核查并补充截图。'),
 
   site('emergency', '中华人民共和国应急管理部', other, '安全生产失信及行政处罚信息', 'https://www.mem.gov.cn/'),
   site('ndrc', '国家发展和改革委员会', other, '发展改革领域信用及处罚公示', 'https://www.ndrc.gov.cn/'),
@@ -85,13 +90,15 @@ const CATALOG_SITES: IntegritySite[] = [
   scoped('procurement-dishonest', '中国政府采购网-政府采购严重违法失信行为记录名单', other, '政府采购严重违法失信行为记录', 'https://www.ccgp.gov.cn/', ['严重违法失信'], true),
   site('salt-association', '中国盐业协会', other, '盐行业公开监管与信用信息', 'https://www.cnsalt.cn/'),
   site('nmpa', '国家药品监督管理局', other, '药品监管行政处罚与公开通报', 'https://www.nmpa.gov.cn/'),
+  manual('baidu-negative', '百度负面舆情查询（前 2 页）', other, '检索主体公开负面舆情（需捕获前 2 页搜索结果）', 'https://www.baidu.com/', '该网站对云服务器存在反爬与人机校验限制，已跳过服务端无头浏览器采集；请使用本机浏览器插件（自动抓取前 2 页）或直接打开官网检索并补充截图。', { queryTerms: ['负面'] }),
 
   ...PREVIOUS_SITES.filter(s => s.group === '属地监管'),
 ];
 // User decision 2026-10-30 (#819): retire these query items from new checks.
 // Keep their exact metadata for immutable queued runs, evidence and free re-exports.
-const RETIRED_SITE_IDS = new Set(['credit-china', 'execution-dishonest', 'execution-debtor', 'execution-restriction', 'industry-credit']);
+const RETIRED_SITE_IDS = new Set(['credit-china', 'execution-dishonest', 'execution-debtor', 'execution-restriction']);
 export const isRetiredIntegritySite = (id: string): boolean => RETIRED_SITE_IDS.has(id);
+export const isManualOnlyIntegritySite = (site: Pick<IntegritySite, 'manualOnlyReason'>): boolean => Boolean(site.manualOnlyReason);
 export const removeRetiredIntegritySites = (ids: readonly string[]): string[] => ids.filter(id => !isRetiredIntegritySite(id));
 export const INTEGRITY_SELECTABLE_SITES: IntegritySite[] = CATALOG_SITES.filter(s => !isRetiredIntegritySite(s.id));
 

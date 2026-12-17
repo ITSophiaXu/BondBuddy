@@ -77,6 +77,7 @@ export async function officialIntegrityRecord(ctx:StageContext,site:IntegritySit
  const base:IntegrityRecord={subject_id:subject.id,site_id:site.id,site_name:site.name,urls:site.links.map(l=>l.url),query:subject.name,status:'needs_manual',reason:'',checked_at:new Date().toISOString(),sources:[],search_performed:false};
  if(subject.kind==='person'&&site.companyOnly)return {...base,status:'not_applicable',reason:'此网站查询范围仅适用于企业。'};
  if(!site.links.length)return {...base,status:'query_failed',reason:'未能自动确定属地官网，本项未完成查询；无需上传补充证据。'};
+ if(site.manualOnlyReason)return {...base,query:integritySearchQuery(site,subject),status:'needs_manual',reason:site.manualOnlyReason,search_performed:false};
  // Deliberately omit both corporate and personal identifiers from the public browser interface.
  let batch=await loadBatch(ctx,subject.id,site.id);
  if(!batch)try{
