@@ -6,6 +6,7 @@ import { assertAuthoringSourceInformation, assertAuthoringSourceRequired, lockUn
 import { digest, publicProblem, Problem } from './data.js';
 import { SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR } from '@bondbuddy/contracts';
 import { lockReviewFileDelivery } from './review-file-knowledge.js';
+const manualDetails = () => ({...emptyUpdateDetails(), nafmii_update:{version:'nafmii-update-v2' as const,project_stage:'application' as const,update_mode:'full' as const,latest_baseline_confirmed:false,plan:{is_innovative:null,innovation_type:null,has_guarantee:null,guarantor_name:null,guarantor_audit_confirmed:false,is_staged:null,tranche_details:null},agencies:{lead_underwriter:null,joint_underwriters:null,bookrunner:null,ongoing_manager:null,law_firm:null},external_checks:[]}});
 const messages={version:0,content_sha256:'0'.repeat(64),members:[],message_ids:[]} as ProjectMessageSetPin;
 test('new authoring requires a source, while verified previous results remain usable', () => {
   const financial = { material_id: 'financial', material_version: 1, sha256: 'a'.repeat(64), role: 'financial' };
@@ -24,7 +25,7 @@ const source: SourceProspectus = { material_id:'source-a',material_version:1,sha
 
 test('existing knowledge snapshots are selected by target type, including all eleven scopes',async()=>{
   for(const [market,offerings] of Object.entries(MARKET_OFFERINGS)) for(const offering of offerings){
-    const pin=await lockUnifiedAuthoring({market:market as Market,offering:offering as Offering,update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1'}},[],messages);
+    const pin=await lockUnifiedAuthoring({market:market as Market,offering:offering as Offering,update_details:{...manualDetails(),authoring_mode:'unified_v1'}},[],messages);
     assert.ok(pin.knowledge.length);assert.equal(pin.knowledge_status,'authoring_reference_not_compliance_approval');
     assert.ok(pin.knowledge.some(k=>k.path.includes(`${market}-${offering}`)||k.path.includes(`/${offering}/`)));
     for(const k of pin.knowledge)assert.equal(digest(k.markdown),k.sha256);
@@ -33,7 +34,7 @@ test('existing knowledge snapshots are selected by target type, including all el
 });
 
 test('source declarations never select target knowledge and stale material replacements fail',async()=>{
-  const project={market:'szse' as const,offering:'public_all' as const,update_details:{...emptyUpdateDetails(),authoring_mode:'unified_v1' as const,source_prospectuses:[source]}};
+  const project={market:'szse' as const,offering:'public_all' as const,update_details:{...manualDetails(),authoring_mode:'unified_v1' as const,source_prospectuses:[source]}};
   const pin=await lockUnifiedAuthoring(project,[{material_id:'source-a',material_version:1,sha256:source.sha256,role:'historical'}],messages);
   assert.equal(pin.source_prospectuses[0].relation,'parent');assert.match(pin.knowledge[0].path,/szse-public_all/);
   await assert.rejects(()=>lockUnifiedAuthoring(project,[{material_id:'source-a',material_version:2,sha256:'b'.repeat(64),role:'historical'}],messages),/Source declaration/);
@@ -43,7 +44,7 @@ test('source declarations never select target knowledge and stale material repla
 test('PPN locks the complete 20261013 writing framework without leaking it to other target products', async () => {
   const path = 'knowledge/nafmii/drafts/ppn/writing-20261013/writing-framework.md';
   const project = {market: 'nafmii' as const, offering: 'ppn' as const,
-    update_details: {...emptyUpdateDetails(), authoring_mode: 'unified_v1' as const, source_prospectuses: [source]}};
+    update_details: {...manualDetails(), authoring_mode: 'unified_v1' as const, source_prospectuses: [source]}};
   const materials = [{material_id: source.material_id, material_version: 1, sha256: source.sha256, role: 'reference'}];
   const pin = await lockUnifiedAuthoring(project, materials, messages);
   const guide = pin.knowledge.find(k => k.path === path)!;
@@ -78,7 +79,7 @@ test('PPN review retains its prior rule sources without treating the update temp
 });
 
 test('source metadata uses public enums and validates dates without converting user declarations into evidence',()=>{
-  const details={...emptyUpdateDetails(),authoring_mode:'unified_v1' as const,source_prospectuses:[source]};
+  const details={...manualDetails(),authoring_mode:'unified_v1' as const,source_prospectuses:[source]};
   assert.ok(Value.Check(UpdateDetailsSchema,details));
   assert.equal(Value.Check(UpdateDetailsSchema,{...details,source_prospectuses:[{...source,status:'verified'}]}),false);
   assert.equal(updateDetailsErrors({...details,source_prospectuses:[{...source,market:'nafmii'}]})[0].code,'invalid_source_scope');

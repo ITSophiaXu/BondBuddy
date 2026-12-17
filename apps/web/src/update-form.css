@@ -30,3 +30,27 @@
 @media(max-width:1100px){.update-grid{grid-template-columns:1fr}}@media(max-width:900px){.supplement-panel{position:static}}
 @media(max-width:600px){.update-form .update-optional-content{padding-left:0}.update-form .update-optional-section[data-update-invalid=true]>.update-optional-content{padding-left:10px}.update-form .update-group-error{flex-basis:100%;padding-left:24px}.update-form .update-optional-section>summary{gap:6px 8px}}
 .financial-upload-guidance{padding:12px 14px;margin:12px 0;background:#f2f7e9;border-radius:6px;font-size:12px;line-height:1.8;overflow-wrap:anywhere}.financial-upload-guidance ul{padding-left:20px;margin:6px 0}.financial-upload-guidance p{margin:4px 0 0;color:#64745c}
+
+/* Keep field spacing independent from prototype-wide hint and grid margins. */
+.update-form div[data-nafmii-update]{row-gap:24px}
+.update-form [data-nafmii-update] .update-field>label{margin:0 0 8px}
+.update-form div[data-nafmii-update] .field-hint{margin:8px 0 0}
+.update-form div[data-nafmii-update] .nafmii-mode-help p{margin:0}
+.update-form div[data-nafmii-update] .nafmii-mode-help p+p{margin-top:8px}
+.update-form [data-nafmii-update] .nafmii-checkbox{display:flex;align-items:flex-start;gap:8px;line-height:1.75;margin:0}
+.update-form [data-nafmii-update] input[type="checkbox"]{width:16px;height:16px;min-height:0;flex:none;margin:3px 0 0;padding:0;accent-color:var(--green)}
+.update-form div[data-nafmii-update] [data-nafmii-result]{margin:12px 0 0}
+.update-form .nafmii-input-sections{grid-column:1/-1;min-width:0}
+.update-form .nafmii-input-section{border-top:1px solid var(--line);margin:0;padding:0}
+.update-form .nafmii-input-section>summary{cursor:pointer;font-size:14px;font-weight:600;line-height:1.8;padding:12px 0}
+.update-form .nafmii-input-section[open]{padding-bottom:16px}
+.update-form .nafmii-input-section .update-grid{gap:20px}
+.update-form div[data-nafmii-update] .nafmii-input-section>summary+.field-hint{margin:0 0 12px}
+.update-form [data-nafmii-update] .nafmii-checkbox+.nafmii-checkbox{margin-top:8px}
+.update-form [data-nafmii-update] [hidden]{display:none!important}
+
+.nafmii-material-confirmation{margin:12px 0 16px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:#f8faf5;font-size:12px;line-height:1.8;color:var(--muted)}
+.nafmii-material-confirmation>label{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:12px;line-height:1.8;color:var(--ink)}
+.nafmii-material-confirmation input[type="checkbox"]{width:16px;height:16px;min-height:0;flex:none;margin:3px 0 0;padding:0;accent-color:var(--green)}
+.nafmii-material-confirmation>p{margin:0;font-size:12px;line-height:1.8}
+.nafmii-material-confirmation>label+p{margin-top:8px}

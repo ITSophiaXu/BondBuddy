@@ -1,4 +1,5 @@
 import { reportingWindow, schemas, updateDetailsErrors, FUNDING_PURPOSES, MARKET_LABELS, MARKET_OFFERINGS, MARKETS, MONEY_UNITS, OFFERING_LABELS, PROJECT_FIELD_LIMITS, type Money, type Offering, type UpdateDetails } from './billing-types.js';
+import { nafmiiUpdateFields, readNafmiiUpdate, syncNafmiiUpdate } from './nafmii-update-fields.js';
 import { Value } from '@sinclair/typebox/value';
 import { prototypeIcon as icon } from './prototype-design.js';
 import { QUARTER_ENDS, cutoffSelection, quarterCutoff } from './reporting-cutoff.js';
@@ -47,7 +48,7 @@ export function updateFormFields(value: ProjectCreate, autoName = false) {
     <div class="update-field"><label for="market">发行市场</label><select data-telemetry-id="update-form.select-009" id="market" name="market"><option value="">请选择</option>${MARKETS.map(m => option(m, MARKET_LABELS[m], value.market)).join('')}</select></div>
     <div class="update-field"><label for="offering">发行方式</label><select data-telemetry-id="update-form.select-010" id="offering" name="offering"${!value.market ? ' disabled' : ''}>${offeringOptions(value)}</select></div>
     <div class="update-field full"><label for="reporting-year">最新报告期</label><div class="period-row"><select data-telemetry-id="update-form.select-011" id="reporting-year" name="reporting_year" aria-label="最新报告期年份">${selected.years.map(y => option(y, `${y} 年`, selected.year)).join('')}</select><div class="quarter-grid">${QUARTER_ENDS.map(([q, label]) => `<label class="quarter"><input data-telemetry-id="update-form.input-012" type="radio" name="reporting_quarter" value="${q}"${selected.quarter === q ? ' checked' : ''}>${label}</label>`).join('')}</div></div>${selected.legacy ? `<p id="legacy-cutoff" class="field-hint">已保存报告期：${esc(d.reporting_cutoff)}；选择期末后更新。</p>` : ''}<p class="field-hint" id="reporting-window" role="status"></p><div data-target-period-check role="status" aria-live="polite"></div></div>
-    </div><p id="market-notice" class="field-hint" role="status"></p></section>
+    </div>${nafmiiUpdateFields(value)}<p id="market-notice" class="field-hint" role="status"></p></section>
   ${optionalSection('issuance', '发行规模与债券安排', d, `<p class="field-hint">不同品种的期限、含权条款和用途会影响募集书多个章节。如有多个品种，请分别说明。</p><div class="update-grid">${money('registration_amount', '申报 / 注册总额', d.registration_amount)}${money('issuance_amount', '本期发行规模', d.issuance_amount)}${note('bond_terms', '债券安排', d.bond_terms, '例如：本期拟发行不超过10亿元，3年期。如有两个品种，请分别说明品种一和品种二的金额、期限、利率方式、还本付息、回售 / 赎回 / 调息、增信和用途差异及回拨安排。未确定可留空；有原稿时参考原稿，尚未确定可留空待确认。')}</div>`)}
   ${optionalSection('agencies', '参与机构', d, `<p class="field-hint">仅一家主承销商时填名称即可；多家参与时再说明牵头、联席及其他分工，未定角色可留空。</p>${note('underwriting', '承销安排', d.underwriting, '例如：XX证券担任主承销商。或：XX证券牵头、YY银行联席，XX证券兼任簿记管理人、受托管理人、存续期管理人。')}${note('other_agencies', '其他参与机构与分工', d.other_agencies, '如律师事务所等。')}`)}
   ${optionalSection('rating', '评级与增信', d, `<p class="field-hint">分清主体、债项、保证人评级；未确定可留空，后续提供评级或担保资料。</p>${note('rating_enhancement', '评级与增信安排', d.rating_enhancement, '可填写评级对象、等级、评级机构、保证人、担保方式或抵质押物等已知信息。如：主体评级AA+/AAA，由XXX公司提供担保。')}`)}
@@ -76,6 +77,7 @@ export function readUpdateForm(form: HTMLFormElement): ProjectCreate {
     update_details: {
       ...structuredClone(retainedDetails.get(form) ?? {}),
       authoring_mode: 'unified_v1',
+      ...(readNafmiiUpdate(form, previous?.nafmii_update) === undefined ? {} : { nafmii_update: readNafmiiUpdate(form, previous?.nafmii_update) }),
       target_reporting_periods: periods,
       has_historical: hasHistorical,
       reporting_cutoff: cutoff, registration_amount: readMoney(data, 'registration_amount'), issuance_amount: readMoney(data, 'issuance_amount'),
@@ -190,8 +192,16 @@ export function revealUpdateFormErrors(form: HTMLFormElement, value: ProjectCrea
 export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCreate) => void, initialDetails?: UpdateDetails) {
   if (initialDetails) retainedDetails.set(form, structuredClone(initialDetails));
   originalTarget.set(form, targetKey(readUpdateForm(form)));
-  const emit = () => {
+  const emit = (fieldName?:string) => {
+    const details=retainedDetails.get(form),n=details?.nafmii_update;
+    if(details&&n?.version==='nafmii-update-v2'){
+      const periodChanged=['reporting_year','reporting_quarter'].includes(fieldName??'');
+      const baseline=periodChanged||['market','offering','nafmii_project_stage','nafmii_update_mode'].includes(fieldName??'');
+      const guarantor=periodChanged||['nafmii_has_guarantee','nafmii_guarantor_name'].includes(fieldName??'');
+      if(baseline||guarantor)retainedDetails.set(form,{...details,nafmii_update:{...n,latest_baseline_confirmed:baseline?false:n.latest_baseline_confirmed,plan:{...n.plan,guarantor_audit_confirmed:guarantor?false:n.plan.guarantor_audit_confirmed}}});
+    }
     const value = readUpdateForm(form);
+    syncNafmiiUpdate(form, value);
     const preview = form.querySelector<HTMLOutputElement>('#generated-project-name');
     if (preview) preview.value = value.name || '填写发行人后自动生成';
     const periods = value.update_details?.target_reporting_periods ?? [];
@@ -205,12 +215,13 @@ export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCr
   const periods = readUpdateForm(form).update_details?.target_reporting_periods ?? [];
   form.querySelector('#reporting-window')!.textContent = periods.length ? `报告期：${periods.map(p => p.period_kind === 'annual' ? `${p.end?.slice(0,4)}年` : `${p.end?.slice(0,4)}年1—${Number(p.end?.slice(5,7))}月`).join('、')}` : '';
   updateOptionalSummaries(form, readUpdateForm(form).update_details!);
+  syncNafmiiUpdate(form, readUpdateForm(form));
   form.addEventListener('invalid', event => {
     if (event.target instanceof HTMLElement) revealErrorGroup(event.target);
     revealUpdateFormErrors(form, readUpdateForm(form), false);
   }, true);
-  form.addEventListener('input', event => { if (!(event as InputEvent).isComposing) emit(); });
-  form.addEventListener('compositionend', emit);
+  form.addEventListener('input', event => { if (!(event as InputEvent).isComposing) emit((event.target as HTMLInputElement).name); });
+  form.addEventListener('compositionend', event=>emit((event.target as HTMLInputElement).name));
   form.addEventListener('change', event => {
     const target = event.target as HTMLInputElement;
     if (target.name === 'market') {
@@ -221,7 +232,7 @@ export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCr
     }
     const value = readUpdateForm(form);
     if (target.hasAttribute('data-purpose')) form.querySelector(`[data-purpose-hint="${target.dataset.purpose}"]`)!.textContent = purposeHint(target.value as UpdateDetails['funding_uses'][number]['purpose']);
-    emit();
+    emit(target.name);
   });
   form.addEventListener('click', event => {
     const target = (event.target as HTMLElement).closest<HTMLButtonElement>('#add-purpose, [data-remove-purpose]');
