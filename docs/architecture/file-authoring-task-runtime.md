@@ -53,7 +53,7 @@ flowchart TD
 
 **所有任务一致的执行规则（2026-12-16）：** Runtime 不再按 `scope` 区分防护，差别只来自任务自己声明的属性。
 
-- 单次输出上限：`buildFileAuthoringInstructions` 为每个文件任务（整篇、修复、章节）在 `task.md` 之前加入同一条“分小步输出、不在单次工具参数或补丁中重发整章整表”的规则（`FILE_AUTHORING_INCREMENTAL_OUTPUT`）。此前只有受控编辑的固定工具批次上限和撞上限后的续跑指令起作用。
+- 单次输出上限：“分小步输出”只作为输出超限后的重试指令（整篇为 `FILE_AUTHORING_OUTPUT_LIMIT_RETRY`，章节见 Phase 4），不进入普通提示。曾尝试对所有任务始终加入该规则（`FILE_AUTHORING_INCREMENTAL_OUTPUT`），真实运行中模型改为大量小轮次，请求次数约为 1.7–1.9 倍，单次请求超过 2 MiB 网关上限（任丘 6 月整篇 372–437 → 710 次，章节 c05 被拒），已撤回。
 - `recoverable`：调用可保存中断快照、经授权后从快照续跑，必须使用可恢复调用 ID（`isFileAuthoringRecoveryCallId`）。默认整篇与修复为是、`part` 为否；`checkTask` 校验两者一致，`onFailure` 只依此传给 Adapter。
 - `completionCheck`：是否启用整篇 Word 完成度 Stop 检查，默认同上。
 - 恢复授权、计费处置与作业状态仍按现有单调用规则：一个作业的未决调用决定作业暂停或失败。分章等多调用计划需要按任务处置调用结果，见 Phase 4。
