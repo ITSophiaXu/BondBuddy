@@ -701,7 +701,8 @@
           return;
         }
         sendResponse({ ok: true });
-        await finishCurrentItemAndAdvance(session, 'skipped_by_user');
+        const skipReason = typeof message.reason === 'string' && message.reason.trim() ? message.reason.trim() : 'skipped_by_user';
+        await finishCurrentItemAndAdvance(session, skipReason);
       });
       return true;
     }

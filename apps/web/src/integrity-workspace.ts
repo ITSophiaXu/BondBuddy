@@ -433,7 +433,11 @@ export class IntegrityWorkspace {
      const entry=byJobId.get(jobId);
      if(entry)skippedEntries.push({siteName:entry.site.name,subjectName:entry.item.subject.name,reason});
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
-     const skipNote=reason==='tls_or_error_page'?'（官网证书异常或无法访问，已自动跳过）':'';
+     const skipNote=reason==='tls_or_error_page'
+      ?'（官网证书异常或无法访问，已自动跳过）'
+      :reason==='waf_blocked_ip'
+       ?'（当前网络 IP 被官网拦截，如开启了海外 VPN/代理请关闭后重试）'
+       :'';
      if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」${skipNote}。${nextPhase.message}`:`已跳过「${entry.site.name}」${skipNote}。`);
     },
    },this.controller.signal);
@@ -520,7 +524,7 @@ export class IntegrityWorkspace {
    const savedListHtml=savedSummary.length
     ?`<ul>${savedSummary.map(item=>`<li>✓ ${esc(item.siteName)}（${esc(item.subjectName)}）· ${item.pages} 页已保存</li>`).join('')}</ul>`:'';
    const skippedListHtml=skippedEntries.length
-    ?`<p class="muted">已跳过 ${skippedEntries.length} 站：${skippedEntries.map(s=>`${esc(s.siteName)}${s.reason==='tls_or_error_page'?'（官网证书异常或无法访问，已自动跳过）':''}`).join('、')}</p>`:'';
+    ?`<p class="muted">已跳过 ${skippedEntries.length} 站：${skippedEntries.map(s=>`${esc(s.siteName)}${s.reason==='tls_or_error_page'?'（官网证书异常或无法访问，已自动跳过）':s.reason==='waf_blocked_ip'?'（当前网络 IP 被官网拦截，如开启了海外 VPN/代理请关闭后重试）':''}`).join('、')}</p>`:'';
    const failedListHtml=failedSummary.length
     ?`<p role="alert">以下 ${failedSummary.length} 站自动保存未完成，可在对应事项点击「查看查询记录」重试：</p><ul>${failedSummary.map(f=>`<li>✗ ${esc(f.siteName)}：${esc(f.error)}</li>`).join('')}</ul>`:'';
    this.modal('本机插件批量核查已完成',`<p>${esc(nextStepText)}</p>${savedListHtml}${skippedListHtml}${failedListHtml}`);

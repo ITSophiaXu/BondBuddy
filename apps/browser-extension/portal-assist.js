@@ -29,6 +29,7 @@
   const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const CAPTCHA_ERROR_RE = /验证码错误|验证码不正确|验证失败|请重新输入验证码|校验失败/;
   const SETTLED_RESULT_RE = /未查询到|没有相关结果|暂无数据|共\s*0\s*条|查询结果|条记录|记录列表/;
+  const WAF_BLOCKED_RE = /sorry,?\s*you have been blocked|you are unable to access|403 forbidden|access denied|访问受到安全防护限制|您的访问被拒绝|请求被拦截|无权访问/i;
   const NON_BLOCKER_RE = /result|verified|passed|success/i;
   const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verifycode|checkcode|imgcode|authcode|vcode|randcode|smscode|password|pwd|phone|mobile|email|短信|身份证/i;
   const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
@@ -53,6 +54,11 @@
     if (text.length < 30 && !findBestSearchInput()) return true;
     if (/正在安全检查|请稍候|checkingyourbrowser|justamoment/i.test(text) && !findBestSearchInput()) return true;
     return false;
+  }
+
+  function isWafBlockedPage() {
+    const text = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 4000);
+    return WAF_BLOCKED_RE.test(text) && !findBestSearchInput();
   }
 
   function hasBlockerOnPage() {
@@ -527,6 +533,18 @@
   }
 
   function attemptAutoFillAndRun(job, isRetry = false) {
+    if (isWafBlockedPage()) {
+      if (batchMode) {
+        chrome.runtime.sendMessage({ type: 'ASSIST_SKIP', reason: 'waf_blocked_ip' }, () => {
+          void chrome.runtime.lastError;
+          teardownBar();
+        });
+      } else {
+        enterActiveUserControl('当前网络 IP 被官网拦截（如开启了海外 VPN/代理请关闭后重试），可手动处理或取消。');
+      }
+      return;
+    }
+
     if (isBlankOrWafChallenge()) {
       statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
@@ -584,9 +602,7 @@
     }
 
     if (!input) {
-      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「截取本页并下一站」。';
-      chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'manual_needed', message: statusText });
-      renderBar();
+      enterActiveUserControl('未识别到搜索框，请手动查询后点击下方「截取本页并下一站」或「跳过」。');
       return;
     }
 
@@ -847,6 +863,15 @@
         renderBar();
         if (captureCount === 0 && isPostCaptchaAutoCaptureEligible(currentJob)) {
           startPostCaptchaWatch({ navigated: !blockerNow });
+        }
+      } else if (isWafBlockedPage()) {
+        if (batchMode) {
+          chrome.runtime.sendMessage({ type: 'ASSIST_SKIP', reason: 'waf_blocked_ip' }, () => {
+            void chrome.runtime.lastError;
+            teardownBar();
+          });
+        } else {
+          enterActiveUserControl('当前网络 IP 被官网拦截（如开启了海外 VPN/代理请关闭后重试），可手动处理或取消。');
         }
       } else if (isBlankOrWafChallenge()) {
         statusText = '检测到官网安全检查/加载中，正在等待结果页完成…';
