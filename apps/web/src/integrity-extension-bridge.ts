@@ -1,4 +1,4 @@
-import type {IntegritySite, IntegritySubject} from '@bondbuddy/contracts';
+import {integritySourceAllowed, type IntegritySite, type IntegritySubject} from '@bondbuddy/contracts';
 
 export const INTEGRITY_EXTENSION_PROTOCOL = 'bb-integrity-ext-v1' as const;
 export const INTEGRITY_EXTENSION_PING_TIMEOUT_MS = 300;
@@ -10,6 +10,7 @@ export const INTEGRITY_EXTENSION_PING_TIMEOUT_MS = 300;
 export const CAPTCHA_OR_LOGIN_SITE_IDS: ReadonlySet<string> = new Set([
   'csrc',
   'mofcom',
+  'customs-credit',
   'industry-credit',
   'judgments',
   'execution',
@@ -24,7 +25,6 @@ export const CAPTCHA_OR_LOGIN_SITE_IDS: ReadonlySet<string> = new Set([
  */
 export const WAF_ONLY_EXTENSION_SITE_IDS: ReadonlySet<string> = new Set([
   'customs',
-  'customs-credit',
   'nmpa',
   'procurement-agency',
   'procurement-dishonest',
@@ -185,6 +185,24 @@ export type WindowMessageTarget = {
 
 const MULTI_PAGE_SITE_IDS = new Set(['baidu', 'baidu-negative', 'judgments']);
 
+/**
+ * Direct search-entry URLs for portals whose root homepage is a news portal that requires
+ * an extra navigation step before reaching the official search & CAPTCHA page.
+ */
+function resolveExtensionEntryUrl(siteId: string, rawUrl: string): string {
+  if (siteId === 'mofcom') {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname === 'www.mofcom.gov.cn' && (parsed.pathname === '/' || parsed.pathname === '')) {
+        return 'https://search.mofcom.gov.cn/';
+      }
+    } catch {
+      // Fall through to validation below.
+    }
+  }
+  return rawUrl;
+}
+
 function isHttpUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
@@ -206,7 +224,7 @@ export function buildIntegrityExtensionJob(
   const subjectName = subject.name.trim();
   const siteId = site.id.trim();
   const siteName = site.name.trim();
-  const url = (options.url ?? site.links[0]?.url ?? '').trim();
+  const url = resolveExtensionEntryUrl(siteId, (options.url ?? site.links[0]?.url ?? '').trim());
   if (!subjectName) throw new Error('核查对象名称不能为空。');
   if (!siteId || !siteName) throw new Error('核查网站信息不完整。');
   if (!isHttpUrl(url)) throw new Error('核查网站链接无效。');
@@ -277,6 +295,24 @@ export function batchCooperationProgress(
     };
   }
   return { remainingCooperation: 0, remainingHandsFree: 0, message: '' };
+}
+
+export function shouldAutoStartRestrictedBatch(input: {
+  operation: 'check' | 'export';
+  done: boolean;
+  extensionAvailable: boolean;
+  writable: boolean;
+  restrictedCount: number;
+  alreadyAutoStarted: boolean;
+}): boolean {
+  return (
+    input.operation === 'check' &&
+    !input.done &&
+    input.extensionAvailable &&
+    input.writable &&
+    input.restrictedCount > 0 &&
+    !input.alreadyAutoStarted
+  );
 }
 
 export function resolveIntegrityExtensionStoreUrl(options: {
@@ -909,6 +945,27 @@ export function buildExtensionEvidenceNote(
     parts.push(`页面摘要：${current.text_excerpt.trim().slice(0, 400)}`);
   }
   return parts.join('\n');
+}
+
+/**
+ * Ensure the submitted evidence URL passes integritySourceAllowed (avoiding HTTP 422 on
+ * official search subdomains like search.mofcom.gov.cn or disclosure.cpisp.shcpe.com.cn)
+ * while preserving the exact redirected URL in the evidence note for full provenance.
+ */
+export function resolveAllowedEvidenceUrlAndNote(
+  site: IntegritySite,
+  capturedUrl: string,
+  baseNote: string,
+): { url: string; note: string } {
+  if (integritySourceAllowed(site, capturedUrl)) {
+    return { url: capturedUrl, note: baseNote };
+  }
+  const canonicalUrl = site.links[0]?.url ?? capturedUrl;
+  const note =
+    canonicalUrl !== capturedUrl && capturedUrl.trim()
+      ? `${baseNote}\n实际访问网址：${capturedUrl.trim()}`
+      : baseNote;
+  return { url: canonicalUrl, note };
 }
 
 /**
