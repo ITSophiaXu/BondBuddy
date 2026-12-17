@@ -6,7 +6,7 @@ import { DIRECT_UPLOAD_TRANSPORT, M1_UPLOAD_LIMITS, type SignatureAssessment } f
 import { conflict, missing, Problem, project, materialDto, readBlobToFile, transaction, uid, verifiedMediaFileDetailed, type PrivateBlobs, type BlobDigest } from './data.js';
 import { assertUploadVersion, cachedUploadVersion, recordUploadIntegrity, boundedVersion } from './upload-integrity.js';
 import { registerUploadedProspectus } from './prospectus-versions.js';
-import { assertProspectusUploadFormat } from './prospectus-upload.js';
+import { assertProjectUploadFormat } from './prospectus-upload.js';
 import { enqueueAuditPdfQuality, enqueueMaterialParse } from './material-jobs.js';
 import { appendProjectMaterialEvent } from './project-material-events.js';
 import { recordOperation } from './observability.js';
