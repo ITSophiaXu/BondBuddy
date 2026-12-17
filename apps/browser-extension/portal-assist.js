@@ -24,7 +24,7 @@
   const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
   const SEARCH_HINT_RE = /search|query|keyword|kw|wd|q\b|name|entname|company|subject|企业|主体|名称|关键字|关键词|搜索|查询/i;
   const SUBMIT_HINT_RE = /search|query|submit|搜索|查询|检索|查一下|确定/i;
-  const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage|»|>)$/i;
+  const NEXT_PAGE_RE = /^(?:下一页|下页|next|nextpage)[>»\s]*$|^[>»]$/i;
 
   function compactText(value) {
     return String(value || '').replace(/\s+/g, '').trim();
@@ -375,11 +375,35 @@
     enterActiveUserControl();
   }
 
+  function isPreQueriedResultsUrl() {
+    try {
+      const parsed = new URL(window.location.href);
+      if (parsed.hostname.endsWith('baidu.com') && parsed.pathname === '/s' && parsed.searchParams.get('wd')) {
+        return true;
+      }
+    } catch {
+      // Ignore URL parse error.
+    }
+    return false;
+  }
+
   function attemptAutoFillAndRun(job, isRetry = false) {
     if (isBlankOrWafChallenge()) {
       statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
       renderBar();
+      return;
+    }
+
+    if (isPreQueriedResultsUrl()) {
+      chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已直达检索结果页，正在自动截屏…' });
+      if (hasBlockerOnPage()) {
+        enterActiveUserControl();
+        return;
+      }
+      statusText = `已直达「${job.siteName}」检索结果页，正在自动截屏并翻页（无需您操作）…`;
+      renderBar();
+      scheduleAutoCapture(450);
       return;
     }
 
@@ -557,20 +581,24 @@
         </div>
         <div class="meta"></div>
         <div class="status" role="status" data-bb-status></div>
-        <div class="actions">
+        ${
+          userControlMode
+            ? `<div class="actions">
           <button type="button" class="capture" data-bb-action="capture-next" ${busy ? 'disabled' : ''}>${batchMode ? '截取本页并下一站' : '截取本页并回传'}</button>
           <button type="button" class="skip" data-bb-action="capture-more" ${busy ? 'disabled' : ''}>截取本页（继续翻页）</button>
           ${captureCount > 0 ? `<button type="button" class="skip" data-bb-action="finish" ${busy ? 'disabled' : ''}>完成此站</button>` : ''}
           ${batchMode ? `<button type="button" class="cancel" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
           <button type="button" class="cancel" data-bb-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
-        </div>
+        </div>`
+            : ''
+        }
       </div>
     `;
 
     shadow.querySelector('.meta').textContent = `${currentJob.siteName} · ${currentJob.subjectName}`;
     shadow.querySelector('[data-bb-status]').textContent = statusText;
 
-    shadow.querySelector('[data-bb-action="capture-next"]').addEventListener('click', () => {
+    shadow.querySelector('[data-bb-action="capture-next"]')?.addEventListener('click', () => {
       autoCapturedThisPage = true;
       performNativeCapture((res) => {
         if (res && res.ok) {
@@ -584,7 +612,7 @@
       });
     });
 
-    shadow.querySelector('[data-bb-action="capture-more"]').addEventListener('click', () => {
+    shadow.querySelector('[data-bb-action="capture-more"]')?.addEventListener('click', () => {
       performNativeCapture(null, { stayForPagination: true });
     });
 
@@ -604,7 +632,7 @@
       });
     });
 
-    shadow.querySelector('[data-bb-action="cancel"]').addEventListener('click', () => {
+    shadow.querySelector('[data-bb-action="cancel"]')?.addEventListener('click', () => {
       if (busy) return;
       chrome.runtime.sendMessage({ type: 'ASSIST_CANCEL' }, () => {
         void chrome.runtime.lastError;

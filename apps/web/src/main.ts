@@ -1,5 +1,6 @@
 import {nafmiiMaterialIssue} from '@bondbuddy/contracts';
 import {renderNafmiiMaterialGuidance,renderNafmiiMaterialConfirmation,syncNafmiiUpdate,type NafmiiConfirmationKind} from './nafmii-update-fields';
+import {legacyConversionStatus} from '@bondbuddy/contracts';
 import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS, legacyOfficeUploadMessage } from '@bondbuddy/contracts';
 import {paymentLoginReturn} from './payment-return-route';
 import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
@@ -138,16 +139,16 @@ let materialProcessing: MaterialProcessing | undefined;
 const financialUploadRoles: readonly UploadRole[] = ['audit','financial','interimFinancial','notes'];
 function materialUploadAccept(role: UploadRole) {
   return role === 'historical' || role === 'reference' ? '.doc,.docx'
-    : financialUploadRoles.includes(role) ? '.doc,.docx,.pdf,.xlsx'
-    : '.doc,.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+    : financialUploadRoles.includes(role) ? '.doc,.docx,.pdf,.xls,.xlsx'
+    : '.doc,.docx,.pdf,.xls,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
 }
 function materialUploadFormats(role: UploadRole) {
   return role === 'historical' || role === 'reference' ? 'Word（.doc、.docx，.doc 自动转换）'
-    : financialUploadRoles.includes(role) ? 'Word（.doc、.docx，.doc 自动转换）、Excel（.xlsx）、PDF'
-    : 'Word（.doc、.docx，.doc 自动转换）、Excel（.xlsx）、PDF、CSV、TXT、图片（.png、.jpg、.jpeg）';
+    : financialUploadRoles.includes(role) ? 'Word（.doc、.docx，.doc 自动转换）、Excel（.xls、.xlsx，.xls 自动转换）、PDF'
+    : 'Word（.doc、.docx，.doc 自动转换）、Excel（.xls、.xlsx，.xls 自动转换）、PDF、CSV、TXT、图片（.png、.jpg、.jpeg）';
 }
 const mimeByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = {
-  doc: M1_UPLOAD_MIME_TYPES[7], docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2],
+  xls:M1_UPLOAD_MIME_TYPES[8], doc: M1_UPLOAD_MIME_TYPES[7], docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2],
   csv: M1_UPLOAD_MIME_TYPES[3], txt: M1_UPLOAD_MIME_TYPES[4], png: M1_UPLOAD_MIME_TYPES[5],
   jpg: M1_UPLOAD_MIME_TYPES[6], jpeg: M1_UPLOAD_MIME_TYPES[6]
 };
@@ -864,8 +865,8 @@ function uploadStatus(upload: LocalUpload) {
     case 'hashing': return '正在准备上传和恢复记录…';
     case 'checking': return '正在确认保存结果…';
     case 'uploading': return percent >= 100 ? '已发送 100%，正在保存…' : `正在传输 ${percent}%（${formatBytes(upload.sentBytes)} / ${formatBytes(uploadSize(upload))}）`;
-    case 'saving': return upload.declaration?.media_type==='application/msword'?'文件已上传，正在转换旧版 Word 为 DOCX…':'已发送 100%，正在保存…';
-    case 'persisted': return `服务器已确认保存${upload.material?.source_document?' · 已自动转换为 DOCX':''} · 材料版本 ${upload.material?.material_version ?? '—'}${upload.uploadId && upload.material?.upload_id !== upload.uploadId ? ' · 已复用相同内容' : ''}`;
+    case 'saving': return legacyConversionStatus(upload.declaration?.media_type??'')??'已发送 100%，正在保存…';
+    case 'persisted': return `服务器已确认保存${upload.material?.source_document?' · 已自动转换为 '+(upload.material.source_document.media_type==='application/vnd.ms-excel'?'XLSX':'DOCX'):''} · 材料版本 ${upload.material?.material_version ?? '—'}${upload.uploadId && upload.material?.upload_id !== upload.uploadId ? ' · 已复用相同内容' : ''}`;
     case 'failed': return upload.error ?? '文件未保存。可以单独重试。';
     case 'cancelled': return '已停止本页等待；所选文件仍在此页面，重试时会先确认原上传。';
     case 'uncertain': return upload.error ?? (upload.restored?'上次上传尚未确认。先确认原上传，需要时再重新选择原文件。':'保存结果尚未确认。重试保存时会先确认原上传。');
@@ -911,7 +912,7 @@ function materialDeleteControl(id:string) {
 function convertedMaterialDownloads(projectId:string,m:Dto<'MaterialResponse'>){
   if(!m.source_document)return '';
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(m.material_id)}`;
-  return `<a data-telemetry-id="main.a-061" class="text-button" href="${path}/original?version=${m.material_version}">下载 DOC 原件</a><a data-telemetry-id="main.a-062" class="text-button" href="${path}/download?version=${m.material_version}">下载转换稿</a>`;
+  return `<a data-telemetry-id="main.a-061" class="text-button" href="${path}/original?version=${m.material_version}">下载 ${m.source_document.media_type==='application/vnd.ms-excel'?'XLS':'DOC'} 原件</a><a data-telemetry-id="main.a-062" class="text-button" href="${path}/download?version=${m.material_version}">下载转换稿</a>`;
 }
 
 function renderUploadRow(upload: LocalUpload) {
@@ -1101,9 +1102,8 @@ function updateMaterialWorkspace(projectId: string) {
 
 function declaredMediaType(file: File, role: UploadRole): typeof M1_UPLOAD_MIME_TYPES[number] {
   const extension = file.name.toLowerCase().split('.').at(-1) ?? '';
-  if(extension==='xls')throw new InvalidUploadFileError(legacyOfficeUploadMessage('xls'));
   const mediaType = mimeByExtension[extension];
-  if (financialUploadRoles.includes(role) && ['png','jpg','jpeg'].includes(extension)) throw new InvalidUploadFileError('审计报告／财务报表及附注不支持单独上传图片。请上传 Word（.doc、.docx，.doc 自动转换）、Excel（.xlsx）或 PDF 文件。');
+  if (financialUploadRoles.includes(role) && ['png','jpg','jpeg'].includes(extension)) throw new InvalidUploadFileError('审计报告／财务报表及附注不支持单独上传图片。请上传 Word（.doc、.docx，.doc 自动转换）、Excel（.xls、.xlsx，.xls 自动转换）或 PDF 文件。');
   if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType) || (financialUploadRoles.includes(role) && !materialUploadAccept(role).split(',').includes('.' + extension))) throw new InvalidUploadFileError(`此分区暂不支持该文件格式。支持 ${materialUploadFormats(role)}。请选择支持格式的文件，或移除此未保存行。`);
   if ((role === 'historical' || role === 'reference') && !['doc','docx'].includes(extension)) {
     throw new InvalidUploadFileError('历史／参考募集书仅支持 Word（.doc、.docx，.doc 自动转换）。请选择其他文件，或移除此未保存行。');

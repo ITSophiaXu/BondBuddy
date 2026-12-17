@@ -1,9 +1,6 @@
 (() => {
   'use strict';
 
-  if (window.__BB_INTEGRITY_BRIDGE_LOADED__) return;
-  window.__BB_INTEGRITY_BRIDGE_LOADED__ = true;
-
   const PROTOCOL = 'bb-integrity-ext-v1';
   const VERSION = '0.2.0';
   const ALLOWED_HOSTS = new Set([

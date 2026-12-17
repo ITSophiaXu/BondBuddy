@@ -3,68 +3,29 @@
 
   const PROTOCOL = 'bb-integrity-ext-v1';
   const STORAGE_KEY = 'bb_active_integrity_session';
-  const BONDBUDDY_TAB_MATCHES = [
-    'https://bondbuddy.gululai.com/*',
-    'https://82.157.56.228/*',
-    'http://localhost/*',
-    'http://127.0.0.1/*',
-    'https://localhost/*',
-    'https://127.0.0.1/*',
-  ];
-
-  let sessionQueue = Promise.resolve();
-  function withSessionLock(fn) {
-    const next = sessionQueue.then(fn, fn);
-    sessionQueue = next.catch(() => {});
-    return next;
-  }
-
-  async function injectBridgeIntoOpenBondBuddyTabs() {
-    try {
-      const tabs = await chrome.tabs.query({ url: BONDBUDDY_TAB_MATCHES });
-      for (const tab of tabs) {
-        if (typeof tab.id !== 'number') continue;
-        try {
-          await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            files: ['bridge.js'],
-          });
-        } catch {
-          // Tab may be discarded or navigating; ignore per-tab errors cleanly.
-        }
-      }
-    } catch {
-      // Ignore query failures.
-    }
-  }
-
-  chrome.runtime.onInstalled.addListener(() => {
-    void injectBridgeIntoOpenBondBuddyTabs();
-  });
-
-  chrome.runtime.onStartup.addListener(() => {
-    void injectBridgeIntoOpenBondBuddyTabs();
-  });
-
-  const ALLOWED_PORTAL_ROOT_DOMAINS = [
-    'csrc.gov.cn',
-    'mofcom.gov.cn',
-    'customs.gov.cn',
-    'ccgp.gov.cn',
-    'nmpa.gov.cn',
-    'court.gov.cn',
-    'baidu.com',
-    'shcpe.com.cn',
-    'bcp12312.org.cn',
-  ];
+  const ALLOWED_PORTAL_HOSTS = new Set([
+    'credit.customs.gov.cn',
+    'www.customs.gov.cn',
+    'www.nmpa.gov.cn',
+    'www.ccgp.gov.cn',
+    'neris.csrc.gov.cn',
+    'www.mofcom.gov.cn',
+    'search.mofcom.gov.cn',
+    'www.bcp12312.org.cn',
+    'zxgk.court.gov.cn',
+    'wenshu.court.gov.cn',
+    'www.baidu.com',
+    'disclosure.shcpe.com.cn',
+    'disclosure.cpisp.shcpe.com.cn',
+    'localhost',
+    '127.0.0.1',
+  ]);
 
   function isAllowedPortalUrl(urlString) {
     try {
       const parsed = new URL(urlString);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      const host = parsed.hostname.toLowerCase();
-      if (host === 'localhost' || host === '127.0.0.1') return true;
-      return ALLOWED_PORTAL_ROOT_DOMAINS.some((root) => host === root || host.endsWith('.' + root));
+      return ALLOWED_PORTAL_HOSTS.has(parsed.hostname);
     } catch {
       return false;
     }
@@ -88,12 +49,6 @@
     return session.jobs[session.currentIndex] || null;
   }
 
-  function isManagedPortalTab(session, tabId) {
-    if (!session || typeof tabId !== 'number') return false;
-    if (tabId === session.portalTabId) return true;
-    return Array.isArray(session.extraTabIds) && session.extraTabIds.includes(tabId);
-  }
-
   function notifyBondBuddy(tabId, payload) {
     if (typeof tabId !== 'number') return;
     chrome.tabs.sendMessage(tabId, { protocol: PROTOCOL, ...payload }, () => {
@@ -104,16 +59,10 @@
   async function focusTab(tabId, windowId) {
     try {
       if (typeof windowId === 'number') {
-        const win = await chrome.windows.get(windowId);
-        if (!win.focused) {
-          await chrome.windows.update(windowId, { focused: true });
-        }
+        await chrome.windows.update(windowId, { focused: true });
       }
       if (typeof tabId === 'number') {
-        const tab = await chrome.tabs.get(tabId);
-        if (!tab.active) {
-          await chrome.tabs.update(tabId, { active: true });
-        }
+        await chrome.tabs.update(tabId, { active: true });
       }
     } catch {
       // Tab or window may have been closed.
@@ -165,60 +114,16 @@
     return nextPage;
   }
 
-  async function closeExtraTabsQuietly(session) {
-    const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-    session.extraTabIds = [];
-    for (const tid of extras) {
-      if (typeof tid === 'number' && tid !== session.portalTabId) {
-        try {
-          await chrome.tabs.remove(tid);
-        } catch {
-          // Already closed.
-        }
-      }
-    }
-  }
-
-  async function closePortalTabQuietly(session) {
-    await closeExtraTabsQuietly(session);
-    if (typeof session.portalTabId !== 'number') return;
-    const tabId = session.portalTabId;
-    session.closingPortalTab = true;
-    session.portalTabId = null;
-    await setSession(session);
-    try {
-      await chrome.tabs.remove(tabId);
-    } catch {
-      // Already closed.
-    }
-  }
-
   async function openCurrentJobTab(session) {
     const job = currentJobOf(session);
     if (!job) return;
-    await closeExtraTabsQuietly(session);
-
-    // Reuse ONE single portal tab inside the user's current browser window (no second popup window).
-    let reused = false;
-    if (typeof session.portalTabId === 'number') {
-      try {
-        await chrome.tabs.update(session.portalTabId, { url: job.url });
-        reused = true;
-      } catch {
-        session.portalTabId = null;
-      }
-    }
-    if (!reused) {
-      const portalTab = await chrome.tabs.create({
-        url: job.url,
-        windowId: session.bondBuddyWindowId,
-        active: true,
-      });
-      session.portalTabId = portalTab.id;
-    }
-
+    const portalTab = await chrome.tabs.create({
+      url: job.url,
+      windowId: session.bondBuddyWindowId,
+      active: true,
+    });
+    session.portalTabId = portalTab.id;
     session.autoFillAttempted = false;
-    session.userIntervened = Boolean(job.requiresCooperation);
     session.captureCount = 0;
     session.lastUrl = job.url;
     session.closingPortalTab = false;
@@ -231,7 +136,7 @@
       session.mode === 'batch'
         ? remainingCoop > 0
           ? `优先处理需配合验证的网站（剩余 ${remainingCoop} 站）：正在打开 ${job.siteName}，完成后剩余网站将全自动运行，您可随时离开。`
-          : `人工配合已完成，正在自动查询剩余受限官网（剩余 ${remainingHandsFree} 站，当前：${job.siteName}），您现在可以放心离开。`
+          : `需配合的网站已全部完成！剩余 ${remainingHandsFree} 个受限官网正在自动查询与截屏（当前：${job.siteName}），您现在可以去做其他工作。`
         : `已在新标签页打开 ${job.siteName}，正在自动查询…`;
 
     if (session.mode === 'batch') {
@@ -254,6 +159,19 @@
     }
   }
 
+  async function closePortalTabQuietly(session) {
+    if (typeof session.portalTabId !== 'number') return;
+    const tabId = session.portalTabId;
+    session.closingPortalTab = true;
+    session.portalTabId = null;
+    await setSession(session);
+    try {
+      await chrome.tabs.remove(tabId);
+    } catch {
+      // Already closed.
+    }
+  }
+
   async function finishCurrentItemAndAdvance(session, skippedReason = null) {
     const job = currentJobOf(session);
     if (!job) return;
@@ -262,8 +180,9 @@
     const lastUrl = session.lastUrl || job.url;
     const completedAt = new Date().toISOString();
 
+    await closePortalTabQuietly(session);
+
     if (session.mode === 'single') {
-      await closePortalTabQuietly(session);
       await setSession(null);
       if (skippedReason) {
         notifyBondBuddy(session.bondBuddyTabId, {
@@ -284,6 +203,7 @@
       return;
     }
 
+    // Batch mode
     if (skippedReason) {
       session.skippedCount = (session.skippedCount || 0) + 1;
       notifyBondBuddy(session.bondBuddyTabId, {
@@ -313,7 +233,6 @@
         skippedCount: session.skippedCount || 0,
         completedAt: new Date().toISOString(),
       };
-      await closePortalTabQuietly(session);
       await setSession(null);
       notifyBondBuddy(session.bondBuddyTabId, summary);
       await focusTab(session.bondBuddyTabId, session.bondBuddyWindowId);
@@ -324,12 +243,24 @@
     await openCurrentJobTab(session);
   }
 
+  function isBrowserErrorUrl(rawUrl) {
+    return typeof rawUrl === 'string' && /^(?:chrome-error|edge-error):\/\/|^about:neterror/i.test(rawUrl);
+  }
+
   async function injectAssistant(tabId, session) {
     const job = currentJobOf(session);
     if (!job) return;
+    let tab = null;
     try {
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab || !isAllowedPortalUrl(tab.url || '')) {
+      tab = await chrome.tabs.get(tabId);
+      if (!tab) return;
+      if (isBrowserErrorUrl(tab.url || '')) {
+        if (session.mode === 'batch' && tab.status === 'complete') {
+          await finishCurrentItemAndAdvance(session, 'tls_or_error_page');
+        }
+        return;
+      }
+      if (!isAllowedPortalUrl(tab.url || '')) {
         return;
       }
       await chrome.scripting.executeScript({
@@ -348,11 +279,9 @@
             subjectName: job.subjectName,
             query: job.query,
             minPages: job.minPages,
-            requiresCooperation: Boolean(job.requiresCooperation),
           },
           autoFill,
-          autoMode: !session.userIntervened && !job.requiresCooperation,
-          userIntervened: Boolean(session.userIntervened || job.requiresCooperation),
+          autoMode: true,
           captureCount: session.captureCount || 0,
           batchMode: session.mode === 'batch',
           batchIndex: session.currentIndex,
@@ -364,6 +293,15 @@
       );
     } catch (error) {
       const msg = error && error.message ? String(error.message) : '页面受限，请在新标签页手动操作。';
+      if (
+        session.mode === 'batch' &&
+        tab &&
+        tab.status === 'complete' &&
+        /error page|chrome-error|edge-error|cannot access/i.test(msg)
+      ) {
+        await finishCurrentItemAndAdvance(session, 'tls_or_error_page');
+        return;
+      }
       notifyBondBuddy(session.bondBuddyTabId, {
         type: session.mode === 'batch' ? 'BATCH_PROGRESS' : 'CAPTURE_STATUS',
         ...(session.mode === 'batch'
@@ -377,9 +315,9 @@
   }
 
   chrome.action.onClicked.addListener((tab) => {
-    void withSessionLock(async () => {
+    void (async () => {
       const session = await getSession();
-      if (!session || !tab || !isManagedPortalTab(session, tab.id)) return;
+      if (!session || !tab || tab.id !== session.portalTabId) return;
       try {
         const shot = await captureNativePixelPng(tab);
         const count = await recordCaptureAndNotify(session, tab, shot.dataUrl, shot.captureMode, '');
@@ -389,114 +327,36 @@
       } catch {
         // Ignore manual toolbar capture failure.
       }
-    });
+    })();
   });
 
-  chrome.tabs.onCreated.addListener((newTab) => {
-    void withSessionLock(async () => {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.status !== 'complete') return;
+    void (async () => {
       const session = await getSession();
-      if (!session || typeof newTab.id !== 'number' || !newTab.openerTabId) return;
-      if (!isManagedPortalTab(session, newTab.openerTabId)) return;
-      const candidateUrl = newTab.pendingUrl || newTab.url || '';
-      if (!candidateUrl || isAllowedPortalUrl(candidateUrl)) {
-        const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-        if (typeof session.portalTabId === 'number' && session.portalTabId !== newTab.id && !extras.includes(session.portalTabId)) {
-          extras.push(session.portalTabId);
-        }
-        session.extraTabIds = extras;
-        session.portalTabId = newTab.id;
-        await setSession(session);
-        try {
-          const fresh = await chrome.tabs.get(newTab.id);
-          if (fresh && fresh.status === 'complete' && isAllowedPortalUrl(fresh.url || '')) {
-            await injectAssistant(newTab.id, session);
-          }
-        } catch {
-          // Tab may have closed before load completed.
-        }
-      }
-    });
-  });
-
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status !== 'complete' && !changeInfo.url) return;
-    void withSessionLock(async () => {
-      const session = await getSession();
-      if (!session) return;
-      if (!isManagedPortalTab(session, tabId)) {
-        if (tab && tab.openerTabId && isManagedPortalTab(session, tab.openerTabId) && isAllowedPortalUrl(tab.url || '')) {
-          const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-          if (typeof session.portalTabId === 'number' && session.portalTabId !== tabId && !extras.includes(session.portalTabId)) {
-            extras.push(session.portalTabId);
-          }
-          session.extraTabIds = extras;
-          session.portalTabId = tabId;
-          await setSession(session);
-        } else {
-          return;
-        }
-      }
+      if (!session || session.portalTabId !== tabId) return;
       await injectAssistant(tabId, session);
-    });
+    })();
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
-    void withSessionLock(async () => {
+    void (async () => {
       const session = await getSession();
       if (!session) return;
-      if (session.bondBuddyTabId === tabId) {
-        await closePortalTabQuietly(session);
-        await setSession(null);
-        return;
-      }
-      if (!isManagedPortalTab(session, tabId) || session.closingPortalTab) return;
-      if (session.portalTabId === tabId) {
+      if (session.portalTabId === tabId && !session.closingPortalTab) {
         session.portalTabId = null;
-        await closeExtraTabsQuietly(session);
-        if (session.mode === 'single') {
-          const job = currentJobOf(session);
-          await setSession(null);
-          if (job) {
-            notifyBondBuddy(session.bondBuddyTabId, {
-              type: 'CAPTURE_CANCELLED',
-              jobId: job.jobId,
-              reason: 'portal_tab_closed',
-            });
-          }
-          return;
-        }
-        // User manually closed the portal tab with ×: stop cleanly and NEVER respawn another tab.
-        for (let i = session.currentIndex; i < session.jobs.length; i += 1) {
-          const remainingJob = session.jobs[i];
-          session.skippedCount = (session.skippedCount || 0) + 1;
-          notifyBondBuddy(session.bondBuddyTabId, {
-            type: 'BATCH_ITEM_SKIPPED',
-            batchId: session.batchId,
-            jobId: remainingJob.jobId,
-            reason: 'portal_tab_closed',
-          });
-        }
-        const summary = {
-          type: 'BATCH_DONE',
-          batchId: session.batchId,
-          completedCount: session.completedCount || 0,
-          skippedCount: session.skippedCount || 0,
-          completedAt: new Date().toISOString(),
-        };
+        await finishCurrentItemAndAdvance(session, 'portal_tab_closed');
+      } else if (session.bondBuddyTabId === tabId) {
         await setSession(null);
-        notifyBondBuddy(session.bondBuddyTabId, summary);
-      } else {
-        session.extraTabIds = (session.extraTabIds || []).filter((id) => id !== tabId);
-        await setSession(session);
       }
-    });
+    })();
   });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
 
     if (message.type === 'START_CAPTURE' || message.type === 'START_BATCH_CAPTURE') {
-      void withSessionLock(async () => {
+      void (async () => {
         const senderTab = sender.tab;
         if (!senderTab || typeof senderTab.id !== 'number') {
           sendResponse({ ok: false, error: '无法定位 BondBuddy 页面标签。' });
@@ -511,7 +371,6 @@
 
         const previous = await getSession();
         if (previous) {
-          await closePortalTabQuietly(previous);
           if (previous.mode === 'batch') {
             notifyBondBuddy(previous.bondBuddyTabId, {
               type: 'BATCH_CANCELLED',
@@ -540,9 +399,7 @@
           bondBuddyTabId: senderTab.id,
           bondBuddyWindowId: senderTab.windowId,
           portalTabId: null,
-          extraTabIds: [],
           autoFillAttempted: false,
-          userIntervened: Boolean(jobs[0].requiresCooperation),
           captureCount: 0,
           lastUrl: jobs[0].url,
           closingPortalTab: false,
@@ -557,12 +414,12 @@
             error: error && error.message ? String(error.message) : '打开官网标签页失败。',
           });
         }
-      });
+      })();
       return true;
     }
 
     if (message.type === 'CANCEL_CAPTURE' || message.type === 'CANCEL_BATCH_CAPTURE') {
-      void withSessionLock(async () => {
+      void (async () => {
         const session = await getSession();
         if (!session) {
           sendResponse({ ok: true });
@@ -587,24 +444,20 @@
           }
         }
         sendResponse({ ok: true });
-      });
+      })();
       return true;
     }
 
     if (message.type === 'ASSIST_STATUS' || message.type === 'ASSIST_NEEDS_HUMAN') {
-      void withSessionLock(async () => {
+      void (async () => {
         const session = await getSession();
         const job = currentJobOf(session);
-        if (!session || !job || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) return;
+        if (!session || !job || !sender.tab || sender.tab.id !== session.portalTabId) return;
         if (message.stage === 'autofilled' && !session.autoFillAttempted) {
           session.autoFillAttempted = true;
           await setSession(session);
         }
         if (message.type === 'ASSIST_NEEDS_HUMAN') {
-          if (!session.userIntervened) {
-            session.userIntervened = true;
-            await setSession(session);
-          }
           await focusTab(sender.tab.id, sender.tab.windowId);
         }
         const payload = {
@@ -617,15 +470,15 @@
           message: typeof message.message === 'string' ? message.message : '',
         };
         notifyBondBuddy(session.bondBuddyTabId, payload);
-      });
+      })();
       return false;
     }
 
     if (message.type === 'ASSIST_CAPTURE_PAGE') {
-      void withSessionLock(async () => {
+      void (async () => {
         const session = await getSession();
         const job = currentJobOf(session);
-        if (!session || !job || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        if (!session || !job || !sender.tab || sender.tab.id !== session.portalTabId) {
           sendResponse({ ok: false, error: '当前没有进行中的核查任务。' });
           return;
         }
@@ -651,14 +504,14 @@
             error: error && error.message ? String(error.message) : '原生像素截屏失败。',
           });
         }
-      });
+      })();
       return true;
     }
 
     if (message.type === 'ASSIST_FINISH') {
-      void withSessionLock(async () => {
+      void (async () => {
         const session = await getSession();
-        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        if (!session || !sender.tab || sender.tab.id !== session.portalTabId) {
           sendResponse({ ok: false, error: '当前没有进行中的核查任务。' });
           return;
         }
@@ -668,27 +521,27 @@
         }
         sendResponse({ ok: true });
         await finishCurrentItemAndAdvance(session, null);
-      });
+      })();
       return true;
     }
 
     if (message.type === 'ASSIST_SKIP') {
-      void withSessionLock(async () => {
+      void (async () => {
         const session = await getSession();
-        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        if (!session || !sender.tab || sender.tab.id !== session.portalTabId) {
           sendResponse({ ok: true });
           return;
         }
         sendResponse({ ok: true });
         await finishCurrentItemAndAdvance(session, 'skipped_by_user');
-      });
+      })();
       return true;
     }
 
     if (message.type === 'ASSIST_CANCEL') {
-      void withSessionLock(async () => {
+      void (async () => {
         const session = await getSession();
-        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        if (!session || !sender.tab || sender.tab.id !== session.portalTabId) {
           sendResponse({ ok: true });
           return;
         }
@@ -712,7 +565,7 @@
           }
         }
         await focusTab(session.bondBuddyTabId, session.bondBuddyWindowId);
-      });
+      })();
       return true;
     }
 

@@ -106,8 +106,9 @@ export function friendlyError(error: unknown, operation: ErrorOperation = 'actio
     case 'INPUT_REQUIRED': return error.details.sourceProspectusRequired ? SOURCE_PROSPECTUS_REQUIRED_MESSAGE : error.details.updateFinancialMaterialsRequired ? UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE : error.details.materialInputIssues?.length
       ? `${error.details.materialInputIssues.map(issue => issue.message).join(' ')} 补齐后请重新点击生成。`
       : `本次输入尚未满足执行条件，请核对项目材料；仍无法继续时联系支持。${reference}`;
+    case 'MATERIAL_XLS_CONVERSION_FAILED': return `旧版 Excel 自动转换或数据核对未通过。请用 Excel 或 WPS 打开原文件，另存为 .xlsx 后重新上传；请勿仅修改后缀。${reference}`;
     case 'MATERIAL_CONVERSION_FAILED': return `旧版 Word 自动转换未完成。请用 Word 或 WPS 打开文件，另存为 .docx 后重新上传；请勿仅修改后缀。${reference}`;
-    case 'MATERIAL_ENCRYPTED': return `服务器无法读取加密文件。请提供未加密的副本；旧版 Word 可用 Word 或 WPS 打开并另存为 .docx 后上传。${reference}`;
+    case 'MATERIAL_ENCRYPTED': return `服务器无法读取加密文件。请提供未加密的副本。${reference}`;
     case 'MATERIAL_UNREADABLE': return `材料尚未满足当前处理条件，请保留原文件并核对材料状态。${reference}`;
     case 'CAPABILITY_NOT_READY': return `这项功能暂未开放，请联系支持。${reference}`;
     case 'CREDITS_INSUFFICIENT': return '积分不足，本次任务尚未开始。请通过原任务入口补足积分后继续。';

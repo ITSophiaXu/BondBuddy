@@ -189,7 +189,10 @@ const MULTI_PAGE_SITE_IDS = new Set(['baidu', 'baidu-negative', 'judgments']);
  * Direct search-entry URLs for portals whose root homepage is a news portal that requires
  * an extra navigation step before reaching the official search & CAPTCHA page.
  */
-function resolveExtensionEntryUrl(siteId: string, rawUrl: string): string {
+function resolveExtensionEntryUrl(siteId: string, rawUrl: string, query: string): string {
+  if (siteId === 'baidu-negative' || siteId === 'baidu') {
+    return `https://www.baidu.com/s?wd=${encodeURIComponent(query)}`;
+  }
   if (siteId === 'mofcom') {
     try {
       const parsed = new URL(rawUrl);
@@ -224,7 +227,8 @@ export function buildIntegrityExtensionJob(
   const subjectName = subject.name.trim();
   const siteId = site.id.trim();
   const siteName = site.name.trim();
-  const url = resolveExtensionEntryUrl(siteId, (options.url ?? site.links[0]?.url ?? '').trim());
+  const query = site.queryTerms?.length ? [subjectName, ...site.queryTerms].join(' ') : subjectName;
+  const url = resolveExtensionEntryUrl(siteId, (options.url ?? site.links[0]?.url ?? '').trim(), query);
   if (!subjectName) throw new Error('核查对象名称不能为空。');
   if (!siteId || !siteName) throw new Error('核查网站信息不完整。');
   if (!isHttpUrl(url)) throw new Error('核查网站链接无效。');
@@ -235,7 +239,7 @@ export function buildIntegrityExtensionJob(
     siteName,
     url,
     subjectName,
-    query: subjectName,
+    query,
     minPages: Number.isInteger(minPages) && minPages >= 1 && minPages <= 20 ? minPages : 1,
     requiresCooperation: isCaptchaOrLoginSite(siteId),
   };

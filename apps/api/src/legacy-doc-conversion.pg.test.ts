@@ -15,8 +15,10 @@ import {runUploadConfirmationOnce,claimUploadConfirmation,processUploadConfirmat
 import {runStorageLifecycle} from './storage-lifecycle.js';
 import {isolatedTestDatabase} from './test-database.js';
 import {reservedSpoolBytes} from './upload-spool.js';
+import {forwardLogs,type LogRecord} from './log-ops.js';
+import {gateState} from './evidence-gate.js';
 const connection=await isolatedTestDatabase(undefined,'legacy-doc-conversion'),storage=process.env.BB_TEST_AZURITE_CONNECTION_STRING;
-const options={skip:!connection||!storage},execute=promisify(execFile),DOC='application/msword',DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const options={skip:!connection||!storage},execute=promisify(execFile),DOC='application/msword',DOCX='application/vnd.openxmlformats-officedocument.wordprocessingml.document',XLS='application/vnd.ms-excel',XLSX='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const python=process.env.BB_LEGACY_DOC_PYTHON??'python3';let sample:Promise<Buffer>|undefined;
 async function docSample(){return sample??=(async()=>{
  const dir=await mkdtemp(join(tmpdir(),'bb-synthetic-word-'));
@@ -33,9 +35,10 @@ async function fixture(kind='update'){
  if(kind==='update')await pool.query("UPDATE bb_projects SET update_details=jsonb_build_object('authoring_mode','unified_v1') WHERE id=$1",[id]);
  const upload=async(bytes:Buffer,filename='original.doc',role='historical',direct=false)=>{
   if(direct)blobs.createUploadUrl=async()=> 'https://storage.example.test/scoped-ticket';
-  const declaration={...(kind==='generation'?{conversion_target:'docx' as const}:{}),filename,media_type:DOC,byte_size:bytes.length,sha256:digest(bytes),role};
+  const media=/\.xls$/i.test(filename)?XLS:DOC;
+  const declaration={...(kind==='generation'?{conversion_target:(media===XLS?'xlsx':'docx') as 'docx'|'xlsx'}:{}),filename,media_type:media,byte_size:bytes.length,sha256:digest(bytes),role};
   const created=await send('POST',base+'/materials/uploads',declaration,direct?{[UPLOAD_TRANSPORT_HEADER]:DIRECT_UPLOAD_TRANSPORT}:{});assert.equal(created.statusCode,201,created.body);const ticket=created.json(),row=(await pool.query('SELECT * FROM bb_uploads WHERE id=$1',[ticket.upload_id])).rows[0];
-  if(direct)await blobs.put(row.object_key,bytes,DOC);else{const put=await send('PUT',ticket.upload_url,bytes);assert.equal(put.statusCode,204,put.body);}
+  if(direct)await blobs.put(row.object_key,bytes,media);else{const put=await send('PUT',ticket.upload_url,bytes);assert.equal(put.statusCode,204,put.body);}
   return {declaration,completion:{sha256:declaration.sha256,byte_size:bytes.length},path:base+'/materials/uploads/'+ticket.upload_id+'/complete',ticket,key:row.object_key};
  };
  return {pool,owner,blobs,id,base,send,upload,foreign:()=>actor='foreign-doc-owner',reopen:async()=>{const old=app;app=createServer(settings);await old.close();},close:async()=>{await app.close();await pool.end();await BlobServiceClient.fromConnectionString(storage!).getContainerClient(container).deleteIfExists();}};
@@ -143,5 +146,31 @@ test('expired conversion lease cannot adopt; the replacement lease safely resume
   const u=await f.upload(await docSample());await f.send('POST',u.path,u.completion);const lease=await claimUploadConfirmation(f.pool,1);assert.ok(lease);const read=f.blobs.readToFile!;let delayed=false;
   f.blobs.readToFile=async(...args)=>{if(!delayed){delayed=true;await new Promise(r=>setTimeout(r,1200));}return read(...args);};assert.equal(await processUploadConfirmation(f.pool,f.blobs,lease),'lease_lost');f.blobs.readToFile=read;
   assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions WHERE owner_user_id=$1',[f.owner])).rows[0].n,0);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'completed');assert.equal((await f.send('POST',u.path,u.completion)).statusCode,200);
+ }finally{await f.close();}
+});
+
+let xlsFixture:Promise<Buffer>|undefined;
+async function xlsSample(){return xlsFixture??=(async()=>{const dir=await mkdtemp(join(tmpdir(),'bb-xls-fixture-'));try{const file=join(dir,'source.xls');await execute(python,['-c',"import xlwt,sys;w=xlwt.Workbook();s=w.add_sheet('Financials');s.write_merge(0,0,0,1,'Synthetic 2026 financials');s.write(1,0,'Cash');s.write(1,1,12345.67);s.write(2,1,-0.01);d=w.add_sheet('Details');d.visibility=1;d.write(0,0,'00123');w.save(sys.argv[1])",file]);return await readFile(file);}finally{await rm(dir,{recursive:true,force:true});}})();}
+for(const kind of ['update','qa','generation'])for(const direct of [false,true])test('XLS becomes verified XLSX with original receipt and download '+kind+' '+direct,options,async()=>{
+ const f=await fixture(kind);try{const bytes=await xlsSample(),u=await f.upload(bytes,'financials.XLS','other',direct);const pending=await f.send('POST',u.path,u.completion);assert.equal(pending.statusCode,202);assert.equal(pending.json().processing_stage,'converting');assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions')).rows[0].n,0);await f.reopen();const m=await finish(f,u);assert.equal(m.filename,'financials.xlsx');assert.equal(m.media_type,XLSX);assert.equal(m.source_document.media_type,XLS);assert.equal(m.source_document.converter_version,'legacy-xlsx-v1');assert.equal(m.source_document.sha256,digest(bytes));assert.equal(Object.hasOwn(m.source_document,'object_key'),false);assert.equal(materialUploadReceiptMatches(u.declaration,m),true);assert.equal(digest((await f.send('GET',f.base+'/materials/'+m.material_id+'/original')).rawPayload),digest(bytes));const download=await f.send('GET',f.base+'/materials/'+m.material_id+'/download');assert.equal(digest(download.rawPayload),m.sha256);const dir=await mkdtemp(join(tmpdir(),'bb-read-xlsx-'));try{const path=join(dir,'output.xlsx');await writeFile(path,download.rawPayload);await execute(python,['-c',"from openpyxl import load_workbook;import sys;w=load_workbook(sys.argv[1],data_only=True);assert w['Financials']['B2'].value==12345.67;assert w['Financials']['B3'].value==-0.01;assert w['Details']['A1'].value=='00123';assert w['Details'].sheet_state=='hidden'",path]);}finally{await rm(dir,{recursive:true,force:true});}assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_runs')).rows[0].n,0);assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_model_call_attempts')).rows[0].n,0);
+ }finally{await f.close();}
+});
+test('renamed duplicate XLS reuses canonical bytes and source pins survive until final live copy is deleted',options,async()=>{const f=await fixture();try{const bytes=await xlsSample(),a=await f.upload(bytes,'first.xls','other'),first=await finish(f,a),b=await f.upload(bytes,'renamed.xls','other'),again=await finish(f,b);assert.equal(first.material_id,again.material_id);assert.equal(materialUploadReceiptMatches(b.declaration,again),true);const row=(await f.pool.query('SELECT source_document FROM bb_material_versions WHERE id=$1',[first.material_id])).rows[0];assert.equal((await f.pool.query('SELECT bb_material_source_bytes_pinned($1,$2) pinned',[f.owner,row.source_document.object_key])).rows[0].pinned,true);await f.pool.query('UPDATE bb_material_versions SET deleted_at=now() WHERE id=$1',[first.material_id]);assert.equal((await f.pool.query("SELECT count(*)::int n FROM bb_storage_tombstones WHERE object_kind='material_source' AND object_key=$1",[row.source_document.object_key])).rows[0].n,1);}finally{await f.close();}});
+test('invalid XLS fails durably with Excel guidance without adopting any material or changing a QA draft',options,async()=>{const f=await fixture('qa');try{const before=(await f.send('GET',f.base+'/qa')).json(),u=await f.upload(Buffer.from('not a workbook'),'invalid.xls','other');assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'failed');await f.reopen();const error=await f.send('POST',u.path,u.completion);assert.equal(error.statusCode,422);assert.equal(error.json().code,'MATERIAL_XLS_CONVERSION_FAILED');assert.match(error.json().message,/Excel.*\.xlsx/);assert.deepEqual((await f.send('GET',f.base+'/qa')).json().draft,before.draft);assert.equal((await f.pool.query('SELECT count(*)::int n FROM bb_material_versions')).rows[0].n,0);}finally{await f.close();}});
+
+test('XLS rejection events pass the strict ops log consumer without pausing the evidence gate',options,async()=>{
+ const f=await fixture('qa');try{
+  const u=await f.upload(Buffer.from('synthetic invalid workbook'),'invalid.xls','other');
+  assert.equal((await f.send('POST',u.path,u.completion)).statusCode,202);
+  assert.equal(await runUploadConfirmationOnce(f.pool,f.blobs),'failed');
+  const rejected=await f.send('POST',u.path,u.completion);assert.equal(rejected.statusCode,422);assert.equal(rejected.json().code,'MATERIAL_XLS_CONVERSION_FAILED');
+  const events:LogRecord[]=[];
+  for(let i=0;i<10;i++){
+   const forwarded=await forwardLogs(f.pool,{name:'synthetic_xls_ops',deliver:async rows=>{events.push(...rows);}},{batchSize:500});
+   assert.equal(forwarded.failed,0);if(!forwarded.claimed)break;
+  }
+  assert.ok(events.some(r=>(r.event.error as {code?:string}|null)?.code==='MATERIAL_XLS_CONVERSION_FAILED'));
+  assert.equal((await f.pool.query("SELECT count(*)::int n FROM bb_outbox WHERE aggregate_type='observability' AND delivered_at IS NULL")).rows[0].n,0);
+  assert.equal((await gateState(f.pool)).state,'open');
  }finally{await f.close();}
 });

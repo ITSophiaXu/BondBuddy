@@ -6,13 +6,14 @@ export class InvalidUploadFileError extends UserFacingError {}
 export function uploadNeedsReplacement(error: unknown): boolean {
   if (error instanceof InvalidUploadFileError) return true;
   if (!(error instanceof ApiError)) return false;
-  return ['MATERIAL_FORMAT_UNSUPPORTED','MATERIAL_CONTENT_MISMATCH','MATERIAL_ENCRYPTED','MATERIAL_CONVERSION_FAILED'].includes(error.code)
+  return ['MATERIAL_FORMAT_UNSUPPORTED','MATERIAL_CONTENT_MISMATCH','MATERIAL_ENCRYPTED','MATERIAL_CONVERSION_FAILED','MATERIAL_XLS_CONVERSION_FAILED'].includes(error.code)
     || error.code === 'MATERIAL_UNREADABLE' && ['size_limit','encrypted_content','content_mismatch','unsupported_content','structure_invalid','external_link_invalid','scanned_pdf'].includes(String(error.details.uploadReason));
 }
 
 export function uploadErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return friendlyError(error, 'save');
   const reference = errorReference(error);
+  if(error.code==='MATERIAL_XLS_CONVERSION_FAILED')return `旧版 Excel 自动转换或数据核对未通过。请用 Excel 或 WPS 打开原文件，另存为 .xlsx 后重新上传；请勿仅修改后缀。${reference}`;
   if(error.code==='MATERIAL_CONVERSION_FAILED')return `旧版 Word 自动转换未完成。请用 Word 或 WPS 打开文件，另存为 .docx 后重新上传；请勿仅修改后缀。${reference}`;
   if (error.code === 'MATERIAL_UNREADABLE') {
     switch (error.details.uploadReason) {

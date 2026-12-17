@@ -103,9 +103,9 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 ENV BB_RELEASE_SHA=${BB_RELEASE_SHA} HOST=0.0.0.0 PORT=3000 BB_UPLOAD_SPOOL_DIR=/var/lib/bondbuddy/upload-spool PATH=/opt/template-preview/bin:$PATH
 # The API renders only allowlisted derivatives. Keep its Python dependencies
 # independent of the model/worker runtime and never render an original directly.
-RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv libreoffice-writer fonts-noto-cjk \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv libreoffice-writer libreoffice-calc fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build --chown=root:root /app/python/bondbuddy_template_preview.py /app/python/bondbuddy_template_redaction.py /app/python/bondbuddy_legacy_doc.py /app/python/template-preview-requirements.txt ./python/
+COPY --from=build --chown=root:root /app/python/bondbuddy_template_preview.py /app/python/bondbuddy_template_redaction.py /app/python/bondbuddy_legacy_doc.py /app/python/bondbuddy_legacy_xls.py /app/python/template-preview-requirements.txt ./python/
 RUN python3 -m venv /opt/template-preview && /opt/template-preview/bin/pip install --no-cache-dir -r python/template-preview-requirements.txt
 # Disk-backed upload spool (compose mounts a volume here); a fresh named volume inherits this owner.
 RUN mkdir -p /var/lib/bondbuddy/upload-spool && chown node:node /var/lib/bondbuddy/upload-spool && chmod 0700 /var/lib/bondbuddy/upload-spool
@@ -134,7 +134,7 @@ ENV BB_RELEASE_SHA=${BB_RELEASE_SHA} PATH=/opt/venv/bin:$PATH \
     TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata
 # Bookworm OCR engine and language data are pinned independently; osd is used on every page.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 python3-venv ca-certificates util-linux libreoffice-writer fonts-noto-cjk \
+      python3 python3-venv ca-certificates util-linux libreoffice-writer libreoffice-calc fonts-noto-cjk \
       xvfb xauth x11-utils openbox dbus-x11 xfdesktop4 xfce4-panel wmctrl scrot \
       tesseract-ocr=5.3.0-2 \
       tesseract-ocr-eng=1:4.1.0-2 \

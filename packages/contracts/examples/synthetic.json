@@ -98,10 +98,22 @@
       "value": { "filename": "legacy.doc", "media_type": "application/msword", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "role": "historical" }
     },
     {
-      "name": "invalid-unsupported-xls-request",
+      "name": "legacy-xls-conversion-request",
+      "schema": "UploadCreateRequest",
+      "valid": true,
+      "value": { "filename": "legacy.xls", "media_type": "application/vnd.ms-excel", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "role": "audit" }
+    },
+    {
+      "name": "invalid-xls-historical-request",
       "schema": "UploadCreateRequest",
       "valid": false,
-      "value": { "filename": "legacy.xls", "media_type": "application/vnd.ms-excel", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "role": "audit" }
+      "value": { "filename": "legacy.xls", "media_type": "application/vnd.ms-excel", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "role": "historical" }
+    },
+    {
+      "name": "converted-xls-material-receipt",
+      "schema": "MaterialResponse",
+      "valid": true,
+      "value": { "material_id": "material-xlsx", "material_version": 1, "upload_id": "upload-xls", "role": "audit", "filename": "legacy.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "byte_size": 1800, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "state": "persisted", "persisted_at": "2026-12-17T00:00:00Z", "error": null, "source_document": { "filename": "legacy.xls", "media_type": "application/vnd.ms-excel", "byte_size": 1200, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "converter_version": "legacy-xlsx-v1" } }
     },
     {
       "name": "invalid-macro-document-request",
@@ -251,7 +263,7 @@
       "schema": "Error",
       "valid": true,
       "http_status": 415,
-      "value": { "code": "MATERIAL_FORMAT_UNSUPPORTED", "message": "请转换旧版 DOC/XLS 或宏文档并提供可读副本。", "retryable": false, "field_errors": [{ "field": "media_type", "code": "UNSUPPORTED_FORMAT", "message": "当前只接受列出的普通材料格式。" }], "correlation_id": "corr-format" }
+      "value": { "code": "MATERIAL_FORMAT_UNSUPPORTED", "message": "暂不支持宏文档，请提供不含宏的可读副本。", "retryable": false, "field_errors": [{ "field": "media_type", "code": "UNSUPPORTED_FORMAT", "message": "当前只接受列出的普通材料格式。" }], "correlation_id": "corr-format" }
     },
     {
       "name": "encrypted-material-422",
