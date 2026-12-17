@@ -20,6 +20,7 @@ docs/testing/*
 !docs/PROJECT-FILES-ARCHITECTURE.md
 !docs/product-decisions/
 docs/product-decisions/*
+!docs/product-decisions/2026-12-17-confirmed-source-type.md
 !docs/product-decisions/2026-12-07-update-scope-and-coming-soon.md
 !docs/product-decisions/2026-11-07-project-qa-direct-answer.md
 !docs/product-decisions/2026-11-05-latest-financial-window.md
