@@ -1,3 +1,5 @@
+import {nafmiiMaterialIssue} from '@bondbuddy/contracts';
+import {renderNafmiiMaterialGuidance} from './nafmii-update-fields';
 import {AdminBehaviorPage} from './admin-behavior';
 import {installBehaviorTelemetry,trackBehaviorPage,resetBehaviorTelemetry} from './behavior-telemetry';
 import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS, legacyOfficeUploadMessage } from '@bondbuddy/contracts';
@@ -656,7 +658,7 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
       <div class="form-actions"><button data-telemetry-id="main.button-045" id="save-draft" class="button secondary" type="submit" disabled>保存修改</button><span class="muted" id="saved-time">${esc(date(project.updated_at))} 保存</span></div></section><div class="form-footer"><a data-telemetry-id="main.a-046" href="#tasks">查看任务进度与结果</a><button data-telemetry-id="main.button-047" id="continue-materials" type="button" class="btn primary">保存并继续 ${prototypeIcon('arrow')}</button></div></form>
       <div id="workspace-materials" ${step === 'details' ? 'hidden' : ''}><div id="business-handoff"></div>
         <div class="project-strip"><span>${prototypeIcon('file')}<span data-update-mode-label>全文更新</span></span><button data-telemetry-id="main.button-048" id="edit-project-details" class="text-btn" type="button">编辑项目信息</button><span id="workspace-material-count">正在读取材料…</span></div>
-        <div id="workspace-progress"></div><div id="prospectus-panel"></div>
+        <div id="workspace-progress"></div><div id="nafmii-input-material-guide">${project.market==='nafmii'?renderNafmiiMaterialGuidance(value.update_details!):''}</div><div id="prospectus-panel"></div>
     <details id="project-materials-details" class="project-materials-details" open><summary data-telemetry-id="main.summary-049">项目信息与材料 <span id="materials-state-label">开始编制前可补充</span></summary><section class="panel materials-panel" aria-labelledby="materials-title"><div class="panel-heading materials-heading"><div><h2 id="materials-title">提供项目材料</h2><p class="muted" id="materials-state-description">请在开始编制前补齐材料；开始后材料锁定，仅可查看。</p><p class="muted material-upload-guidance">按分区添加材料。单份不超过 100 MB，每个项目最多 60 份、合计 500 MB。相同分区重复上传相同内容会复用已保存版本。</p></div><button data-telemetry-id="main.button-050" class="button secondary" type="button" data-refresh-materials>刷新已保存材料</button></div>
     <aside class="authoring-preparation-guide" data-authoring-preparation-guide hidden aria-label="准备本轮材料与要求"><strong data-authoring-preparation-title hidden>准备下一轮募集书</strong><div data-next-authoring-summary hidden></div></aside>
     <p id="material-recovery-status" class="material-recovery-status" role="status"></p><fieldset id="material-editing" aria-label="项目材料" disabled><div id="material-partitions">${renderMaterialPartitions(project.project_id)}</div></fieldset>
@@ -829,6 +831,7 @@ function roleLabel(role: UploadRole) {
 }
 
 function roleGuidance(role: UploadRole) {
+  if (role === 'guarantorMaterials' && draft?.fields.market === 'nafmii' && draft.fields.update_details.nafmii_update?.version === 'nafmii-update-v2' && draft.fields.update_details.nafmii_update.plan.has_guarantee) return '本期有担保：必须提供担保人本报告期审计报告（含附注），可补充评级及资质材料。';
   const guidance = OPTIONAL_MATERIAL_GUIDANCE[role];
   if (guidance) return `选填 · ${guidance.hint}`;
   if (role === 'historical') return '选填：同企业、母公司、子公司或相似业务企业原稿。仅支持 Word（.docx）。';
@@ -936,6 +939,8 @@ function renderUploadRow(upload: LocalUpload) {
 }
 
 function renderMaterialPartitions(projectId: string) {
+  const n = draft?.fields.update_details.nafmii_update;
+  const needsGuarantor = draft?.fields.market === 'nafmii' && n?.version === 'nafmii-update-v2' && n.plan.has_guarantee === true;
   const seen = new Set<string>();
   const uploads = (localUploads.get(projectId) ?? []).filter(upload => {
     if(upload.material&&prospectusPanel?.inactive.has(upload.material.material_id))return false;
@@ -950,7 +955,7 @@ function renderMaterialPartitions(projectId: string) {
     {label:'原稿信息与格式',roles:M1_MATERIAL_PARTITIONS[0].roles,primary:[]},
     {label:'审计报告 / 财务报表及附注',roles:M1_MATERIAL_PARTITIONS[1].roles,primary:['audit']},
     {label:'募投项目与权证材料（选填）',roles:M1_MATERIAL_PARTITIONS[2].roles,primary:['fundUse']},
-    {label:'债务、授信与担保（选填）',roles:M1_MATERIAL_PARTITIONS[4].roles,primary:['debt','bankFacilities','guarantee','collateralMaterials'],optional:true},
+    {label:needsGuarantor?'债务、授信与担保（含条件必需材料）':'债务、授信与担保（选填）',roles:M1_MATERIAL_PARTITIONS[4].roles,primary:['debt','bankFacilities','guarantee','collateralMaterials',...(needsGuarantor?['guarantorMaterials' as const]:[])],optional:true},
     {label:'公司、经营与信用（选填）',roles:[...M1_MATERIAL_PARTITIONS[5].roles,...M1_MATERIAL_PARTITIONS[3].roles].filter(role=>role.code!=='other'),primary:['governance','corporate','business','rating'],optional:true},
     {label:'其他补充材料（选填）',roles:M1_MATERIAL_PARTITIONS[5].roles.filter(role=>role.code==='other'),primary:['other'],optional:true}
   ];
@@ -958,7 +963,7 @@ function renderMaterialPartitions(projectId: string) {
     // Keep saved secondary-role files and source declarations accessible without
     // exposing duplicate upload pickers or empty subtype sections.
     const roles = partition.roles.filter(role => partition.primary.includes(role.code) || uploads.some(upload => upload.role === role.code) || materials.some(material => material.role === role.code));
-    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">按实际情况提供，未上传这些可选材料也可继续编制。</p><p class="optional-material-formats" id="material-formats-${index}">${OPTIONAL_MATERIAL_FORMATS}</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
+    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">${needsGuarantor&&index===3?'本期有担保，请提供担保人本报告期审计报告（含附注）；其余材料按实际情况补充。':'按实际情况提供，未上传这些可选材料也可继续编制。'}</p><p class="optional-material-formats" id="material-formats-${index}">${OPTIONAL_MATERIAL_FORMATS}</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
     const role = {...rawRole,label:OPTIONAL_MATERIAL_GUIDANCE[rawRole.code]?.label ?? rawRole.label};
     const canAdd = partition.primary.includes(role.code);
     const roleUploads = uploads.filter(upload => upload.role === role.code);
@@ -983,12 +988,14 @@ function projectMaterialReadiness(projectId: string) {
     : recovery?.state !== 'ready' ? '正在读取已保存材料…'
     : draft?.fields.update_details.authoring_mode === 'unified_v1' && !hasAuthoringSource(confirmedMaterials(projectId), Boolean(projectExecution?.inheritsResultFormat || prospectusPanel?.state?.versions.some(v => v.version_id === prospectusPanel?.state?.current_version_id && v.origin === 'generated'))) ? SOURCE_PROSPECTUS_REQUIRED_MESSAGE
     : draft?.project.kind === 'update' && !hasUpdateFinancialMaterials(confirmedMaterials(projectId)) ? UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE
-    : materialProcessing?.block(confirmedMaterials(projectId)) || '';
+    : nafmiiMaterialIssue(draft?.fields.market??null,draft?.fields.update_details.nafmii_update,confirmedMaterials(projectId)) || materialProcessing?.block(confirmedMaterials(projectId)) || '';
   return {ready: !message, message};
 }
 
 function syncProjectExecution(projectId: string) {
   if (!isCurrentProjectWorkspace(projectId)) return;
+  const guide=document.querySelector<HTMLElement>('#nafmii-input-material-guide');
+  if(guide&&draft){const html=draft.fields.market==='nafmii'?renderNafmiiMaterialGuidance(draft.fields.update_details):'';if(guide.innerHTML!==html)guide.innerHTML=html;}
   const materials = confirmedMaterials(projectId), readiness = projectMaterialReadiness(projectId);
   const count = document.querySelector('#workspace-material-count'); if (count) count.textContent = `${materials.length} 份已保存材料`;
   projectExecution?.sync(materials, readiness.ready, readiness.message);
@@ -1006,6 +1013,8 @@ function updateMaterialWorkspace(projectId: string) {
       const partition = list.querySelectorAll('.material-partition')[index];
       if (!partition) return;
       partition.toggleAttribute('hidden', fresh.hasAttribute('hidden'));
+      const title=partition.querySelector('h3'),freshTitle=fresh.querySelector('h3');if(title&&freshTitle)title.textContent=freshTitle.textContent;
+      const help=partition.querySelector('.optional-material-help'),freshHelp=fresh.querySelector('.optional-material-help');if(help&&freshHelp)help.textContent=freshHelp.textContent;
     });
     const groups = list.querySelectorAll('.material-role-list');
     template.content.querySelectorAll('.material-role-list').forEach((desired, index) => {

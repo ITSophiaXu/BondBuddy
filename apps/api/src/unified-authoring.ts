@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SourceProspectus, UpdateDetails, ProjectMessageSetPin, Market, Offering, FormatTemplatePin, SourceFormatPolicy, UnifiedAuthoringInput, ProspectusVersions } from '@bondbuddy/contracts';
-import { resolveNafmiiUpdate, isMarketOffering, sourceProspectusInputGaps, sourceProspectusUpdateScopeIssues, recommendFormatTemplate, sameFormatTemplate, hasAuthoringSource, SOURCE_PROSPECTUS_REQUIRED_MESSAGE, type SourceMaterialPin, type SourceUpdateTarget } from '@bondbuddy/contracts';
+import { currentNafmiiInputIssue, nafmiiMaterialIssue, resolveNafmiiUpdate, isMarketOffering, sourceProspectusInputGaps, sourceProspectusUpdateScopeIssues, recommendFormatTemplate, sameFormatTemplate, hasAuthoringSource, SOURCE_PROSPECTUS_REQUIRED_MESSAGE, type SourceMaterialPin, type SourceUpdateTarget } from '@bondbuddy/contracts';
 import type { PoolClient } from 'pg';
 import { nafmiiMtnDraftRulePack, nafmiiMtnChapterTemplate, nafmiiCpDraftRulePack, nafmiiCpChapterTemplate, nafmiiScpDraftRulePack, nafmiiScpChapterTemplate } from '@bondbuddy/domain';
 import { conflict, digest, missing, Problem } from './data.js';
@@ -85,6 +85,8 @@ export async function lockUnifiedAuthoring(project: { market: Market | null; off
       throw conflict('INPUT_REVISION_CONFLICT', 'Source declaration does not match selected material version');
     sources.push(structuredClone(source));
   }
+  const required = currentNafmiiInputIssue(project.market, project.update_details) || nafmiiMaterialIssue(project.market, project.update_details.nafmii_update, materials);
+  if (required) throw new Problem(422, 'INPUT_REQUIRED', required);
   const decision = resolveNafmiiUpdate(project.market, project.update_details);
   if (decision.message) throw new Problem(422, 'INPUT_REQUIRED', decision.message);
   const knowledge = await loadAuthoringKnowledge(project);

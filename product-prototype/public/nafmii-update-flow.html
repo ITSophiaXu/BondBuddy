@@ -2,8 +2,9 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>交易商协会更新范围 · BondBuddy</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="../../apps/web/src/update-form.css"><style>body{padding:24px;background:#fff}main{max-width:1000px;margin:auto}.field-hint{line-height:1.6}</style></head>
 <body><main><form class="update-form"><h1>交易商协会募集书更新</h1><p>沿用项目信息页，在最新报告期后补充以下选项。手动选择，即时显示更新范围。</p><div id="nafmii-prototype"></div></form></main>
 <script type="module">
+import {emptyNafmiiUpdate} from '../../node_modules/@bondbuddy/contracts/dist/index.js';
 import {nafmiiUpdateFields,readNafmiiUpdate,syncNafmiiUpdate} from '../../apps/web/src/nafmii-update-fields.ts';
-const form=document.querySelector('form');let value={market:'nafmii',update_details:{reporting_cutoff:'2026-09-30',nafmii_update:{version:'nafmii-update-v1',project_stage:'approved_issued',financial_update:'interim',latest_baseline_confirmed:true}}};
+const form=document.querySelector('form');let value={market:'nafmii',update_details:{reporting_cutoff:'2026-09-30',nafmii_update:{...emptyNafmiiUpdate(),project_stage:'filing',update_mode:'chapter_eight',latest_baseline_confirmed:true}}};
 form.querySelector('#nafmii-prototype').innerHTML=nafmiiUpdateFields(value);syncNafmiiUpdate(form,value);
 form.addEventListener('change',()=>{value.update_details.nafmii_update=readNafmiiUpdate(form);syncNafmiiUpdate(form,value);});
 </script></body></html>

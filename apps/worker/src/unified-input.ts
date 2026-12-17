@@ -25,7 +25,7 @@ export type UnifiedManifest = Record<string, unknown> & { issuer_name: string; m
   materials: { material_id: string; material_version: number; role: string; sha256: string }[] };
 export type UnifiedRecord = Omit<DocumentParseRecord, 'extraction_method'> & { extraction_method: 'native_text' | 'ocr' };
 export type UnifiedMaterial = { pin: UnifiedManifest['materials'][number]; filename: string; mediaType: string; objectKey: string; records: UnifiedRecord[]; pending?: string[] };
-export type UnifiedInput = { manifest: UnifiedManifest; materials: UnifiedMaterial[]; requirements: string[] };
+export type UnifiedInput = { external_verification?: import('./nafmii-external-verification.js').NafmiiExternalReport; manifest: UnifiedManifest; materials: UnifiedMaterial[]; requirements: string[] };
 export class UnifiedInputPending extends Error {}
 
 /** Preserve the pre-format-policy source order for both authoring and its gate. */

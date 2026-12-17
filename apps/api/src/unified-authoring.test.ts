@@ -6,7 +6,7 @@ import { assertAuthoringSourceInformation, assertAuthoringSourceRequired, lockUn
 import { digest, publicProblem, Problem } from './data.js';
 import { SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR } from '@bondbuddy/contracts';
 import { lockReviewFileDelivery } from './review-file-knowledge.js';
-const manualDetails = () => ({...emptyUpdateDetails(), nafmii_update:{version:'nafmii-update-v1' as const,project_stage:'application' as const,financial_update:null,latest_baseline_confirmed:false}});
+const manualDetails = () => ({...emptyUpdateDetails(), nafmii_update:{version:'nafmii-update-v2' as const,project_stage:'application' as const,update_mode:'full' as const,latest_baseline_confirmed:false,plan:{is_innovative:null,innovation_type:null,has_guarantee:null,guarantor_name:null,guarantor_audit_confirmed:false,is_staged:null,tranche_details:null},agencies:{lead_underwriter:null,joint_underwriters:null,bookrunner:null,ongoing_manager:null,law_firm:null},external_checks:[]}});
 const messages={version:0,content_sha256:'0'.repeat(64),members:[],message_ids:[]} as ProjectMessageSetPin;
 test('new authoring requires a source, while verified previous results remain usable', () => {
   const financial = { material_id: 'financial', material_version: 1, sha256: 'a'.repeat(64), role: 'financial' };

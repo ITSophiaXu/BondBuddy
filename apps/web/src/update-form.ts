@@ -217,8 +217,9 @@ export function bindUpdateForm(form: HTMLFormElement, changed: (value: ProjectCr
   form.addEventListener('compositionend', emit);
   form.addEventListener('change', event => {
     const target = event.target as HTMLInputElement;
-    if (['nafmii_project_stage','nafmii_financial_update','reporting_year','reporting_quarter'].includes(target.name))
+    if (['nafmii_project_stage','nafmii_update_mode','reporting_year','reporting_quarter'].includes(target.name))
       form.querySelector<HTMLInputElement>('[name="nafmii_latest_baseline"]')!.checked = false;
+    if (target.name === 'nafmii_has_guarantee') form.querySelector<HTMLInputElement>('[name="nafmii_guarantor_audit_confirmed"]')!.checked = false;
     if (target.name === 'market') {
       const result = changeMarket(readUpdateForm(form), marketValue(target.value));
       const select = form.querySelector<HTMLSelectElement>('#offering')!;

@@ -35,3 +35,9 @@
 .update-form [data-nafmii-confirm] input{width:auto;flex:none;margin-top:3px;padding:0;accent-color:var(--green)}
 
 .update-form [data-nafmii-result]{grid-column:1/-1}
+
+.update-form .nafmii-input-section{grid-column:1/-1;border-top:1px solid var(--line);padding:12px 0}
+.update-form .nafmii-input-section>summary{cursor:pointer;font-size:14px;font-weight:600;line-height:1.8}
+.update-form .nafmii-checkbox{display:flex;align-items:flex-start;gap:8px;line-height:1.75}
+.update-form .nafmii-checkbox input{width:auto;flex:none;margin-top:3px;padding:0;accent-color:var(--green)}
+.update-form .nafmii-mode-help p{margin:8px 0}.update-form [data-nafmii-update] [hidden]{display:none!important}

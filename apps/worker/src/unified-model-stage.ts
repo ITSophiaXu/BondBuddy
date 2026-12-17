@@ -1,3 +1,4 @@
+import { collectNafmiiExternalVerification } from './nafmii-external-verification.js';
 import { nafmiiUpdateInstructions } from './nafmii-update-instructions.js';
 import { digest } from '@bondbuddy/api/data';
 import { withPerformanceSpan } from '@bondbuddy/api/performance-trace';
@@ -58,7 +59,7 @@ export function chunkEvidence(records: readonly Evidence[], maxChars = 18000, ma
   return chunks;
 }
 const promptInput = (input: UnifiedInput) => ({ target: { issuer_name: input.manifest.issuer_name, market: input.manifest.market, offering: input.manifest.offering, details: input.manifest.update_details },
-  requirements: input.requirements, sources: input.manifest.authoring.source_prospectuses,
+  ...(input.external_verification?{external_verification:input.external_verification}:{}), requirements: input.requirements, sources: input.manifest.authoring.source_prospectuses,
   knowledge: input.manifest.authoring.knowledge });
 function sourceContext(input: UnifiedInput, material: UnifiedMaterial) {
   const source = input.manifest.authoring.source_prospectuses.find(s => s.material_id === material.pin.material_id && s.material_version === material.pin.material_version && s.sha256 === material.pin.sha256);
@@ -212,6 +213,9 @@ export function unifiedModelGenerationStage(options: { model?: typeof codexModel
     try {
       const input = await withPerformanceSpan('unified.input.load',{},()=>(options.load ?? loadUnifiedInput)(ctx));
       if (input.manifest.authoring.review_revision) return await revisionModelPlan(ctx,input,input.manifest.authoring.review_revision,options);
+      const external=await collectNafmiiExternalVerification(ctx,input,{model:options.model,config:options.config});
+      if('outcome' in external)return external.outcome;
+      if(external.report)input.external_verification=external.report;
       // Short prompt IDs reduce repeated UUID/token overhead. Exact immutable source
       // identities are restored in the plan before Word generation and provenance storage.
       const anchors = new Map<string,string>();
@@ -235,6 +239,9 @@ export function unifiedModelGenerationStage(options: { model?: typeof codexModel
       for (const knowledge of input.manifest.authoring.knowledge) {
         allEvidence.add(knowledge.path);
         anchors.set(knowledge.path, `knowledge:${knowledge.path}@${knowledge.sha256}`);
+      }
+      for(const check of input.external_verification?.checks??[])for(const source of check.sources){
+        allEvidence.add(source.evidence_id);anchors.set(source.evidence_id,`external:${source.url}@${source.evidence_id}`);
       }
       const validRefs = (refs: unknown): refs is string[] => Array.isArray(refs) && refs.length > 0 && refs.every(r => typeof r === 'string' && allEvidence.has(r));
       const validBlock = (b:AuthoringBlock) => validRefs(b.evidence) && (b.kind === 'table' ? b.rows.length > 0 && b.rows.every(row => row.length === b.rows[0].length && row.length > 0) : b.text.trim() && b.rows.length === 0);

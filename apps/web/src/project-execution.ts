@@ -1,6 +1,6 @@
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
-import {resolveNafmiiUpdate, nafmiiUpdateLabel, int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
+import {currentNafmiiInputIssue, nafmiiMaterialIssue, resolveNafmiiUpdate, nafmiiUpdateLabel, int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 import {isAutomaticCharge} from './commerce';
 import {billingTaskRechargeHrefForRequest} from './billing-task-recovery';
 import {UserFacingError} from './user-facing-error.js';
@@ -346,8 +346,9 @@ export class ProjectExecution {
     }
     if (scopeIssue) return { reason: scopeIssue.message, sourceGap: { material_id: scopeIssue.material_id, missing: ['更新范围确认'] } };
     if (this.taskKind === 'update') {
-      const decision = resolveNafmiiUpdate(this.draft.fields.market, this.draft.fields.update_details);
-      if (decision.message) return {reason: decision.message};
+      const reason = currentNafmiiInputIssue(this.draft.fields.market, this.draft.fields.update_details)
+        || nafmiiMaterialIssue(this.draft.fields.market, this.draft.fields.update_details.nafmii_update, this.eligibleMaterials());
+      if (reason) return {reason};
     }
     if (this.taskKind === 'update' && !hasUpdateFinancialMaterials(this.eligibleMaterials())) return {reason:UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE};
     if (this.conversation.blockReason) return { reason: this.conversation.blockReason };
