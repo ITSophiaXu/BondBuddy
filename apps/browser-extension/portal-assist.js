@@ -134,12 +134,12 @@
 
   function findSubmitButton(input) {
     const scope = input.form || input.parentElement?.parentElement || document;
-    const primary = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')];
+    const primary = [...scope.querySelectorAll('button, input[type="submit"], input[type="image"], input[type="button"], [role="button"], a')];
     for (const btn of primary) {
       if (!isVisible(btn) || btn.closest(`#${HOST_ID}`)) continue;
-      const compact = compactText(`${btn.textContent || ''} ${btn.value || ''} ${btn.getAttribute('aria-label') || ''}`);
+      const compact = compactText(`${btn.textContent || ''} ${btn.value || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('alt') || ''}`);
       const attrs = `${btn.id || ''} ${btn.className || ''}`;
-      if (btn.type === 'submit' || SUBMIT_HINT_RE.test(compact) || SUBMIT_HINT_RE.test(attrs)) {
+      if (btn.type === 'submit' || btn.type === 'image' || SUBMIT_HINT_RE.test(compact) || SUBMIT_HINT_RE.test(attrs)) {
         return btn;
       }
     }
