@@ -1259,7 +1259,7 @@ export function createServer(settings: Settings = {}) {
         });
         const inspection=excepted
           ? {mediaType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',signatureAssessment:null}
-          : await verifiedMediaFileDetailed(bytes.path,bytes.byteSize,u.declared_media_type);
+          : await verifiedMediaFileDetailed(bytes.path,bytes.byteSize,u.declared_media_type,{projectKind:currentProject.kind,role:u.role});
         if(u.state==='received'){
           if(u.received_sha256?.trim()!==bytes.sha256||Number(u.received_bytes)!==bytes.byteSize)throw new Problem(503,'DATA_UNAVAILABLE','Stored upload receipt is inconsistent');
           const stored=await readBlobToFile(blob(),u.object_key,null,MAX_BYTES).catch(error=>{if(error instanceof Problem)return null;throw error;});
