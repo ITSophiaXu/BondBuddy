@@ -51,3 +51,17 @@ test('accountant candidates use only exact audit-report firm names after generat
  assert.equal(scope.tasks.some(t=>t.subject.includes('此前')),false);
  assert.equal(scope.pending.some(p=>p.includes('会计师事务所')),false);
 });
+
+test('a registry search cannot establish governance or litigation coverage for the same issuer',()=>{
+ const scope=nafmiiExternalScope(fixture())!;
+ const duplicated=[...events,...events];
+ const report=nafmiiExternalReport('a'.repeat(64),scope,null,duplicated,null);
+ const registry=report.checks.find(c=>c.category==='registry')!;
+ assert.equal(registry.search_performed,true);assert.equal(registry.queries.length,1);
+ for(const category of ['governance','litigation','agencies']){const check=report.checks.find(c=>c.category===category)!;assert.equal(check.search_performed,false);assert.deepEqual(check.queries,[]);assert.deepEqual(check.sources,[]);}
+ const governance=[{observed_at:'2026-12-17T00:00:00Z',item:{type:'web_search',id:'governance-only',action:{type:'search',query:'合成发行人 高级管理人员任免公告'}}}];
+ const second=nafmiiExternalReport('a'.repeat(64),scope,null,governance,null);
+ assert.equal(second.checks.find(c=>c.category==='governance')!.search_performed,true);
+ assert.equal(second.checks.find(c=>c.category==='registry')!.search_performed,false);
+ assert.equal(second.checks.find(c=>c.category==='litigation')!.search_performed,false);
+});

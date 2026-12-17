@@ -11,6 +11,12 @@ import type { UnifiedInput } from './unified-input.js';
 
 type Category=keyof typeof NAFMII_EXTERNAL_CHECKS;
 type Task={id:string;category:Category;subject:string};
+const categoryQueryTerms:Record<Category,RegExp>={
+ registry:/工商|登记|注册资本|实缴资本|法定代表人|住所|注册地址|统一社会信用代码|registered capital|business registration/i,
+ governance:/董事|监事|董监高|高级管理|高管|任免|人事变动|治理|governance|director/i,
+ litigation:/涉诉|诉讼|裁判|法院|被执行|执行信息|失信被执行|litigation|court/i,
+ agencies:/工商|登记|注册|法定代表人|负责人|住所|地址|registration|registered/i,
+};
 const SourceSchema=Type.Object({url:Type.String({maxLength:2000}),quote:Type.String({minLength:1,maxLength:2000})},{additionalProperties:false});
 const ProposalSchema=Type.Object({checks:Type.Array(Type.Object({task_id:Type.String(),sources:Type.Array(SourceSchema,{maxItems:8}),notes:Type.String({maxLength:2000})},{additionalProperties:false}),{maxItems:24})},{additionalProperties:false});
 type Proposal=Static<typeof ProposalSchema>;
@@ -45,7 +51,7 @@ export function nafmiiExternalScope(input:UnifiedInput):{tasks:Task[];pending:st
 export function nafmiiExternalReport(inputHash:string,scope:NonNullable<ReturnType<typeof nafmiiExternalScope>>,proposal:Proposal|null,events:IntegritySearchEvent[],checkedAt:string|null):NafmiiExternalReport{
  const verified=verifiedSearchSources(events.filter(e=>e.item.status!=='failed')),queries=integrityQueries(events),pending=[...scope.pending];
  const checks=scope.tasks.map(task=>{
-  const actual=queries.filter(q=>q.includes(task.subject)),entry=proposal?.checks.find(c=>c.task_id===task.id);
+  const actual=[...new Set(queries.filter(q=>q.includes(task.subject)&&categoryQueryTerms[task.category].test(q)))],entry=proposal?.checks.find(c=>c.task_id===task.id);
   const sources=(entry?.sources??[]).flatMap(source=>{
    const trusted=verified.get(source.url);
    if(!actual.length||!trusted||!trusted.text.includes(source.quote)||!source.quote.includes(task.subject))return [];
