@@ -80,6 +80,12 @@
     return session.jobs[session.currentIndex] || null;
   }
 
+  function isManagedPortalTab(session, tabId) {
+    if (!session || typeof tabId !== 'number') return false;
+    if (tabId === session.portalTabId) return true;
+    return Array.isArray(session.extraTabIds) && session.extraTabIds.includes(tabId);
+  }
+
   function notifyBondBuddy(tabId, payload) {
     if (typeof tabId !== 'number') return;
     chrome.tabs.sendMessage(tabId, { protocol: PROTOCOL, ...payload }, () => {
@@ -365,7 +371,7 @@
   chrome.action.onClicked.addListener((tab) => {
     void (async () => {
       const session = await getSession();
-      if (!session || !tab || tab.id !== session.portalTabId) return;
+      if (!session || !tab || !isManagedPortalTab(session, tab.id)) return;
       try {
         const shot = await captureNativePixelPng(tab);
         const count = await recordCaptureAndNotify(session, tab, shot.dataUrl, shot.captureMode, '');
@@ -382,28 +388,50 @@
     void (async () => {
       const session = await getSession();
       if (!session || typeof newTab.id !== 'number') return;
-      // Follow target="_blank" result tabs spawned from the managed portal tab (e.g. www.mofcom -> search.mofcom),
+      // Follow target="_blank" result tabs spawned from a managed portal tab (e.g. www.mofcom -> search.mofcom),
       // tracking the previous tab in extraTabIds so only the single active portal tab stays open when advancing.
-      if (newTab.openerTabId && newTab.openerTabId === session.portalTabId) {
+      if (newTab.openerTabId && isManagedPortalTab(session, newTab.openerTabId)) {
         const candidateUrl = newTab.pendingUrl || newTab.url || '';
         if (!candidateUrl || isAllowedPortalUrl(candidateUrl)) {
           const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-          if (typeof session.portalTabId === 'number' && !extras.includes(session.portalTabId)) {
+          if (typeof session.portalTabId === 'number' && session.portalTabId !== newTab.id && !extras.includes(session.portalTabId)) {
             extras.push(session.portalTabId);
           }
           session.extraTabIds = extras;
           session.portalTabId = newTab.id;
           await setSession(session);
+          try {
+            const fresh = await chrome.tabs.get(newTab.id);
+            if (fresh && fresh.status === 'complete' && isAllowedPortalUrl(fresh.url || '')) {
+              await injectAssistant(newTab.id, session);
+            }
+          } catch {
+            // Tab may have closed before load completed.
+          }
         }
       }
     })();
   });
 
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status !== 'complete' && !changeInfo.url) return;
     void (async () => {
       const session = await getSession();
-      if (!session || session.portalTabId !== tabId) return;
+      if (!session) return;
+      if (!isManagedPortalTab(session, tabId)) {
+        // Handle race where onUpdated fires before onCreated's async setSession finishes.
+        if (tab && tab.openerTabId && isManagedPortalTab(session, tab.openerTabId) && isAllowedPortalUrl(tab.url || '')) {
+          const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
+          if (typeof session.portalTabId === 'number' && session.portalTabId !== tabId && !extras.includes(session.portalTabId)) {
+            extras.push(session.portalTabId);
+          }
+          session.extraTabIds = extras;
+          session.portalTabId = tabId;
+          await setSession(session);
+        } else {
+          return;
+        }
+      }
       await injectAssistant(tabId, session);
     })();
   });
@@ -521,7 +549,7 @@
       void (async () => {
         const session = await getSession();
         const job = currentJobOf(session);
-        if (!session || !job || !sender.tab || sender.tab.id !== session.portalTabId) return;
+        if (!session || !job || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) return;
         if (message.stage === 'autofilled' && !session.autoFillAttempted) {
           session.autoFillAttempted = true;
           await setSession(session);
@@ -551,7 +579,7 @@
       void (async () => {
         const session = await getSession();
         const job = currentJobOf(session);
-        if (!session || !job || !sender.tab || sender.tab.id !== session.portalTabId) {
+        if (!session || !job || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
           sendResponse({ ok: false, error: '当前没有进行中的核查任务。' });
           return;
         }
@@ -584,7 +612,7 @@
     if (message.type === 'ASSIST_FINISH') {
       void (async () => {
         const session = await getSession();
-        if (!session || !sender.tab || sender.tab.id !== session.portalTabId) {
+        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
           sendResponse({ ok: false, error: '当前没有进行中的核查任务。' });
           return;
         }
@@ -601,7 +629,7 @@
     if (message.type === 'ASSIST_SKIP') {
       void (async () => {
         const session = await getSession();
-        if (!session || !sender.tab || sender.tab.id !== session.portalTabId) {
+        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
           sendResponse({ ok: true });
           return;
         }
@@ -614,7 +642,7 @@
     if (message.type === 'ASSIST_CANCEL') {
       void (async () => {
         const session = await getSession();
-        if (!session || !sender.tab || sender.tab.id !== session.portalTabId) {
+        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
           sendResponse({ ok: true });
           return;
         }
