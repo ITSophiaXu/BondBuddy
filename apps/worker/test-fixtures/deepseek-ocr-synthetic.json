@@ -1,0 +1,11 @@
+{
+  "description": "Sanitized real official OCR response for an authorized synthetic one-page document; account request ID, timestamp and usage removed. No client data.",
+  "page_count": 1,
+  "pages": [
+    {
+      "index": 0,
+      "text": "<｜ref｜>title<｜/ref｜><｜box｜>[[58,44,427,74]]<｜/box｜> 公司章程（合成测试页）\n<｜ref｜>text<｜/ref｜><｜box｜>[[58,88,378,104]]<｜/box｜> SYNTHETIC TEST - NO CLIENT DATA\n<｜ref｜>text<｜/ref｜><｜box｜>[[58,113,346,130]]<｜/box｜> 测试编号：BB-OCR-20261217-01\n<｜ref｜>text<｜/ref｜><｜box｜>[[56,166,417,189]]<｜/box｜> 第一条 公司名称：合成测试公司。\n<｜ref｜>text<｜/ref｜><｜box｜>[[56,212,397,234]]<｜/box｜> 第二条 注册资本：125.50万元。\n<｜ref｜>text<｜/ref｜><｜box｜>[[56,258,329,280]]<｜/box｜> 第三条 董事会成员：7人。\n<｜ref｜>text<｜/ref｜><｜box｜>[[56,306,630,329]]<｜/box｜> 第四条 经营期限：2026年1月1日至2036年12月31日。\n<｜ref｜>table<｜/ref｜><｜box｜>[[58,414,937,667]]<｜/box｜> <table><tr><td>项目</td><td>数值</td></tr><tr><td>注册资本（万元）</td><td>125.50</td></tr><tr><td>董事会人数</td><td>7</td></tr><tr><td>备用金额（万元）</td><td>0</td></tr><tr><td>差额（万元）</td><td>-12.30</td></tr></table>\n<｜ref｜>text<｜/ref｜><｜box｜>[[56,720,451,738]]<｜/box｜> 本页仅用于识别能力测试，不构成真实公司文件。",
+      "finish_reason": "stop"
+    }
+  ]
+}
