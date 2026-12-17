@@ -39,18 +39,55 @@ export async function recognizeQaPdfPage(bytes:Buffer,key:string,signal:AbortSig
  if(!validReceipt(value))throw Error('QA_OCR_RESPONSE_INVALID');
  return value as {id?:string;object:string;page_count:1;pages:Array<{index:0;text:string;finish_reason:'stop'|'length'}>;usage?:unknown};
 }
+function ocrHtmlText(html:string):string{
+ return html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(entity,value:string)=>{
+  const known:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
+  if(value[0]!=='#')return known[value.toLowerCase()]??entity;
+  const code=value[1]?.toLowerCase()==='x'?parseInt(value.slice(2),16):parseInt(value.slice(1),10);
+  return code>0&&code<=0x10ffff?String.fromCodePoint(code):entity;
+ });
+}
 export function qaRemotePage(text:string,page:number,complete:boolean):Page{
- // Preserve words and Markdown tables; remove only provider layout wrappers/boxes.
- text=text.replace(/<｜box｜>[\s\S]*?<｜\/box｜>/g,'').replace(/<｜\/?ref｜>/g,'').replace(/<｜(?:det|\/det)｜>/g,'');
- const spans:Span[]=[];let table=0,row=0,inTable=false;
- for(const line of text.split(/\r?\n/)){
-  const tableLine=/^\s*\|.*\|\s*$/.test(line)||inTable&&/<\/?(?:tr|td|th|table)\b/i.test(line)||/<table\b/i.test(line);
-  if(tableLine){if(!inTable){table++;row=0;}row++;}else inTable=false;
-  const location=(tableLine?`表格 ${page*1000+table} / 行 ${row} / 列 1 / `:'')+`第 ${page} 页 / DeepSeek OCR${complete?'':' / 输出截断，待核'}`;
-  for(let start=0;start<line.length;start+=6000){const part=line.slice(start,start+6000);if(part.trim())spans.push({id:`remote-p${page}-r${spans.length}`,text:part,sha256:sha(part),location});}
-  if(tableLine)inTable=!/<\/table>/i.test(line);
+ // Official refs name layout classes; older fixtures may place actual words
+ // inside a ref. Remove known class names without discarding unknown content.
+ const classes=new Set(['title','text','table','image','figure','caption','header','footer','page_number','footnote','equation']);
+ text=text.replace(/\\n(?=<｜ref｜>)/g,'\n').replace(/<｜box｜>[\s\S]*?<｜\/box｜>/g,'')
+  .replace(/<｜ref｜>([\s\S]*?)<｜\/ref｜>/g,(_match,value:string)=>classes.has(value.trim().toLowerCase())?'':value)
+  .replace(/<｜(?:det|\/det)｜>/g,'');
+ const spans:Span[]=[];let table=0;
+ const pageLocation=`第 ${page} 页 / DeepSeek OCR${complete?'':' / 输出截断，待核'}`;
+ const add=(value:string,location:string,keepEmpty=false)=>{
+  if(keepEmpty&&!value.trim())spans.push({id:`remote-p${page}-r${spans.length}`,text:'',sha256:sha(''),location});
+  else for(let start=0;start<value.length;start+=6000){const part=value.slice(start,start+6000);if(part.trim())spans.push({id:`remote-p${page}-r${spans.length}`,text:part,sha256:sha(part),location});}
+  if(spans.length>100000)throw Error('QA_OCR_RESULT_LIMIT');
+ };
+ for(const part of text.split(/(<table\b[^>]*>[\s\S]*?<\/table\s*>)/gi)){
+  if(/^<table\b/i.test(part)){
+   const rows=[...part.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)];
+   if(!rows.length){add(part,pageLocation);continue;}
+   table++;const occupied=new Map<number,number>();
+   rows.forEach((row,index)=>{
+    const rowNumber=index+1;let column=1;
+    for(const cell of row[1].matchAll(/<t[dh]\b([^>]*)>([\s\S]*?)<\/t[dh]\s*>/gi)){
+     while((occupied.get(column)??0)>=rowNumber)column++;
+     const attrs=Object.fromEntries([...cell[1].matchAll(/\b(rowspan|colspan)\s*=\s*['"]?(\d+)/gi)].map(m=>[m[1].toLowerCase(),Math.max(1,Math.min(1000,Number(m[2])))]));
+     const rowSpan=attrs.rowspan??1,columnSpan=attrs.colspan??1;
+     add(ocrHtmlText(cell[2]),`表格 ${page*1000+table} / 行 ${rowNumber} / 列 ${column} / 合并范围 ${rowSpan}×${columnSpan} / ${pageLocation}`,true);
+     for(let c=column;c<column+columnSpan;c++)occupied.set(c,rowNumber+rowSpan-1);
+     column+=columnSpan;
+    }
+   });
+  }else{
+   let inTable=false,row=0;
+   for(const line of part.split(/\r?\n/)){
+    const tableLine=/^\s*\|.*\|\s*$/.test(line);
+    if(tableLine){if(!inTable){table++;row=0;}row++;}else inTable=false;
+    add(line,(tableLine?`表格 ${page*1000+table} / 行 ${row} / 列 1 / `:'')+pageLocation);
+    inTable=tableLine;
+   }
+  }
  }
- return {version:VERSION,page,spans,needs_fallback:!complete||!spans.length,warning:complete?'ocr_requires_review':'remote_incomplete'};
+ return {version:VERSION,page,spans,needs_fallback:!complete||!spans.some(s=>s.text.trim()),warning:complete?'ocr_requires_review':'remote_incomplete'};
 }
 
 /** Resume from private, source-hash-bound page receipts; never silently repeat a paid request. */
