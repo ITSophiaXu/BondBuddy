@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {
+  INTEGRITY_EXTENSION_PROTOCOL,
+  IntegrityExtensionBridge,
+  batchCooperationProgress,
+  buildExtensionEvidenceNote,
+  buildIntegrityExtensionBatchJob,
+  buildIntegrityExtensionJob,
+  copySubjectAndOpenPortal,
+  dataUrlToPngFile,
+  describeRestrictedSiteNotice,
+  extractClipboardImageFile,
+  getRestrictedSelectedSites,
+  parseIntegrityExtensionMessage,
+  resolveIntegrityExtensionStoreUrl,
+  shouldPromptExtensionInstall,
+  type WindowMessageTarget,
+} from './integrity-extension-bridge.js';
+
+class MockWindow implements WindowMessageTarget {
+  readonly location: { origin: string };
+  readonly posted: { message: unknown; targetOrigin: string }[] = [];
+  private listeners = new Set<(event: MessageEvent) => void>();
+
+  constructor(origin = 'https://bondbuddy.gululai.com') {
+    this.location = { origin };
+  }
+
+  postMessage(message: unknown, targetOrigin: string): void {
+    this.posted.push({ message, targetOrigin });
+  }
+
+  addEventListener(_type: 'message', listener: (event: MessageEvent) => void): void {
+    this.listeners.add(listener);
+  }
+
+  removeEventListener(_type: 'message', listener: (event: MessageEvent) => void): void {
+    this.listeners.delete(listener);
+  }
+
+  dispatchIncoming(data: unknown, options: { source?: unknown; origin?: string } = {}): void {
+    const event = {
+      source: 'source' in options ? options.source : this,
+      origin: options.origin ?? this.location.origin,
+      data,
+    } as MessageEvent;
+    for (const listener of [...this.listeners]) {
+      listener(event);
+    }
+  }
+}
+
+const TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+test('ping detects installed extension and silently times out when absent', async () => {
+  const presentWindow = new MockWindow();
+  const presentBridge = new IntegrityExtensionBridge(presentWindow);
+  const pingPromise = presentBridge.ping(100);
+  const sent = presentWindow.posted[0]?.message as { requestId: string; type: string; protocol: string };
+  assert.equal(sent.protocol, INTEGRITY_EXTENSION_PROTOCOL);
+  assert.equal(sent.type, 'PING');
+  presentWindow.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'PONG',
+    requestId: sent.requestId,
+    ready: true,
+    version: '0.2.0',
+  });
+  assert.deepEqual(await pingPromise, { available: true, version: '0.2.0' });
+
+  const absentWindow = new MockWindow();
+  const absentBridge = new IntegrityExtensionBridge(absentWindow);
+  assert.deepEqual(await absentBridge.ping(25), { available: false });
+});
+
+test('on-demand install prompt and CAPTCHA cooperation expectation follow site classification', () => {
+  const catalog = [
+    { id: 'tax', name: '国家税务总局' },
+    { id: 'pbc', name: '中国人民银行' },
+    { id: 'csrc', name: '证券期货市场失信记录查询平台' },
+    { id: 'nmpa', name: '国家药品监督管理局' },
+  ];
+
+  // 1. Selecting ONLY normal sites -> ZERO install prompt and ZERO cooperation notice
+  assert.equal(shouldPromptExtensionInstall(['tax', 'pbc'], false, false), false);
+  assert.deepEqual(getRestrictedSelectedSites(['tax', 'pbc'], catalog), []);
+  assert.deepEqual(describeRestrictedSiteNotice(['tax', 'pbc'], catalog, false, false), { kind: 'none' });
+  assert.deepEqual(describeRestrictedSiteNotice(['tax', 'pbc'], catalog, true, false), { kind: 'none' });
+
+  // 2. Selecting restricted sites when extension is absent -> install prompt with both CAPTCHA & WAF subsets
+  assert.equal(shouldPromptExtensionInstall(['tax', 'csrc', 'nmpa'], false, false), true);
+  const installNotice = describeRestrictedSiteNotice(['tax', 'csrc', 'nmpa'], catalog, false, false);
+  assert.equal(installNotice.kind, 'install_prompt');
+  if (installNotice.kind === 'install_prompt') {
+    assert.deepEqual(installNotice.captchaSites, [{ id: 'csrc', name: '证券期货市场失信记录查询平台' }]);
+    assert.deepEqual(installNotice.wafSites, [{ id: 'nmpa', name: '国家药品监督管理局' }]);
+  }
+
+  // 3. Selecting a CAPTCHA/login site EVEN WHEN extension IS installed -> cooperation expectation notice!
+  const coopInstalled = describeRestrictedSiteNotice(['tax', 'csrc'], catalog, true, false);
+  assert.deepEqual(coopInstalled, {
+    kind: 'cooperation_only',
+    captchaSites: [{ id: 'csrc', name: '证券期货市场失信记录查询平台' }],
+  });
+
+  // 4. Selecting ONLY a WAF-only site when extension IS installed -> no notice needed (100% hands-free)
+  assert.deepEqual(describeRestrictedSiteNotice(['tax', 'nmpa'], catalog, true, false), { kind: 'none' });
+
+  // 5. Dismissing install prompt hides install prompt, while CAPTCHA sites still show cooperation expectation
+  assert.equal(shouldPromptExtensionInstall(['csrc'], false, true), false);
+  assert.deepEqual(describeRestrictedSiteNotice(['csrc'], catalog, false, true), {
+    kind: 'cooperation_only',
+    captchaSites: [{ id: 'csrc', name: '证券期货市场失信记录查询平台' }],
+  });
+});
+
+test('incoming message parser rejects foreign origins, foreign sources, and wrong protocols', () => {
+  const win = new MockWindow('https://82.157.56.228');
+  const validPong = {
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'PONG',
+    requestId: 'req-1',
+    ready: true,
+    version: '0.2.0',
+  };
+
+  assert.equal(parseIntegrityExtensionMessage({ source: {}, origin: win.location.origin, data: validPong }, win, win.location.origin), null);
+  assert.equal(parseIntegrityExtensionMessage({ source: win, origin: 'https://evil.example', data: validPong }, win, win.location.origin), null);
+  assert.equal(
+    parseIntegrityExtensionMessage(
+      { source: win, origin: win.location.origin, data: { ...validPong, protocol: 'other-v1' } },
+      win,
+      win.location.origin,
+    ),
+    null,
+  );
+  assert.equal(
+    parseIntegrityExtensionMessage(
+      { source: win, origin: win.location.origin, data: { ...validPong, direction: 'page-to-ext' } },
+      win,
+      win.location.origin,
+    ),
+    null,
+  );
+  assert.deepEqual(
+    parseIntegrityExtensionMessage({ source: win, origin: win.location.origin, data: validPong }, win, win.location.origin),
+    { type: 'PONG', requestId: 'req-1', ready: true, version: '0.2.0' },
+  );
+});
+
+test('buildIntegrityExtensionBatchJob and START_BATCH_CAPTURE never leak personal identifier and stream item completions', async () => {
+  const subjectWithSecret = {
+    id: 'subj-person-1',
+    kind: 'person' as const,
+    name: '合成人员张三',
+    identifier: '110101199001011234',
+    role: '董事',
+    province: '北京',
+    city: '北京市',
+  };
+  const batch = buildIntegrityExtensionBatchJob(
+    [
+      {
+        subject: subjectWithSecret,
+        site: {
+          id: 'nmpa',
+          name: '国家药品监督管理局',
+          links: [{ label: '官网入口', url: 'https://www.nmpa.gov.cn/' }],
+        },
+        jobId: 'job-nmpa',
+      },
+      {
+        subject: subjectWithSecret,
+        site: {
+          id: 'judgments',
+          name: '中国裁判文书网',
+          links: [{ label: '官网入口', url: 'https://wenshu.court.gov.cn/' }],
+        },
+        jobId: 'job-judgments',
+      },
+    ],
+    'batch-001',
+  );
+
+  assert.equal(batch.jobs.length, 2);
+  // Human-first priority queue: judgments (CAPTCHA/login) runs BEFORE nmpa (WAF-only)
+  assert.deepEqual(
+    batch.jobs.map((j) => j.siteId),
+    ['judgments', 'nmpa'],
+  );
+  assert.equal(batch.jobs[0].requiresCooperation, true);
+  assert.equal(batch.jobs[0].minPages, 2);
+  assert.equal(batch.jobs[1].requiresCooperation, false);
+  assert.equal(batch.jobs[1].minPages, 1);
+  assert.equal(JSON.stringify(batch).includes(subjectWithSecret.identifier), false);
+
+  const win = new MockWindow();
+  const bridge = new IntegrityExtensionBridge(win);
+  const completedJobs: string[] = [];
+  const batchPromise = bridge.startBatchCapture(batch, {
+    onItemDone: (jobId) => completedJobs.push(jobId),
+  });
+
+  const wirePayload = JSON.stringify(win.posted[0]?.message);
+  assert.equal(wirePayload.includes(subjectWithSecret.identifier), false);
+  assert.equal((win.posted[0]?.message as { type: string }).type, 'START_BATCH_CAPTURE');
+
+  win.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'CAPTURE_PAGE',
+    batchId: 'batch-001',
+    jobId: 'job-nmpa',
+    capture: {
+      page: 1,
+      dataUrl: TINY_PNG_DATA_URL,
+      url: 'https://www.nmpa.gov.cn/search?q=test',
+      title: '国家药监局检索',
+      queried_at: '2026-12-16T10:00:00.000Z',
+      text_excerpt: '无处罚记录',
+      captureMode: 'native_pixel',
+    },
+  });
+  win.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'BATCH_ITEM_DONE',
+    batchId: 'batch-001',
+    jobId: 'job-nmpa',
+    totalPages: 1,
+    lastUrl: 'https://www.nmpa.gov.cn/search?q=test',
+    completedAt: '2026-12-16T10:00:02.000Z',
+  });
+  win.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'BATCH_DONE',
+    batchId: 'batch-001',
+    completedCount: 1,
+    skippedCount: 1,
+    completedAt: '2026-12-16T10:00:05.000Z',
+  });
+
+  const result = await batchPromise;
+  assert.equal(result.status, 'completed');
+  assert.equal(result.completedCount, 1);
+  assert.deepEqual(completedJobs, ['job-nmpa']);
+  assert.equal(result.capturesByJobId.get('job-nmpa')?.[0]?.captureMode, 'native_pixel');
+
+  const pngFile = dataUrlToPngFile(TINY_PNG_DATA_URL, 'nmpa-page-1');
+  assert.equal(pngFile.type, 'image/png');
+  assert.ok(pngFile.size > 0);
+
+  const note = buildExtensionEvidenceNote('国家药品监督管理局', subjectWithSecret.name, result.capturesByJobId.get('job-nmpa')!, 0);
+  assert.match(note, /国家药品监督管理局/);
+  assert.equal(note.includes(subjectWithSecret.identifier), false);
+});
+
+test('human-first priority queue stably orders CAPTCHA/login sites before WAF-only sites and reports handoff progress', () => {
+  const subject = { name: '合成发行人有限公司', kind: 'company' as const };
+  const makeSite = (id: string) => ({
+    id,
+    name: id,
+    links: [{ label: '官网', url: `https://${id}.example.gov.cn/` }],
+  });
+  const batch = buildIntegrityExtensionBatchJob([
+    { subject, site: makeSite('nmpa'), jobId: 'j-nmpa' },
+    { subject, site: makeSite('customs-credit'), jobId: 'j-customs' },
+    { subject, site: makeSite('csrc'), jobId: 'j-csrc' },
+    { subject, site: makeSite('procurement-agency'), jobId: 'j-ccgp' },
+    { subject, site: makeSite('mofcom'), jobId: 'j-mofcom' },
+  ]);
+
+  assert.deepEqual(
+    batch.jobs.map((j) => j.siteId),
+    ['csrc', 'mofcom', 'nmpa', 'customs-credit', 'procurement-agency'],
+  );
+  assert.deepEqual(
+    batch.jobs.map((j) => j.requiresCooperation),
+    [true, true, false, false, false],
+  );
+
+  const initial = batchCooperationProgress(batch.jobs, new Set());
+  assert.equal(initial.remainingCooperation, 2);
+  assert.equal(initial.remainingHandsFree, 3);
+  assert.match(initial.message, /优先处理需配合验证的网站（剩余 2 站）/);
+
+  const handsFreePhase = batchCooperationProgress(batch.jobs, new Set(['j-csrc', 'j-mofcom']));
+  assert.equal(handsFreePhase.remainingCooperation, 0);
+  assert.equal(handsFreePhase.remainingHandsFree, 3);
+  assert.match(handsFreePhase.message, /需配合的网站已全部完成！剩余 3 个受限官网正在自动查询与截屏/);
+
+  assert.equal(
+    resolveIntegrityExtensionStoreUrl({
+      edgeUrl: 'https://microsoftedge.microsoft.com/addons/detail/bondbuddy/abc',
+      chromeUrl: 'https://chromewebstore.google.com/detail/bondbuddy/xyz',
+      userAgent: 'Mozilla/5.0 Edg/131.0.0.0',
+    }),
+    'https://microsoftedge.microsoft.com/addons/detail/bondbuddy/abc',
+  );
+  assert.equal(resolveIntegrityExtensionStoreUrl({ edgeUrl: 'javascript:alert(1)' }), null);
+});
+
+test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', async () => {
+  const pastedBlob = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'image.png', { type: 'image/png' });
+  const extracted = extractClipboardImageFile(
+    {
+      items: [
+        { kind: 'string', type: 'text/plain', getAsFile: () => null },
+        { kind: 'file', type: 'image/png', getAsFile: () => pastedBlob },
+      ],
+    },
+    'csrc',
+    new Date(2026, 11, 16, 9, 30, 5),
+  );
+  assert.ok(extracted);
+  assert.equal(extracted.name, 'csrc-paste-20261216-093005.png');
+  assert.equal(extracted.type, 'image/png');
+  assert.equal(extracted.size, 8);
+
+  assert.equal(
+    extractClipboardImageFile({ items: [{ kind: 'file', type: 'application/pdf', getAsFile: () => pastedBlob }] }, 'csrc'),
+    null,
+  );
+
+  let copiedText = '';
+  let openedUrl = '';
+  const fallback = await copySubjectAndOpenPortal('合成发行人有限公司', 'https://neris.csrc.gov.cn/shixinchaxun/', {
+    writeText: async (value) => {
+      copiedText = value;
+    },
+    openWindow: (url) => {
+      openedUrl = url;
+    },
+  });
+  assert.deepEqual(fallback, { copied: true, opened: true });
+  assert.equal(copiedText, '合成发行人有限公司');
+  assert.equal(openedUrl, 'https://neris.csrc.gov.cn/shixinchaxun/');
+
+  // Single-site builder also never leaks identifier
+  const singleJob = buildIntegrityExtensionJob(
+    { name: '合成人员', kind: 'person', identifier: '999999199001019999' } as never,
+    { id: 'csrc', name: '证监会失信平台', links: [{ label: '官网', url: 'https://neris.csrc.gov.cn/shixinchaxun/' }] },
+  );
+  assert.equal(JSON.stringify(singleJob).includes('999999199001019999'), false);
+});

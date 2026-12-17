@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "BondBuddy 诚信核查助手",
+  "version": "0.2.0",
+  "description": "在本地真实浏览器中全自动/半自动完成受限官网诚信核查：一键批量队列、无感截屏与验证码后自动续跑并回传真实 PNG 截图至 BondBuddy。",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "BondBuddy 诚信核查助手：截取当前页"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://bondbuddy.gululai.com/*",
+        "https://82.157.56.228/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://localhost/*",
+        "https://127.0.0.1/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

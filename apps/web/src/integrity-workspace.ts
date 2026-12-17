@@ -22,6 +22,22 @@ import {IntegrityRecoveryCache,IntegrityRecoveryJournal,type IntegrityRecoveryVa
 import {UploadRecovery,UploadRecoveryNeedsFileError} from './upload-recovery';
 import {beginIntegrityUpload,integrityUploadPurpose,integrityUploadPair,integrityUploadRecord,sameIntegrityUploadPair} from './integrity-upload';
 import {integritySameDraft,integrityRoundFor,integrityWorkItems,integrityManualReadback} from './integrity-continuation';
+import {
+ IntegrityExtensionBridge,
+ batchCooperationProgress,
+ buildExtensionEvidenceNote,
+ buildIntegrityExtensionBatchJob,
+ buildIntegrityExtensionJob,
+ copySubjectAndOpenPortal,
+ dataUrlToPngFile,
+ describeRestrictedSiteNotice,
+ extractClipboardImageFile,
+ formatDatetimeLocal,
+ isRestrictedExtensionSite,
+ resolveIntegrityExtensionStoreUrl,
+ type IntegrityExtensionCapture,
+ type IntegrityExtensionState,
+} from './integrity-extension-bridge';
 import './file-workspace.css';
 import './integrity-workspace.css';
 
@@ -37,6 +53,7 @@ export class IntegrityWorkspace {
  private cache?:IntegrityRecoveryCache;private journal?:IntegrityRecoveryJournal;private cached:IntegrityRecoveryValue|null=null;private pending?:IntegrityRecoveryPending;private evidenceDraft?:IntegrityEvidenceDraft;private sourceRun?:string;private problem='';private message='';private conflict=false;private detached=false;private journalChoices:IntegrityRecoveryValue[]=[];private filter='all';private expanded=new Set<string>();private openedRound?:string;private focusPair?:string;
  private confirmed?:{previous:IntegrityRecoveryValue;next:IntegrityRecoveryValue;runId?:string;draft?:Workspace};private foreignCompleted=false;private selectedFile?:{key:string;file:File};private pendingDraftMismatch=false;
  private evidenceUploads?:UploadRecovery;
+ private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;private extensionModalAutoShown=false;
  constructor(private api:ApiClient,private shell:(html:string,section:string)=>void,private current:()=>boolean,private id?:string,private owner?:string){window.addEventListener('storage',this.storageChanged);}
  private storageChanged=()=>{if(!this.state||!this.live()||this.cacheMatches())return;this.problem='另一页面已更改本机准备。原请求仍保存在独立记录中，请重新读取并核对。';this.dialog?.close();this.paint();};
  private live(){return this.current()&&!this.controller.signal.aborted;}
@@ -138,6 +155,8 @@ export class IntegrityWorkspace {
   this.status(this.message);
  }
  private paintDraft(){
+  this.detectExtensionOnce();
+  try{if(sessionStorage.getItem('bb-integrity-ext-prompt-dismissed')==='1')this.extensionPromptDismissed=true;}catch{/* ignore storage errors */}
   // Pending requests must retain their original payload until their receipt is resolved.
   if(!this.locked()){
    const ids=removeRetiredIntegritySites(this.state!.draft.site_ids);
@@ -145,8 +164,8 @@ export class IntegrityWorkspace {
   }
   for(const subject of this.state!.draft.subjects){const region=inferIntegrityRegion(subject);if(region.province!==subject.province){Object.assign(subject,region);this.changed();}}
   const d=this.state!.draft;
-  this.shell(`${this.header(2)}${this.sourceRun?`<p class="integrity-notice">已采用历史名单与网站范围，来源：${esc(this.historyLabel(this.sourceRun))}。请核对后保存；尚未开始新核查。</p>`:""}<fieldset id="integrity-preparation-controls" ${this.locked()?"disabled":""}><legend class="sr-only">名单与网站范围准备</legend><section class="panel integrity-panel integrity-roster-panel"><div class="pf-section-head"><div><h2>核查对象名单 <small id="integrity-subject-count">${d.subjects.length}</small></h2><p>直接在行内编辑企业与人员，保存后可在本项目继续使用。</p></div><div class="integrity-actions"><button class="btn secondary" id="integrity-issuer">带入发行人</button><button class="btn secondary" id="integrity-add">＋ 添加企业</button><button class="btn secondary" id="integrity-person">＋ 添加人员</button></div></div><div class="integrity-roster" id="integrity-roster">${this.subjectRows()}</div><p class="integrity-roster-help">人员识别信息用于内部核对，不会传入公开搜索，底稿仅显示尾号。</p><details class="integrity-batch"><summary>批量添加名单</summary><p>每行一个对象，使用制表符分隔：类型（企业或人员）、名称、关系或职务、身份标识（选填）。最多 100 个对象。</p><label>批量名单<textarea id="integrity-batch" rows="4" placeholder="企业&#9;企业全称&#9;子公司&#10;人员&#9;姓名&#9;董事"></textarea></label><button class="btn secondary" id="integrity-import">添加到名单</button><p id="integrity-batch-status" role="status"></p></details></section>
-  <section class="panel integrity-panel integrity-sites-panel">${integritySitePicker(d.site_ids)}
+  this.shell(`${this.header(2)}${this.sourceRun?`<p class="integrity-notice">已采用历史名单与网站范围，来源：${esc(this.historyLabel(this.sourceRun))}。请核对后保存；尚未开始新核查。</p>`:""}<fieldset id="integrity-preparation-controls" ${this.locked()?"disabled":""}><legend class="sr-only">名单与网站范围准备</legend><section class="panel integrity-panel integrity-roster-panel"><div class="pf-section-head"><div><h2>核查对象名单 <small id="integrity-subject-count">${d.subjects.length}</small></h2><p>直接在行内编辑企业与人员，保存后可在本项目继续使用。</p></div><div class="integrity-actions"><button data-telemetry-id="integrity-workspace.button-027" class="btn secondary" id="integrity-issuer">带入发行人</button><button data-telemetry-id="integrity-workspace.button-028" class="btn secondary" id="integrity-add">＋ 添加企业</button><button data-telemetry-id="integrity-workspace.button-029" class="btn secondary" id="integrity-person">＋ 添加人员</button></div></div><div class="integrity-roster" id="integrity-roster">${this.subjectRows()}</div><p class="integrity-roster-help">人员识别信息用于内部核对，不会传入公开搜索，底稿仅显示尾号。</p><details class="integrity-batch"><summary data-telemetry-id="integrity-workspace.summary-030">批量添加名单</summary><p>每行一个对象，使用制表符分隔：类型（企业或人员）、名称、关系或职务、身份标识（选填）。最多 100 个对象。</p><label>批量名单<textarea data-telemetry-id="integrity-workspace.textarea-031" id="integrity-batch" rows="4" placeholder="企业&#9;企业全称&#9;子公司&#10;人员&#9;姓名&#9;董事"></textarea></label><button data-telemetry-id="integrity-workspace.button-032" class="btn secondary" id="integrity-import">添加到名单</button><p id="integrity-batch-status" role="status"></p></details></section>
+  <section class="panel integrity-panel integrity-sites-panel"><div id="integrity-ext-install-slot">${this.extensionInstallPromptHtml(d.site_ids)}</div>${integritySitePicker(d.site_ids)}
    <div class="integrity-registration"><h3>企业注册地 · 自动识别与匹配</h3><p>优先使用已有注册地；企业名称含明确省份时自动带入，可直接修改。深圳、大连、宁波、厦门、青岛单独匹配。</p><div id="integrity-regions">${this.regionRows()}</div></div>
    <p class="integrity-contact">网站还在持续补充，找不到所需网站？<button class="text-button" id="integrity-contact">联系我们加网站 →</button></p></section>
   <section class="panel integrity-panel integrity-notes-panel"><label for="integrity-notes">本轮核查说明 <span>选填</span></label><textarea id="integrity-notes" rows="3" maxlength="12000" placeholder="补充核查范围与需要关注的事项">${esc(d.notes)}</textarea></section><section class="panel integrity-panel"><h2>生成核查底稿文件</h2><p>包含核查汇总、各网站查询记录、取证索引、待办说明与签字页。</p><ul><li>3-1-1 发行人诚信信息汇总清单及查询记录</li><li>1-5-3-4 董事及高级管理人员诚信信息汇总清单及查询记录</li></ul><p>按名单分别生成企业、人员底稿，归档至 4 底稿文件 / 4.3 诚信核查。</p></section><p id="integrity-status" role="status" hidden></p>
@@ -168,7 +187,16 @@ export class IntegrityWorkspace {
    const b=(e.target as Element).closest<HTMLButtonElement>('[data-remove]');if(!b||this.busy)return;const index=d.subjects.findIndex(s=>s.id===b.dataset.remove);if(index<0)return;
    d.subjects.splice(index,1);this.changed();this.paintSubjects(d.subjects[Math.min(index,d.subjects.length-1)]?.id);if(!d.subjects.length)document.querySelector<HTMLButtonElement>('#integrity-add')!.focus();
   });
-  bindIntegritySitePicker(()=>d.site_ids,ids=>{d.site_ids=ids;this.changed();this.updateCount();});
+  bindIntegritySitePicker(()=>d.site_ids,ids=>{
+   const hadRestricted=d.site_ids.some(isRestrictedExtensionSite);
+   const hasRestricted=ids.some(isRestrictedExtensionSite);
+   d.site_ids=ids;this.changed();this.updateCount();this.refreshExtensionInstallPrompt();
+   if(!hadRestricted&&hasRestricted&&!this.extensionState.available&&!this.extensionPromptDismissed&&!this.extensionModalAutoShown){
+    this.extensionModalAutoShown=true;
+    this.openExtensionInstallModal(ids);
+   }
+  });
+  this.bindExtensionInstallPrompt();
   document.querySelector('#integrity-regions')!.addEventListener('input',e=>{const n=e.target;if(!(n instanceof HTMLInputElement||n instanceof HTMLSelectElement)||!n.dataset.region)return;const s=d.subjects.find(s=>s.id===n.dataset.region);if(!s||(n.dataset.field!=='province'&&n.dataset.field!=='city'))return;s[n.dataset.field]=n.value;this.changed();document.getElementById('integrity-region-'+s.id)!.innerHTML=this.regional(s);});
   document.querySelector('#integrity-notes')!.addEventListener('input',e=>{d.notes=(e.target as HTMLTextAreaElement).value;this.changed();});
   document.querySelector('#integrity-save')!.addEventListener('click',()=>{if(this.validateSubjects())void this.act(async()=>{await this.save();this.status('名单与网站范围已保存。');},'save');});
@@ -255,16 +283,79 @@ export class IntegrityWorkspace {
    if(quote){d.querySelector('#integrity-confirm')!.before(document.createRange().createContextualFragment(scopeLifecycleHtml(quote)));guardScopeExpiry(d,[quote],'#integrity-confirm');}
   },'save');
  }
+ private extensionInstallPromptHtml(siteIds:readonly string[]){
+  const notice=describeRestrictedSiteNotice(siteIds,INTEGRITY_SITES,this.extensionState.available,this.extensionPromptDismissed);
+  if(notice.kind==='none')return '';
+  const formatNames=(list:{name:string}[])=>list.slice(0,3).map(item=>item.name).join('、')+(list.length>3?` 等 ${list.length} 个网站`:'');
+  if(notice.kind==='cooperation_only'){
+   return `<div class="integrity-ext-banner" id="integrity-ext-coop-banner" role="region" aria-label="验证码或登录配合提示"><p>所选网站中的 <strong>${esc(formatNames(notice.captchaSites))}</strong> 含有验证码、滑块或登录校验，执行期间需要您短暂配合（每站约 2 秒）；完成验证后，插件将自动截屏并继续下一站，无需手动操作。</p></div>`;
+  }
+  const coopHint=notice.captchaSites.length?` 其中 ${esc(formatNames(notice.captchaSites))} 含验证码/滑块/登录校验，需短暂配合（每站约 2 秒），完成后插件会自动截屏并继续下一站。`:'';
+  return `<div class="integrity-ext-banner" id="integrity-ext-install-banner" role="region" aria-label="受限网站本机辅助插件提示"><p>您勾选了存在强安全验证或机房 IP 限制的官网（如 ${esc(formatNames(notice.restrictedSites))}）。安装 BondBuddy 辅助插件后，将自动使用您的本机浏览器完成查询与截屏，大幅减少手工操作。${coopHint}</p><div class="integrity-ext-banner-actions"><button data-telemetry-id="integrity-workspace.button-092" type="button" class="btn secondary" id="integrity-ext-open-guide">前往安装插件</button><button data-telemetry-id="integrity-workspace.button-093" type="button" class="text-button" id="integrity-ext-dismiss">暂不安装，改用网页直达补证</button></div></div>`;
+ }
+ private refreshExtensionInstallPrompt(){
+  const slot=document.querySelector<HTMLElement>('#integrity-ext-install-slot');
+  if(!slot||!this.state)return;
+  slot.innerHTML=this.extensionInstallPromptHtml(this.state.draft.site_ids);
+  this.bindExtensionInstallPrompt();
+ }
+ private bindExtensionInstallPrompt(){
+  document.querySelector('#integrity-ext-dismiss')?.addEventListener('click',()=>{
+   this.extensionPromptDismissed=true;
+   try{sessionStorage.setItem('bb-integrity-ext-prompt-dismissed','1');}catch{/* ignore */}
+   this.refreshExtensionInstallPrompt();
+  });
+  document.querySelector('#integrity-ext-open-guide')?.addEventListener('click',()=>{
+   if(this.state)this.openExtensionInstallModal(this.state.draft.site_ids);
+  });
+ }
+ private openExtensionInstallModal(siteIds:readonly string[]){
+  const notice=describeRestrictedSiteNotice(siteIds,INTEGRITY_SITES,false,false);
+  const formatNames=(list:{name:string}[])=>list.slice(0,3).map(item=>item.name).join('、')+(list.length>3?` 等 ${list.length} 个网站`:'');
+  const restrictedNames=notice.kind==='install_prompt'&&notice.restrictedSites.length?formatNames(notice.restrictedSites):'受限官网';
+  const coopBlock=notice.kind==='install_prompt'&&notice.captchaSites.length
+   ?`<p class="integrity-notice"><strong>配合预期提示：</strong>其中 <strong>${esc(formatNames(notice.captchaSites))}</strong> 含有验证码、滑块或登录校验，执行时会优先处理这些网站（每站约 2 秒配合）；完成后剩余网站将全自动运行，您可随时离开。</p>`:'';
+  const storeUrl=resolveIntegrityExtensionStoreUrl({
+   edgeUrl:import.meta.env.VITE_INTEGRITY_EXTENSION_EDGE_STORE_URL,
+   chromeUrl:import.meta.env.VITE_INTEGRITY_EXTENSION_CHROME_STORE_URL,
+   userAgent:typeof navigator!=='undefined'?navigator.userAgent:'',
+  });
+  const installBody=storeUrl
+   ?`<p>点击下方按钮前往浏览器应用商店一键安装，无需任何配置；安装完成后点击「重新检测插件」即可启用「一键自动核查全部受限站」。</p><div class="integrity-actions"><a data-telemetry-id="integrity-workspace.a-097" class="btn primary" href="${esc(storeUrl)}" target="_blank" rel="noopener noreferrer">前往商店一键安装</a><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn secondary" id="integrity-ext-recheck">重新检测插件</button><button data-telemetry-id="integrity-workspace.button-096" type="button" class="text-button" id="integrity-ext-modal-dismiss">暂不安装，改用网页直达补证</button></div>`
+   :`<ol><li>点击下方「一键下载插件包 (.zip)」，将压缩包解压到任意文件夹。</li><li>在浏览器地址栏打开 <code>edge://extensions</code>（或 Chrome 打开 <code>chrome://extensions</code>），开启右上角「开发人员模式」，点击「加载解压缩的扩展」并选择刚解压的文件夹。</li></ol><div class="integrity-actions"><a data-telemetry-id="integrity-workspace.a-097" class="btn primary" download="bondbuddy-integrity-extension.zip" href="/downloads/bondbuddy-integrity-extension.zip">一键下载插件包 (.zip)</a><button data-telemetry-id="integrity-workspace.button-094" type="button" class="btn secondary" id="integrity-ext-recheck">重新检测插件</button><button data-telemetry-id="integrity-workspace.button-096" type="button" class="text-button" id="integrity-ext-modal-dismiss">暂不安装，改用网页直达补证</button></div>`;
+  const d=this.modal('检测到受限官网 · 建议安装本机辅助插件',`<p>您勾选了存在强安全验证或机房 IP 限制的官网（如 <strong>${esc(restrictedNames)}</strong>）。安装 BondBuddy 辅助插件后，将自动使用您的本机浏览器完成查询与原生截屏并回传，大幅减少手工操作（不采集个人证件号、Cookie 或密码）。</p>${coopBlock}${installBody}`);
+  d.querySelector('#integrity-ext-recheck')?.addEventListener('click',()=>{
+   void this.extensionBridge.ping().then(state=>{
+    if(!this.live())return;
+    this.extensionState=state;
+    if(state.available){
+     d.close();
+     this.refreshExtensionInstallPrompt();
+     this.status(`已检测到 BondBuddy 诚信核查助手 v${state.version}，结果页将支持一键自动核查受限站。`);
+    }else{
+     const status=d.querySelector('[role=status]');if(status)status.textContent='尚未检测到插件，请确认已在扩展页启用并刷新当前标签页。';
+    }
+   });
+  });
+  d.querySelector('#integrity-ext-modal-dismiss')?.addEventListener('click',()=>{
+   this.extensionPromptDismissed=true;
+   try{sessionStorage.setItem('bb-integrity-ext-prompt-dismissed','1');}catch{/* ignore */}
+   d.close();
+   this.refreshExtensionInstallPrompt();
+  });
+ }
  private paintRound(r:IntegrityRound){
+  this.detectExtensionOnce();
   const done=terminal.has(r.state),work=integrityWorkItems(r),bound=integrityRoundFor(r,this.state!.rounds),writable=!bound.error&&!bound.originalMissing&&!work.error&&!this.locked();
   const pending=work.items.filter(i=>i.pending),total=work.items.length,attached=work.items.filter(i=>i.pending&&i.evidence.length).length,included=r.manifest.evidence_ids.length,newEvidence=r.evidence.length-included;
+  const restrictedPending=pending.filter(item=>{const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,item.subject);return !(item.subject.kind==='person'&&site.companyOnly)&&isRestrictedExtensionSite(item.siteId)&&site.links.length>0;});
   if(this.openedRound!==r.run_id){this.openedRound=r.run_id;this.expanded=new Set(r.manifest.draft.subjects.slice(0,1).map(s=>s.id));}
   this.shell(`${this.header(3)}<section class="panel integrity-panel"><div class="pf-section-head"><div><h2>${r.operation==='export'?'核查底稿导出':'本轮诚信核查'} · ${esc(runStateLabel[r.state as keyof typeof runStateLabel]??r.state)}</h2><p>${esc(date(r.created_at))} · ${r.manifest.draft.subjects.length} 个对象 · ${r.manifest.draft.site_ids.length} 个网站</p></div><div class="integrity-actions">${r.artifacts.map(a=>`<button class="btn primary" data-integrity-download="${esc(a.artifact_id)}">下载${a.kind==='company'?'企业':'人员'}核查底稿</button>`).join('')}<a class="btn secondary" href="${esc(this.href())}">返回名单与历史</a></div></div><p id="integrity-status" role="status" hidden></p><p>${int64(r.charged_points)>0n?`本轮已结算 ${displayCharge(r.manifest,r.charged_points)}`:int64(r.reserved_points)>0n?`已预留 ${displayCharge(r.manifest,r.reserved_points)}，交付后结算`:r.operation==='export'?'同轮重新导出 · 包含在原任务内':'本轮未结算费用'}</p>
    ${bound.error||work.error?`<p role="alert">${esc(bound.error??work.error)}</p>`:''}${bound.originalMissing?`<p role="alert">原核查轮不在当前历史范围，请先打开原轮核对后查看或导出。</p><a href="${esc(this.href({run:r.round_id}))}">打开原核查轮 →</a>`:''}
    <div class="integrity-progress"><progress value="${work.items.filter(i=>i.record).length}" max="${total||1}"></progress><span>${work.items.filter(i=>i.record).length} / ${total} 项已有原查询记录 · ${pending.length} 项原查询待核实</span></div><p class="muted">人工证据不覆盖原查询状态，也不代表事项已解决。${attached} 项待核实事项已附人工证据；结论仍需人工核对。</p><p>${included} 份人工证据已进入此版底稿 · ${Math.max(0,newEvidence)} 份新增证据尚未包含。${newEvidence>0?'免费重新导出后可生成包含新增证据的版本。':''}</p>
-   <div class="integrity-actions">${!done?`${r.state==='paused'||r.state==='awaiting_input'?`<button class="btn secondary" data-run-action="resume" ${this.locked()?'disabled':''}>继续任务</button>`:''}<button class="text-button" data-run-action="cancel" ${this.locked()?'disabled':''}>停止本轮</button>`:''}${done?`<button class="btn secondary" id="integrity-export" ${writable?'':'disabled'}>重新导出底稿 · 免费</button>`:''}<button class="btn secondary" id="integrity-use-round" ${writable?'':'disabled'}>采用此轮名单准备新核查</button></div><p class="muted">查看和导出沿用本轮记录，不重新查询。采用名单后可修改准备内容，新核查仍需单独确认本次范围与费用。</p>${['failed','cancelled'].includes(r.state)?'<p role="alert">本轮未完成交付，预留费用会释放。已有记录仍保留，可免费导出。</p>':''}</section>
-   <section class="integrity-workbar"><label>查看事项<select id="integrity-filter"><option value="all" ${this.filter==='all'?'selected':''}>全部 ${total} 项</option><option value="pending" ${this.filter==='pending'?'selected':''}>原查询待核实 ${pending.length} 项</option></select></label><button class="btn secondary" id="integrity-next-pending" ${pending.length?'':'disabled'}>下一项未完成查询</button>${this.evidenceDraft&&!this.pending?'<button class="text-button" id="integrity-resume-evidence">继续未保存的补证</button>':''}</section>
-   <div id="integrity-records">${r.manifest.draft.subjects.map((s,index)=>{const items=work.items.filter(i=>i.subject.id===s.id&&(this.filter!=='pending'||i.pending));if(!items.length)return '';return `<details class="panel integrity-query" data-integrity-subject="${esc(s.id)}" ${this.expanded.has(s.id)?'open':''}><summary><strong>${esc(s.name)}</strong><span>${s.kind==='company'?'企业':'人员'} · ${esc(s.role||'角色待补充')}</span></summary><div class="integrity-table-wrap"><table><thead><tr><th>核查网站 / 查询条件</th><th>查询状态</th><th>取证记录</th></tr></thead><tbody>${items.map(item=>{const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,s),record=item.record;return `<tr><td><strong>${esc(site.name)}</strong><small>${esc(s.name)}</small>${links(site)}</td><td>${record?statusChip(integrityRecordPresentation(record)):`<span class="pf-chip">${s.kind==='person'&&site.companyOnly?'网站仅适用企业 · 无查询记录':done?'未执行':'等待查询'}</span>`}<small>${esc(record?integrityRecordPresentation(record).description:'本轮尚无该项查询记录。')}</small></td><td>${record?.browser?.captures.length?`<small>${record.browser.captures.length} 张官网截图</small>`:''}${record?.sources.length?`<small>${record.sources.length} 条公开来源</small>`:''}<small>${item.evidence.length} 份人工证据（未独立核验）</small>${this.evidenceDraft?.uploadOperationId&&!this.evidenceDraft.material&&sameIntegrityUploadPair(this.evidenceDraft,{roundId:r.round_id,subjectId:s.id,siteId:item.siteId})?'<small>原文件上传尚待确认</small>':''}<small>此版已包含 ${item.includedEvidenceCount} 份 · 新增 ${item.newEvidenceCount} 份</small><button class="text-button" data-evidence="${index}:${item.siteId}">查看查询记录</button></td></tr>`;}).join('')}</tbody></table></div></details>`;}).join('')||'<p class="panel integrity-panel">当前筛选下没有待处理事项。</p>'}</div>`,'integrity');
+   <div class="integrity-actions">${!done?`${r.state==='paused'||r.state==='awaiting_input'?`<button data-telemetry-id="integrity-workspace.button-057" class="btn secondary" data-run-action="resume" ${this.locked()?'disabled':''}>继续任务</button>`:''}<button data-telemetry-id="integrity-workspace.button-058" class="text-button" data-run-action="cancel" ${this.locked()?'disabled':''}>停止本轮</button>`:''}${done?`<button data-telemetry-id="integrity-workspace.button-059" class="btn secondary" id="integrity-export" ${writable?'':'disabled'}>重新导出底稿 · 免费</button>`:''}<button data-telemetry-id="integrity-workspace.button-060" class="btn secondary" id="integrity-use-round" ${writable?'':'disabled'}>采用此轮名单准备新核查</button></div><p class="muted">查看和导出沿用本轮记录，不重新查询。采用名单后可修改准备内容，新核查仍需单独确认本次范围与费用。</p>${['failed','cancelled'].includes(r.state)?'<p role="alert">本轮未完成交付，预留费用会释放。已有记录仍保留，可免费导出。</p>':''}</section>
+   <section class="integrity-workbar"><label>查看事项<select data-telemetry-id="integrity-workspace.select-061" id="integrity-filter"><option value="all" ${this.filter==='all'?'selected':''}>全部 ${total} 项</option><option value="pending" ${this.filter==='pending'?'selected':''}>原查询待核实 ${pending.length} 项</option></select></label><button data-telemetry-id="integrity-workspace.button-062" class="btn secondary" id="integrity-next-pending" ${pending.length?'':'disabled'}>下一项未完成查询</button>${this.extensionState.available&&restrictedPending.length&&writable?`<button data-telemetry-id="integrity-workspace.button-095" class="btn primary" id="integrity-batch-ext-check">一键自动核查全部受限站（${restrictedPending.length} 站）</button>`:''}${this.evidenceDraft&&!this.pending?'<button data-telemetry-id="integrity-workspace.button-063" class="text-button" id="integrity-resume-evidence">继续未保存的补证</button>':''}</section>
+   <div id="integrity-records">${r.manifest.draft.subjects.map((s,index)=>{const items=work.items.filter(i=>i.subject.id===s.id&&(this.filter!=='pending'||i.pending));if(!items.length)return '';return `<details class="panel integrity-query" data-integrity-subject="${esc(s.id)}" ${this.expanded.has(s.id)?'open':''}><summary data-telemetry-id="integrity-workspace.summary-064"><strong>${esc(s.name)}</strong><span>${s.kind==='company'?'企业':'人员'} · ${esc(s.role||'角色待补充')}</span></summary><div class="integrity-table-wrap"><table><thead><tr><th>核查网站 / 查询条件</th><th>查询状态</th><th>取证记录</th></tr></thead><tbody>${items.map(item=>{const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,s),record=item.record,applicable=!(s.kind==='person'&&site.companyOnly),assistable=item.pending&&applicable&&writable&&site.links.length>0;return `<tr><td><strong>${esc(site.name)}</strong><small>${esc(s.name)}</small>${links(site)}</td><td>${record?statusChip(integrityRecordPresentation(record)):`<span class="pf-chip">${s.kind==='person'&&site.companyOnly?'网站仅适用企业 · 无查询记录':done?'未执行':'等待查询'}</span>`}<small>${esc(record?integrityRecordPresentation(record).description:'本轮尚无该项查询记录。')}</small></td><td>${record?.browser?.captures.length?`<small>${record.browser.captures.length} 张官网截图</small>`:''}${record?.sources.length?`<small>${record.sources.length} 条公开来源</small>`:''}<small>${item.evidence.length} 份人工证据（未独立核验）</small>${this.evidenceDraft?.uploadOperationId&&!this.evidenceDraft.material&&sameIntegrityUploadPair(this.evidenceDraft,{roundId:r.round_id,subjectId:s.id,siteId:item.siteId})?'<small>原文件上传尚待确认</small>':''}<small>此版已包含 ${item.includedEvidenceCount} 份 · 新增 ${item.newEvidenceCount} 份</small><div class="integrity-row-actions"><button data-telemetry-id="integrity-workspace.button-065" class="text-button" data-evidence="${index}:${item.siteId}">查看查询记录</button>${assistable?(this.extensionState.available?`<button data-telemetry-id="integrity-workspace.button-087" class="text-button integrity-ext-action" data-ext-check="${index}:${item.siteId}">本机浏览器插件核查</button>`:`<button data-telemetry-id="integrity-workspace.button-088" class="text-button integrity-ext-action" data-copy-open="${index}:${item.siteId}">复制名称并打开官网</button>`):''}</div></td></tr>`;}).join('')}</tbody></table></div></details>`;}).join('')||'<p class="panel integrity-panel">当前筛选下没有待处理事项。</p>'}</div>`,'integrity');
   document.querySelectorAll<HTMLDetailsElement>('[data-integrity-subject]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)this.expanded.add(d.dataset.integritySubject!);else this.expanded.delete(d.dataset.integritySubject!);}));
   document.querySelector<HTMLSelectElement>('#integrity-filter')!.addEventListener('change',e=>{this.filter=(e.target as HTMLSelectElement).value;this.paint();});
   document.querySelector('#integrity-next-pending')!.addEventListener('click',()=>{const eligible=pending.filter(i=>!(i.subject.kind==='person'&&INTEGRITY_SITES.find(s=>s.id===i.siteId)?.companyOnly)),index=eligible.findIndex(i=>i.key===this.focusPair),next=eligible[(index+1)%eligible.length];if(next){this.expanded.add(next.subject.id);this.evidenceModal(r,next.subject,next.siteId);}});
@@ -283,19 +374,154 @@ export class IntegrityWorkspace {
   document.querySelector('#integrity-use-round')?.addEventListener('click',()=>{if(!writable)return;const prepared={...structuredClone(r.manifest.draft),site_ids:removeRetiredIntegritySites(r.manifest.draft.site_ids)};const d=this.modal('采用此轮名单准备新核查',`${this.summary(prepared)}<p>将替换当前准备名单、网站范围和说明，仅带入当前可用网站，原核查记录及底稿保留。采用只保存到本机，不查询网站。新一轮仍需确认本次范围与费用。</p>${this.dirty?'<details><summary>当前尚未保存的名单将被替换</summary>'+this.summary(this.state!.draft)+'</details>':''}<button class="btn primary" id="integrity-adopt-confirm">采用到本轮准备</button>`);d.querySelector('#integrity-adopt-confirm')!.addEventListener('click',()=>{this.state!.draft=structuredClone(prepared);this.sourceRun=r.run_id;this.dirty=true;if(this.persist()){d.close();location.hash=this.href();}else d.querySelector('[role=status]')!.textContent=this.problem;});});
   document.querySelector('#integrity-export')?.addEventListener('click',()=>{if(!writable||!bound.original||!terminal.has(bound.original.state))return;const evidenceIds=bound.original.evidence.map(e=>e.id),d=this.modal('免费重新导出本轮底稿',`<p>沿用原核查轮的完整名单和查询记录，包含当前 ${evidenceIds.length} 份人工证据。本次导出包含在原任务内，不重新查询官网，旧版底稿仍保留。</p><p>企业、人员分别生成底稿；PDF / Word 原件列入证据索引，不合并正文。</p><button class="btn primary" id="integrity-export-free-confirm">确认导出新版本 · 免费</button>`);d.querySelector('#integrity-export-free-confirm')!.addEventListener('click',()=>void this.act(async()=>{this.pending={kind:'export',roundId:bound.roundId!,request:{request_id:crypto.randomUUID(),expected_evidence_ids:evidenceIds}};await this.sendPending();},'submit'));});
   document.querySelectorAll<HTMLButtonElement>('[data-evidence]').forEach(b=>b.addEventListener('click',()=>{const [index,siteId]=b.dataset.evidence!.split(':');this.evidenceModal(r,r.manifest.draft.subjects[Number(index)],siteId);}));
+  document.querySelectorAll<HTMLButtonElement>('[data-ext-check]').forEach(b=>b.addEventListener('click',()=>{const [index,siteId]=b.dataset.extCheck!.split(':');void this.runExtensionCapture(r,r.manifest.draft.subjects[Number(index)],siteId);}));
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-open]').forEach(b=>b.addEventListener('click',()=>{const [index,siteId]=b.dataset.copyOpen!.split(':');void this.runCopyOpenFallback(r,r.manifest.draft.subjects[Number(index)],siteId);}));
+  document.querySelector('#integrity-batch-ext-check')?.addEventListener('click',()=>{void this.runBatchExtensionCapture(r,restrictedPending);});
   if(!done)this.poll();
+ }
+ private async runBatchExtensionCapture(r:IntegrityRound,items:ReturnType<typeof integrityWorkItems>['items']){
+  const entries=items.map(item=>{
+   const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===item.siteId)!,item.subject);
+   const jobId:string=crypto.randomUUID();
+   return {jobId,item,site};
+  });
+  const byJobId=new Map<string,typeof entries[number]>(entries.map(e=>[e.jobId,e]));
+  const batch=buildIntegrityExtensionBatchJob(entries.map(e=>({subject:e.item.subject,site:e.site,jobId:e.jobId})));
+  const finishedJobIds=new Set<string>();
+  const initialProgress=batchCooperationProgress(batch.jobs,finishedJobIds);
+  this.status(initialProgress.message||`已启动一键批量核查（共 ${entries.length} 站）：插件将依次自动打开官网、填词查询、截屏并回传。`);
+  let firstCompleted:typeof entries[number]|undefined;
+  try{
+   const result=await this.extensionBridge.startBatchCapture(batch,{
+    onProgress:info=>{if(this.live()&&info.message)this.status(info.message);},
+    onItemDone:(jobId,captures)=>{
+     if(!this.live())return;
+     finishedJobIds.add(jobId);
+     const entry=byJobId.get(jobId);
+     if(!entry||!captures.length)return;
+     const key=JSON.stringify([r.round_id,entry.item.subject.id,entry.item.siteId]);
+     this.extensionCaptures.set(key,[...captures]);
+     if(!firstCompleted)firstCompleted=entry;
+     const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
+     this.status(nextPhase.message?`已完成「${entry.site.name}」（${captures.length} 页）。${nextPhase.message}`:`已完成「${entry.site.name}」自动截屏（${captures.length} 页）。`);
+    },
+    onItemSkipped:(jobId)=>{
+     finishedJobIds.add(jobId);
+     const entry=byJobId.get(jobId);
+     const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
+     if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」。${nextPhase.message}`:`已跳过「${entry.site.name}」。`);
+    },
+   },this.controller.signal);
+   if(!this.live())return;
+   if(result.status==='cancelled'){
+    this.status('已停止批量核查，已完成站点的截图已保留在对应事项中。');
+    return;
+   }
+   this.status(`一键批量核查完成：成功回传 ${result.completedCount} 站${result.skippedCount?`，跳过 ${result.skippedCount} 站`:''}。请核对截图并保存补充证据。`);
+   if(firstCompleted){
+    const key=JSON.stringify([r.round_id,firstCompleted.item.subject.id,firstCompleted.item.siteId]);
+    const captures=this.extensionCaptures.get(key)??[];
+    const first=captures[0];
+    if(first){
+     this.evidenceModal(r,firstCompleted.item.subject,firstCompleted.item.siteId,{
+      prefill:{url:first.url,time:formatDatetimeLocal(first.queried_at),note:buildExtensionEvidenceNote(firstCompleted.site.name,firstCompleted.item.subject.name,captures,0)},
+      autoUploadFile:dataUrlToPngFile(first.dataUrl,`${firstCompleted.item.siteId}-page-${first.page}.png`),
+      hint:`批量核查已回传 ${result.completedCount} 站真实截图，当前自动上传「${firstCompleted.site.name}」第 1 页；核对后即可保存补充证据。`,
+     });
+    }
+   }
+  }catch(e){
+   if(!this.live()||(e instanceof DOMException&&e.name==='AbortError'))return;
+   this.status(`批量核查中断：${e instanceof Error?e.message:'请改用单站核查或手动粘贴截图。'}`);
+  }
+ }
+ private detectExtensionOnce(){
+  if(this.extensionChecked)return;
+  this.extensionChecked=true;
+  void this.extensionBridge.ping().then(state=>{
+   if(!this.live())return;
+   const changed=state.available!==this.extensionState.available;
+   this.extensionState=state;
+   if(changed&&!this.dialog?.open&&!this.busy)this.paint();
+  });
+ }
+ private async runCopyOpenFallback(r:IntegrityRound,s:IntegritySubject,siteId:string){
+  const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===siteId)!,s);
+  const url=site.links[0]?.url??'';
+  const result=await copySubjectAndOpenPortal(s.name,url);
+  if(!this.live())return;
+  const hint=result.copied
+   ?`已复制「${s.name}」并在新标签页打开 ${site.name}。完成查询截图后，可直接在本窗口按 Ctrl+V 粘贴上传。`
+   :`已在新标签页打开 ${site.name}。完成查询截图后，可直接在本窗口按 Ctrl+V 粘贴上传。`;
+  this.status(hint);
+  this.evidenceModal(r,s,siteId,{hint});
+ }
+ private async runExtensionCapture(r:IntegrityRound,s:IntegritySubject,siteId:string){
+  const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===siteId)!,s);
+  const job=buildIntegrityExtensionJob(s,site);
+  this.status(`已启动本机浏览器插件核查：${s.name} · ${site.name}，请在新标签页完成查询并点击「截取本页」与「完成并回传」。`);
+  try{
+   const result=await this.extensionBridge.startCapture(job,{
+    onStatus:(_stage,message)=>{if(this.live()&&message)this.status(message);},
+    onPage:(capture,all)=>{if(this.live())this.status(`已收到 ${site.name} 第 ${capture.page} 页截图（共 ${all.length} 页）。完成后请在官网悬浮条点击「完成并回传」。`);},
+   },this.controller.signal);
+   if(!this.live())return;
+   if(result.status==='cancelled'){
+    this.status('已取消本机浏览器插件核查。');
+    return;
+   }
+   if(!result.captures.length){
+    this.status('未收到截图，请重试或改用手动截图粘贴。');
+    return;
+   }
+   const key=JSON.stringify([r.round_id,s.id,siteId]);
+   this.extensionCaptures.set(key,result.captures);
+   const first=result.captures[0];
+   const autoUploadFile=dataUrlToPngFile(first.dataUrl,`${siteId}-page-${first.page}.png`);
+   this.evidenceModal(r,s,siteId,{
+    prefill:{
+     url:first.url,
+     time:formatDatetimeLocal(first.queried_at),
+     note:buildExtensionEvidenceNote(site.name,s.name,result.captures,0),
+    },
+    autoUploadFile,
+    hint:`已通过本机插件回传 ${result.captures.length} 页截图，并自动上传第 1 页；请核对结论后点击「保存补充证据 · 免费」。`,
+   });
+  }catch(e){
+   if(!this.live()||(e instanceof DOMException&&e.name==='AbortError'))return;
+   this.status(`本机插件核查未完成：${e instanceof Error?e.message:'请改用手动复制名称并粘贴截图。'}`);
+  }
  }
  private poll(){clearTimeout(this.timer);this.timer=setTimeout(()=>{if(!this.live())return;if(this.dialog?.open||this.busy)this.poll();else void this.refresh();},3000);}
  private async refresh(){try{const fresh=await this.read();if(this.live()){this.server=structuredClone(fresh);this.state!.rounds=fresh.rounds;const y=scrollY;this.paint();window.scrollTo(0,y);}}catch(e){if(this.live()){this.status(this.error(e,'read'));this.poll();}}}
- private evidenceModal(r:IntegrityRound,s:IntegritySubject,siteId:string){
-  const work=integrityWorkItems(r);if(work.error){this.status(work.error);return;}
+ private evidenceModal(r:IntegrityRound,s:IntegritySubject,siteId:string,options?:{prefill?:{url:string;time:string;note:string};autoUploadFile?:File;hint?:string}){
+  const bound=integrityRoundFor(r,this.state!.rounds),work=integrityWorkItems(r);if(bound.error||work.error){this.status(bound.error??work.error??'未找到对应事项。');return;}
   const item=work.items.find(x=>x.subject.id===s.id&&x.siteId===siteId);
   const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===siteId)!,s),record=item?.record,evidence=item?.evidence??[];
+  const applicable=!(s.kind==='person'&&site.companyOnly),editable=applicable&&!bound.originalMissing&&!this.locked();
   this.focusPair=JSON.stringify([s.id,siteId]);this.expanded.add(s.id);
+  const old=this.evidenceDraft,matching=old&&old.roundId===r.round_id&&old.subjectId===s.id&&old.siteId===siteId;
+  const blockedByOtherUpload=!!(old?.uploadOperationId&&!old.material&&!matching)||(this.selectedFile&&this.selectedFile.key!==JSON.stringify([r.round_id,s.id,siteId]));
+  const form:IntegrityEvidenceDraft=matching?structuredClone(old):{roundId:r.round_id,subjectId:s.id,siteId,url:site.links[0]?.url??'',time:'',note:'',conclusion:'unresolved',...(siteId.startsWith('local-')?{registration:{province:s.province,city:s.city}}:{})};
+  if(options?.prefill){form.url=options.prefill.url;form.time=options.prefill.time;form.note=options.prefill.note;}
+  const captures=this.extensionCaptures.get(JSON.stringify([r.round_id,s.id,siteId]))??[];
   const view=record?integrityRecordPresentation(record):undefined;
-  const d=this.modal(`${s.name} · ${site.name}`,`<p>${links(site)}</p>${view?statusChip(view):''}<p class="integrity-result-description">${esc(record?.findings?.length?'具体事项、主体匹配情况及官网原文如下。':view?.description??'尚无查询记录。')}</p>${record?`<p>查询时间：${esc(date(record.checked_at))}</p><p>实际查询：${esc(record.query||'未记录')}</p>`:''}${record?.findings?.map(f=>{const source=record.sources.find(s=>s.tool_call_id===f.capture_id&&s.quote===f.quote);return `<article class="integrity-finding"><h3>${esc(f.title)}</h3><small>${esc(integrityFindingLabel(f))}</small><p>${esc(f.explanation)}</p><blockquote><p>${esc(f.quote)}</p>${source?`<a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title||'官网记录')} ↗</a><small>${esc(date(source.retrieved_at))}</small>`:''}</blockquote></article>`;}).join('')??''}${(record?.findings?.length?[]:record?.sources)?.map(source=>`<blockquote><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a><p>${esc(source.quote)}</p><small>${esc(date(source.retrieved_at))} · 公开来源，需核对主体与事项</small></blockquote>`).join('')??''}<div data-auto-evidence></div>${evidence.length?`<h3>历史补充证据</h3>${evidence.map((e,i)=>`<div class="integrity-evidence"><strong>${e.conclusion==='records_found'?'发现记录':e.conclusion==='no_records'?'该次查询未发现记录':'仍待核实'}（用户提交）</strong><p>${esc(e.note)}</p><small>${esc(date(e.queried_at))}</small><button class="text-button" data-download-evidence="${i}">下载原始证据</button></div>`).join('')}`:''}`);
+  const assistHtml=editable&&site.links.length?`<div class="integrity-assist-strip">${this.extensionState.available?`<button data-telemetry-id="integrity-workspace.button-089" type="button" class="btn secondary" id="integrity-modal-ext-check">本机浏览器插件核查</button><button data-telemetry-id="integrity-workspace.button-090" type="button" class="text-button" id="integrity-modal-copy-open">复制名称并打开官网</button>`:`<button data-telemetry-id="integrity-workspace.button-090" type="button" class="btn secondary" id="integrity-modal-copy-open">复制名称并打开官网</button><small class="muted">未检测到本机插件：可复制名称后在官网截图，并在此窗口按 Ctrl+V 直接粘贴上传。</small>`}</div>`:'';
+  const capturesHtml=captures.length?`<div class="integrity-ext-captures"><strong>本机插件已截取 ${captures.length} 页</strong><div class="integrity-ext-capture-list">${captures.map((c,i)=>`<button data-telemetry-id="integrity-workspace.button-091" type="button" class="integrity-ext-capture-card" data-ext-capture-idx="${i}"><img src="${esc(c.dataUrl)}" alt="第 ${c.page} 页截图"><span>第 ${c.page} 页 · 点此选用</span></button>`).join('')}</div></div>`:'';
+  const d=this.modal(`${s.name} · ${site.name}`,`<p>${links(site)}</p>${view?statusChip(view):''}<p class="integrity-result-description">${esc(record?.findings?.length?'具体事项、主体匹配情况及官网原文如下。':view?.description??'尚无查询记录。')}</p>${record?`<p>查询时间：${esc(date(record.checked_at))}</p><p>实际查询：${esc(record.query||'未记录')}</p>`:''}${record?.findings?.map(f=>{const source=record.sources.find(s=>s.tool_call_id===f.capture_id&&s.quote===f.quote);return `<article class="integrity-finding"><h3>${esc(f.title)}</h3><small>${esc(integrityFindingLabel(f))}</small><p>${esc(f.explanation)}</p><blockquote><p>${esc(f.quote)}</p>${source?`<a data-telemetry-id="integrity-workspace.a-069" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title||'官网记录')} ↗</a><small>${esc(date(source.retrieved_at))}</small>`:''}</blockquote></article>`;}).join('')??''}${(record?.findings?.length?[]:record?.sources)?.map(source=>`<blockquote><a data-telemetry-id="integrity-workspace.a-070" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a><p>${esc(source.quote)}</p><small>${esc(date(source.retrieved_at))} · 公开来源，需核对主体与事项</small></blockquote>`).join('')??''}<div data-auto-evidence></div><h3>人工补充证据</h3>${evidence.length?evidence.map((e,i)=>`<div class="integrity-evidence"><strong>${e.conclusion==='records_found'?'发现记录':e.conclusion==='no_records'?'该次查询未发现记录':'仍待核实'}（用户提交）</strong><p>${esc(e.note)}</p><small>${esc(date(e.queried_at))} · ${r.manifest.evidence_ids.includes(e.id)?'已包含在此版底稿':'尚未包含在此版底稿'}</small><button data-telemetry-id="integrity-workspace.button-071" class="text-button" data-download-evidence="${i}">下载原始证据</button></div>`).join(''):'<p class="muted">尚无人工证据。补证不覆盖原查询记录。</p>'}${assistHtml}${capturesHtml}${editable&&!blockedByOtherUpload?this.evidenceFormHtml(form):!applicable?'<p>此网站仅适用企业，不为人员添加补证。</p>':blockedByOtherUpload?'<p class="integrity-notice">另一项补证的原文件尚未上传或确认，请先继续未保存的补证。</p>':'<p>请先核对原核查轮或未确认请求，再补充证据。</p>'}`);
   mountIntegrityBrowserEvidence(d,record,this.api,this.id!,r.round_id,this.controller.signal);
-  d.querySelectorAll<HTMLButtonElement>('[data-download-evidence]').forEach(b=>b.addEventListener('click',()=>void this.act(async()=>{const pin=evidence[Number(b.dataset.downloadEvidence)].material,m=await this.api.material(this.id!,pin.material_id,this.controller.signal,pin.material_version);if(!Value.Check(schemas.MaterialResponse,m)||m.material_id!==pin.material_id||m.sha256!==pin.sha256||m.material_version!==pin.material_version)throw new UserFacingError('证据内容已变化，请刷新后核对。');const bytes=await this.api.materialBytes(this.id!,m,this.controller.signal);if(this.live())this.downloads.save(bytes,m.filename);} )));
+  d.querySelectorAll<HTMLButtonElement>('[data-download-evidence]').forEach(b=>b.addEventListener('click',()=>void this.act(async()=>{const pin=evidence[Number(b.dataset.downloadEvidence)].material,m=await this.api.material(this.id!,pin.material_id,this.controller.signal,pin.material_version);if(!Value.Check(schemas.MaterialResponse,m)||m.material_id!==pin.material_id||m.sha256!==pin.sha256||m.material_version!==pin.material_version)throw new UserFacingError('证据内容已变化，请刷新后核对。');const bytes=await this.api.materialBytes(this.id!,m,this.controller.signal);if(this.live())this.downloads.save(bytes,m.filename);} ,'download')));
+  d.querySelector('#integrity-modal-ext-check')?.addEventListener('click',()=>{d.close();void this.runExtensionCapture(r,s,siteId);});
+  d.querySelector('#integrity-modal-copy-open')?.addEventListener('click',()=>{void this.runCopyOpenFallback(r,s,siteId);});
+  if(editable&&!blockedByOtherUpload){
+   this.bindEvidenceForm(d,r,s,siteId,form,captures,options);
+  }
+  if(options?.hint){
+   const statusEl=d.querySelector('[role=status]');if(statusEl)statusEl.textContent=options.hint;
+  }
+ }
+ private evidenceFormHtml(form:IntegrityEvidenceDraft){
+  return `<form data-telemetry-id="integrity-workspace.form-074" id="integrity-evidence-form"><label>实际查询网址<input data-telemetry-id="integrity-workspace.input-075" name="url" type="url" required value="${esc(form.url)}" maxlength="4096"></label>${form.registration?`<div class="integrity-form-grid"><label>证据对应省份<select data-telemetry-id="integrity-workspace.select-076" name="province">${provinces(form.registration.province)}</select></label><label>证据对应城市<input data-telemetry-id="integrity-workspace.input-077" name="city" value="${esc(form.registration.city)}" maxlength="60"></label></div>`:''}<label>实际查询时间<input data-telemetry-id="integrity-workspace.input-078" name="time" type="datetime-local" required value="${esc(form.time)}"></label><label>查询结果<select data-telemetry-id="integrity-workspace.select-079" name="conclusion">${[['unresolved','仍待核实'],['records_found','发现记录'],['no_records','该次查询未发现记录']].map(([v,label])=>`<option value="${v}" ${form.conclusion===v?'selected':''}>${label}</option>`).join('')}</select></label><label>证据说明<textarea data-telemetry-id="integrity-workspace.textarea-080" name="note" required maxlength="12000" rows="3" placeholder="写明查询条件、身份匹配和结论依据">${esc(form.note)}</textarea></label><label>从本项目已上传文件选择<select data-telemetry-id="integrity-workspace.select-081" id="integrity-existing-materials"><option value="">正在读取文件…</option></select></label><label>或上传新的查询截图 / 原始证据（选文件即上传，或直接按 Ctrl+V 粘贴截图）${uploadPicker('<input data-telemetry-id="integrity-workspace.input-082" name="file" type="file" accept=".png,.jpg,.jpeg,.pdf,.docx">')}</label><p class="integrity-paste-hint">支持在弹窗内直接按 <kbd>Ctrl+V</kbd> 粘贴剪贴板中的 PNG / JPG 截图。</p><p id="integrity-selected-evidence">${form.material?'已保留材料 '+esc(form.material.material_id)+' · 版本 '+form.material.material_version:''}</p><div id="integrity-upload-recovery"></div><p class="muted">图片会显示在底稿；PDF / Word 保留原件并列入证据索引，不合并正文。最大 100 MB，人工提交内容仍需核验。保存免费，不会自动导出或查询。</p><button data-telemetry-id="integrity-workspace.button-083" class="btn primary" id="integrity-evidence-save">保存补充证据 · 免费</button></form>`;
  }
  private resumeEvidenceModal(r:IntegrityRound,s:IntegritySubject,siteId:string){
   // Complete only a form already retained before the upload entry was removed.
@@ -307,11 +533,23 @@ export class IntegrityWorkspace {
   if(old?.uploadOperationId&&!old.material&&!matching){this.status('另一项补证的原文件尚待确认，请先继续未保存的补证，或明确停止跟踪原上传。');return;}
   const form:IntegrityEvidenceDraft=matching?structuredClone(old):{roundId:r.round_id,subjectId:s.id,siteId,url:site.links[0]?.url??'',time:'',note:'',conclusion:'unresolved',...(siteId.startsWith('local-')?{registration:{province:s.province,city:s.city}}:{})};
   if(this.selectedFile&&this.selectedFile.key!==JSON.stringify([r.round_id,s.id,siteId])){this.status('另一项补证的文件尚未上传，请先继续未保存的补证。');return;}
-  const d=this.modal(`${s.name} · ${site.name}`,`<p>${links(site)}</p><p>${esc(record?.reason??'尚无查询记录。')}</p>${record?`<p>原查询时间：${esc(date(record.checked_at))}</p><p>实际查询：${esc(record.query||'未记录')}</p>`:''}${record?.sources.map(source=>`<blockquote><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a><p>${esc(source.quote)}</p><small>${esc(date(source.retrieved_at))} · 公开来源，需核对主体与事项</small></blockquote>`).join('')??''}<h3>人工补充证据</h3>${evidence.map((e,i)=>`<div class="integrity-evidence"><strong>${e.conclusion==='records_found'?'发现记录':e.conclusion==='no_records'?'该次查询未发现记录':'仍待核实'}（用户提交）</strong><p>${esc(e.note)}</p><small>${esc(date(e.queried_at))} · ${r.manifest.evidence_ids.includes(e.id)?'已包含在此版底稿':'尚未包含在此版底稿'}</small><button class="text-button" data-download-evidence="${i}">下载原始证据</button></div>`).join('')||'<p class="muted">尚无人工证据。补证不覆盖原查询记录。</p>'}
-   ${editable?`<form id="integrity-evidence-form"><label>实际查询网址<input name="url" type="url" required value="${esc(form.url)}" maxlength="4096"></label>${form.registration?`<div class="integrity-form-grid"><label>证据对应省份<select name="province">${provinces(form.registration.province)}</select></label><label>证据对应城市<input name="city" value="${esc(form.registration.city)}" maxlength="60"></label></div>`:''}<label>实际查询时间<input name="time" type="datetime-local" required value="${esc(form.time)}"></label><label>查询结果<select name="conclusion">${[['unresolved','仍待核实'],['records_found','发现记录'],['no_records','该次查询未发现记录']].map(([v,label])=>`<option value="${v}" ${form.conclusion===v?'selected':''}>${label}</option>`).join('')}</select></label><label>证据说明<textarea name="note" required maxlength="12000" rows="3" placeholder="写明查询条件、身份匹配和结论依据">${esc(form.note)}</textarea></label><label>从本项目已上传文件选择<select id="integrity-existing-materials"><option value="">正在读取文件…</option></select></label><label>或上传新的查询截图 / 原始证据（选文件即上传）${uploadPicker('<input name="file" type="file" accept=".png,.jpg,.jpeg,.pdf,.docx">')}</label><p id="integrity-selected-evidence">${form.material?'已保留材料 '+esc(form.material.material_id)+' · 版本 '+form.material.material_version:''}</p><div id="integrity-upload-recovery"></div><p class="muted">图片会显示在底稿；PDF / Word 保留原件并列入证据索引，不合并正文。最大 100 MB，人工提交内容仍需核验。保存免费，不会自动导出或查询。</p><button class="btn primary" id="integrity-evidence-save">保存补充证据 · 免费</button></form>`:!applicable?'<p>此网站仅适用企业，不为人员添加补证。</p>':'<p>请先核对原核查轮或未确认请求，再补充证据。</p>'}`);
+  const d=this.modal(`${s.name} · ${site.name}`,`<p>${links(site)}</p><p>${esc(record?.reason??'尚无查询记录。')}</p>${record?`<p>原查询时间：${esc(date(record.checked_at))}</p><p>实际查询：${esc(record.query||'未记录')}</p>`:''}${record?.sources.map(source=>`<blockquote><a data-telemetry-id="integrity-workspace.a-072" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a><p>${esc(source.quote)}</p><small>${esc(date(source.retrieved_at))} · 公开来源，需核对主体与事项</small></blockquote>`).join('')??''}<h3>人工补充证据</h3>${evidence.map((e,i)=>`<div class="integrity-evidence"><strong>${e.conclusion==='records_found'?'发现记录':e.conclusion==='no_records'?'该次查询未发现记录':'仍待核实'}（用户提交）</strong><p>${esc(e.note)}</p><small>${esc(date(e.queried_at))} · ${r.manifest.evidence_ids.includes(e.id)?'已包含在此版底稿':'尚未包含在此版底稿'}</small><button data-telemetry-id="integrity-workspace.button-073" class="text-button" data-download-evidence="${i}">下载原始证据</button></div>`).join('')||'<p class="muted">尚无人工证据。补证不覆盖原查询记录。</p>'}
+   ${editable?this.evidenceFormHtml(form):!applicable?'<p>此网站仅适用企业，不为人员添加补证。</p>':'<p>请先核对原核查轮或未确认请求，再补充证据。</p>'}`);
   mountIntegrityBrowserEvidence(d,record,this.api,this.id!,r.round_id,this.controller.signal);
   d.querySelectorAll<HTMLButtonElement>('[data-download-evidence]').forEach(b=>b.addEventListener('click',()=>void this.act(async()=>{const pin=evidence[Number(b.dataset.downloadEvidence)].material,m=await this.api.material(this.id!,pin.material_id,this.controller.signal,pin.material_version);if(!Value.Check(schemas.MaterialResponse,m)||m.material_id!==pin.material_id||m.sha256!==pin.sha256||m.material_version!==pin.material_version)throw new UserFacingError('证据内容已变化，请刷新后核对。');const bytes=await this.api.materialBytes(this.id!,m,this.controller.signal);if(this.live())this.downloads.save(bytes,m.filename);} ,'download')));
   if(!editable)return;
+  this.bindEvidenceForm(d,r,s,siteId,form,[]);
+ }
+ private bindEvidenceForm(
+  d:HTMLDialogElement,
+  r:IntegrityRound,
+  s:IntegritySubject,
+  siteId:string,
+  form:IntegrityEvidenceDraft,
+  captures:readonly IntegrityExtensionCapture[],
+  options?:{autoUploadFile?:File},
+ ){
+  const site=resolveIntegritySite(INTEGRITY_SITES.find(x=>x.id===siteId)!,s);
   const collect=()=>{const value=(name:string)=>d.querySelector<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('[name='+name+']')!.value;form.url=value('url');form.time=value('time');form.note=value('note');form.conclusion=value('conclusion') as IntegrityManual['conclusion'];if(form.registration)form.registration={province:value('province'),city:value('city')};this.evidenceDraft=structuredClone(form);return this.persist();};
   d.querySelector('form')!.addEventListener('input',()=>{collect();});
   let files:Dto<'ProjectFilesResponse'>['items']=[];
@@ -319,7 +557,7 @@ export class IntegrityWorkspace {
   void this.api.projectFiles(this.id!,this.controller.signal).then(result=>{if(!this.live()||!d.open)return;if(!Value.Check(schemas.ProjectFilesResponse,result)||result.project_id!==this.id)throw new UserFacingError('文件清单无法核实。');files=result.items.filter(f=>f.project_id===this.id&&f.source==='material'&&/\.(png|jpe?g|pdf|docx)$/i.test(f.filename));select.innerHTML='<option value="">选择本项目文件（不重新上传）</option>'+files.map((f,i)=>`<option value="${i}">${esc(f.filename)} · 版本 ${f.version}</option>`).join('');const index=files.findIndex(f=>form.material&&f.file_id===form.material.material_id&&f.version===form.material.material_version&&f.sha256===form.material.sha256);if(index>=0)select.value=String(index);}).catch(e=>{if(d.open){select.innerHTML='<option value="">文件读取失败，可重开或上传新文件</option>';d.querySelector('[role=status]')!.textContent=this.error(e,'read');}});
   const fileInput=d.querySelector<HTMLInputElement>('[name=file]')!,saveButton=d.querySelector<HTMLButtonElement>('#integrity-evidence-save')!;
   const uploadStatusHost=d.querySelector('[role=status]')!;
-   const uploadStatus:UploadStatus=(text,p)=>{if(p)uploadStatusHost.innerHTML=uploadProgressHtml(p,fileInput.files?.[0]?.name??'补充证据',{announce:false});else uploadStatusHost.textContent=text;};
+  const uploadStatus:UploadStatus=(text,p)=>{if(p)uploadStatusHost.innerHTML=uploadProgressHtml(p,fileInput.files?.[0]?.name??this.selectedFile?.file.name??'补充证据',{announce:false});else uploadStatusHost.textContent=text;};
   const runUpload=(fn:()=>Promise<void>)=>this.act(fn,'save').finally(()=>{if(this.live()&&d.isConnected)paintUpload();});
   const paintUpload=()=>{
    const host=d.querySelector<HTMLElement>('#integrity-upload-recovery')!;
@@ -373,6 +611,12 @@ export class IntegrityWorkspace {
     await recovery.forget(operationId);
    }finally{if(this.live()&&d.isConnected)paintUpload();}
   };
+  const uploadSelectedFile=(file:File,doneMessage:string)=>{
+   if(this.busy)return;
+   this.selectedFile={key:JSON.stringify([r.round_id,s.id,siteId]),file};
+   if(form.material)delete form.uploadOperationId;delete form.material;select.value='';collect();paintUpload();
+   void runUpload(async()=>{await transfer(file);uploadStatus(doneMessage);});
+  };
   select.addEventListener('change',()=>{
    if(form.uploadOperationId&&!form.material){uploadStatus('请先确认原上传，或明确停止跟踪，再改选材料。');return;}
    const selected=files[Number(select.value)];
@@ -380,12 +624,32 @@ export class IntegrityWorkspace {
    collect();paintUpload();d.querySelector('#integrity-selected-evidence')!.textContent=form.material?'已选择材料版本 '+form.material.material_version:'';
   });
   fileInput.addEventListener('change',()=>{
-   if(this.busy)return;
-   const file=fileInput.files?.[0];if(!file)return;this.selectedFile=file?{key:JSON.stringify([r.round_id,s.id,siteId]),file}:undefined;
-   if(form.material)delete form.uploadOperationId;delete form.material;select.value='';collect();paintUpload();
-   void runUpload(async()=>{await transfer(file);uploadStatus('文件已上传保存。请核对查询信息和结论，再保存补充证据。');});
+   const file=fileInput.files?.[0];if(!file)return;
+   uploadSelectedFile(file,'文件已上传保存。请核对查询信息和结论，再保存补充证据。');
   });
+  d.addEventListener('paste',event=>{
+   if(this.busy)return;
+   const file=extractClipboardImageFile(event.clipboardData,siteId);
+   if(!file)return;
+   event.preventDefault();
+   if(!d.querySelector<HTMLInputElement>('[name=time]')!.value){
+    d.querySelector<HTMLInputElement>('[name=time]')!.value=formatDatetimeLocal(new Date().toISOString());
+   }
+   uploadSelectedFile(file,`已粘贴并上传剪贴板截图（${file.name}）。请核对查询信息和结论，再保存补充证据。`);
+  });
+  d.querySelectorAll<HTMLButtonElement>('[data-ext-capture-idx]').forEach(btn=>btn.addEventListener('click',()=>{
+   const idx=Number(btn.dataset.extCaptureIdx);
+   const capture=captures[idx];if(!capture||this.busy)return;
+   d.querySelector<HTMLInputElement>('[name=url]')!.value=capture.url;
+   d.querySelector<HTMLInputElement>('[name=time]')!.value=formatDatetimeLocal(capture.queried_at);
+   d.querySelector<HTMLTextAreaElement>('[name=note]')!.value=buildExtensionEvidenceNote(site.name,s.name,captures,idx);
+   const file=dataUrlToPngFile(capture.dataUrl,`${siteId}-page-${capture.page}.png`);
+   uploadSelectedFile(file,`已选用并上传第 ${capture.page} 页插件截图。请核对结论后保存补充证据。`);
+  }));
   paintUpload();
+  if(options?.autoUploadFile){
+   uploadSelectedFile(options.autoUploadFile,'已自动上传插件截图。请核对查询信息和结论，再保存补充证据。');
+  }
   d.querySelector('form')!.addEventListener('submit',e=>{e.preventDefault();void runUpload(async()=>{
    if(this.locked()||!collect()){uploadStatus(this.problem||'请先核对原请求。');return;}
    if(!form.material){
