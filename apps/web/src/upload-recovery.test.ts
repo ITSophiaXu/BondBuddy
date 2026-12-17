@@ -53,6 +53,16 @@ function seed(h: ReturnType<typeof harness>, recovery: UploadRecovery, change: P
 }
 const methods = (h: ReturnType<typeof harness>) => h.calls.map(call => call.method);
 
+test('DOC journal survives reload and accepts only its exact canonical source receipt',async()=>{
+ const h=harness(),r=h.make(),input={...declaration(),filename:'原始.doc',media_type:'application/msword' as const};
+ const derived=material({filename:'原始.docx',byte_size:123,sha256:'b'.repeat(64),source_document:{filename:input.filename,media_type:'application/msword',byte_size:input.byte_size,sha256:input.sha256,converter_version:'legacy-docx-v1'}});
+ r.begin(input,undefined,'doc-op');h.state.complete=async()=>{throw new ApiError(503,'DATA_UNAVAILABLE');};
+ await assert.rejects(r.resume('doc-op',{file:file('原始.doc',bytes,'application/msword')}),ApiError);
+ h.state.complete=async()=>derived;assert.deepEqual(await h.make().resume('doc-op'),derived);assert.equal(r.list()[0].stage,'saved');
+ assert.deepEqual(methods(h),['create','put','complete','complete']);
+ assert.throws(()=>validateUploadMaterial(input,{...derived,source_document:{...derived.source_document,sha256:'c'.repeat(64)}}),UploadRecoveryReceiptError);
+});
+
 test('begin/list are network-free, detached and preserve full business context including URL text', () => {
   const h = harness(), r = h.make(), input = declaration(), context = { request_id: 'original', requirements: ['https://issuer.invalid 是补充说明'], expected_revision: 5 };
   const item = r.begin(input, context, 'op-a'); input.filename = 'changed.docx'; context.requirements.push('changed'); item.declaration.filename = 'outside.docx';

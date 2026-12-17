@@ -7,7 +7,7 @@ function initial(){const s=qaUploadFixture();s.lostPut=false;s.completeUnavailab
 for(const width of [1440,390])test('core PDF picker/drop rejection and supplementary PDF acceptance '+width,async({page})=>{
  const s=initial();await installQaUpload11th(page,s);await page.setViewportSize({width,height:960});await page.goto(qaUploadUrl);
  for(const selector of ['#qa-upload','#qa-prospectus-upload']){
-  await expect(page.locator(selector)).toHaveAttribute('accept','.docx');await page.locator(selector).setInputFiles(qaUploadFile('扫描清单.PDF'));
+  await expect(page.locator(selector)).toHaveAttribute('accept','.doc,.docx');await page.locator(selector).setInputFiles(qaUploadFile('扫描清单.PDF'));
   await expect(page.locator('.qa-page')).toContainText('暂不支持 PDF');expect(qaTransportWrites(s)).toEqual([]);
   const data=await page.evaluateHandle(()=>{const d=new DataTransfer();d.items.add(new File(['pdf'],'拖入的文件.pdf',{type:'application/pdf'}));return d;});
   await page.locator(selector).evaluate((input,data)=>input.closest('[data-upload-picker]')!.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data})),data);await data.dispose();

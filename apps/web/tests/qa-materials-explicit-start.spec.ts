@@ -37,7 +37,7 @@ test('QA initial page shows both upload zones without a prospectus and rejects l
  await expect(page.locator('#qa-upload')).toBeEnabled();await expect(page.locator('#qa-supplement')).toBeEnabled();await expect(page.locator('#qa-start')).toBeDisabled();
  await expect(page.locator('#qa-manage-prospectus')).toHaveText('选择已保存版本');await evidence(page,'qa-materials-initial');
  await drop(page,'#qa-supplement','old.xls');await expect(page.getByRole('alert').filter({hasText:'old.xls'})).toContainText('另存为');
- await drop(page,'#qa-upload','old.doc');await expect(page.getByRole('alert').filter({hasText:'old.doc'})).toContainText('.docx');expect(s.uploads.size).toBe(0);
+ await drop(page,'#qa-upload','source.xls');await expect(page.getByRole('alert').filter({hasText:'source.xls'})).toContainText('.xlsx');expect(s.uploads.size).toBe(0);
  await page.locator('#qa-upload').setInputFiles(qaUploadFile('清单.docx'));await expect.poll(()=>s.qa.drafts.length).toBe(1);await expect(page.locator('#qa-start')).toBeDisabled();expect(s.qa.answers).toEqual([]);
 });
 import {QaRecoveryCache} from '../src/qa-recovery-cache';
