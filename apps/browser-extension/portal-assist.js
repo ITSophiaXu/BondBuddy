@@ -10,6 +10,7 @@
   let batchMode = false;
   let batchIndex = 0;
   let batchTotal = 1;
+  let userControlMode = false;
   let busy = false;
   let statusText = '正在初始化自动核查…';
   let watcher = null;
@@ -208,38 +209,42 @@
     return host;
   }
 
-  function performNativeCapture(onDone) {
+  function performNativeCapture(onDone, options = {}) {
     if (busy || !currentJob) return;
     busy = true;
-    statusText = '正在自动截取原生像素 PNG…';
+    statusText = options.stayForPagination ? '正在截取本页，完成后可继续翻页…' : '正在截取原生像素 PNG…';
     renderBar();
     const host = ensureHost();
     const excerpt = extractPageExcerpt();
     host.style.visibility = 'hidden';
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        chrome.runtime.sendMessage({ type: 'ASSIST_CAPTURE_PAGE', textExcerpt: excerpt }, (res) => {
-          host.style.visibility = 'visible';
-          busy = false;
-          if (chrome.runtime.lastError || !res || !res.ok) {
-            statusText =
-              (res && res.error) ||
-              (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
-              '自动截屏失败，可点击「立即截取」重试。';
-            renderBar();
-            if (onDone) onDone({ ok: false });
-            return;
-          }
-          captureCount = res.count;
+    setTimeout(() => {
+      chrome.runtime.sendMessage({ type: 'ASSIST_CAPTURE_PAGE', textExcerpt: excerpt }, (res) => {
+        host.style.visibility = 'visible';
+        busy = false;
+        if (chrome.runtime.lastError || !res || !res.ok) {
+          statusText =
+            (res && res.error) ||
+            (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
+            '截屏失败，请重试。';
+          renderBar();
+          if (onDone) onDone({ ok: false });
+          return;
+        }
+        captureCount = res.count;
+        if (options.stayForPagination) {
+          statusText = `已截第 ${captureCount} 页。可点击官网「下一页」后继续截取，或点击「完成此站」进入下一站。`;
+        } else if (userControlMode) {
+          statusText = `已截第 ${captureCount} 页，正在进入下一站…`;
+        } else {
           statusText = res.needMorePages
             ? `已自动截取第 ${captureCount} 页，正在自动翻页…`
             : `已自动截取 ${captureCount} 页，正在回传 BondBuddy…`;
-          renderBar();
-          if (onDone) onDone(res);
-        });
+        }
+        renderBar();
+        if (onDone) onDone(res);
       });
-    });
+    }, 90);
   }
 
   function runAutoCaptureStep() {
@@ -288,40 +293,21 @@
     }, delayMs);
   }
 
-  function watchForHumanVerification() {
+  function enterActiveUserControl(message) {
     if (!currentJob) return;
-    let sawBlocker = hasBlockerOnPage();
-    const startUrl = window.location.href;
-    statusText = '请完成验证/登录后无需其他操作，插件将自动截屏并继续下一站。';
+    stopWatcher();
+    userControlMode = true;
+    statusText = message || '完成验证码/查询并核对结果后，请点击下方「截取本页并下一站」或「截取本页（继续翻页）」。';
     chrome.runtime.sendMessage({
       type: 'ASSIST_NEEDS_HUMAN',
       stage: 'captcha_detected',
-      message: `${currentJob.siteName} 需要人工完成验证码/登录，完成后将自动截屏并继续。`,
+      message: `${currentJob.siteName} 等待您完成验证并点击悬浮条截屏。`,
     });
     renderBar();
+  }
 
-    stopWatcher();
-    watcher = new MutationObserver(() => {
-      if (!currentJob || autoCapturedThisPage || busy) return;
-      const blockerNow = hasBlockerOnPage();
-      if (blockerNow) {
-        sawBlocker = true;
-        return;
-      }
-      // Only auto-capture after a real blocker transitions visible -> hidden, or after URL navigates to results.
-      if (sawBlocker || window.location.href !== startUrl) {
-        stopWatcher();
-        statusText = '检测到验证已完成，正在等待结果稳定并自动截屏…';
-        renderBar();
-        scheduleAutoCapture(400);
-      }
-    });
-    watcher.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style', 'class', 'hidden'],
-    });
+  function watchForHumanVerification() {
+    enterActiveUserControl();
   }
 
   function attemptAutoFillAndRun(job) {
@@ -340,13 +326,22 @@
       setNativeValue(input, job.query);
     }
 
-    if (blocker) {
-      watchForHumanVerification();
+    if (blocker || userControlMode) {
+      // On cooperation sites, still click the search button when there is no upfront blocker (e.g. CSRC)
+      // so the slider/CAPTCHA modal pops up for the user, while keeping persistent user control!
+      if (!blocker && input) {
+        const submitBtn = findSubmitButton(input);
+        chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已自动填入查询词。' });
+        if (submitBtn) submitBtn.click();
+      }
+      enterActiveUserControl(
+        '已填入查询词。完成验证码/查询并确认结果后，点击「截取本页并下一站」或「截取本页（继续翻页）」。',
+      );
       return;
     }
 
     if (!input) {
-      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「立即截取」。';
+      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「截取本页并下一站」。';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'manual_needed', message: statusText });
       renderBar();
       return;
@@ -371,27 +366,26 @@
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
     }
 
-    // Handle SPA / in-page submit or async CAPTCHA popup (e.g. CSRC slider modal appearing after click).
+    // Handle SPA / in-page submit or async CAPTCHA popup on WAF-only sites.
     setTimeout(() => {
-      if (!currentJob || autoCapturedThisPage) return;
+      if (!currentJob || autoCapturedThisPage || userControlMode) return;
       if (hasBlockerOnPage()) {
-        watchForHumanVerification();
+        enterActiveUserControl();
         return;
       }
       if (window.location.href !== beforeUrl || extractPageExcerpt() !== beforeText) {
         scheduleAutoCapture(450);
       } else {
-        // Re-check once more in case an async CAPTCHA modal or XHR result arrives slightly later.
         setTimeout(() => {
-          if (!currentJob || autoCapturedThisPage) return;
+          if (!currentJob || autoCapturedThisPage || userControlMode) return;
           if (hasBlockerOnPage()) {
-            watchForHumanVerification();
+            enterActiveUserControl();
             return;
           }
           if (window.location.href !== beforeUrl || extractPageExcerpt() !== beforeText) {
             scheduleAutoCapture(350);
           } else {
-            watchForHumanVerification();
+            enterActiveUserControl();
           }
         }, 1200);
       }
@@ -491,14 +485,16 @@
       </style>
       <div class="bar" role="region" aria-label="BondBuddy 诚信核查助手">
         <div class="head">
-          <span class="title">BondBuddy 自动核查助手</span>
+          <span class="title">BondBuddy 核查助手</span>
           <span class="count" data-bb-count>${batchBadge}已截 ${captureCount}${minPagesHint}</span>
         </div>
         <div class="meta"></div>
         <div class="status" role="status" data-bb-status></div>
         <div class="actions">
-          <button type="button" class="capture" data-bb-action="capture" ${busy ? 'disabled' : ''}>立即截取</button>
-          ${batchMode ? `<button type="button" class="skip" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过本站</button>` : ''}
+          <button type="button" class="capture" data-bb-action="capture-next" ${busy ? 'disabled' : ''}>${batchMode ? '截取本页并下一站' : '截取本页并回传'}</button>
+          <button type="button" class="skip" data-bb-action="capture-more" ${busy ? 'disabled' : ''}>截取本页（继续翻页）</button>
+          ${captureCount > 0 ? `<button type="button" class="skip" data-bb-action="finish" ${busy ? 'disabled' : ''}>完成此站</button>` : ''}
+          ${batchMode ? `<button type="button" class="cancel" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
           <button type="button" class="cancel" data-bb-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
         </div>
       </div>
@@ -507,15 +503,29 @@
     shadow.querySelector('.meta').textContent = `${currentJob.siteName} · ${currentJob.subjectName}`;
     shadow.querySelector('[data-bb-status]').textContent = statusText;
 
-    shadow.querySelector('[data-bb-action="capture"]').addEventListener('click', () => {
-      autoCapturedThisPage = false;
+    shadow.querySelector('[data-bb-action="capture-next"]').addEventListener('click', () => {
+      autoCapturedThisPage = true;
       performNativeCapture((res) => {
-        if (res && res.ok && !res.needMorePages) {
+        if (res && res.ok) {
           chrome.runtime.sendMessage({ type: 'ASSIST_FINISH' }, () => {
             void chrome.runtime.lastError;
             teardownBar();
           });
+        } else {
+          autoCapturedThisPage = false;
         }
+      });
+    });
+
+    shadow.querySelector('[data-bb-action="capture-more"]').addEventListener('click', () => {
+      performNativeCapture(null, { stayForPagination: true });
+    });
+
+    shadow.querySelector('[data-bb-action="finish"]')?.addEventListener('click', () => {
+      if (busy || captureCount < 1) return;
+      chrome.runtime.sendMessage({ type: 'ASSIST_FINISH' }, () => {
+        void chrome.runtime.lastError;
+        teardownBar();
       });
     });
 
@@ -554,17 +564,24 @@
       batchMode = Boolean(message.batchMode);
       batchIndex = typeof message.batchIndex === 'number' ? message.batchIndex : 0;
       batchTotal = typeof message.batchTotal === 'number' ? message.batchTotal : 1;
+      userControlMode = Boolean(message.userIntervened || message.job.requiresCooperation);
       autoCapturedThisPage = false;
 
       if (message.autoFill) {
         statusText = '正在自动定位搜索框并填入查询词…';
         renderBar();
         setTimeout(() => attemptAutoFillAndRun(currentJob), 250);
+      } else if (userControlMode) {
+        statusText =
+          captureCount > 0
+            ? `已截 ${captureCount} 页。翻页后可继续点「截取本页（继续翻页）」，或点「完成此站」进入下一站。`
+            : '结果页已加载。核对结果后，请点击「截取本页并下一站」或「截取本页（继续翻页）」。';
+        renderBar();
       } else if (isBlankOrWafChallenge()) {
         statusText = '检测到官网安全检查/加载中，正在等待结果页完成…';
         renderBar();
       } else if (hasBlockerOnPage()) {
-        watchForHumanVerification();
+        enterActiveUserControl();
       } else {
         statusText = '页面已加载，正在自动截取原生像素截图…';
         renderBar();

@@ -38,29 +38,25 @@
   chrome.runtime.onStartup.addListener(() => {
     void injectBridgeIntoOpenBondBuddyTabs();
   });
-  const ALLOWED_PORTAL_HOSTS = new Set([
-    'credit.customs.gov.cn',
-    'www.customs.gov.cn',
-    'www.nmpa.gov.cn',
-    'www.ccgp.gov.cn',
-    'neris.csrc.gov.cn',
-    'www.mofcom.gov.cn',
-    'search.mofcom.gov.cn',
-    'www.bcp12312.org.cn',
-    'zxgk.court.gov.cn',
-    'wenshu.court.gov.cn',
-    'www.baidu.com',
-    'disclosure.shcpe.com.cn',
-    'disclosure.cpisp.shcpe.com.cn',
-    'localhost',
-    '127.0.0.1',
-  ]);
+  const ALLOWED_PORTAL_ROOT_DOMAINS = [
+    'csrc.gov.cn',
+    'mofcom.gov.cn',
+    'customs.gov.cn',
+    'ccgp.gov.cn',
+    'nmpa.gov.cn',
+    'court.gov.cn',
+    'baidu.com',
+    'shcpe.com.cn',
+    'bcp12312.org.cn',
+  ];
 
   function isAllowedPortalUrl(urlString) {
     try {
       const parsed = new URL(urlString);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      return ALLOWED_PORTAL_HOSTS.has(parsed.hostname);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'localhost' || host === '127.0.0.1') return true;
+      return ALLOWED_PORTAL_ROOT_DOMAINS.some((root) => host === root || host.endsWith('.' + root));
     } catch {
       return false;
     }
@@ -159,6 +155,7 @@
     });
     session.portalTabId = portalTab.id;
     session.autoFillAttempted = false;
+    session.userIntervened = Boolean(job.requiresCooperation);
     session.captureCount = 0;
     session.lastUrl = job.url;
     session.closingPortalTab = false;
@@ -302,9 +299,11 @@
             subjectName: job.subjectName,
             query: job.query,
             minPages: job.minPages,
+            requiresCooperation: Boolean(job.requiresCooperation),
           },
           autoFill,
-          autoMode: true,
+          autoMode: !session.userIntervened && !job.requiresCooperation,
+          userIntervened: Boolean(session.userIntervened || job.requiresCooperation),
           captureCount: session.captureCount || 0,
           batchMode: session.mode === 'batch',
           batchIndex: session.currentIndex,
@@ -344,8 +343,23 @@
     })();
   });
 
+  chrome.tabs.onCreated.addListener((newTab) => {
+    void (async () => {
+      const session = await getSession();
+      if (!session || typeof newTab.id !== 'number') return;
+      // Follow target="_blank" result tabs spawned from the managed portal tab (e.g. www.mofcom -> search.mofcom).
+      if (newTab.openerTabId && newTab.openerTabId === session.portalTabId) {
+        const candidateUrl = newTab.pendingUrl || newTab.url || '';
+        if (!candidateUrl || isAllowedPortalUrl(candidateUrl)) {
+          session.portalTabId = newTab.id;
+          await setSession(session);
+        }
+      }
+    })();
+  });
+
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.status !== 'complete') return;
+    if (changeInfo.status !== 'complete' && !changeInfo.url) return;
     void (async () => {
       const session = await getSession();
       if (!session || session.portalTabId !== tabId) return;
@@ -472,6 +486,10 @@
           await setSession(session);
         }
         if (message.type === 'ASSIST_NEEDS_HUMAN') {
+          if (!session.userIntervened) {
+            session.userIntervened = true;
+            await setSession(session);
+          }
           await focusTab(sender.tab.id, sender.tab.windowId);
         }
         const payload = {
