@@ -1,4 +1,4 @@
-import type {IntegritySite, IntegritySubject} from '@bondbuddy/contracts';
+import {integritySourceAllowed, type IntegritySite, type IntegritySubject} from '@bondbuddy/contracts';
 
 export const INTEGRITY_EXTENSION_PROTOCOL = 'bb-integrity-ext-v1' as const;
 export const INTEGRITY_EXTENSION_PING_TIMEOUT_MS = 300;
@@ -945,6 +945,27 @@ export function buildExtensionEvidenceNote(
     parts.push(`页面摘要：${current.text_excerpt.trim().slice(0, 400)}`);
   }
   return parts.join('\n');
+}
+
+/**
+ * Ensure the submitted evidence URL passes integritySourceAllowed (avoiding HTTP 422 on
+ * official search subdomains like search.mofcom.gov.cn or disclosure.cpisp.shcpe.com.cn)
+ * while preserving the exact redirected URL in the evidence note for full provenance.
+ */
+export function resolveAllowedEvidenceUrlAndNote(
+  site: IntegritySite,
+  capturedUrl: string,
+  baseNote: string,
+): { url: string; note: string } {
+  if (integritySourceAllowed(site, capturedUrl)) {
+    return { url: capturedUrl, note: baseNote };
+  }
+  const canonicalUrl = site.links[0]?.url ?? capturedUrl;
+  const note =
+    canonicalUrl !== capturedUrl && capturedUrl.trim()
+      ? `${baseNote}\n实际访问网址：${capturedUrl.trim()}`
+      : baseNote;
+  return { url: canonicalUrl, note };
 }
 
 /**

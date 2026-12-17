@@ -34,6 +34,7 @@ import {
  extractClipboardImageFile,
  formatDatetimeLocal,
  isRestrictedExtensionSite,
+ resolveAllowedEvidenceUrlAndNote,
  resolveIntegrityExtensionStoreUrl,
  shouldAutoStartRestrictedBatch,
  type IntegrityExtensionCapture,
@@ -449,12 +450,13 @@ export class IntegrityWorkspace {
      try{
       const file=dataUrlToPngFile(capture.dataUrl,`${entry.item.siteId}-page-${capture.page}.png`);
       const queriedIso=Number.isFinite(Date.parse(capture.queried_at))?new Date(capture.queried_at).toISOString():new Date().toISOString();
-      const note=buildExtensionEvidenceNote(entry.site.name,entry.item.subject.name,captures,pageIdx);
+      const rawNote=buildExtensionEvidenceNote(entry.site.name,entry.item.subject.name,captures,pageIdx);
+      const {url:evidenceUrl,note}=resolveAllowedEvidenceUrlAndNote(entry.site,capture.url,rawNote);
       const draftForm:IntegrityEvidenceDraft={
        roundId:r.round_id,
        subjectId:entry.item.subject.id,
        siteId:entry.item.siteId,
-       url:capture.url,
+       url:evidenceUrl,
        time:formatDatetimeLocal(queriedIso),
        note,
        conclusion:'unresolved',
@@ -475,7 +477,7 @@ export class IntegrityWorkspace {
        subject_id:entry.item.subject.id,
        site_id:entry.item.siteId,
        queried_at:queriedIso,
-       url:capture.url,
+       url:evidenceUrl,
        note,
        conclusion:'unresolved',
        material:pin,

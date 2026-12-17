@@ -13,6 +13,7 @@ import {
   extractClipboardImageFile,
   getRestrictedSelectedSites,
   parseIntegrityExtensionMessage,
+  resolveAllowedEvidenceUrlAndNote,
   resolveIntegrityExtensionStoreUrl,
   shouldAutoStartRestrictedBatch,
   shouldPromptExtensionInstall,
@@ -395,4 +396,24 @@ test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', asy
   );
   assert.equal(JSON.stringify(singleJob).includes('999999199001019999'), false);
   assert.equal(singleJob.url, 'https://search.mofcom.gov.cn/');
+
+  // Official search subdomain redirect falls back to canonical portal URL for API validation while preserving exact URL in note
+  const mofcomSite = {
+    id: 'mofcom',
+    name: '中华人民共和国商务部',
+    group: '金融监管',
+    topic: '商务领域监管与信用公告',
+    links: [{ label: '官网入口', url: 'https://www.mofcom.gov.cn/' }],
+  };
+  const redirected = resolveAllowedEvidenceUrlAndNote(
+    mofcomSite,
+    'https://search.mofcom.gov.cn/search/?acSuggest=test',
+    '基础说明',
+  );
+  assert.equal(redirected.url, 'https://www.mofcom.gov.cn/');
+  assert.match(redirected.note, /实际访问网址：https:\/\/search\.mofcom\.gov\.cn\/search\/\?acSuggest=test/);
+
+  const exact = resolveAllowedEvidenceUrlAndNote(mofcomSite, 'https://www.mofcom.gov.cn/article/1', '基础说明');
+  assert.equal(exact.url, 'https://www.mofcom.gov.cn/article/1');
+  assert.equal(exact.note, '基础说明');
 });

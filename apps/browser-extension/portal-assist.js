@@ -552,7 +552,7 @@
       </style>
       <div class="bar" role="region" aria-label="BondBuddy 诚信核查助手">
         <div class="head">
-          <span class="title">BondBuddy 核查助手</span>
+          <span class="title">${userControlMode ? 'BondBuddy 核查助手' : '全自动核查中 · 无需您操作'}</span>
           <span class="count" data-bb-count>${batchBadge}已截 ${captureCount}${minPagesHint}</span>
         </div>
         <div class="meta"></div>
@@ -635,7 +635,9 @@
       autoCapturedThisPage = false;
 
       if (message.autoFill) {
-        statusText = '正在自动定位搜索框并填入查询词…';
+        statusText = userControlMode
+          ? '正在自动定位搜索框并填入查询词…'
+          : `正在自动查询并截屏「${currentJob.siteName}」（第 ${batchIndex + 1}/${batchTotal} 站），无需您介入，完成后将自动进入下一站…`;
         renderBar();
         setTimeout(() => attemptAutoFillAndRun(currentJob), 250);
       } else if (userControlMode) {
