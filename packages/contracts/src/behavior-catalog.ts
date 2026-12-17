@@ -1645,7 +1645,7 @@ export const BEHAVIOR_CONTROLS = {
     "source": "integrity-workspace"
   },
   "integrity-workspace.button-087": {
-    "label": "本机浏览器插件核查",
+    "label": "integrity-workspace.button-087",
     "source": "integrity-workspace"
   },
   "integrity-workspace.button-088": {

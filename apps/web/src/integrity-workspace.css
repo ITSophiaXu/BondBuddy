@@ -97,5 +97,8 @@
 .integrity-ext-banner{margin:12px 0;padding:12px 14px;border-radius:8px;background:#eef6f3;border:1px solid #b7d7cf;font-size:12px;line-height:1.6;color:#1f2d3d}
 .integrity-ext-banner p{margin:0 0 8px;color:#1f2d3d;font-size:12px}
 .integrity-ext-banner-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.integrity-status-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.pf-chip.integrity-status-attached{background:#e7f6ef;color:#0b6b58;border:1px solid #b6e0cf}
+
 
 
