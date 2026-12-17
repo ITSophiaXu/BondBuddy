@@ -48,7 +48,7 @@ test('new uploaded checklist waits for explicit start and creates one answer tas
  await page.locator('#qa-upload').setInputFiles({name:'合成新清单.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from('synthetic upload')});
  await expect.poll(()=>s.drafts.length).toBe(1);await expect(page.locator('#qa-start')).toBeEnabled();expect(s.answers).toEqual([]);
  await page.reload();await expect(page.locator('#qa-start')).toBeEnabled();expect(s.answers).toEqual([]);
- await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toBeVisible();expect(s.answers).toEqual([]);await page.locator('#qa-confirm').click();
+ await page.locator('#qa-start').click();await expect(page.locator('#qa-confirm')).toHaveCount(0);await expect(page.locator('.qa-modal[open]')).toHaveCount(0);
  await expect.poll(()=>s.answers.length).toBe(1);const run=s.workspace.runs[0];await expect(page).toHaveURL(new RegExp('run='+run.run_id));
  expect(run.operation).toBe('answer');expect(run.manifest.questions).toEqual([]);expect(s.prepares).toEqual([]);
  expect(s.drafts).toHaveLength(1);await expect(page.locator('#qa-confirm')).toHaveCount(0);
