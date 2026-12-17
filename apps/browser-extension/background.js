@@ -324,12 +324,24 @@
     await openCurrentJobTab(session);
   }
 
+  function isBrowserErrorUrl(rawUrl) {
+    return typeof rawUrl === 'string' && /^(?:chrome-error|edge-error):\/\/|^about:neterror/i.test(rawUrl);
+  }
+
   async function injectAssistant(tabId, session) {
     const job = currentJobOf(session);
     if (!job) return;
+    let tab = null;
     try {
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab || !isAllowedPortalUrl(tab.url || '')) {
+      tab = await chrome.tabs.get(tabId);
+      if (!tab) return;
+      if (isBrowserErrorUrl(tab.url || '')) {
+        if (session.mode === 'batch' && tab.status === 'complete') {
+          await finishCurrentItemAndAdvance(session, 'tls_or_error_page');
+        }
+        return;
+      }
+      if (!isAllowedPortalUrl(tab.url || '')) {
         return;
       }
       await chrome.scripting.executeScript({
@@ -364,6 +376,15 @@
       );
     } catch (error) {
       const msg = error && error.message ? String(error.message) : '页面受限，请在新标签页手动操作。';
+      if (
+        session.mode === 'batch' &&
+        tab &&
+        tab.status === 'complete' &&
+        /error page|chrome-error|edge-error|cannot access/i.test(msg)
+      ) {
+        await finishCurrentItemAndAdvance(session, 'tls_or_error_page');
+        return;
+      }
       notifyBondBuddy(session.bondBuddyTabId, {
         type: session.mode === 'batch' ? 'BATCH_PROGRESS' : 'CAPTURE_STATUS',
         ...(session.mode === 'batch'

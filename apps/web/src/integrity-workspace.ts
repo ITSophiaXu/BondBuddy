@@ -411,7 +411,7 @@ export class IntegrityWorkspace {
   const batch=buildIntegrityExtensionBatchJob(entries.map(e=>({subject:e.item.subject,site:e.site,jobId:e.jobId})));
   const finishedJobIds=new Set<string>();
   const completedEntries:{entry:typeof entries[number];captures:IntegrityExtensionCapture[]}[]=[];
-  const skippedEntries:{siteName:string;subjectName:string}[]=[];
+  const skippedEntries:{siteName:string;subjectName:string;reason?:string}[]=[];
   const initialProgress=batchCooperationProgress(batch.jobs,finishedJobIds);
   this.status(initialProgress.message||`已启动一键批量核查（共 ${entries.length} 站）：插件将依次自动打开官网、填词查询、截屏并回传。`);
   try{
@@ -428,12 +428,13 @@ export class IntegrityWorkspace {
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
      this.status(nextPhase.message?`已完成「${entry.site.name}」（${captures.length} 页）。${nextPhase.message}`:`已完成「${entry.site.name}」自动截屏（${captures.length} 页）。`);
     },
-    onItemSkipped:(jobId)=>{
+    onItemSkipped:(jobId,reason)=>{
      finishedJobIds.add(jobId);
      const entry=byJobId.get(jobId);
-     if(entry)skippedEntries.push({siteName:entry.site.name,subjectName:entry.item.subject.name});
+     if(entry)skippedEntries.push({siteName:entry.site.name,subjectName:entry.item.subject.name,reason});
      const nextPhase=batchCooperationProgress(batch.jobs,finishedJobIds);
-     if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」。${nextPhase.message}`:`已跳过「${entry.site.name}」。`);
+     const skipNote=reason==='tls_or_error_page'?'（官网证书异常或无法访问，已自动跳过）':'';
+     if(this.live()&&entry)this.status(nextPhase.message?`已跳过「${entry.site.name}」${skipNote}。${nextPhase.message}`:`已跳过「${entry.site.name}」${skipNote}。`);
     },
    },this.controller.signal);
    if(!this.live())return;
@@ -519,7 +520,7 @@ export class IntegrityWorkspace {
    const savedListHtml=savedSummary.length
     ?`<ul>${savedSummary.map(item=>`<li>✓ ${esc(item.siteName)}（${esc(item.subjectName)}）· ${item.pages} 页已保存</li>`).join('')}</ul>`:'';
    const skippedListHtml=skippedEntries.length
-    ?`<p class="muted">已跳过 ${skippedEntries.length} 站：${skippedEntries.map(s=>esc(s.siteName)).join('、')}</p>`:'';
+    ?`<p class="muted">已跳过 ${skippedEntries.length} 站：${skippedEntries.map(s=>`${esc(s.siteName)}${s.reason==='tls_or_error_page'?'（官网证书异常或无法访问，已自动跳过）':''}`).join('、')}</p>`:'';
    const failedListHtml=failedSummary.length
     ?`<p role="alert">以下 ${failedSummary.length} 站自动保存未完成，可在对应事项点击「查看查询记录」重试：</p><ul>${failedSummary.map(f=>`<li>✗ ${esc(f.siteName)}：${esc(f.error)}</li>`).join('')}</ul>`:'';
    this.modal('本机插件批量核查已完成',`<p>${esc(nextStepText)}</p>${savedListHtml}${skippedListHtml}${failedListHtml}`);
