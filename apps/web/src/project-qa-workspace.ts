@@ -6,7 +6,7 @@ import {qaCoreUploadIssue,qaCoreDocumentIssue} from '@bondbuddy/contracts';
 import {serializeInt64} from '@bondbuddy/contracts';
 import {int64} from '@bondbuddy/contracts';
 import {formatPoints} from '@bondbuddy/contracts';
-import {isAutomaticCharge,displayCharge} from './commerce';
+import {displayCharge} from './commerce';
 import {bindUploadPickers,uploadPicker} from './upload-picker';
 import {UserFacingError} from './user-facing-error.js';
 import {reportBlocks,reportBlockHtml} from './review-report-document';
@@ -29,7 +29,7 @@ import {QaUploadJournal,qaUploadEnvelope,qaUploadContext,qaUploadRecordMatches,q
 import {QaReferenceMaterials,qaReferenceSummary,qaMaterialConversion} from './qa-reference-materials';
 import './file-workspace.css';
 import './project-qa-workspace.css';
-import {cny,isCnyPrice,displayPrice,scopeReady,scopeLinesHtml,scopeLifecycleHtml,scopeStatusLabel,guardScopeExpiry} from './commerce';
+import {cny,isCnyPrice,displayPrice,scopeReady,scopeStatusLabel} from './commerce';
 
 const preparationWarning=(warning:string)=>warning==='没有找到明确的问题编号或问句。请根据原文选择问题段落后开始。'?'暂未能整理出可回答的问题，请检查清单正文或更换文件后重试。':warning==='识别到超过 200 个候选问题，请分批处理或调整范围。'?'清单超过本轮 200 题上限，请拆分文件后重新上传。':warning;
 const steps=['上传问题清单与项目材料','开始回答','下载回填文档'];
@@ -621,8 +621,7 @@ export class ProjectQaWorkspace {
     this.pending={kind:'answer',request:{request_id,expected_revision:revision,expected_points:serializeInt64(PROJECT_QA_LIST_PRICE.points),price_version:PROJECT_QA_LIST_PRICE.version}};
     if(!this.persist()){this.paint();return;}await this.sendPending();
    };
-   const d=this.modal('确认回答整份问题清单',`<p>点击开始后识别全部问题、逐题回答，并将回答写回 Word 供下载。</p><button data-telemetry-id="project-qa-workspace.button-037" class="btn primary" id="qa-confirm">确认并开始</button>`);
-   d.querySelector('#qa-confirm')!.addEventListener('click',()=>void this.act(submit,'submit'));
+   await submit();
    return;
   }
   if(!isCnyPrice(this.state!.price)){
@@ -644,8 +643,8 @@ export class ProjectQaWorkspace {
    const count=this.state!.draft.questions.length,revision=this.state!.revision,draft=structuredClone(this.state!.draft);
    const quote=commercial?await this.request<Dto<'QaQuoteResponse'>>('POST','/quote',{expected_revision:revision,...(draft.included_followup_of?{included_followup_of:draft.included_followup_of}:{})}):undefined;
    if(!this.live()||this.state!.revision!==revision||!qaSameDraft(this.state!.draft,draft))throw new ApiError(409,'QUOTE_CHANGED');
-   if(quote&&!scopeReady(quote)){const pending=this.modal(scopeStatusLabel(quote),scopeLifecycleHtml(quote)+'<button data-telemetry-id="project-qa-workspace.button-038" class="btn primary" id="qa-refresh-scope">刷新范围报价</button>');pending.querySelector('#qa-refresh-scope')!.addEventListener('click',()=>{pending.close();void this.act(()=>this.startAnswer(),'submit');});return;}
-   const points=quote?.points??serializeInt64(BigInt(count)*int64(this.unitPoints)),priceVersion=quote?.price_version??this.state!.price.version,total=quote?displayPrice(quote,points):this.priceText(points);
+   if(quote&&!scopeReady(quote)){this.status(scopeStatusLabel(quote)+'，请稍后重试或调整回答范围。');return;}
+   const points=quote?.points??serializeInt64(BigInt(count)*int64(this.unitPoints)),priceVersion=quote?.price_version??this.state!.price.version;
    const submit=async()=>{
     if(quote&&!scopeReady(quote))throw new ApiError(409,'QUOTE_EXPIRED');
     if(this.state!.revision!==revision||!qaSameDraft(this.state!.draft,draft))throw new ApiError(409,'QUOTE_CHANGED');
@@ -654,10 +653,7 @@ export class ProjectQaWorkspace {
     this.pending={kind:'answer',request:{request_id,expected_revision:this.state!.revision,expected_points:points,price_version:priceVersion,...(quote?.scope_quote_id?{scope_quote_id:quote.scope_quote_id}:{}),...(draft.included_followup_of?{included_followup_of:draft.included_followup_of}:{})}};
     if(!this.persist()){this.paint();return;}await this.sendPending();
    };
-   if(isAutomaticCharge(quote)){await submit();return;}
-   const d=this.modal('确认回填问题清单',`<p>本轮 <strong>${count} 个问题 · 总价 ${total}</strong>。</p>${scopeLinesHtml(quote)}<p>${wordScope}</p><p>${commercial?draft.included_followup_of?'本次为原单范围内补料或修正，服务端已核对原题和原要求，不新增收费。':'问题整理、资料引用、回复Word与待补清单包含；原要求内补证和平台纠错不重复收费。只有新事实或新范围才另行确认。开始时预留总价，按约定交付结算；未交付部分释放。':'开始时冻结积分；回答和待补材料清单写入Word并交付后扣费。失败或取消释放冻结积分。'}</p><button data-telemetry-id="project-qa-workspace.button-039" class="btn primary" id="qa-confirm">确认并开始 · ${total}</button>`);
-   d.querySelector('#qa-confirm')!.addEventListener('click',()=>void this.act(submit,'submit'));
-   if(quote){d.querySelector('#qa-confirm')!.before(document.createRange().createContextualFragment(scopeLifecycleHtml(quote)));guardScopeExpiry(d,[quote],'#qa-confirm');}
+   await submit();
  }
  private result(r:QaRun){
   if(r.operation==='prepare')return this.preparationStatus(r);
