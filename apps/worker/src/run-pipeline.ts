@@ -11,7 +11,7 @@ import {isWorkpaperAssessment,workpaperAssessmentGate,workpaperAssessmentStage,w
 // `succeeded` only via queue.finish after the Word artifact passed inspection and Blob readback.
 // A stage the pipeline needs but that is not implemented pauses the run (`capability_not_ready`).
 import type { Pool } from 'pg';
-import { isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
+import { isFileAuthoringChapterCallId, isUnifiedInput,isFileAuthoringRecoveryCallId,type M4AssistantReply } from '@bondbuddy/contracts';
 import { hasM4Manifest,m4InputGate } from './m4-input.js';
 import { isProjectQaInput,projectQaInputGate } from './project-qa-input.js';
 import { isIntegrityInput,integrityInputGate } from './integrity-input.js';
@@ -500,6 +500,16 @@ async function nextSnapshotVersion(pool: Pool, owner: string, projectId: string)
  * A model stage on the contained Codex adapter. The prompt is saved (scrubbed) as a #79 snapshot
  * and checkpointed before any call; the text actually sent is always read back from that snapshot.
  */
+/**
+ * Recovery metadata a provider intent may carry. Only a recoverable file call (whole document or
+ * repair, with an onFailure capture) records a capture flag and its deadline; part tasks such as
+ * DocIR chapters still enforce their own deadline in the runtime and adapter but record neither.
+ */
+export function fileAuthoringJournalOptions(options:{logicalCallId:string;fileWorkspace?:{onFailure?:unknown;deadlineAt?:string}}){
+  const capture=!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId);
+  return {fileAuthoringRecoveryCapture:capture,fileAuthoringDeadlineAt:capture?()=>options.fileWorkspace?.deadlineAt:undefined};
+}
+
 export function codexModelStage(options: {
   name: string; logicalCallId: string; config: CodexAdapterConfig | (() => CodexAdapterConfig);
   buildPrompt: (ctx: StageContext) => Promise<string>; schema: Record<string, unknown>; validate: (value: unknown) => boolean;
@@ -533,7 +543,7 @@ export function codexModelStage(options: {
           try {
             snapshotId = await savePromptSnapshot(pool, blobs, { owner: run.owner_user_id, projectId: run.project_id, runId: run.id, kind: 'model_request',
               version: await nextSnapshotVersion(pool, run.owner_user_id, run.project_id), body, inputRevision: run.input_revision, inputHash: run.input_hash.trim(), templateVersion: options.templateVersion });
-          } catch (error) { if ((error as { code?: string }).code !== '23505' || tries >= 3) throw error; }
+          } catch (error) { /* concurrent chapters race for versions */ if ((error as { code?: string }).code !== '23505' || tries >= 15) throw error; }
         }
         const pinned={snapshot_id:snapshotId,...(imageRef?{image_input:imageRef}:{})};
         await checkpointStage(pool, lease, promptStage, pinned);
@@ -553,7 +563,7 @@ export function codexModelStage(options: {
         return !!envelope && options.validate(envelope.output);
       }
         : options.materialToolsTrace ? (value:unknown) => isMaterialModelEnvelope(value,options.materialTools!) && options.validate(value.model_output) : options.validate;
-      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, fileAuthoringRecoveryCapture:!!options.fileWorkspace?.onFailure&&isFileAuthoringRecoveryCallId(options.logicalCallId),fileAuthoringDeadlineAt:()=>options.fileWorkspace?.deadlineAt });
+      const durable = new CodexDurableJournal({ pool, blobs, lease, validateResult, ...fileAuthoringJournalOptions(options) });
       const journal = options.wrapJournal ? options.wrapJournal(durable) : durable;
       const callGate = await ctx.validateBeforeModelCall?.();
       if (callGate) return callGate;
@@ -583,6 +593,11 @@ export function codexModelStage(options: {
       // The observation may already have paused or failed the job; otherwise park it ourselves.
       const job = (await pool.query('SELECT state,lease_token FROM bb_jobs WHERE id=$1', [lease.jobId])).rows[0];
       if (job?.state !== 'running' || job.lease_token !== lease.token) return { kind: 'stopped' };
+      // [Phase 4/4] A chapter call is settled per call (provider-results.ts): the job keeps running and the
+      // chapter plan retries the chapter or keeps its original text.
+      if (result.status === 'needs_reconcile' && isFileAuthoringChapterCallId(options.logicalCallId)
+        && (await durable.latestAttempt(options.logicalCallId))?.status === 'failed')
+        return { kind: 'fail', code: result.error_code ?? 'MODEL_TURN_FAILED' };
       if (result.status === 'needs_reconcile') return { kind: 'pause', stage: 'provider_reconcile', reason: 'provider_result_pending' };
       if(result.error_code==='MODEL_TIMEOUT' && await remainingRunExecutionMs(pool,lease)===0)
         return {kind:'fail',code:'TASK_EXECUTION_TIME_LIMIT'};

@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/check_report.schema.json",
+  "title": "资料检查报告",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "encrypted",
+              "unreadable",
+              "missing"
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "samples": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "count"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "facts": {
+            "type": "integer"
+          },
+          "tables": {
+            "type": "integer"
+          },
+          "sheets_used": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "file_id",
+          "path",
+          "kind",
+          "status",
+          "issues"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "note_mismatches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "table_id": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          },
+          "period_end": {
+            "type": "string"
+          },
+          "note_cell": {
+            "type": "string"
+          },
+          "note_value_yuan": {
+            "type": "number"
+          },
+          "fact_id": {
+            "type": "string"
+          },
+          "fact_value_yuan": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "table_id",
+          "item",
+          "period_end",
+          "note_cell",
+          "note_value_yuan",
+          "fact_id",
+          "fact_value_yuan"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "char_count": {
+            "type": "integer"
+          },
+          "segments": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "char_count",
+          "segments"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "period_mapping": {
+      "type": "object"
+    },
+    "update_context": {
+      "type": "object",
+      "description": "报告期推导结果摘要：结构、场景、期间、问题"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "generated_at",
+    "files",
+    "conflicts",
+    "note_mismatches",
+    "chapters",
+    "period_mapping",
+    "update_context",
+    "warnings"
+  ],
+  "additionalProperties": false
+}

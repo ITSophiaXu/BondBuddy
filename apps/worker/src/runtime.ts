@@ -37,6 +37,7 @@ import { createControlledNativeFactCandidateProducer } from './controlled-native
 import { loadReviewedRuleApplicabilityContext } from '@bondbuddy/rule-applicability-context';
 import { createSsePrivateTestRuleCapabilityLoader } from './sse-private-test-rule-capability.js';
 import type { FactEvidenceReviewGateLoaderOptions } from './fact-evidence-review-gate.js';
+import { prospectusEngine } from './file-authoring-chapters.js';
 
 export type PendingAttempt = { owner_user_id: string; project_id: string; run_id: string; job_id: string; logical_call_id: string; attempt_no: number; call_id: string; model_id: string | null; prompt_snapshot_ref: string | null; observed: boolean };
 export type ReconcileAnswer = { outcome: 'unknown' } | { outcome: 'confirmed_not_sent' } | { outcome: 'completed'; observation: ProviderCallObservation; validate: (value: unknown) => boolean };
@@ -448,6 +449,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const generalSlots = intEnv(process.env, 'BB_WORKER_CONCURRENCY', 2, 1, 16);
   const parseSlots = intEnv(process.env, 'BB_WORKER_PARSE_SLOTS', 1, 0, 4);
   const kinds = (process.env.BB_WORKER_JOB_KINDS || 'run,parse').split(',').map(kind => kind.trim());
+  prospectusEngine(); // fail fast on an invalid BB_PROSPECTUS_ENGINE or chapter setting
   const runKinds=checkedRunKinds(process.env.BB_WORKER_RUN_KINDS?.split(',').map(kind=>kind.trim()) as RunKind[]|undefined);
   const interactiveSlots=kinds.includes('run')&&runKinds.some(kind=>kind==='qa'||kind==='generation')?intEnv(process.env,'BB_WORKER_INTERACTIVE_SLOTS',1,0,4):0;
   const confirmationSlots=process.env.BB_UPLOAD_CONFIRMATION_ENABLED==='1'?intEnv(process.env,'BB_UPLOAD_CONFIRMATION_CONCURRENCY',1,1,4)+(process.env.BB_UPLOAD_CONFIRMATION_SMALL_SLOT==='1'?1:0):0;

@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/project_input.schema.json",
+  "title": "项目输入（projects/<项目>/project.json，由前端生成）：新版 target、原稿 base、资料、本期要求",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "2.0"
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "issuer_name": {
+          "type": "string"
+        },
+        "project_name": {
+          "type": "string"
+        },
+        "market": {
+          "enum": [
+            "sse",
+            "szse",
+            "nafmii"
+          ],
+          "description": "sse 上交所 / szse 深交所 / nafmii 交易商协会"
+        },
+        "offering": {
+          "enum": [
+            "private",
+            "public",
+            "public_all",
+            "ppn",
+            "mtn",
+            "cp",
+            "scp",
+            "dfi"
+          ],
+          "description": "须为该市场允许的品种：sse/szse = private/public/public_all；nafmii = ppn/mtn/cp/scp/dfi"
+        },
+        "document_purpose": {
+          "enum": [
+            "registration",
+            "issuance"
+          ]
+        },
+        "latest_period": {
+          "type": "object",
+          "properties": {
+            "year": {
+              "type": "integer",
+              "minimum": 2000
+            },
+            "month": {
+              "enum": [
+                3,
+                6,
+                9,
+                12
+              ]
+            }
+          },
+          "required": [
+            "year",
+            "month"
+          ],
+          "additionalProperties": false
+        },
+        "report_periods": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "description": "可选：用户主动告知的报告期期数（3 = 最近两年及一期）；不填由系统推导"
+        },
+        "issue_params": {
+          "type": "object",
+          "description": "发行要素（选填），各分区为自由结构",
+          "properties": {
+            "scale_and_arrangement": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ]
+            },
+            "institutions": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ]
+            },
+            "rating_and_credit_enhancement": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ]
+            },
+            "use_of_proceeds": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ]
+            },
+            "others": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "issuer_name",
+        "market",
+        "offering",
+        "latest_period"
+      ],
+      "additionalProperties": false
+    },
+    "base": {
+      "type": "object",
+      "properties": {
+        "prospectus": {
+          "type": "string"
+        },
+        "same_issuer": {
+          "type": "boolean"
+        },
+        "market": {
+          "enum": [
+            "sse",
+            "szse",
+            "nafmii"
+          ],
+          "description": "sse 上交所 / szse 深交所 / nafmii 交易商协会"
+        },
+        "offering": {
+          "enum": [
+            "private",
+            "public",
+            "public_all",
+            "ppn",
+            "mtn",
+            "cp",
+            "scp",
+            "dfi"
+          ],
+          "description": "须为该市场允许的品种：sse/szse = private/public/public_all；nafmii = ppn/mtn/cp/scp/dfi"
+        },
+        "same_offering": {
+          "type": "boolean"
+        },
+        "latest_period": {
+          "type": "object",
+          "properties": {
+            "year": {
+              "type": "integer",
+              "minimum": 2000
+            },
+            "month": {
+              "enum": [
+                3,
+                6,
+                9,
+                12
+              ]
+            }
+          },
+          "required": [
+            "year",
+            "month"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "prospectus",
+        "same_issuer",
+        "market",
+        "offering",
+        "latest_period"
+      ],
+      "additionalProperties": false
+    },
+    "materials": {
+      "type": "object",
+      "properties": {
+        "financials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "statements",
+                  "notes",
+                  "audit_report",
+                  "other"
+                ]
+              },
+              "period_end": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              }
+            },
+            "required": [
+              "path",
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "financials"
+      ],
+      "additionalProperties": false
+    },
+    "user_prompt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "global": {
+              "type": "string"
+            },
+            "by_chapter": {
+              "type": "object",
+              "description": "键为章节标题或其前缀（如“第四节”），值为该章要求",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "global"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "本期要求：内联对象，或项目目录下的 Markdown 文件（user_prompt.md）"
+    },
+    "metrics": {
+      "type": "string",
+      "description": "可选：本企业指标口径（项目目录下的 metrics.md），覆盖知识库定义"
+    },
+    "config": {
+      "type": "string",
+      "description": "组织配置目录（org_prompt.md、metrics.md），默认仓库 config/"
+    }
+  },
+  "required": [
+    "schema_version",
+    "target",
+    "base",
+    "materials"
+  ],
+  "additionalProperties": false
+}

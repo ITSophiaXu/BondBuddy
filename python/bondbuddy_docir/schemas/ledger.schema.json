@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/ledger.schema.json",
+  "title": "数据台账：主表事实（ISO 期间、科目路径、单位、数值状态、来源）",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "period_end": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        },
+        "required": [
+          "file_id",
+          "path",
+          "sha256",
+          "kind",
+          "format",
+          "period_end"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact_id": {
+            "type": "string",
+            "pattern": "^F\\d{4,}$"
+          },
+          "statement": {
+            "enum": [
+              "balance_sheet",
+              "income_statement",
+              "cash_flow"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "合并",
+              "母公司"
+            ]
+          },
+          "item": {
+            "type": "string"
+          },
+          "item_path": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "period": {
+            "type": "object",
+            "properties": {
+              "end": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "start": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "type": {
+                "enum": [
+                  "instant",
+                  "duration"
+                ]
+              }
+            },
+            "required": [
+              "end",
+              "start",
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          "unit": {
+            "enum": [
+              "元",
+              "千元",
+              "万元",
+              "百万元",
+              "亿元"
+            ]
+          },
+          "value": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value_state": {
+            "enum": [
+              "value",
+              "nil",
+              "recomputed",
+              "recompute_mismatch",
+              "cached",
+              "cached_external",
+              "missing",
+              "conflict"
+            ]
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "file_id": {
+                "type": "string"
+              },
+              "sheet": {
+                "type": "string"
+              },
+              "cell": {
+                "type": "string"
+              },
+              "column_label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_id",
+              "sheet",
+              "cell",
+              "column_label"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "fact_id",
+          "statement",
+          "scope",
+          "item",
+          "item_path",
+          "period",
+          "unit",
+          "value",
+          "value_state",
+          "source"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "sources",
+    "facts",
+    "conflicts"
+  ],
+  "additionalProperties": false
+}

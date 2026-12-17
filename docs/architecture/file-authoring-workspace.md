@@ -1,6 +1,6 @@
 # [Phase 1/4] Workspace 重构
 
-**Phase 1 状态：离线专项已通过，扩大回归仍有基线失败；真实案例 E2E 尚未放行。** 2026-12-15 用户单独允许基于本阶段 PR 推进 [Phase 2 开发与 PR](./file-authoring-task-runtime.md)，不代表本阶段已通过验收。下文调用图、路径归属及复验记录对应 Phase 1 基线。
+**Phase 1 状态：离线专项已通过，扩大回归仍有基线失败；本阶段真实案例 E2E 尚未单独放行。** 后续阶段的真实运行已使用本工作区并覆盖多沙箱并发只读，见文末“Phase 3/4 对工作区的使用”。 2026-12-15 用户单独允许基于本阶段 PR 推进 [Phase 2 开发与 PR](./file-authoring-task-runtime.md)，不代表本阶段已通过验收。下文调用图、路径归属及复验记录对应 Phase 1 基线。
 
 阶段总纲：[File Authoring 四阶段实施与验收](./file-authoring-roadmap.md) · [Worker 开发约定](../../apps/worker/README.md)
 
@@ -25,10 +25,12 @@ ${BB_PARSE_STAGING_DIR 或 config.work_root}/file-authoring/
         │   ├── materials/m0.docx …    原始文件，含授权续改成果
         │   ├── knowledge/k0.md …
         │   └── data/
-        │       └── direct-material-index.jsonl   直编，宿主每租约建立一次
+        │       ├── direct-material-index.jsonl   直编，宿主每租约建立一次
+        │       └── docir/ledger.json、notes.json  [Phase 4] 仅分章：DocIR 台账与附注，全 Run 一份
         ├── host/                      仅宿主可见，不授予沙箱
         │   ├── input.json             宿主锁定输入
-        │   └── financial-plan.json    直编宿主清单，旧任务可能没有
+        │   ├── financial-plan.json    直编宿主清单，旧任务可能没有
+        │   └── docir/                 [Phase 4] 仅分章：DocIR 规划（prep、prepare.json）与逐章校验文件
         └── tasks/<taskId>/attempt-<随机值>/       本轮 cwd
             ├── materials -> ../../../shared/materials   目录链接
             ├── knowledge -> ../../../shared/knowledge   目录链接
@@ -220,4 +222,19 @@ node --test dist/codex-file-authoring.test.js dist/file-authoring-workspace.test
 | Windows 全量 Worker | 1314 项：1061 通过、40 失败、213 跳过；同机对照 `cec1bfae` 1312 项、40 失败，失败清单逐条相同，新增 2 项为平台无关用例（容量配置、授权范围）。 |
 | WSL（AlmaLinux 10，Node 22.23.4，Python 3.12.12） | 工作区专项全部通过：容量配置、只授权本 Run 的 `shared/`、单次准备与链接发放、释放不影响 `shared/`、`shared/` 白名单、运行数上限、过期根清理、准备失败或取消；图像工具、恢复相关用例通过。`codex-file-authoring` 6 项因裸 WSL 无实际沙箱报 `AUTHORING_FILE_SANDBOX_UNAVAILABLE`，与上表旧版现象一致。 |
 | Python `test_direct_batch` | Windows（junction）与 WSL（符号链接）均 7/7 通过，含链接被改指他处时拒绝读取。 |
-| 未覆盖 | 真实 Codex 沙箱下的两轮并发读取与启动前探针（需 `BONDBUDDY_TEST_CODEX_SANDBOX`）、Docker 等价 Worker 镜像、真实案例 E2E。 |
+| 未覆盖 | 真实 Codex 沙箱下的两轮并发读取与启动前探针（需 `BONDBUDDY_TEST_CODEX_SANDBOX`）、Docker 等价 Worker 镜像、真实案例 E2E。（并发读取已在下节的真实运行中覆盖） |
+
+## Phase 3/4 对工作区的使用（2026-12-16）
+
+`[Phase 4/4]` 分章模式（`BB_PROSPECTUS_ENGINE=multi-chapter`）与整篇共用本工作区，不另建目录：
+
+- `FileAuthoringWorkspace.ready()`：与 `open` 相同的准入与一次准备，但不发放尝试目录；`close()` 同样等待它结束。分章在首个章节任务前调用它完成规划。
+- 准备回调在整篇的 `prepareInputs` 之后运行 `host prepare`，产物写入 `host/docir/`；`ledger.json`、`notes.json` 复制到 `shared/data/docir/` 并加入共享文件摘要，每次收集前与其他共享文件一同核对。
+- 每章每次尝试的 `taskId` 为逻辑调用 ID `docir-<章>-a<n>`，即 `tasks/docir-c05-a1/attempt-*`。章节工作区在该尝试的 `output/docir/`，经 `task.json` 指向 `../../data/docir/`（尝试目录的 `data` 链接），不复制台账。
+
+| 真实运行（任丘06，17 章，4 并发） | 结果 |
+| --- | --- |
+| `5b9e7efb`（规划在系统临时目录，台账逐次复制） | 观测器链接检查 32,607 次、材料摘要检查 4,454 次，异常 0；`tasks/` 30 MB |
+| `99d18bdb`（规划在 `host/docir/`，台账共享） | 材料摘要检查 3,875 次，链接、摘要与锁定输入异常 0；尝试目录中台账副本 0；`tasks/` 8.3 MB，`shared/` 5.2 MB，`host/` 11 MB |
+
+分章模式仍会建立直编索引：它与交付财务核对所需的 `host/financial-plan.json` 由同一遍 `direct_batch.py index` 生成。

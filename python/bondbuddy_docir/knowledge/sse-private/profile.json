@@ -1,0 +1,44 @@
+{
+  "combo": "sse-private",
+  "market": "sse",
+  "market_label": "上交所",
+  "offering": "private",
+  "offering_label": "普通私募公司债",
+  "status": "partial",
+  "status_note": "章节结构、撰写要点、报告期规则已整理；规则为研究草稿，未经业务签认（见 GAPS.md）",
+  "document_purposes": [
+    "registration",
+    "issuance"
+  ],
+  "report_period": {
+    "default_periods": 3,
+    "label": "最近两年及一期",
+    "alternatives": [
+      {
+        "periods": 2,
+        "label": "最近两年",
+        "when": "专家模板注明“也有可能是两年”，需依据原稿或用户确认"
+      }
+    ],
+    "user_may_specify": true,
+    "fallback": "用户未告知时，根据用户提供的审计报告和财务报告确定",
+    "evidence": [
+      "ex001-p00443",
+      "ex017-p00209",
+      "ex017-p00210",
+      "ex038-p00617"
+    ],
+    "validity_months": 6,
+    "validity_evidence": [
+      "ex001-p00195",
+      "ov-sse-application-2023-p00445"
+    ]
+  },
+  "files": {
+    "outline": "outline.yaml",
+    "guide": "guide.md",
+    "metrics": "metrics.md"
+  },
+  "origin": "整理自沪深公司债规则草稿 sse-private v2026.09.27-draft.6 与《私募债全文更新知识V6》；出处编号（如 ex017-p00209）对应原件条文，原件暂未纳入本仓库",
+  "missing": []
+}

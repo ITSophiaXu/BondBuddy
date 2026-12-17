@@ -6,7 +6,7 @@ import { Pool, type PoolClient } from 'pg';
 import { digest, missing, Problem, transaction, uid, type PrivateBlobs, run as getRun } from './data.js';
 import { emitInternal, internalEvent } from './observability.js';
 import { errorDiagnostic } from './error-diagnostics.js';
-import { MODEL_ADAPTER_ERROR_CODES, FILE_AUTHORING_CAPTURE_VERSION, isFileAuthoringDeadline, isFileAuthoringRecoveryCallId, type ModelAdapterErrorCode, type RunEvent } from '@bondbuddy/contracts';
+import { MODEL_ADAPTER_ERROR_CODES, FILE_AUTHORING_CAPTURE_VERSION, FILE_AUTHORING_CHAPTER_DISPOSITIONS, fileAuthoringChapterOf, isFileAuthoringChapterCallId, isFileAuthoringDeadline, isFileAuthoringRecoveryCallId, type ModelAdapterErrorCode, type RunEvent } from '@bondbuddy/contracts';
 import { runEventPayloadDto } from './run-event-dto.js';
 import type { Lease } from './queue.js';
 export type { PrivateBlobs } from './data.js';
@@ -259,6 +259,10 @@ function checkpointWithResult(checkpoint: Record<string,unknown>, item: {logical
   return {...checkpoint,provider_results:next};
 }
 
+/** Retries already counted against a run's file-authoring limit (same reasons as the queue's automatic recovery). */
+const FILE_AUTHORING_RUN_RETRY_REASONS = ['file_authoring_payload_auto_retry','file_authoring_output_limit_auto_retry',
+  'file_authoring_timeout_auto_retry','file_authoring_manual_restart','file_authoring_chapter_auto_retry'];
+
 export async function recordProviderCallObservation(
   pool: Pool,
   blobs: PrivateBlobs,
@@ -375,6 +379,9 @@ export async function recordProviderCallObservation(
       ['MODEL_PROVIDER_BALANCE_EXHAUSTED', 'MODEL_PROVIDER_AUTH_FAILED', 'MODEL_PROVIDER_RATE_LIMITED'].includes(observation.error_code ?? '');
     const failed=observation.outcome==='failed' && (measuredWithoutConflict || rejected);
     const notSent=observation.outcome==='confirmed_not_sent';
+    // A chapter call with no result candidate; a call with a result keeps the normal reconciliation.
+    const chapterCall=!!options.lease&&!complete&&candidateCount===0&&job.job_type==='update_direct'&&r.task_kind==='update'
+      &&isFileAuthoringChapterCallId(observation.logical_call_id);
     const nextAttemptStatus=complete?'completed':failed?'failed':notSent?'confirmed_not_sent':'pending_reconcile';
     const nextUsageStatus=measuredWithoutConflict?'measured':usageStatus==='unknown'?'unknown':'pending';
     await client.query('UPDATE bb_model_call_attempts SET status=$2,usage_status=$3,provider_request_id=COALESCE(provider_request_id,$4),updated_at=now() WHERE id=$1',[a.id,nextAttemptStatus,nextUsageStatus,observation.provider_request_id]);
@@ -409,6 +416,39 @@ export async function recordProviderCallObservation(
       await client.query("UPDATE bb_jobs SET state='paused',stage='provider_reconcile',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1",[job.id]);
       await appendRunEvent(client,r,'paused','provider_reconcile',reason,'run.state_changed',eventErrorCode);
       await appendCallFinished(client,observation,'paused');
+    } else if (chapterCall) {
+      // [Phase 4/4] Chapter calls share one job: settle this call and keep the lease. The chapter plan
+      // retries the chapter or keeps its original text; siblings keep running. Unknown usage stays an
+      // immutable fact and gets the same durable disposition as the whole-document automatic retries,
+      // within the same per-run limit and a per-chapter limit.
+      const unknown=nextAttemptStatus==='pending_reconcile' || nextAttemptStatus==='failed'&&!measuredWithoutConflict;
+      const audits=Object.values(job.checkpoint?.operator_reconciliations??{}) as {reason_code?:string;logical_call_id?:string}[];
+      const chapter=fileAuthoringChapterOf(observation.logical_call_id);
+      const runCount=audits.filter(h=>FILE_AUTHORING_RUN_RETRY_REASONS.includes(h.reason_code??'')).length;
+      const chapterCount=audits.filter(h=>h.reason_code==='file_authoring_chapter_auto_retry'&&typeof h.logical_call_id==='string'
+        &&fileAuthoringChapterOf(h.logical_call_id)===chapter).length;
+      if(unknown&&(runCount>=FILE_AUTHORING_CHAPTER_DISPOSITIONS.perRun||chapterCount>=FILE_AUTHORING_CHAPTER_DISPOSITIONS.perChapter)){
+        await client.query("UPDATE bb_jobs SET state='failed',stage='failed',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1",[job.id]);
+        await appendRunEvent(client,r,'failed','failed','file_authoring_chapter_retries_exhausted','run.state_changed',eventErrorCode);
+        await appendCallFinished(client,observation,'failed');
+      }else{
+        const settled={logical_call_id:observation.logical_call_id,attempt_no:observation.attempt_no,
+          status:unknown?'failed':nextAttemptStatus,error_code:observation.error_code,usage_status:usageStatus};
+        await client.query(`UPDATE bb_jobs SET checkpoint=jsonb_set(checkpoint,'{deferred_provider_calls}',
+          COALESCE(checkpoint->'deferred_provider_calls','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)),updated_at=now() WHERE id=$1`,
+          [job.id,a.id,JSON.stringify(settled)]);
+        if(unknown){
+          const audit={actor:'worker_file_authoring_chapter',reason_code:'file_authoring_chapter_auto_retry',attempt_id:a.id,
+            logical_call_id:observation.logical_call_id,decision:'retry_unknown_usage',recovery_state:'running',
+            ...(observation.error_code?{error_code:observation.error_code}:{})};
+          await client.query(`UPDATE bb_jobs SET checkpoint=jsonb_set(checkpoint,'{operator_reconciliations}',
+            COALESCE(checkpoint->'operator_reconciliations','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb),true),updated_at=now() WHERE id=$1`,
+            [job.id,a.id,JSON.stringify(audit)]);
+          await client.query("UPDATE bb_model_call_attempts SET status='failed',updated_at=now() WHERE id=$1",[a.id]);
+        }
+        await appendRunEvent(client,r,r.state,r.stage??'provider_call','provider_call_deferred','run.progress',eventErrorCode);
+        await appendCallFinished(client,observation,'failed');
+      }
     } else if (deadlineExpiredBeforeSend) {
       // Intent was durable but the host's deadline won before spawn. This attempt
       // is genuinely not sent; prior attempts retain their own unknown usage.

@@ -1,0 +1,420 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "docir/task_card.schema.json",
+  "title": "任务卡（宿主 → Agent，每章或每段一张）",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^c\\d{2}(-s\\d+)?$"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "issuer_name": {
+          "type": "string"
+        },
+        "project_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "market": {
+          "enum": [
+            "sse",
+            "szse",
+            "nafmii"
+          ],
+          "description": "sse 上交所 / szse 深交所 / nafmii 交易商协会"
+        },
+        "offering": {
+          "enum": [
+            "private",
+            "public",
+            "public_all",
+            "ppn",
+            "mtn",
+            "cp",
+            "scp",
+            "dfi"
+          ],
+          "description": "须为该市场允许的品种：sse/szse = private/public/public_all；nafmii = ppn/mtn/cp/scp/dfi"
+        },
+        "market_label": {
+          "type": "string"
+        },
+        "offering_label": {
+          "type": "string"
+        },
+        "document_purpose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_period": {
+          "type": "object",
+          "properties": {
+            "year": {
+              "type": "integer",
+              "minimum": 2000
+            },
+            "month": {
+              "enum": [
+                3,
+                6,
+                9,
+                12
+              ]
+            }
+          },
+          "required": [
+            "year",
+            "month"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "issuer_name",
+        "project_name",
+        "market",
+        "offering",
+        "market_label",
+        "offering_label",
+        "document_purpose",
+        "latest_period"
+      ],
+      "additionalProperties": false
+    },
+    "issue_params": {
+      "type": "object",
+      "description": "发行要素（选填），各分区为自由结构",
+      "properties": {
+        "scale_and_arrangement": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
+        },
+        "institutions": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
+        },
+        "rating_and_credit_enhancement": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
+        },
+        "use_of_proceeds": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
+        },
+        "others": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "update_context": {
+      "type": "object",
+      "properties": {
+        "scenario": {
+          "type": "object"
+        },
+        "structure": {
+          "type": "object"
+        },
+        "variables": {
+          "type": "object"
+        },
+        "base_variables": {
+          "type": "object"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "scenario",
+        "structure",
+        "variables",
+        "base_variables",
+        "issues"
+      ],
+      "additionalProperties": false
+    },
+    "prompts": {
+      "type": "object",
+      "properties": {
+        "org_prompt_file": {
+          "type": "string"
+        },
+        "metrics_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "guide_file": {
+          "type": "string"
+        },
+        "user_prompt": {
+          "type": "object",
+          "properties": {
+            "global": {
+              "type": "string"
+            },
+            "chapter": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "global",
+            "chapter"
+          ],
+          "additionalProperties": false
+        },
+        "followup": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "org_prompt_file",
+        "metrics_file",
+        "guide_file",
+        "user_prompt",
+        "followup"
+      ],
+      "additionalProperties": false
+    },
+    "chapter": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "char_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "file",
+        "char_count"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "first_block": {
+              "type": "string"
+            },
+            "last_block": {
+              "type": "string"
+            },
+            "from_heading": {
+              "type": "string"
+            },
+            "block_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "first_block",
+            "last_block",
+            "from_heading",
+            "block_ids"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "periods": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "cross_year",
+            "rolling",
+            "no_overlap"
+          ]
+        },
+        "keep_values_for": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mapping": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "new_data",
+                  "reuse_base",
+                  "remove",
+                  "add_new_data"
+                ]
+              },
+              "from_labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "to_labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "to_end": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "values_from_labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "from_labels",
+              "to_labels",
+              "to_end",
+              "values_from_labels",
+              "note"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "keep_values_for",
+        "mapping"
+      ],
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "ledger": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "facts_by_period_end": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "ledger",
+        "notes",
+        "facts_by_period_end"
+      ],
+      "additionalProperties": false
+    },
+    "previous_errors": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "chapter_file": {
+          "type": "string"
+        },
+        "report": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "chapter_file",
+        "report"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_id",
+    "run_id",
+    "attempt",
+    "target",
+    "issue_params",
+    "update_context",
+    "prompts",
+    "chapter",
+    "scope",
+    "periods",
+    "data",
+    "previous_errors",
+    "outputs"
+  ],
+  "additionalProperties": false
+}

@@ -18,8 +18,9 @@ export type AuthoringOutput = {
   mediaType: string;
   required?: boolean;
   maxBytes?: number;
-  /** Host-owned evidence overrides any model file of the same name. */
-  fromHost?: (candidate:AuthoringCandidate) => Buffer | undefined | Promise<Buffer>;
+  /** Host-owned evidence overrides any model file of the same name. It may also name the
+   * declared location of a model file outside output/; undefined counts as a missing output. */
+  fromHost?: (candidate:AuthoringCandidate) => Buffer | undefined | Promise<Buffer | undefined>;
 };
 
 export function authoringPrefix(ctx:StageContext){
