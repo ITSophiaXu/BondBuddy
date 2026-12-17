@@ -1,6 +1,6 @@
 import {AdminBehaviorPage} from './admin-behavior';
 import {installBehaviorTelemetry,trackBehaviorPage,resetBehaviorTelemetry} from './behavior-telemetry';
-import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS } from '@bondbuddy/contracts';
+import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS, legacyOfficeUploadMessage } from '@bondbuddy/contracts';
 import './register-privacy.css';
 import {paymentLoginReturn} from './payment-return-route';
 import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
@@ -139,7 +139,7 @@ const uploadJournalErrors=new Map<string,string>();
 const uploadReselectInputs=new Map<string,HTMLInputElement>();
 let materialProcessing: MaterialProcessing | undefined;
 const mimeByExtension: Record<string, typeof M1_UPLOAD_MIME_TYPES[number]> = {
-  docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2],
+  doc: M1_UPLOAD_MIME_TYPES[7], docx: M1_UPLOAD_MIME_TYPES[0], pdf: M1_UPLOAD_MIME_TYPES[1], xlsx: M1_UPLOAD_MIME_TYPES[2],
   csv: M1_UPLOAD_MIME_TYPES[3], txt: M1_UPLOAD_MIME_TYPES[4], png: M1_UPLOAD_MIME_TYPES[5],
   jpg: M1_UPLOAD_MIME_TYPES[6], jpeg: M1_UPLOAD_MIME_TYPES[6]
 };
@@ -860,8 +860,8 @@ function uploadStatus(upload: LocalUpload) {
     case 'hashing': return '正在准备上传和恢复记录…';
     case 'checking': return '正在确认保存结果…';
     case 'uploading': return percent >= 100 ? '已发送 100%，正在保存…' : `正在传输 ${percent}%（${formatBytes(upload.sentBytes)} / ${formatBytes(uploadSize(upload))}）`;
-    case 'saving': return '已发送 100%，正在保存…';
-    case 'persisted': return `服务器已确认保存 · 材料版本 ${upload.material?.material_version ?? '—'}${upload.uploadId && upload.material?.upload_id !== upload.uploadId ? ' · 已复用相同内容' : ''}`;
+    case 'saving': return upload.declaration?.media_type==='application/msword'?'文件已上传，正在转换旧版 Word 为 DOCX…':'已发送 100%，正在保存…';
+    case 'persisted': return `服务器已确认保存${upload.material?.source_document?' · 已自动转换为 DOCX':''} · 材料版本 ${upload.material?.material_version ?? '—'}${upload.uploadId && upload.material?.upload_id !== upload.uploadId ? ' · 已复用相同内容' : ''}`;
     case 'failed': return upload.error ?? '文件未保存。可以单独重试。';
     case 'cancelled': return '已停止本页等待；所选文件仍在此页面，重试时会先确认原上传。';
     case 'uncertain': return upload.error ?? (upload.restored?'上次上传尚未确认。先确认原上传，需要时再重新选择原文件。':'保存结果尚未确认。重试保存时会先确认原上传。');
@@ -904,6 +904,12 @@ function materialDeleteControl(id:string) {
     : `<button data-telemetry-id="main.button-052" type="button" class="text-button" data-delete-material="${esc(id)}">删除</button>`;
 }
 
+function convertedMaterialDownloads(projectId:string,m:Dto<'MaterialResponse'>){
+  if(!m.source_document)return '';
+  const path=`/api/v1/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(m.material_id)}`;
+  return `<a data-telemetry-id="main.a-061" class="text-button" href="${path}/original?version=${m.material_version}">下载 DOC 原件</a><a data-telemetry-id="main.a-062" class="text-button" href="${path}/download?version=${m.material_version}">下载转换稿</a>`;
+}
+
 function renderUploadRow(upload: LocalUpload) {
   const active = ['queued', 'hashing', 'checking', 'uploading', 'saving'].includes(upload.phase);
   const showProgress = upload.phase !== 'persisted';
@@ -926,7 +932,7 @@ function renderUploadRow(upload: LocalUpload) {
     ? `<button data-telemetry-id="main.button-059" type="button" class="text-button" data-upload-action="remove" data-upload-key="${esc(upload.key)}">移除此行</button>`
     : '';
   const processing = upload.phase === 'persisted' && upload.material ? (materialProcessing?.render(upload.material) ?? '') : '';
-  return uploadFileRowHtml({tag:'li',attributes:`data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"`,filename:upload.phase==='persisted'&&upload.material?upload.material.filename:uploadName(upload),metadata:roleLabel(upload.role)+' · '+formatBytes(uploadSize(upload)),progress:upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),showProgress,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase),status:uploadStatus(upload),actions:controls+canRemove,details:processing+(upload.material?sourceFields(upload.material,draft?.fields.update_details.source_prospectuses,draft?.fields.update_details.reporting_cutoff??null):'')+(upload.phase==='persisted'&&upload.material?materialPeriodHintSlot(upload.material,draft?.fields.update_details.reporting_cutoff??null):'')});
+  return uploadFileRowHtml({tag:'li',attributes:`data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"`,filename:upload.phase==='persisted'&&upload.material?upload.material.filename:uploadName(upload),metadata:roleLabel(upload.role)+' · '+formatBytes(uploadSize(upload)),progress:upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),showProgress,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase),status:uploadStatus(upload),actions:controls+(upload.phase==='persisted'&&upload.material?convertedMaterialDownloads(upload.projectId,upload.material):'')+canRemove,details:processing+(upload.material?sourceFields(upload.material,draft?.fields.update_details.source_prospectuses,draft?.fields.update_details.reporting_cutoff??null):'')+(upload.phase==='persisted'&&upload.material?materialPeriodHintSlot(upload.material,draft?.fields.update_details.reporting_cutoff??null):'')});
 }
 
 function renderMaterialPartitions(projectId: string) {
@@ -959,9 +965,9 @@ function renderMaterialPartitions(projectId: string) {
     const duplicates = (localUploads.get(projectId) ?? []).filter(upload => upload.role === role.code && upload.phase === 'persisted' && upload.material && upload.uploadId && upload.material.upload_id!==upload.uploadId).map(upload => ({filename: uploadName(upload), material: upload.material!}));
     const roleMaterials = materials.filter(material => material.role === role.code && !localMaterialIds.has(material.material_id));
     const accept = role.code === 'historical' || role.code === 'reference'
-      ? '.docx'
-      : '.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
-    const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${materialDeleteControl(material.material_id)}</div></li>`).join('');
+      ? '.doc,.docx'
+      : '.doc,.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+    const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${convertedMaterialDownloads(projectId,material)}${materialDeleteControl(material.material_id)}</div></li>`).join('');
     const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input data-telemetry-id="main.input-060" id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" ${partition.optional ? `aria-describedby="material-formats-${index}"` : ''} data-upload-role="${esc(role.code)}"/></label>` : '';
     return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
   }).join('')}</ul></section>`;
@@ -1054,10 +1060,11 @@ function updateMaterialWorkspace(projectId: string) {
 
 function declaredMediaType(file: File, role: UploadRole): typeof M1_UPLOAD_MIME_TYPES[number] {
   const extension = file.name.toLowerCase().split('.').at(-1) ?? '';
+  if(extension==='xls')throw new InvalidUploadFileError(legacyOfficeUploadMessage('xls'));
   const mediaType = mimeByExtension[extension];
   if (!mediaType || !M1_UPLOAD_MIME_TYPES.includes(mediaType)) throw new InvalidUploadFileError('此分区暂不支持该文件扩展名。请选择支持格式的文件，或移除此未保存行。');
-  if ((role === 'historical' || role === 'reference') && extension !== 'docx') {
-    throw new InvalidUploadFileError('历史／参考募集书仅支持 Word（.docx）。请选择其他文件，或移除此未保存行。');
+  if ((role === 'historical' || role === 'reference') && !['doc','docx'].includes(extension)) {
+    throw new InvalidUploadFileError('历史／参考募集书支持 Word（.doc、.docx），旧版 .doc 会自动转换。请选择其他文件，或移除此未保存行。');
   }
   return mediaType;
 }
@@ -1088,7 +1095,7 @@ function restoreUploadRows(projectId:string){
 }
 function reselectUploadFile(upload:LocalUpload,replace=false){
   if(uploadReselectInputs.has(upload.key))return;
-  const input=document.createElement('input'); input.dataset.telemetryId = "main.runtime-065";input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=upload.role==='historical'||upload.role==='reference'?'.docx':'.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
+  const input=document.createElement('input'); input.dataset.telemetryId = "main.runtime-065";input.type='file';input.hidden=true;input.dataset.uploadReselect=upload.key;input.accept=upload.role==='historical'||upload.role==='reference'?'.doc,.docx':'.doc,.docx,.pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg';
   const clear=()=>{input.remove();if(uploadReselectInputs.get(upload.key)===input)uploadReselectInputs.delete(upload.key);};
   input.addEventListener('cancel',clear,{once:true});
   input.addEventListener('change',async()=>{

@@ -1,0 +1,40 @@
+TAP version 13
+# Subtest: converted receipt binds the exact DOC and separates the derived identity
+ok 1 - converted receipt binds the exact DOC and separates the derived identity
+  ---
+  duration_ms: 1.8639
+  ...
+# Subtest: wrong source digest, size, converter or result type cannot resolve an upload
+ok 2 - wrong source digest, size, converter or result type cannot resolve an upload
+  ---
+  duration_ms: 0.5878
+  ...
+# Subtest: ordinary receipt keeps its identity; no private object key is public
+ok 3 - ordinary receipt keeps its identity; no private object key is public
+  ---
+  duration_ms: 1.4014
+  ...
+# Subtest: answer requires adopted prospectus, exact selected version, distinct from questions
+ok 4 - answer requires adopted prospectus, exact selected version, distinct from questions
+  ---
+  duration_ms: 2.5384
+  ...
+# Subtest: QA core documents require DOCX names and verified DOCX media, including saved selections
+ok 5 - QA core documents require DOCX names and verified DOCX media, including saved selections
+  ---
+  duration_ms: 0.6013
+  ...
+# Subtest: QA accepts matching DOC ingress while saved answer inputs still require DOCX
+ok 6 - QA accepts matching DOC ingress while saved answer inputs still require DOCX
+  ---
+  duration_ms: 0.5435
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1071.2528

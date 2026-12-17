@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { legacyOfficeUploadFieldError, type LegacyOfficeUploadFormat } from '@bondbuddy/contracts';
+import { UPDATE_PROSPECTUS_WORD_FIELD_ERROR, legacyOfficeUploadFieldError, type LegacyOfficeUploadFormat } from '@bondbuddy/contracts';
 import { createWriteStream } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
@@ -44,6 +44,7 @@ export class Problem extends Error {
   prospectusSelectionRequired?: boolean;
   sourceProspectusRequired?: boolean;
   prospectusDocxOnly?: boolean;
+  updateProspectusWord?: boolean;
   legacyOfficeUpload?: LegacyOfficeUploadFormat;
   uploadBytesPending?: boolean;
   constructor(public status: number, public code: string, message: string, public readonly uploadReason?: UploadRejectionReason, public readonly uploadDetail?: UploadStructureDetail) { super(message); }
@@ -64,6 +65,8 @@ export function publicProblem(error: Problem, correlationId: string) {
         ? [{ field: TRIAL_LIMIT_ERROR_FIELD, code: error.trialLimit, message: 'Current processing limit reached' }]
         : error.code === 'INPUT_REVISION_CONFLICT' && error.prospectusSelectionRequired
           ? [PROSPECTUS_SELECTION_REQUIRED_FIELD_ERROR]
+          : error.code === 'MATERIAL_FORMAT_UNSUPPORTED' && error.updateProspectusWord
+            ? [UPDATE_PROSPECTUS_WORD_FIELD_ERROR]
           : error.code === 'MATERIAL_FORMAT_UNSUPPORTED' && error.prospectusDocxOnly
             ? [PROSPECTUS_DOCX_ONLY_FIELD_ERROR]
             : error.code === 'INPUT_REQUIRED' ? error.sourceProspectusRequired ? [SOURCE_PROSPECTUS_REQUIRED_FIELD_ERROR]
@@ -85,7 +88,8 @@ export async function transaction<T>(pool: Pool, fn: (client: PoolClient) => Pro
 }
 export const date = (value: Date | string) => new Date(value).toISOString();
 export const projectDto = (p: any) => ({ ...(p.source_project_id?{source_project_id:p.source_project_id}:{}), project_id: p.id, draft_revision: p.draft_revision, input_revision: p.latest_input_revision, input_hash: p.input_hash ?? null, name: p.name, kind: p.kind, issuer_name: p.issuer_name, market: p.market, offering: p.offering, update_details: { ...emptyUpdateDetails(), ...p.update_details }, updated_at: date(p.updated_at), archived_at: p.archived_at ? date(p.archived_at) : null });
-export const materialDto = (m: any) => ({ material_id: m.id, material_version: m.version, upload_id: m.upload_id, role: m.role, filename: m.filename, media_type: m.media_type, byte_size: Number(m.byte_size), sha256: m.sha256.trim(), state: m.state, persisted_at: date(m.persisted_at), error: m.error, signature_assessment: m.signature_assessment ?? null, parse_snapshot_id: typeof m.parse_snapshot_id === 'string' && m.parse_snapshot_id.length > 0 ? m.parse_snapshot_id : null });
+export const materialSourceDto = (s:any) => ({filename:s.filename,media_type:s.media_type,byte_size:Number(s.byte_size),sha256:s.sha256,converter_version:s.converter_version});
+export const materialDto = (m: any) => ({ ...(m.source_document?{source_document:materialSourceDto(m.source_document)}:{}), material_id: m.id, material_version: m.version, upload_id: m.upload_id, role: m.role, filename: m.filename, media_type: m.media_type, byte_size: Number(m.byte_size), sha256: m.sha256.trim(), state: m.state, persisted_at: date(m.persisted_at), error: m.error, signature_assessment: m.signature_assessment ?? null, parse_snapshot_id: typeof m.parse_snapshot_id === 'string' && m.parse_snapshot_id.length > 0 ? m.parse_snapshot_id : null });
 const inputCreditSupplementRefs = (manifest: unknown) => {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || !Object.hasOwn(manifest, 'credit_facility_supplements')) return undefined;
   const pins = (manifest as Record<string, unknown>).credit_facility_supplements;

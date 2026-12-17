@@ -1,0 +1,418 @@
+
+> check:contracts
+> npm run check:examples -w @bondbuddy/contracts
+
+
+> @bondbuddy/contracts@0.1.0 check:examples
+> node --test dist/outcome-pricing.test.js dist/integrity-presentation.test.js dist/workpapers.test.js dist/workpaper-naming.test.js dist/recovery-capture.test.js && node dist/check-examples.js && node dist/check-data-lifecycle.js && npm run check:ocr-v2 && npm run check:generation-issuer-binding
+
+TAP version 13
+# Subtest: captcha image failures stay specific in shared web and export copy without exposing diagnostics
+ok 1 - captcha image failures stay specific in shared web and export copy without exposing diagnostics
+  ---
+  duration_ms: 6.9785
+  ...
+# Subtest: diagnostics preserve exact failure causes and validate without breaking historical records
+ok 2 - diagnostics preserve exact failure causes and validate without breaking historical records
+  ---
+  duration_ms: 1.5613
+  ...
+# Subtest: historical unknown errors never acquire invented HTTP or authentication causes
+ok 3 - historical unknown errors never acquire invented HTTP or authentication causes
+  ---
+  duration_ms: 1.6677
+  ...
+# Subtest: certificate, required stylesheet and rate-limit failures are actionable without exposing raw diagnostics
+ok 4 - certificate, required stylesheet and rate-limit failures are actionable without exposing raw diagnostics
+  ---
+  duration_ms: 0.7715
+  ...
+# Subtest: display limitations omit legacy collection diagnostics without changing original scope or evidence
+ok 5 - display limitations omit legacy collection diagnostics without changing original scope or evidence
+  ---
+  duration_ms: 0.6862
+  ...
+# Subtest: adverse records, ambiguous identities, ordinary notices and unrelated hits remain distinct
+ok 6 - adverse records, ambiguous identities, ordinary notices and unrelated hits remain distinct
+  ---
+  duration_ms: 0.7253
+  ...
+# Subtest: trial-03 prices use integer fen and unpriced integrity is unavailable rather than free
+ok 7 - trial-03 prices use integer fen and unpriced integrity is unavailable rather than free
+  ---
+  duration_ms: 6.8946
+  ...
+# Subtest: one target progresses 9.8 → 39 → 99 by valid owned tier, not by repeated charges
+ok 8 - one target progresses 9.8 → 39 → 99 by valid owned tier, not by repeated charges
+  ---
+  duration_ms: 3.5382
+  ...
+# Subtest: same goal reply and necessary draft merge once at the final tier
+ok 9 - same goal reply and necessary draft merge once at the final tier
+  ---
+  duration_ms: 0.7045
+  ...
+# Subtest: a different goal or genuinely new financial identity cannot consume unrelated coverage
+ok 10 - a different goal or genuinely new financial identity cannot consume unrelated coverage
+  ---
+  duration_ms: 3.8049
+  ...
+# Subtest: 9.9 check upgrades to 19.9 sync with a 10-yuan difference; financial review is separate
+ok 11 - 9.9 check upgrades to 19.9 sync with a 10-yuan difference; financial review is separate
+  ---
+  duration_ms: 1.6143
+  ...
+# Subtest: financial work charges 249, 498, then 499 for one, two, then three new main periods
+ok 12 - financial work charges 249, 498, then 499 for one, two, then three new main periods
+  ---
+  duration_ms: 0.5879
+  ...
+# Subtest: financial same-group split work and already-owned periods are deduplicated
+ok 13 - financial same-group split work and already-owned periods are deduplicated
+  ---
+  duration_ms: 0.8636
+  ...
+# Subtest: financial incremental receipts reach the same 499 cap and a one-yuan period is still valid coverage
+ok 14 - financial incremental receipts reach the same 499 cap and a one-yuan period is still valid coverage
+  ---
+  duration_ms: 0.9119
+  ...
+# Subtest: full-price financial periods are independent; only discounted or included coverage pins prior receipts
+ok 15 - full-price financial periods are independent; only discounted or included coverage pins prior receipts
+  ---
+  duration_ms: 1.6132
+  ...
+# Subtest: necessary restatement and repair are included; another independently commissioned 99 target totals 348
+ok 16 - necessary restatement and repair are included; another independently commissioned 99 target totals 348
+  ---
+  duration_ms: 1.1226
+  ...
+# Subtest: complete financial group is 499 and owned complete group never charges for the original target
+ok 17 - complete financial group is 499 and owned complete group never charges for the original target
+  ---
+  duration_ms: 0.8605
+  ...
+# Subtest: included work requires an explicit valid parent receipt for the same coverage identity
+ok 18 - included work requires an explicit valid parent receipt for the same coverage identity
+  ---
+  duration_ms: 1.0746
+  ...
+# Subtest: exact independent output reuse costs zero and different output identity is charged separately
+ok 19 - exact independent output reuse costs zero and different output identity is charged separately
+  ---
+  duration_ms: 1.1085
+  ...
+# Subtest: unknown and unsupported scope remain nonexecutable, distinct from valid included zero
+ok 20 - unknown and unsupported scope remain nonexecutable, distinct from valid included zero
+  ---
+  duration_ms: 0.6217
+  ...
+# Subtest: public plan excludes ownership; malformed counts, duplicate receipt ids and work ids are rejected
+ok 21 - public plan excludes ownership; malformed counts, duplicate receipt ids and work ids are rejected
+  ---
+  duration_ms: 1.1516
+  ...
+# Subtest: legacy outcome metadata preserves the submitted amount and all historical version schemas read v1
+ok 22 - legacy outcome metadata preserves the submitted amount and all historical version schemas read v1
+  ---
+  duration_ms: 0.6357
+  ...
+# Subtest: bounded recovery accepts supported authoring calls including table repair
+ok 23 - bounded recovery accepts supported authoring calls including table repair
+  ---
+  duration_ms: 1.7921
+  ...
+# Subtest: recovery identity remains narrow and matches the entire value
+ok 24 - recovery identity remains narrow and matches the entire value
+  ---
+  duration_ms: 0.4292
+  ...
+# Subtest: catalogue annotations are removed with their contents, including nested Chinese and ASCII parentheses
+ok 25 - catalogue annotations are removed with their contents, including nested Chinese and ASCII parentheses
+  ---
+  duration_ms: 3.2903
+  ...
+# Subtest: legal entity qualifiers and the approved filing document type survive
+ok 26 - legal entity qualifiers and the approved filing document type survive
+  ---
+  duration_ms: 0.4905
+  ...
+# Subtest: downloads of a retained batch recover the original title instead of reusing a flattened legacy path
+ok 27 - downloads of a retained batch recover the original title instead of reusing a flattened legacy path
+  ---
+  duration_ms: 1.2614
+  ...
+# Subtest: long Chinese paths stay within the Windows byte limit, including folders, category and explanation suffix
+ok 28 - long Chinese paths stay within the Windows byte limit, including folders, category and explanation suffix
+  ---
+  duration_ms: 4.6602
+  ...
+# Subtest: all documents survive collisions after annotation removal or length shortening
+ok 29 - all documents survive collisions after annotation removal or length shortening
+  ---
+  duration_ms: 9275.2345
+  ...
+# Subtest: reserved names, traversal components and duplicate import suffixes stay safe
+ok 30 - reserved names, traversal components and duplicate import suffixes stay safe
+  ---
+  duration_ms: 0.8715
+  ...
+# Subtest: direct start and a retained legacy paid request validate identically in browser and API
+ok 31 - direct start and a retained legacy paid request validate identically in browser and API
+  ---
+  duration_ms: 6.2129
+  ...
+# Subtest: start cannot omit its mode or mix an independent assessment into a direct request
+ok 32 - start cannot omit its mode or mix an independent assessment into a direct request
+  ---
+  duration_ms: 2.5408
+  ...
+# Subtest: direct start retains pinned source, catalogue, request and price bounds
+ok 33 - direct start retains pinned source, catalogue, request and price bounds
+  ---
+  duration_ms: 1.6708
+  ...
+# Subtest: catalogue preview and import share bounded optional source mappings
+ok 34 - catalogue preview and import share bounded optional source mappings
+  ---
+  duration_ms: 75.9905
+  ...
+1..34
+# tests 34
+# suites 0
+# pass 34
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 9692.8043
+validated 182 synthetic examples + 12 internal library examples and recovery/conflict/usage invariants
+Validated 4 synthetic data-lifecycle examples
+
+> @bondbuddy/contracts@0.1.0 check:ocr-v2
+> node --test dist/ocr-v2.test.js
+
+TAP version 13
+# Subtest: synthetic JSON example has strict schemas and a reproducible image/hash domain
+ok 1 - synthetic JSON example has strict schemas and a reproducible image/hash domain
+  ---
+  duration_ms: 21.8886
+  ...
+# Subtest: 70 physical pages require bounded batches, then exact verified contiguous aggregation
+ok 2 - 70 physical pages require bounded batches, then exact verified contiguous aggregation
+  ---
+  duration_ms: 212.6978
+  ...
+# Subtest: 74 physical pages require bounded batches, then exact verified contiguous aggregation
+ok 3 - 74 physical pages require bounded batches, then exact verified contiguous aggregation
+  ---
+  duration_ms: 160.4882
+  ...
+# Subtest: failed physical page retries alone; prior successful pages reuse without counting them again
+ok 4 - failed physical page retries alone; prior successful pages reuse without counting them again
+  ---
+  duration_ms: 9.0852
+  ...
+# Subtest: unknown, not-started and measured failed attempts remain distinct from successful checkpoints
+ok 5 - unknown, not-started and measured failed attempts remain distinct from successful checkpoints
+  ---
+  duration_ms: 2.3159
+  ...
+# Subtest: checkpoint and reuse identity bind owner
+ok 6 - checkpoint and reuse identity bind owner
+  ---
+  duration_ms: 2.102
+  ...
+# Subtest: checkpoint and reuse identity bind project
+ok 7 - checkpoint and reuse identity bind project
+  ---
+  duration_ms: 1.6446
+  ...
+# Subtest: checkpoint and reuse identity bind material ID
+ok 8 - checkpoint and reuse identity bind material ID
+  ---
+  duration_ms: 1.7664
+  ...
+# Subtest: checkpoint and reuse identity bind material version
+ok 9 - checkpoint and reuse identity bind material version
+  ---
+  duration_ms: 2.2749
+  ...
+# Subtest: checkpoint and reuse identity bind material hash
+ok 10 - checkpoint and reuse identity bind material hash
+  ---
+  duration_ms: 2.8806
+  ...
+# Subtest: checkpoint and reuse identity bind physical page count
+ok 11 - checkpoint and reuse identity bind physical page count
+  ---
+  duration_ms: 1.6429
+  ...
+# Subtest: checkpoint and reuse identity bind processor
+ok 12 - checkpoint and reuse identity bind processor
+  ---
+  duration_ms: 2.1219
+  ...
+# Subtest: checkpoint and reuse identity bind engine
+ok 13 - checkpoint and reuse identity bind engine
+  ---
+  duration_ms: 1.9489
+  ...
+# Subtest: checkpoint and reuse identity bind engine version
+ok 14 - checkpoint and reuse identity bind engine version
+  ---
+  duration_ms: 1.6754
+  ...
+# Subtest: checkpoint and reuse identity bind language
+ok 15 - checkpoint and reuse identity bind language
+  ---
+  duration_ms: 1.634
+  ...
+# Subtest: checkpoint and reuse identity bind language data
+ok 16 - checkpoint and reuse identity bind language data
+  ---
+  duration_ms: 1.565
+  ...
+# Subtest: checkpoint and reuse identity bind orientation model
+ok 17 - checkpoint and reuse identity bind orientation model
+  ---
+  duration_ms: 1.5381
+  ...
+# Subtest: checkpoint and reuse identity bind OCR options
+ok 18 - checkpoint and reuse identity bind OCR options
+  ---
+  duration_ms: 1.4566
+  ...
+# Subtest: checkpoint and reuse identity bind renderer
+ok 19 - checkpoint and reuse identity bind renderer
+  ---
+  duration_ms: 1.5373
+  ...
+# Subtest: checkpoint and reuse identity bind renderer version
+ok 20 - checkpoint and reuse identity bind renderer version
+  ---
+  duration_ms: 1.4761
+  ...
+# Subtest: checkpoint and reuse identity bind DPI
+ok 21 - checkpoint and reuse identity bind DPI
+  ---
+  duration_ms: 1.6755
+  ...
+# Subtest: checkpoint and reuse identity bind pixel budget
+ok 22 - checkpoint and reuse identity bind pixel budget
+  ---
+  duration_ms: 1.7919
+  ...
+# Subtest: checkpoint and reuse identity bind render options
+ok 23 - checkpoint and reuse identity bind render options
+  ---
+  duration_ms: 1.4764
+  ...
+# Subtest: single-page identity cannot be relabelled or referenced by a different result/request hash
+ok 24 - single-page identity cannot be relabelled or referenced by a different result/request hash
+  ---
+  duration_ms: 3.714
+  ...
+# Subtest: page records, table/box provenance, uncertainty and image bytes are checked before reuse
+ok 25 - page records, table/box provenance, uncertainty and image bytes are checked before reuse
+  ---
+  duration_ms: 5.853
+  ...
+# Subtest: batch validation rejects missing, duplicate, extra outcomes and mismatched request/context
+ok 26 - batch validation rejects missing, duplicate, extra outcomes and mismatched request/context
+  ---
+  duration_ms: 5.2205
+  ...
+# Subtest: bounded requests reject unsupported, malformed and scope-bypassing inputs
+ok 27 - bounded requests reject unsupported, malformed and scope-bypassing inputs
+  ---
+  duration_ms: 2.7352
+  ...
+# Subtest: platform source preflight stays within first five physical pages; full OCR still needs explicit run pins
+ok 28 - platform source preflight stays within first five physical pages; full OCR still needs explicit run pins
+  ---
+  duration_ms: 3.277
+  ...
+# Subtest: v1 shape, 50-page ceiling, optional consumption and user-asserted correction remain unchanged
+ok 29 - v1 shape, 50-page ceiling, optional consumption and user-asserted correction remain unchanged
+  ---
+  duration_ms: 98.3552
+  ...
+1..29
+# tests 29
+# suites 0
+# pass 29
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1692.6719
+
+> @bondbuddy/contracts@0.1.0 check:generation-issuer-binding
+> node --test dist/generation-issuer-binding.test.js
+
+TAP version 13
+# Subtest: same legal issuer may compile consolidated and parent statements; accounting scopes remain separate
+ok 1 - same legal issuer may compile consolidated and parent statements; accounting scopes remain separate
+  ---
+  duration_ms: 2.3797
+  ...
+# Subtest: subsidiaries cited in issuer notes are localized and excluded without an issuer verification review
+ok 2 - subsidiaries cited in issuer notes are localized and excluded without an issuer verification review
+  ---
+  duration_ms: 0.21
+  ...
+# Subtest: a subsidiary-only report cannot determine the legal issuer
+ok 3 - a subsidiary-only report cannot determine the legal issuer
+  ---
+  duration_ms: 0.4465
+  ...
+# Subtest: same display name with distinct verified legal entity IDs is a conflict, never majority-resolved
+ok 4 - same display name with distinct verified legal entity IDs is a conflict, never majority-resolved
+  ---
+  duration_ms: 0.4781
+  ...
+# Subtest: every selected issuer-role material needs exactly one explicit disposition
+ok 5 - every selected issuer-role material needs exactly one explicit disposition
+  ---
+  duration_ms: 0.4941
+  ...
+# Subtest: missing subject or unresolved OCR/parser doubt stays pending
+ok 6 - missing subject or unresolved OCR/parser doubt stays pending
+  ---
+  duration_ms: 0.5109
+  ...
+# Subtest: a new material or parse pin cannot reuse observations from an old snapshot
+ok 7 - a new material or parse pin cannot reuse observations from an old snapshot
+  ---
+  duration_ms: 0.3956
+  ...
+# Subtest: withdrawal blocks reuse and cannot be reversed on the same binding version
+ok 8 - withdrawal blocks reuse and cannot be reversed on the same binding version
+  ---
+  duration_ms: 0.3174
+  ...
+# Subtest: approval checks the whole same-version review history, not only its last event
+ok 9 - approval checks the whole same-version review history, not only its last event
+  ---
+  duration_ms: 3.1605
+  ...
+# Subtest: the authoritative selected input manifest detects omitted materials even if the snapshot omits them too
+ok 10 - the authoritative selected input manifest detects omitted materials even if the snapshot omits them too
+  ---
+  duration_ms: 0.7322
+  ...
+# Subtest: owner/project/input revision/hash must match the authoritative server input ref
+ok 11 - owner/project/input revision/hash must match the authoritative server input ref
+  ---
+  duration_ms: 0.3042
+  ...
+1..11
+# tests 11
+# suites 0
+# pass 11
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 474.2501

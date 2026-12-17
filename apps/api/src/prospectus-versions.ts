@@ -2,7 +2,7 @@ import { importProspectusMaterial } from './prospectus-import.js';
 import type { Pool, PoolClient } from 'pg';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { schemas, type ProspectusVersions } from '@bondbuddy/contracts';
-import { project, transaction, uid, digest, conflict, missing, Problem, date, readBlobToFile, type PrivateBlobs } from './data.js';
+import { project, transaction, uid, digest, conflict, missing, Problem, date, materialSourceDto, readBlobToFile, type PrivateBlobs } from './data.js';
 
 // Used both for the displayed action and the locked deletion check. Material IDs
 // are owner-unique; inspect nested pins too (M4 and file operations are cross-project).
@@ -32,7 +32,7 @@ export async function assertProspectusRemovable(c:PoolClient,owner:string,id:str
 export async function prospectusVersions(db: Pool | PoolClient, owner: string, id: string): Promise<ProspectusVersions> {
   const p=await project(db, owner, id);
   const selection = (await db.query('SELECT * FROM bb_prospectus_selection WHERE owner_user_id=$1 AND project_id=$2', [owner,id])).rows[0];
-  const versions = (await db.query(`SELECT v.*,CASE WHEN v.origin='generated' THEN CASE WHEN EXISTS(SELECT 1 FROM bb_jobs j WHERE j.owner_user_id=v.owner_user_id AND j.run_id=v.run_id AND j.checkpoint#>>'{stages,word_delivery_pair,delivery_policy}'='generated_revision_v1') THEN 'revision' ELSE 'clean' END END AS artifact_variant,${deletionReason} AS delete_block_reason FROM bb_prospectus_versions v
+  const versions = (await db.query(`SELECT v.*,(SELECT m.source_document FROM bb_material_versions m WHERE m.owner_user_id=v.owner_user_id AND m.id=v.material_id AND m.version=v.material_version) AS source_document,CASE WHEN v.origin='generated' THEN CASE WHEN EXISTS(SELECT 1 FROM bb_jobs j WHERE j.owner_user_id=v.owner_user_id AND j.run_id=v.run_id AND j.checkpoint#>>'{stages,word_delivery_pair,delivery_policy}'='generated_revision_v1') THEN 'revision' ELSE 'clean' END END AS artifact_variant,${deletionReason} AS delete_block_reason FROM bb_prospectus_versions v
     WHERE v.owner_user_id=$1 AND v.project_id=$2 AND (v.material_id IS NULL OR EXISTS(
       SELECT 1 FROM bb_material_versions m WHERE m.owner_user_id=v.owner_user_id AND m.id=v.material_id
         AND m.version=v.material_version AND m.deleted_at IS NULL)) ORDER BY v.sequence DESC`, [owner,id])).rows;
@@ -44,7 +44,7 @@ export async function prospectusVersions(db: Pool | PoolClient, owner: string, i
   }
   return { project_id:id, upload_docx_only:p.kind==='update', current_version_id:selection?.version_id ?? null, selection_revision:selection?.revision ?? 0,
     inactive_material_ids:current||p.kind==='update'&&p.update_details?.authoring_mode==='unified_v1'?versions.filter(v=>v.material_id&&!active.includes(v.material_id)).map(v=>v.material_id):[],
-    versions:versions.map(v => ({version_id:v.id,sequence:v.sequence,origin:v.origin,filename:v.filename,sha256:v.sha256.trim(),created_at:date(v.created_at),
+    versions:versions.map(v => ({...(v.source_document?{source_document:materialSourceDto(v.source_document)}:{}),version_id:v.id,sequence:v.sequence,origin:v.origin,filename:v.filename,sha256:v.sha256.trim(),created_at:date(v.created_at),
       material_id:v.material_id,material_version:v.material_version,artifact_id:v.artifact_id,artifact_version:v.artifact_version,revision_artifact_id:v.revision_artifact_id,run_id:v.run_id,artifact_variant:v.artifact_variant??undefined,delete_block_reason:v.delete_block_reason})) };
 }
 
