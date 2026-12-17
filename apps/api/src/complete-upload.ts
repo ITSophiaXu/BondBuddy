@@ -84,7 +84,7 @@ async function commitPreparedUpload(pool:Pool,blobs:PrivateBlobs,user:string,id:
       }
       if(u.state==='completed'){const existing=await client.query('SELECT * FROM bb_material_versions WHERE owner_user_id=$1 AND upload_id=$2 AND deleted_at IS NULL',[user,uploadId]);return checkedMaterial(existing.rows[0],true);}
       if(u.state==='deleting'||u.state==='purged')throw missing();
-      assertProspectusUploadFormat(uploadProject.kind,u.role,u.filename,u.declared_media_type);
+      assertProjectUploadFormat(uploadProject.kind,u.role,u.filename,u.declared_media_type);
       if(u.state==='deleting'||u.state==='purged')throw missing();
   if(u.state!=='received'&&!(u.state==='uploading'&&u.upload_transport===DIRECT_UPLOAD_TRANSPORT))throw Object.assign(new Problem(422,'MATERIAL_UNREADABLE','Upload bytes not received'),{uploadBytesPending:true});
       // Re-verify the stored object from a disk copy: hash while streaming, then inspect the file.
