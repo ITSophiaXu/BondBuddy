@@ -12,6 +12,14 @@
     'https://127.0.0.1/*',
   ];
 
+  // Serialize read-modify-write across concurrent humanTrack & autoTrack events.
+  let sessionQueue = Promise.resolve();
+  function withSessionLock(fn) {
+    const next = sessionQueue.then(fn, fn);
+    sessionQueue = next.catch(() => {});
+    return next;
+  }
+
   async function injectBridgeIntoOpenBondBuddyTabs() {
     try {
       const tabs = await chrome.tabs.query({ url: BONDBUDDY_TAB_MATCHES });
@@ -38,6 +46,7 @@
   chrome.runtime.onStartup.addListener(() => {
     void injectBridgeIntoOpenBondBuddyTabs();
   });
+
   const ALLOWED_PORTAL_ROOT_DOMAINS = [
     'csrc.gov.cn',
     'mofcom.gov.cn',
@@ -75,15 +84,39 @@
     }
   }
 
-  function currentJobOf(session) {
-    if (!session || !Array.isArray(session.jobs)) return null;
-    return session.jobs[session.currentIndex] || null;
+  function makeTrack(name, jobs, windowId = null) {
+    return {
+      name,
+      jobs,
+      currentIndex: 0,
+      tabId: null,
+      windowId,
+      extraTabIds: [],
+      autoFillAttempted: false,
+      userIntervened: name === 'human',
+      captureCount: 0,
+      lastUrl: jobs[0] ? jobs[0].url : '',
+      closingTab: false,
+      done: jobs.length === 0,
+    };
   }
 
-  function isManagedPortalTab(session, tabId) {
-    if (!session || typeof tabId !== 'number') return false;
-    if (tabId === session.portalTabId) return true;
-    return Array.isArray(session.extraTabIds) && session.extraTabIds.includes(tabId);
+  function currentJobOf(track) {
+    if (!track || track.done || !Array.isArray(track.jobs)) return null;
+    return track.jobs[track.currentIndex] || null;
+  }
+
+  function isTabInTrack(track, tabId) {
+    if (!track || typeof tabId !== 'number') return false;
+    if (tabId === track.tabId) return true;
+    return Array.isArray(track.extraTabIds) && track.extraTabIds.includes(tabId);
+  }
+
+  function findTrackForTab(session, tabId) {
+    if (!session || !session.tracks || typeof tabId !== 'number') return null;
+    if (isTabInTrack(session.tracks.human, tabId)) return session.tracks.human;
+    if (isTabInTrack(session.tracks.auto, tabId)) return session.tracks.auto;
+    return null;
   }
 
   function notifyBondBuddy(tabId, payload) {
@@ -126,18 +159,18 @@
     return { dataUrl, captureMode: 'native_pixel', method: 'captureVisibleTab' };
   }
 
-  async function recordCaptureAndNotify(session, tab, dataUrl, captureMode, textExcerpt) {
-    const job = currentJobOf(session);
+  async function recordCaptureAndNotify(session, track, tab, dataUrl, captureMode, textExcerpt) {
+    const job = currentJobOf(track);
     if (!job) return 0;
-    const nextPage = (session.captureCount || 0) + 1;
+    const nextPage = (track.captureCount || 0) + 1;
     const queriedAt = new Date().toISOString();
     const url = tab.url || job.url;
     const title = typeof tab.title === 'string' ? tab.title.slice(0, 200) : '';
     const cleanExcerpt =
       typeof textExcerpt === 'string' ? textExcerpt.replace(/\s+/g, ' ').trim().slice(0, 2000) : '';
 
-    session.captureCount = nextPage;
-    session.lastUrl = url;
+    track.captureCount = nextPage;
+    track.lastUrl = url;
     await setSession(session);
 
     notifyBondBuddy(session.bondBuddyTabId, {
@@ -157,11 +190,11 @@
     return nextPage;
   }
 
-  async function closeExtraTabsQuietly(session) {
-    const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-    session.extraTabIds = [];
+  async function closeExtraTabsQuietly(track) {
+    const extras = Array.isArray(track.extraTabIds) ? track.extraTabIds : [];
+    track.extraTabIds = [];
     for (const tid of extras) {
-      if (typeof tid === 'number' && tid !== session.portalTabId) {
+      if (typeof tid === 'number' && tid !== track.tabId) {
         try {
           await chrome.tabs.remove(tid);
         } catch {
@@ -171,44 +204,90 @@
     }
   }
 
-  async function openCurrentJobTab(session) {
-    const job = currentJobOf(session);
-    if (!job) return;
-    await closeExtraTabsQuietly(session);
+  async function closeTrackResources(track) {
+    await closeExtraTabsQuietly(track);
+    track.closingTab = true;
+    const tabId = track.tabId;
+    const autoWinId = track.name === 'auto' ? track.windowId : null;
+    track.tabId = null;
+    if (track.name === 'auto') track.windowId = null;
 
-    let reused = false;
-    if (typeof session.portalTabId === 'number') {
+    if (typeof autoWinId === 'number') {
       try {
-        await chrome.tabs.update(session.portalTabId, { url: job.url });
-        reused = true;
+        await chrome.windows.remove(autoWinId);
+        return;
       } catch {
-        session.portalTabId = null;
+        // Window may already be closed; fall through to tab remove.
       }
     }
-    if (!reused) {
-      const portalTab = await chrome.tabs.create({
-        url: job.url,
-        windowId: session.bondBuddyWindowId,
-        active: true,
-      });
-      session.portalTabId = portalTab.id;
+    if (typeof tabId === 'number') {
+      try {
+        await chrome.tabs.remove(tabId);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  async function openTrackCurrentJob(session, track) {
+    const job = currentJobOf(track);
+    if (!job) {
+      track.done = true;
+      return;
+    }
+    await closeExtraTabsQuietly(track);
+
+    let reused = false;
+    if (typeof track.tabId === 'number') {
+      try {
+        await chrome.tabs.update(track.tabId, { url: job.url });
+        reused = true;
+      } catch {
+        track.tabId = null;
+      }
     }
 
-    session.autoFillAttempted = false;
-    session.userIntervened = Boolean(job.requiresCooperation);
-    session.captureCount = 0;
-    session.lastUrl = job.url;
-    session.closingPortalTab = false;
+    if (!reused) {
+      if (track.name === 'auto') {
+        // Dedicated unfocused background window — NEVER steals focus from user's main window.
+        const win = await chrome.windows.create({
+          url: job.url,
+          focused: false,
+          width: 1280,
+          height: 900,
+        });
+        track.windowId = win.id;
+        track.tabId = win.tabs && win.tabs[0] ? win.tabs[0].id : null;
+      } else {
+        const portalTab = await chrome.tabs.create({
+          url: job.url,
+          windowId: session.bondBuddyWindowId,
+          active: true,
+        });
+        track.windowId = session.bondBuddyWindowId;
+        track.tabId = portalTab.id;
+      }
+    }
+
+    track.autoFillAttempted = false;
+    track.userIntervened = track.name === 'human' || Boolean(job.requiresCooperation);
+    track.captureCount = 0;
+    track.lastUrl = job.url;
+    track.closingTab = false;
     await setSession(session);
 
-    const remainingJobs = session.jobs.slice(session.currentIndex);
-    const remainingCoop = remainingJobs.filter((item) => item.requiresCooperation).length;
-    const remainingHandsFree = remainingJobs.length - remainingCoop;
+    const remainingHuman = session.tracks.human.done
+      ? 0
+      : Math.max(0, session.tracks.human.jobs.length - session.tracks.human.currentIndex);
+    const remainingAuto = session.tracks.auto.done
+      ? 0
+      : Math.max(0, session.tracks.auto.jobs.length - session.tracks.auto.currentIndex);
+
     const statusMsg =
       session.mode === 'batch'
-        ? remainingCoop > 0
-          ? `优先处理需配合验证的网站（剩余 ${remainingCoop} 站）：正在打开 ${job.siteName}，完成后剩余网站将全自动运行，您可随时离开。`
-          : `需配合的网站已全部完成！剩余 ${remainingHandsFree} 个受限官网正在自动查询与截屏（当前：${job.siteName}），您现在可以去做其他工作。`
+        ? track.name === 'auto'
+          ? `后台全自动轨正在查询 ${job.siteName}（后台剩余 ${remainingAuto} 站${remainingHuman > 0 ? `；前台待配合 ${remainingHuman} 站` : ''}）`
+          : `前台配合轨正在打开 ${job.siteName}（待配合剩余 ${remainingHuman} 站${remainingAuto > 0 ? `；另有 ${remainingAuto} 站正在后台自动并行查询` : ''}）`
         : `已在新标签页打开 ${job.siteName}，正在自动查询…`;
 
     if (session.mode === 'batch') {
@@ -216,8 +295,8 @@
         type: 'BATCH_PROGRESS',
         batchId: session.batchId,
         jobId: job.jobId,
-        index: session.currentIndex,
-        total: session.jobs.length,
+        index: session.completedCount + session.skippedCount,
+        total: session.totalJobs,
         stage: 'portal_opened',
         message: statusMsg,
       });
@@ -231,30 +310,33 @@
     }
   }
 
-  async function closePortalTabQuietly(session) {
-    await closeExtraTabsQuietly(session);
-    if (typeof session.portalTabId !== 'number') return;
-    const tabId = session.portalTabId;
-    session.closingPortalTab = true;
-    session.portalTabId = null;
-    await setSession(session);
-    try {
-      await chrome.tabs.remove(tabId);
-    } catch {
-      // Already closed.
+  async function finalizeBatchIfBothDone(session) {
+    if (!session.tracks.human.done || !session.tracks.auto.done) {
+      await setSession(session);
+      return;
     }
+    const summary = {
+      type: 'BATCH_DONE',
+      batchId: session.batchId,
+      completedCount: session.completedCount || 0,
+      skippedCount: session.skippedCount || 0,
+      completedAt: new Date().toISOString(),
+    };
+    await setSession(null);
+    notifyBondBuddy(session.bondBuddyTabId, summary);
+    await focusTab(session.bondBuddyTabId, session.bondBuddyWindowId);
   }
 
-  async function finishCurrentItemAndAdvance(session, skippedReason = null) {
-    const job = currentJobOf(session);
+  async function finishTrackItemAndAdvance(session, track, skippedReason = null) {
+    const job = currentJobOf(track);
     if (!job) return;
 
-    const totalPages = session.captureCount || 0;
-    const lastUrl = session.lastUrl || job.url;
+    const totalPages = track.captureCount || 0;
+    const lastUrl = track.lastUrl || job.url;
     const completedAt = new Date().toISOString();
 
     if (session.mode === 'single') {
-      await closePortalTabQuietly(session);
+      await closeTrackResources(track);
       await setSession(null);
       if (skippedReason) {
         notifyBondBuddy(session.bondBuddyTabId, {
@@ -275,7 +357,6 @@
       return;
     }
 
-    // Batch mode: reuse the SINGLE portalTabId across sites; only close & return to BondBuddy once at the end!
     if (skippedReason) {
       session.skippedCount = (session.skippedCount || 0) + 1;
       notifyBondBuddy(session.bondBuddyTabId, {
@@ -296,28 +377,59 @@
       });
     }
 
-    session.currentIndex += 1;
-    if (session.currentIndex >= session.jobs.length) {
-      const summary = {
-        type: 'BATCH_DONE',
-        batchId: session.batchId,
-        completedCount: session.completedCount || 0,
-        skippedCount: session.skippedCount || 0,
-        completedAt: new Date().toISOString(),
-      };
-      await closePortalTabQuietly(session);
-      await setSession(null);
-      notifyBondBuddy(session.bondBuddyTabId, summary);
-      await focusTab(session.bondBuddyTabId, session.bondBuddyWindowId);
+    track.currentIndex += 1;
+    if (track.currentIndex >= track.jobs.length) {
+      track.done = true;
+      await closeTrackResources(track);
+      await finalizeBatchIfBothDone(session);
       return;
     }
 
     await setSession(session);
-    await openCurrentJobTab(session);
+    await openTrackCurrentJob(session, track);
   }
 
-  async function injectAssistant(tabId, session) {
-    const job = currentJobOf(session);
+  async function escalateAutoJobToHumanTrack(session) {
+    const autoTrack = session.tracks.auto;
+    const humanTrack = session.tracks.human;
+    const job = currentJobOf(autoTrack);
+    if (!job) return;
+
+    // Move this unexpectedly CAPTCHA-blocked job onto humanTrack and immediately advance autoTrack!
+    const escalated = { ...job, requiresCooperation: true };
+    const wasHumanDone = humanTrack.done;
+    humanTrack.jobs.push(escalated);
+    humanTrack.done = false;
+
+    autoTrack.currentIndex += 1;
+    if (autoTrack.currentIndex >= autoTrack.jobs.length) {
+      autoTrack.done = true;
+      await closeTrackResources(autoTrack);
+    } else {
+      await setSession(session);
+      await openTrackCurrentJob(session, autoTrack);
+    }
+
+    if (wasHumanDone) {
+      await setSession(session);
+      await openTrackCurrentJob(session, humanTrack);
+    } else {
+      await setSession(session);
+    }
+
+    notifyBondBuddy(session.bondBuddyTabId, {
+      type: 'BATCH_PROGRESS',
+      batchId: session.batchId,
+      jobId: job.jobId,
+      index: session.completedCount + session.skippedCount,
+      total: session.totalJobs,
+      stage: 'captcha_detected',
+      message: `${job.siteName} 检测到验证码/登录限制，已转入前台配合队列，后台自动轨继续查询其余网站。`,
+    });
+  }
+
+  async function injectAssistant(tabId, session, track) {
+    const job = currentJobOf(track);
     if (!job) return;
     try {
       const tab = await chrome.tabs.get(tabId);
@@ -328,7 +440,7 @@
         target: { tabId },
         files: ['portal-assist.js'],
       });
-      const autoFill = !session.autoFillAttempted;
+      const autoFill = !track.autoFillAttempted;
       chrome.tabs.sendMessage(
         tabId,
         {
@@ -340,15 +452,15 @@
             subjectName: job.subjectName,
             query: job.query,
             minPages: job.minPages,
-            requiresCooperation: Boolean(job.requiresCooperation),
+            requiresCooperation: track.name === 'human' || Boolean(job.requiresCooperation),
           },
           autoFill,
-          autoMode: !session.userIntervened && !job.requiresCooperation,
-          userIntervened: Boolean(session.userIntervened || job.requiresCooperation),
-          captureCount: session.captureCount || 0,
+          autoMode: track.name === 'auto' && !track.userIntervened && !job.requiresCooperation,
+          userIntervened: track.name === 'human' || Boolean(track.userIntervened || job.requiresCooperation),
+          captureCount: track.captureCount || 0,
           batchMode: session.mode === 'batch',
-          batchIndex: session.currentIndex,
-          batchTotal: session.jobs.length,
+          batchIndex: track.currentIndex,
+          batchTotal: track.jobs.length,
         },
         () => {
           void chrome.runtime.lastError;
@@ -359,7 +471,7 @@
       notifyBondBuddy(session.bondBuddyTabId, {
         type: session.mode === 'batch' ? 'BATCH_PROGRESS' : 'CAPTURE_STATUS',
         ...(session.mode === 'batch'
-          ? { batchId: session.batchId, index: session.currentIndex, total: session.jobs.length }
+          ? { batchId: session.batchId, index: session.completedCount + session.skippedCount, total: session.totalJobs }
           : {}),
         jobId: job.jobId,
         stage: 'manual_needed',
@@ -369,91 +481,102 @@
   }
 
   chrome.action.onClicked.addListener((tab) => {
-    void (async () => {
+    void withSessionLock(async () => {
       const session = await getSession();
-      if (!session || !tab || !isManagedPortalTab(session, tab.id)) return;
+      const track = findTrackForTab(session, tab && tab.id);
+      if (!session || !track || !tab) return;
       try {
         const shot = await captureNativePixelPng(tab);
-        const count = await recordCaptureAndNotify(session, tab, shot.dataUrl, shot.captureMode, '');
+        const count = await recordCaptureAndNotify(session, track, tab, shot.dataUrl, shot.captureMode, '');
         chrome.tabs.sendMessage(tab.id, { type: 'ASSIST_CAPTURE_UPDATED', count }, () => {
           void chrome.runtime.lastError;
         });
       } catch {
         // Ignore manual toolbar capture failure.
       }
-    })();
+    });
   });
 
   chrome.tabs.onCreated.addListener((newTab) => {
-    void (async () => {
+    void withSessionLock(async () => {
       const session = await getSession();
-      if (!session || typeof newTab.id !== 'number') return;
-      // Follow target="_blank" result tabs spawned from a managed portal tab (e.g. www.mofcom -> search.mofcom),
-      // tracking the previous tab in extraTabIds so only the single active portal tab stays open when advancing.
-      if (newTab.openerTabId && isManagedPortalTab(session, newTab.openerTabId)) {
-        const candidateUrl = newTab.pendingUrl || newTab.url || '';
-        if (!candidateUrl || isAllowedPortalUrl(candidateUrl)) {
-          const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-          if (typeof session.portalTabId === 'number' && session.portalTabId !== newTab.id && !extras.includes(session.portalTabId)) {
-            extras.push(session.portalTabId);
+      if (!session || typeof newTab.id !== 'number' || !newTab.openerTabId) return;
+      const track = findTrackForTab(session, newTab.openerTabId);
+      if (!track) return;
+      const candidateUrl = newTab.pendingUrl || newTab.url || '';
+      if (!candidateUrl || isAllowedPortalUrl(candidateUrl)) {
+        const extras = Array.isArray(track.extraTabIds) ? track.extraTabIds : [];
+        if (typeof track.tabId === 'number' && track.tabId !== newTab.id && !extras.includes(track.tabId)) {
+          extras.push(track.tabId);
+        }
+        track.extraTabIds = extras;
+        track.tabId = newTab.id;
+        await setSession(session);
+        try {
+          const fresh = await chrome.tabs.get(newTab.id);
+          if (fresh && fresh.status === 'complete' && isAllowedPortalUrl(fresh.url || '')) {
+            await injectAssistant(newTab.id, session, track);
           }
-          session.extraTabIds = extras;
-          session.portalTabId = newTab.id;
-          await setSession(session);
-          try {
-            const fresh = await chrome.tabs.get(newTab.id);
-            if (fresh && fresh.status === 'complete' && isAllowedPortalUrl(fresh.url || '')) {
-              await injectAssistant(newTab.id, session);
-            }
-          } catch {
-            // Tab may have closed before load completed.
-          }
+        } catch {
+          // Tab may have closed before load completed.
         }
       }
-    })();
+    });
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status !== 'complete' && !changeInfo.url) return;
-    void (async () => {
+    void withSessionLock(async () => {
       const session = await getSession();
       if (!session) return;
-      if (!isManagedPortalTab(session, tabId)) {
-        // Handle race where onUpdated fires before onCreated's async setSession finishes.
-        if (tab && tab.openerTabId && isManagedPortalTab(session, tab.openerTabId) && isAllowedPortalUrl(tab.url || '')) {
-          const extras = Array.isArray(session.extraTabIds) ? session.extraTabIds : [];
-          if (typeof session.portalTabId === 'number' && session.portalTabId !== tabId && !extras.includes(session.portalTabId)) {
-            extras.push(session.portalTabId);
+      let track = findTrackForTab(session, tabId);
+      if (!track) {
+        if (tab && tab.openerTabId && isAllowedPortalUrl(tab.url || '')) {
+          track = findTrackForTab(session, tab.openerTabId);
+          if (track) {
+            const extras = Array.isArray(track.extraTabIds) ? track.extraTabIds : [];
+            if (typeof track.tabId === 'number' && track.tabId !== tabId && !extras.includes(track.tabId)) {
+              extras.push(track.tabId);
+            }
+            track.extraTabIds = extras;
+            track.tabId = tabId;
+            await setSession(session);
           }
-          session.extraTabIds = extras;
-          session.portalTabId = tabId;
-          await setSession(session);
-        } else {
-          return;
         }
       }
-      await injectAssistant(tabId, session);
-    })();
+      if (!track) return;
+      await injectAssistant(tabId, session, track);
+    });
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
-    void (async () => {
+    void withSessionLock(async () => {
       const session = await getSession();
       if (!session) return;
-      if (session.portalTabId === tabId && !session.closingPortalTab) {
-        session.portalTabId = null;
-        await finishCurrentItemAndAdvance(session, 'portal_tab_closed');
-      } else if (session.bondBuddyTabId === tabId) {
+      if (session.bondBuddyTabId === tabId) {
+        await closeTrackResources(session.tracks.human);
+        await closeTrackResources(session.tracks.auto);
         await setSession(null);
+        return;
       }
-    })();
+      const track = findTrackForTab(session, tabId);
+      if (!track || track.closingTab) return;
+      if (track.tabId === tabId) {
+        track.tabId = null;
+        if (track.name === 'auto') track.windowId = null;
+        await finishTrackItemAndAdvance(session, track, 'portal_tab_closed');
+      } else {
+        track.extraTabIds = (track.extraTabIds || []).filter((id) => id !== tabId);
+        await setSession(session);
+      }
+    });
   });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
 
     if (message.type === 'START_CAPTURE' || message.type === 'START_BATCH_CAPTURE') {
-      void (async () => {
+      void withSessionLock(async () => {
         const senderTab = sender.tab;
         if (!senderTab || typeof senderTab.id !== 'number') {
           sendResponse({ ok: false, error: '无法定位 BondBuddy 页面标签。' });
@@ -468,6 +591,8 @@
 
         const previous = await getSession();
         if (previous) {
+          await closeTrackResources(previous.tracks.human);
+          await closeTrackResources(previous.tracks.auto);
           if (previous.mode === 'batch') {
             notifyBondBuddy(previous.bondBuddyTabId, {
               type: 'BATCH_CANCELLED',
@@ -475,7 +600,7 @@
               reason: 'superseded',
             });
           } else {
-            const prevJob = currentJobOf(previous);
+            const prevJob = currentJobOf(previous.tracks.human) || currentJobOf(previous.tracks.auto);
             if (prevJob) {
               notifyBondBuddy(previous.bondBuddyTabId, {
                 type: 'CAPTURE_CANCELLED',
@@ -486,43 +611,55 @@
           }
         }
 
+        const humanJobs = isBatch ? jobs.filter((j) => Boolean(j.requiresCooperation)) : jobs;
+        const autoJobs = isBatch ? jobs.filter((j) => !j.requiresCooperation) : [];
+
         const session = {
           mode: isBatch ? 'batch' : 'single',
           batchId: isBatch ? message.batch.batchId : null,
-          jobs,
-          currentIndex: 0,
+          totalJobs: jobs.length,
           completedCount: 0,
           skippedCount: 0,
           bondBuddyTabId: senderTab.id,
           bondBuddyWindowId: senderTab.windowId,
-          portalTabId: null,
-          autoFillAttempted: false,
-          captureCount: 0,
-          lastUrl: jobs[0].url,
-          closingPortalTab: false,
+          tracks: {
+            human: makeTrack('human', humanJobs, senderTab.windowId),
+            auto: makeTrack('auto', autoJobs, null),
+          },
         };
+
         try {
-          await openCurrentJobTab(session);
+          await setSession(session);
+          // Start BOTH tracks in parallel: autoTrack runs in an unfocused background window while humanTrack opens in user's window!
+          if (!session.tracks.auto.done) {
+            await openTrackCurrentJob(session, session.tracks.auto);
+          }
+          if (!session.tracks.human.done) {
+            await openTrackCurrentJob(session, session.tracks.human);
+          }
           sendResponse({ ok: true });
         } catch (error) {
+          await closeTrackResources(session.tracks.human);
+          await closeTrackResources(session.tracks.auto);
           await setSession(null);
           sendResponse({
             ok: false,
             error: error && error.message ? String(error.message) : '打开官网标签页失败。',
           });
         }
-      })();
+      });
       return true;
     }
 
     if (message.type === 'CANCEL_CAPTURE' || message.type === 'CANCEL_BATCH_CAPTURE') {
-      void (async () => {
+      void withSessionLock(async () => {
         const session = await getSession();
         if (!session) {
           sendResponse({ ok: true });
           return;
         }
-        await closePortalTabQuietly(session);
+        await closeTrackResources(session.tracks.human);
+        await closeTrackResources(session.tracks.auto);
         await setSession(null);
         if (session.mode === 'batch') {
           notifyBondBuddy(session.bondBuddyTabId, {
@@ -531,7 +668,7 @@
             reason: 'cancelled_by_page',
           });
         } else {
-          const job = currentJobOf(session);
+          const job = currentJobOf(session.tracks.human) || currentJobOf(session.tracks.auto);
           if (job) {
             notifyBondBuddy(session.bondBuddyTabId, {
               type: 'CAPTURE_CANCELLED',
@@ -541,45 +678,54 @@
           }
         }
         sendResponse({ ok: true });
-      })();
+      });
       return true;
     }
 
     if (message.type === 'ASSIST_STATUS' || message.type === 'ASSIST_NEEDS_HUMAN') {
-      void (async () => {
+      void withSessionLock(async () => {
         const session = await getSession();
-        const job = currentJobOf(session);
-        if (!session || !job || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) return;
-        if (message.stage === 'autofilled' && !session.autoFillAttempted) {
-          session.autoFillAttempted = true;
+        const track = findTrackForTab(session, sender.tab && sender.tab.id);
+        const job = currentJobOf(track);
+        if (!session || !track || !job || !sender.tab) return;
+
+        if (message.stage === 'autofilled' && !track.autoFillAttempted) {
+          track.autoFillAttempted = true;
           await setSession(session);
         }
+
         if (message.type === 'ASSIST_NEEDS_HUMAN') {
-          if (!session.userIntervened) {
-            session.userIntervened = true;
+          if (session.mode === 'batch' && track.name === 'auto') {
+            await escalateAutoJobToHumanTrack(session);
+            return;
+          }
+          if (!track.userIntervened) {
+            track.userIntervened = true;
             await setSession(session);
           }
           await focusTab(sender.tab.id, sender.tab.windowId);
         }
+
         const payload = {
           type: session.mode === 'batch' ? 'BATCH_PROGRESS' : 'CAPTURE_STATUS',
           ...(session.mode === 'batch'
-            ? { batchId: session.batchId, index: session.currentIndex, total: session.jobs.length }
+            ? { batchId: session.batchId, index: session.completedCount + session.skippedCount, total: session.totalJobs }
             : {}),
           jobId: job.jobId,
           stage: typeof message.stage === 'string' ? message.stage : 'captcha_detected',
           message: typeof message.message === 'string' ? message.message : '',
         };
         notifyBondBuddy(session.bondBuddyTabId, payload);
-      })();
+      });
       return false;
     }
 
     if (message.type === 'ASSIST_CAPTURE_PAGE') {
-      void (async () => {
+      void withSessionLock(async () => {
         const session = await getSession();
-        const job = currentJobOf(session);
-        if (!session || !job || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        const track = findTrackForTab(session, sender.tab && sender.tab.id);
+        const job = currentJobOf(track);
+        if (!session || !track || !job || !sender.tab) {
           sendResponse({ ok: false, error: '当前没有进行中的核查任务。' });
           return;
         }
@@ -587,6 +733,7 @@
           const shot = await captureNativePixelPng(sender.tab);
           const nextPage = await recordCaptureAndNotify(
             session,
+            track,
             sender.tab,
             shot.dataUrl,
             shot.captureMode,
@@ -605,49 +752,53 @@
             error: error && error.message ? String(error.message) : '原生像素截屏失败。',
           });
         }
-      })();
+      });
       return true;
     }
 
     if (message.type === 'ASSIST_FINISH') {
-      void (async () => {
+      void withSessionLock(async () => {
         const session = await getSession();
-        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        const track = findTrackForTab(session, sender.tab && sender.tab.id);
+        if (!session || !track) {
           sendResponse({ ok: false, error: '当前没有进行中的核查任务。' });
           return;
         }
-        if ((session.captureCount || 0) < 1) {
+        if ((track.captureCount || 0) < 1) {
           sendResponse({ ok: false, error: '请先至少截取 1 页查询结果。' });
           return;
         }
         sendResponse({ ok: true });
-        await finishCurrentItemAndAdvance(session, null);
-      })();
+        await finishTrackItemAndAdvance(session, track, null);
+      });
       return true;
     }
 
     if (message.type === 'ASSIST_SKIP') {
-      void (async () => {
+      void withSessionLock(async () => {
         const session = await getSession();
-        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        const track = findTrackForTab(session, sender.tab && sender.tab.id);
+        if (!session || !track) {
           sendResponse({ ok: true });
           return;
         }
         sendResponse({ ok: true });
-        await finishCurrentItemAndAdvance(session, 'skipped_by_user');
-      })();
+        await finishTrackItemAndAdvance(session, track, 'skipped_by_user');
+      });
       return true;
     }
 
     if (message.type === 'ASSIST_CANCEL') {
-      void (async () => {
+      void withSessionLock(async () => {
         const session = await getSession();
-        if (!session || !sender.tab || !isManagedPortalTab(session, sender.tab.id)) {
+        const track = findTrackForTab(session, sender.tab && sender.tab.id);
+        if (!session || !track) {
           sendResponse({ ok: true });
           return;
         }
         sendResponse({ ok: true });
-        await closePortalTabQuietly(session);
+        await closeTrackResources(session.tracks.human);
+        await closeTrackResources(session.tracks.auto);
         await setSession(null);
         if (session.mode === 'batch') {
           notifyBondBuddy(session.bondBuddyTabId, {
@@ -656,7 +807,7 @@
             reason: 'cancelled_by_user',
           });
         } else {
-          const job = currentJobOf(session);
+          const job = currentJobOf(track);
           if (job) {
             notifyBondBuddy(session.bondBuddyTabId, {
               type: 'CAPTURE_CANCELLED',
@@ -666,7 +817,7 @@
           }
         }
         await focusTab(session.bondBuddyTabId, session.bondBuddyWindowId);
-      })();
+      });
       return true;
     }
 
