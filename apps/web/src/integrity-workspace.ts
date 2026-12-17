@@ -502,9 +502,12 @@ export class IntegrityWorkspace {
    if(!this.live())return;
    const latestRound=this.state!.rounds.find(x=>x.run_id===r.run_id)??r;
    const runStillActive=!terminal.has(latestRound.state);
-   const nextStepText=runStillActive
-    ?`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！云端常规官网仍在后台核查，全部完成后点击「重新导出底稿 · 免费」即可下载完整 Word。`
-    :`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！现在点击「重新导出底稿 · 免费」即可生成包含全部官网原图的完整 Word 底稿。`;
+   const partial=result.status==='cancelled'||skippedEntries.length>0||failedSummary.length>0;
+   const nextStepText=partial
+    ?`已自动保存已完成的 ${savedSummary.length} 个受限官网截图！剩余未核查的受限站可随时点击「一键自动核查全部受限站」继续。`
+    :runStillActive
+     ?`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！云端常规官网仍在后台核查，全部完成后点击「重新导出底稿 · 免费」即可下载完整 Word。`
+     :`全部 ${savedSummary.length} 个受限官网截图已自动保存入库！现在点击「重新导出底稿 · 免费」即可生成包含全部官网原图的完整 Word 底稿。`;
    this.status(nextStepText);
    const savedListHtml=savedSummary.length
     ?`<ul>${savedSummary.map(item=>`<li>✓ ${esc(item.siteName)}（${esc(item.subjectName)}）· ${item.pages} 页已保存</li>`).join('')}</ul>`:'';
