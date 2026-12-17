@@ -416,4 +416,18 @@ test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', asy
   const exact = resolveAllowedEvidenceUrlAndNote(mofcomSite, 'https://www.mofcom.gov.cn/article/1', '基础说明');
   assert.equal(exact.url, 'https://www.mofcom.gov.cn/article/1');
   assert.equal(exact.note, '基础说明');
+
+  // baidu-negative builds "<issuer> 负面" query and routes directly to https://www.baidu.com/s?wd=...
+  const baiduJob = buildIntegrityExtensionJob(
+    { name: '东营市城市建设发展集团有限公司', kind: 'company' },
+    {
+      id: 'baidu-negative',
+      name: '百度负面舆情查询（前 2 页）',
+      queryTerms: ['负面'],
+      links: [{ label: '官网入口', url: 'https://www.baidu.com/' }],
+    },
+  );
+  assert.equal(baiduJob.query, '东营市城市建设发展集团有限公司 负面');
+  assert.equal(baiduJob.url, `https://www.baidu.com/s?wd=${encodeURIComponent('东营市城市建设发展集团有限公司 负面')}`);
+  assert.equal(baiduJob.minPages, 2);
 });
