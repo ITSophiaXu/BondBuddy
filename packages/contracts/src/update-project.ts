@@ -1,4 +1,5 @@
 import { Type, type Static } from '@sinclair/typebox';
+import { NafmiiUpdateSchema, type NafmiiUpdatePlan } from './nafmii-update.js';
 import { MARKETS, OFFERINGS, MARKET_OFFERINGS } from './public-enums.js';
 import type { ProjectMessageSetPin } from './project-message-set-pin.js';
 
@@ -14,6 +15,8 @@ export type UnifiedAuthoringInput = {
   edit_baseline?: {market:typeof MARKETS[number];offering:typeof OFFERINGS[number];reporting_periods:TargetReportingPeriod[]};
   review_result?: import('./review-update.js').ReviewResultPin;
   review_revision?: import('./review-revision.js').ReviewRevisionPin;
+  /** Present only on new, manually configured NAFMII update snapshots. */
+  nafmii_update?: NafmiiUpdatePlan;
   version: 'unified_v1'; source_prospectuses: SourceProspectus[];
   requirements: ProjectMessageSetPin['members'];
   knowledge: { path: string; sha256: string; markdown: string }[];
@@ -167,6 +170,8 @@ export function sourceProspectusInputGaps(materials: readonly SourceMaterialPin[
 }
 export const UpdateDetailsSchema = Type.Object({
   authoring_mode: Type.Optional(Type.Literal('unified_v1')),
+  // Omission on PATCH preserves older clients; null explicitly clears the manual decision.
+  nafmii_update: Type.Optional(Type.Union([NafmiiUpdateSchema, Type.Null()])),
   source_prospectuses: Type.Optional(Type.Array(SourceProspectusSchema, { maxItems: 60 })),
   // Omission preserves an existing choice on PATCH; null explicitly returns to automatic selection.
   format_template: Type.Optional(Type.Union([FormatTemplatePinSchema, Type.Null()])),

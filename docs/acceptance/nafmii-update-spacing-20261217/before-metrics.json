@@ -1,0 +1,134 @@
+[
+  {
+    "name": "desktop",
+    "state": "empty",
+    "stageToMode": 42,
+    "helpToResult": 52,
+    "resultToPlan": 42,
+    "sections": [
+      {
+        "top": 807.34375,
+        "bottom": 857.53125,
+        "height": 50.1875
+      },
+      {
+        "top": 878.53125,
+        "bottom": 928.71875,
+        "height": 50.1875
+      },
+      {
+        "top": 949.71875,
+        "bottom": 999.90625,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 411.265625,
+      "bottom": 999.90625,
+      "height": 588.640625,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "21px"
+    },
+    "overflow": false
+  },
+  {
+    "name": "desktop",
+    "state": "simple",
+    "stageToMode": 42,
+    "helpToResult": 127,
+    "resultToPlan": 42,
+    "sections": [
+      {
+        "top": 807.34375,
+        "bottom": 857.53125,
+        "height": 50.1875
+      },
+      {
+        "top": 878.53125,
+        "bottom": 928.71875,
+        "height": 50.1875
+      },
+      {
+        "top": 949.71875,
+        "bottom": 999.90625,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 336.265625,
+      "bottom": 999.90625,
+      "height": 663.640625,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "21px"
+    },
+    "overflow": false
+  },
+  {
+    "name": "mobile",
+    "state": "empty",
+    "stageToMode": 42,
+    "helpToResult": 52,
+    "resultToPlan": 42,
+    "sections": [
+      {
+        "top": 651.765625,
+        "bottom": 701.953125,
+        "height": 50.1875
+      },
+      {
+        "top": 722.953125,
+        "bottom": 773.140625,
+        "height": 50.1875
+      },
+      {
+        "top": 794.140625,
+        "bottom": 844.328125,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 115.46875,
+      "bottom": 844.328125,
+      "height": 728.859375,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "21px"
+    },
+    "overflow": false
+  },
+  {
+    "name": "mobile",
+    "state": "simple",
+    "stageToMode": 42,
+    "helpToResult": 127,
+    "resultToPlan": 42,
+    "sections": [
+      {
+        "top": 651.109375,
+        "bottom": 701.296875,
+        "height": 50.1875
+      },
+      {
+        "top": 722.296875,
+        "bottom": 772.484375,
+        "height": 50.1875
+      },
+      {
+        "top": 793.484375,
+        "bottom": 843.671875,
+        "height": 50.1875
+      }
+    ],
+    "grid": {
+      "top": 19.46875,
+      "bottom": 843.671875,
+      "height": 824.203125,
+      "marginTop": "0px",
+      "marginBottom": "0px",
+      "rowGap": "21px"
+    },
+    "overflow": false
+  }
+]

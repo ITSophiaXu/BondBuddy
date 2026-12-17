@@ -1,7 +1,7 @@
 import {usageLimitText} from './usage-billing.js';
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
-import {formatPoints,int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
+import {currentNafmiiInputIssue, nafmiiMaterialIssue, resolveNafmiiUpdate, nafmiiUpdateLabel, formatPoints, int64, hasUpdateFinancialMaterials, UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE} from '@bondbuddy/contracts';
 import {isAutomaticCharge} from './commerce';
 import {billingTaskRechargeHrefForRequest} from './billing-task-recovery';
 import {UserFacingError} from './user-facing-error.js';
@@ -346,6 +346,11 @@ export class ProjectExecution {
       return { reason: `请补齐“${material?.filename ?? '历史／参考募集书'}”的${first.missing.join('、')}后继续${sourceGaps.length > 1 ? `（共 ${sourceGaps.length} 份原稿待补充）` : ''}。`, sourceGap: first };
     }
     if (scopeIssue) return { reason: scopeIssue.message, sourceGap: { material_id: scopeIssue.material_id, missing: ['更新范围确认'] } };
+    if (this.taskKind === 'update') {
+      const reason = currentNafmiiInputIssue(this.draft.fields.market, this.draft.fields.update_details)
+        || nafmiiMaterialIssue(this.draft.fields.market, this.draft.fields.update_details.nafmii_update, this.eligibleMaterials());
+      if (reason) return {reason};
+    }
     if (this.taskKind === 'update' && !hasUpdateFinancialMaterials(this.eligibleMaterials())) return {reason:UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE};
     if (this.conversation.blockReason) return { reason: this.conversation.blockReason };
     return { reason: '' };
@@ -468,6 +473,9 @@ export class ProjectExecution {
     }
     this.conversation.setEditingVisible(!editsFrozen && !this.restoring && !activeRun && (!this.run || this.nextRequested));
     this.actions.closest('.authoring-actions')?.classList.toggle('is-preparing', !this.restoring && !activeRun && (!this.run || this.nextRequested));
+    const choice=this.draft.fields.update_details.nafmii_update;
+    const modeLabel = this.draft.fields.market==='nafmii'&&choice?.version==='nafmii-update-v2'&&choice.update_mode==='chapter_eight'?'第八章简易更新':nafmiiUpdateLabel(resolveNafmiiUpdate(this.draft.fields.market, this.draft.fields.update_details).plan);
+    const modeNode = document.querySelector<HTMLElement>('[data-update-mode-label]'); if (modeNode) modeNode.textContent = this.run && !this.nextRequested ? '募集书更新' : modeLabel;
     const block = this.startBlock(), blocked = block.reason;
     this.button('complete-source-information').hidden = !block.sourceGap || !this.materialsEditable;
     this.button('execute-input').disabled = Boolean(blocked) || scopePending(this.quote?.quote) || Boolean(this.quote && (!isAutomaticCharge(this.quote.quote)&&(!this.quote.quote?.usage_offer&&isCnyPrice(this.quote.quote)?int64(this.quote.shortage)>0n:int64(this.quote.balance.available)===0n)));
@@ -556,7 +564,7 @@ export class ProjectExecution {
     const creditDetailsOpen = executionProgressHost.querySelector<HTMLDetailsElement>('.authoring-credit-meter details')?.open ?? false;
     const focusedId = executionProgressHost.contains(document.activeElement) ? document.activeElement?.id : undefined;
     const creditSummaryFocused = document.activeElement === executionProgressHost.querySelector('.authoring-credit-meter summary');
-    executionProgressHost.innerHTML = `${run ? `<div class="run-status-card"><div class="eyebrow">募集书全文更新</div>${taskProgress(run,'update',authoringStatus(run,this.events,this.charge?.progress) ?? failedWordProgress)}${summary ? `<div class="execution-summary">${esc(summary)}</div>` : ''}${testCompleted ? '<p>仅供内部测试，仍有规则和内容待核，不可用于正式申报。</p>' : testRun && run.state === 'failed' ? '<p>这是内部测试任务；请先联系支持核对失败原因。正式更新需保存新输入版本后重新开始，不会自动重试此任务。</p>' : testRun ? '<p>这是内部测试任务，不代表正式更新。</p>' : ''}
+    executionProgressHost.innerHTML = `${run ? `<div class="run-status-card"><div class="eyebrow">募集书更新</div>${taskProgress(run,'update',authoringStatus(run,this.events,this.charge?.progress) ?? failedWordProgress)}${summary ? `<div class="execution-summary">${esc(summary)}</div>` : ''}${testCompleted ? '<p>仅供内部测试，仍有规则和内容待核，不可用于正式申报。</p>' : testRun && run.state === 'failed' ? '<p>这是内部测试任务；请先联系支持核对失败原因。正式更新需保存新输入版本后重新开始，不会自动重试此任务。</p>' : testRun ? '<p>这是内部测试任务，不代表正式更新。</p>' : ''}
       ${this.events.length ? `<ol class="execution-events">${authoringVisibleEvents(run,this.events).map(event => `<li><time>${esc(date(event.occurred_at))}</time><span>${esc(authoringEventLabel(event) ?? stages[event.stage ?? ''] ?? states[event.state])}${event.payload.completed_items !== undefined ? ` · 已处理 ${event.payload.completed_items}${event.payload.total_items != null ? ` / ${event.payload.total_items}` : ''} 项` : ''}</span></li>`).join('')}</ol>` : ''}
       ${needsRecharge ? `<div class="execution-summary" role="status"><strong>积分已用完，${run.state === 'paused' ? '任务已暂停' : '正在保存进度后暂停'}</strong><p>请到账号页查看积分与支付渠道状态；积分充足后自动继续本次任务，已完成的步骤不会重复执行。</p><a class="button primary" href="${esc(this.rechargeLink())}">查看积分与支付状态</a></div>` : ''}
       ${directQualityFailed?'<div class="execution-summary"><strong>本轮检查未通过，未作为正式成果交付，积分已退回。</strong><p>可查看具体检查项并下载标明问题的修订工作稿。</p><button class="button secondary" type="button" id="show-direct-work-draft">查看工作稿与检查结果</button><div id="direct-work-draft-detail" role="status"></div></div>':''}

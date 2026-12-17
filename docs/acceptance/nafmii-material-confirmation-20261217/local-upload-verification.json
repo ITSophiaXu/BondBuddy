@@ -1,0 +1,27 @@
+{
+  "ready": true,
+  "synthetic": true,
+  "projectId": "bd6fff42-15d8-416a-a66a-c2df465c10cb",
+  "realWebApiDatabaseBlob": true,
+  "actualUploadCount": 3,
+  "detailsHasNoUploadCheckbox": true,
+  "confirmationAfterPersistedFile": true,
+  "bothConfirmationsSaveAndRestore": true,
+  "unrelatedEditsPreserve": true,
+  "baselineReplacementClearsConfirmation": true,
+  "userProjectPreserved": true,
+  "modelCalls": 0,
+  "runExecutions": 0,
+  "test_base_commit": "bdd1c52548ff9215757b1d24978ab829a337ce20",
+  "worktree_code_files_sha256": {
+    "apps/web/src/main.ts": "e499e35e78e70e86673a375a1ff4526fd31ecb7d7586297b14a954feb6bc62dc",
+    "apps/web/src/nafmii-update-fields.ts": "aaa5f7b44adc8fd18468786efe2f83eb0d9f60d6de16c197c037131118b67f62",
+    "apps/web/src/project-execution.ts": "ac83903fde872be5a91bf45c8e72483bfff68392e02162b0489860abcd959eb6",
+    "apps/web/src/update-form.css": "e48e22ed5b3c8a9739c0888e3d13e37f8ba601aa4f263d78ad617cb113988839",
+    "apps/web/src/update-form.ts": "5560f9d3e765ad40abe9609aad332dec2d894fe5160baa61dc7bc852f00216c8",
+    "packages/contracts/src/nafmii-update.ts": "01cc0c9d2bb34dc2e51e1b03cb137157ceafcff960117e4d9987a9454210ecc1",
+    "packages/contracts/src/behavior-catalog.ts": "cc0459c55bb1d976c3dee28966695bb456d791bae2247c76e1da546719c0c3bf",
+    "product-prototype/public/nafmii-update-flow.html": "4f8fd9c677a63d7462a0811e68cee299e9374bfae7c2294cb6d2e7b3816a43c1"
+  },
+  "note": "本报告测试本次未提交补丁；与本报告同一提交的源码即对应补丁，未生成真实募集书。"
+}

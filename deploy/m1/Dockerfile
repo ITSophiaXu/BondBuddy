@@ -29,7 +29,7 @@ COPY product-prototype/public/desktop-workspace-polish.css product-prototype/pub
 COPY knowledge/exchange-bonds/drafts/sse-private/rule-pack.json knowledge/exchange-bonds/drafts/sse-private/chapter-template.json knowledge/exchange-bonds/drafts/sse-private/coverage.json knowledge/exchange-bonds/drafts/sse-private/
 COPY knowledge/exchange-bonds/drafts/ knowledge/exchange-bonds/drafts/
 COPY knowledge/exchange-bonds/共通方法与差异.md knowledge/exchange-bonds/冲突与未覆盖项.md knowledge/exchange-bonds/
-COPY knowledge/nafmii/APPLICABILITY.md knowledge/nafmii/APPLICABILITY.md
+COPY knowledge/nafmii/APPLICABILITY.md knowledge/nafmii/update-20261217.md knowledge/nafmii/
 COPY knowledge/nafmii/drafts/ knowledge/nafmii/drafts/
 COPY product-prototype/knowledge/*-review.md product-prototype/knowledge/
 COPY knowledge/audit-reconciliation/METHODS.md knowledge/audit-reconciliation/METHODS.md

@@ -1,3 +1,5 @@
+import { collectNafmiiExternalVerification } from './nafmii-external-verification.js';
+import { nafmiiUpdateInstructions } from './nafmii-update-instructions.js';
 import { authoringBaselinePin, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
 import { withPerformanceSpan } from '@bondbuddy/api/performance-trace';
 import { mkdir,writeFile,readFile,copyFile,lstat,realpath } from 'node:fs/promises';
@@ -107,6 +109,8 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
       return {kind:'done',value:saved.value,checkpoint:{logical_call_id:'file-authoring-v1'}};
     }
     const input=await withPerformanceSpan('authoring.input.load',{repair_round:0},()=>(options.load??loadUnifiedInput)(ctx,{originalFiles:true}));
+    const external=await collectNafmiiExternalVerification(ctx,input,{model:options.model,config:options.config,checkpoint:options.checkpoint});
+    if('outcome' in external)return external.outcome;
     const source=editingSource(input);
     const revisionOnly=ctx.run.task_kind==='update'&&input.manifest.authoring.word_delivery_policy==='revision_only_v1';
     const direct=input.manifest.authoring.format_policy?.version==='direct-docx-v1';
@@ -117,7 +121,7 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
     if(direct&&!selectedRules)return {kind:'fail',code:'INPUT_REVISION_CONFLICT'};
     const deliveryPolicy=revisionOnly?'generated_revision_v1':undefined;
     const taskSource=await readFile(join(helpers,direct?'direct-task.md':'task.md'),'utf8');
-    let taskInstructions=Buffer.from(selectFileAuthoringDeliveryInstructions(taskSource,deliveryPolicy)+(direct?'\n\n'+selectedRules:''));
+    let taskInstructions=Buffer.from(selectFileAuthoringDeliveryInstructions(taskSource,deliveryPolicy)+(direct?'\n\n'+selectedRules:'')+nafmiiUpdateInstructions(input.manifest));
     const fixedEditInstructions=controlled?Buffer.from(selectFileAuthoringDeliveryInstructions(await readFile(join(helpers,'fixed-edit.md'),'utf8'),deliveryPolicy)):undefined;
     const logicalCallId=options.directRepair?`file-authoring-direct-${options.directRepair.kind}-repair-v1`:options.repair?`file-authoring-size-repair-${options.repair.round}`:'file-authoring-v1';
     let savedRecovery:ReturnType<typeof authorizedFileAuthoringRecovery>,deadlineAt:string|undefined;
@@ -159,6 +163,8 @@ export function fileAuthoringStage(options:{model?:typeof codexModelStage;load?:
         knowledge.push({...k,markdown:undefined,local_path:path});
       }
       const data={version:'codex-file-input-v1',...(revisionOnly?{delivery_policy:'generated_revision_v1'}:{}),revision_author:`BondBuddy-${ctx.run.input_hash.trim().slice(0,12)}`,input_hash:ctx.run.input_hash.trim(),...qualityContext(input,source),
+        ...(input.manifest.authoring.nafmii_update ? {nafmii_update:input.manifest.authoring.nafmii_update} : {}),
+        ...(external.report ? {external_verification:external.report} : {}),
         requirements:input.requirements,materials,knowledge,source_review:input.manifest.authoring.review_result??null,previous_output:input.manifest.authoring.previous_output??null,
         baseline_path:materials.find(m=>m.editing_baseline)?.path??null,baseline_kind:!source?'none':source.pin.role==='project_output'?'project_output':source.mediaType===DOCX?'uploaded_source':'reconstructed_pdf',
         ...(source?.mediaType===DOCX?{baseline_sha256:source.pin.sha256}:{}),

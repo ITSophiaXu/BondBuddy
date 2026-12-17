@@ -1,3 +1,5 @@
+import {nafmiiMaterialIssue} from '@bondbuddy/contracts';
+import {renderNafmiiMaterialGuidance,renderNafmiiMaterialConfirmation,syncNafmiiUpdate,type NafmiiConfirmationKind} from './nafmii-update-fields';
 import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS, legacyOfficeUploadMessage } from '@bondbuddy/contracts';
 import {paymentLoginReturn} from './payment-return-route';
 import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
@@ -654,9 +656,9 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
       <form id="draft-form" class="update-form" ${step === 'materials' ? 'hidden' : ''}><section class="panel form-card"><p class="field-hint">修改后自动保存；未确定的选填内容可留空。</p>${updateFormFields(value)}
       <div class="form-actions"><button id="save-draft" class="button secondary" type="submit" disabled>保存修改</button><span class="muted" id="saved-time">${esc(date(project.updated_at))} 保存</span></div></section><div class="form-footer"><a href="#tasks">查看任务进度与结果</a><button id="continue-materials" type="button" class="btn primary">保存并继续 ${prototypeIcon('arrow')}</button></div></form>
       <div id="workspace-materials" ${step === 'details' ? 'hidden' : ''}><div id="business-handoff"></div>
-        <div class="project-strip"><span>${prototypeIcon('file')}全文更新</span><button id="edit-project-details" class="text-btn" type="button">编辑项目信息</button><span id="workspace-material-count">正在读取材料…</span></div>
-        <div id="workspace-progress"></div><div id="prospectus-panel"></div>
-    <details id="project-materials-details" class="project-materials-details" open><summary>项目信息与材料 <span id="materials-state-label">开始编制前可补充</span></summary><section class="panel materials-panel" aria-labelledby="materials-title"><div class="panel-heading materials-heading"><div><h2 id="materials-title">提供项目材料</h2><p class="muted" id="materials-state-description">请在开始编制前补齐材料；开始后材料锁定，仅可查看。</p><p class="muted material-upload-guidance">按分区添加材料。单份不超过 100 MB，每个项目最多 60 份、合计 500 MB。相同分区重复上传相同内容会复用已保存版本。</p></div><button class="button secondary" type="button" data-refresh-materials>刷新已保存材料</button></div>
+        <div class="project-strip"><span>${prototypeIcon('file')}<span data-update-mode-label>全文更新</span></span><button data-telemetry-id="main.button-048" id="edit-project-details" class="text-btn" type="button">编辑项目信息</button><span id="workspace-material-count">正在读取材料…</span></div>
+        <div id="workspace-progress"></div><div id="nafmii-input-material-guide">${project.market==='nafmii'?renderNafmiiMaterialGuidance(value.update_details!):''}</div><div id="prospectus-panel"></div><div data-nafmii-confirm-slot="baseline"></div>
+    <details id="project-materials-details" class="project-materials-details" open><summary data-telemetry-id="main.summary-049">项目信息与材料 <span id="materials-state-label">开始编制前可补充</span></summary><section class="panel materials-panel" aria-labelledby="materials-title"><div class="panel-heading materials-heading"><div><h2 id="materials-title">提供项目材料</h2><p class="muted" id="materials-state-description">请在开始编制前补齐材料；开始后材料锁定，仅可查看。</p><p class="muted material-upload-guidance">按分区添加材料。单份不超过 100 MB，每个项目最多 60 份、合计 500 MB。相同分区重复上传相同内容会复用已保存版本。</p></div><button data-telemetry-id="main.button-050" class="button secondary" type="button" data-refresh-materials>刷新已保存材料</button></div>
     <aside class="authoring-preparation-guide" data-authoring-preparation-guide hidden aria-label="准备本轮材料与要求"><strong data-authoring-preparation-title hidden>准备下一轮募集书</strong><div data-next-authoring-summary hidden></div></aside>
     <p id="material-recovery-status" class="material-recovery-status" role="status"></p><fieldset id="material-editing" aria-label="项目材料" disabled><div id="material-partitions">${renderMaterialPartitions(project.project_id)}</div></fieldset>
     <p class="material-policy-note" id="upload-policy-note"></p><p class="material-footnote material-upload-guidance">选中文件后立即上传；未成功的文件可单独重试。</p></section><div id="project-conversation-root" hidden></div></details>
@@ -666,6 +668,8 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
   const prospectusEpoch=epoch;
   prospectusPanel=new ProspectusPanel(api,project.project_id,document.querySelector<HTMLElement>('#prospectus-panel')!,async()=>{
     if(projectExecution&&(!projectExecution.materialsEditable||projectExecution.hasUnconfirmedRequest)||!draft)return false;
+    const n=draft.fields.update_details.nafmii_update;
+    if(draft.fields.market==='nafmii'&&n?.version==='nafmii-update-v2'&&n.latest_baseline_confirmed)setNafmiiMaterialConfirmation('baseline',false);
     const saved=await draft.save();return saved&&(!projectExecution||projectExecution.materialsEditable&&!projectExecution.hasUnconfirmedRequest);
   },async()=>{
     if(prospectusEpoch!==epoch)return;
@@ -737,7 +741,7 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
         await refreshProjectMaterials(project.project_id,prospectusEpoch);
         const fresh=await api.project(project.project_id);
         return prospectusEpoch===epoch&&!!draft&&draft.adoptUnchanged(fresh);
-      },()=>projectMaterialReadiness(project.project_id).message,editable=>prospectusPanel?.setReadOnly(!editable),()=>prospectusPanel?.selectedVersion??null);
+      },()=>projectMaterialReadiness(project.project_id).message,editable=>{prospectusPanel?.setReadOnly(!editable);syncNafmiiMaterialConfirmationSlots(project.project_id);},()=>prospectusPanel?.selectedVersion??null);
     if (staleInputNoticeProjectId === project.project_id) staleInputNoticeProjectId = undefined;
     projectExecution.mount(document.querySelector<HTMLElement>('#execution-root')!, document.querySelector<HTMLElement>('#execution-actions')!);
   }
@@ -828,6 +832,7 @@ function roleLabel(role: UploadRole) {
 }
 
 function roleGuidance(role: UploadRole) {
+  if (role === 'guarantorMaterials' && draft?.fields.market === 'nafmii' && draft.fields.update_details.nafmii_update?.version === 'nafmii-update-v2' && draft.fields.update_details.nafmii_update.plan.has_guarantee) return '本期有担保：必须提供担保人本报告期审计报告（含附注），可补充评级及资质材料。';
   const guidance = OPTIONAL_MATERIAL_GUIDANCE[role];
   if (guidance) return `选填 · ${guidance.hint}`;
   if (role === 'historical') return '选填：同企业、母公司、子公司或相似业务企业原稿。仅支持 Word（.doc、.docx，.doc 自动转换）。';
@@ -935,6 +940,8 @@ function renderUploadRow(upload: LocalUpload) {
 }
 
 function renderMaterialPartitions(projectId: string) {
+  const n = draft?.fields.update_details.nafmii_update;
+  const needsGuarantor = draft?.fields.market === 'nafmii' && n?.version === 'nafmii-update-v2' && n.plan.has_guarantee === true;
   const seen = new Set<string>();
   const uploads = (localUploads.get(projectId) ?? []).filter(upload => {
     if(upload.material&&prospectusPanel?.inactive.has(upload.material.material_id))return false;
@@ -949,7 +956,7 @@ function renderMaterialPartitions(projectId: string) {
     {label:'原稿信息与格式',roles:M1_MATERIAL_PARTITIONS[0].roles,primary:[]},
     {label:'审计报告 / 财务报表及附注',roles:M1_MATERIAL_PARTITIONS[1].roles,primary:['audit']},
     {label:'募投项目与权证材料（选填）',roles:M1_MATERIAL_PARTITIONS[2].roles,primary:['fundUse']},
-    {label:'债务、授信与担保（选填）',roles:M1_MATERIAL_PARTITIONS[4].roles,primary:['debt','bankFacilities','guarantee','collateralMaterials'],optional:true},
+    {label:needsGuarantor?'债务、授信与担保（含条件必需材料）':'债务、授信与担保（选填）',roles:M1_MATERIAL_PARTITIONS[4].roles,primary:['debt','bankFacilities','guarantee','collateralMaterials',...(needsGuarantor?['guarantorMaterials' as const]:[])],optional:true},
     {label:'公司、经营与信用（选填）',roles:[...M1_MATERIAL_PARTITIONS[5].roles,...M1_MATERIAL_PARTITIONS[3].roles].filter(role=>role.code!=='other'),primary:['governance','corporate','business','rating'],optional:true},
     {label:'其他补充材料（选填）',roles:M1_MATERIAL_PARTITIONS[5].roles.filter(role=>role.code==='other'),primary:['other'],optional:true}
   ];
@@ -957,7 +964,7 @@ function renderMaterialPartitions(projectId: string) {
     // Keep saved secondary-role files and source declarations accessible without
     // exposing duplicate upload pickers or empty subtype sections.
     const roles = partition.roles.filter(role => partition.primary.includes(role.code) || uploads.some(upload => upload.role === role.code) || materials.some(material => material.role === role.code));
-    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">按实际情况提供，未上传这些可选材料也可继续编制。</p>` : ''}${partition.primary.length ? `<p class="optional-material-formats" id="material-formats-${index}">${partition.optional ? OPTIONAL_MATERIAL_FORMATS : `支持格式：${materialUploadFormats(partition.primary[0])}。`}单份不超过 100 MB。</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
+    return `<section class="material-partition${partition.optional ? ' optional-material-partition' : ''}" aria-labelledby="material-partition-${index}"${roles.length ? '' : ' hidden'}><h3 id="material-partition-${index}">${esc(partition.label)}</h3>${partition.optional ? `<p class="optional-material-help">${needsGuarantor&&index===3?'本期有担保，请提供担保人本报告期审计报告（含附注）；其余材料按实际情况补充。':'按实际情况提供，未上传这些可选材料也可继续编制。'}</p>` : ''}${partition.primary.length ? `<p class="optional-material-formats" id="material-formats-${index}">${partition.optional ? OPTIONAL_MATERIAL_FORMATS : `支持格式：${materialUploadFormats(partition.primary[0])}。`}单份不超过 100 MB。</p>` : ''}<ul class="material-role-list">${roles.map(rawRole => {
     const role = {...rawRole,label:OPTIONAL_MATERIAL_GUIDANCE[rawRole.code]?.label ?? rawRole.label};
     const canAdd = partition.primary.includes(role.code);
     const roleUploads = uploads.filter(upload => upload.role === role.code);
@@ -965,8 +972,8 @@ function renderMaterialPartitions(projectId: string) {
     const roleMaterials = materials.filter(material => material.role === role.code && !localMaterialIds.has(material.material_id));
     const accept = materialUploadAccept(role.code);
     const saved = roleMaterials.map(material => `<li class="material-file-row bb-upload-file persisted-material"><div class="material-file-main"><strong>${esc(material.filename)}</strong><span>${esc(role.label)} · ${formatBytes(material.byte_size)} · 版本 ${material.material_version}</span><p class="material-file-status">服务器已确认保存</p>${materialProcessing?.render(material) ?? ''}${sourceFields(material, draft?.fields.update_details.source_prospectuses, draft?.fields.update_details.reporting_cutoff ?? null)}${materialPeriodHintSlot(material, draft?.fields.update_details.reporting_cutoff ?? null)}</div><div class="material-file-actions">${convertedMaterialDownloads(projectId,material)}${materialDeleteControl(material.material_id)}</div></li>`).join('');
-    const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" aria-describedby="material-formats-${index}" data-upload-role="${esc(role.code)}"/></label>` : '';
-    return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul></li>`;
+    const picker = canAdd ? `<label class="button secondary material-picker bb-upload-picker bb-upload-picker--standard" for="upload-${esc(role.code)}">${uploadPickerContent()}<input data-telemetry-id="main.input-060" id="upload-${esc(role.code)}" type="file" multiple accept="${accept}" aria-label="为${esc(role.label)}选择文件" aria-describedby="material-formats-${index}" data-upload-role="${esc(role.code)}"/></label>` : '';
+    return `<li class="material-role" data-material-role="${esc(role.code)}"><div class="material-role-heading"><div><strong>${esc(role.label)}</strong>${canAdd ? `<span>${esc(roleGuidance(role.code))}</span>` : ''}</div>${picker}</div>${role.code==='audit'?renderFinancialUploadGuidance(draft?.fields.market??null,draft?.fields.offering??null,draft?.fields.update_details.reporting_cutoff??null,draft?.fields.update_details.source_prospectuses??[],confirmedMaterials(projectId)):''}<ul class="material-file-list">${saved}${roleUploads.map(renderUploadRow).join('')}${duplicateUploadNotices(duplicates)}</ul>${role.code==='guarantorMaterials'?`<div data-nafmii-confirm-slot="guarantor">${nafmiiMaterialConfirmationHtml(projectId,'guarantor')}</div>`:''}</li>`;
   }).join('')}</ul></section>`;
   }).join('');
   return groups;
@@ -980,15 +987,50 @@ function projectMaterialReadiness(projectId: string) {
     : recovery?.state !== 'ready' ? '正在读取已保存材料…'
     : draft?.fields.update_details.authoring_mode === 'unified_v1' && !hasAuthoringSource(confirmedMaterials(projectId), Boolean(projectExecution?.inheritsResultFormat || prospectusPanel?.state?.versions.some(v => v.version_id === prospectusPanel?.state?.current_version_id && v.origin === 'generated'))) ? SOURCE_PROSPECTUS_REQUIRED_MESSAGE
     : draft?.project.kind === 'update' && !hasUpdateFinancialMaterials(confirmedMaterials(projectId)) ? UPDATE_FINANCIAL_MATERIALS_REQUIRED_MESSAGE
-    : materialProcessing?.block(confirmedMaterials(projectId)) || '';
+    : nafmiiMaterialIssue(draft?.fields.market??null,draft?.fields.update_details.nafmii_update,confirmedMaterials(projectId)) || materialProcessing?.block(confirmedMaterials(projectId)) || '';
   return {ready: !message, message};
+}
+
+function nafmiiMaterialConfirmationReady(projectId:string,kind:NafmiiConfirmationKind):boolean{
+  if(recoveryStates.get(projectId)?.state!=='ready'||prospectusPanel?.hasUnconfirmed)return false;
+  const materials=confirmedMaterials(projectId);
+  return kind==='guarantor'?materials.some(m=>m.role==='guarantorMaterials'&&m.state==='persisted'):
+    hasAuthoringSource(materials,Boolean(projectExecution?.inheritsResultFormat||prospectusPanel?.selectedVersion?.origin==='generated'));
+}
+function nafmiiMaterialConfirmationEditable(projectId:string):boolean{
+  return !!projectExecution?.materialsEditable&&!projectExecution.hasUnconfirmedRequest&&draft?.state!=='conflict'
+    &&recoveryStates.get(projectId)?.state==='ready'&&!prospectusPanel?.hasUnconfirmed
+    &&!(localUploads.get(projectId)??[]).some(upload=>upload.phase!=='persisted');
+}
+function nafmiiMaterialConfirmationHtml(projectId:string,kind:NafmiiConfirmationKind):string{
+  return draft?renderNafmiiMaterialConfirmation(kind,draft.fields.market,draft.fields.update_details,nafmiiMaterialConfirmationReady(projectId,kind),nafmiiMaterialConfirmationEditable(projectId)):'';
+}
+function setNafmiiMaterialConfirmation(kind:NafmiiConfirmationKind,checked:boolean):void{
+  if(!draft||draft.fields.market!=='nafmii')return;
+  const n=draft.fields.update_details.nafmii_update;if(n?.version!=='nafmii-update-v2')return;
+  const value=kind==='baseline'?{...n,latest_baseline_confirmed:checked}:{...n,plan:{...n.plan,guarantor_audit_confirmed:checked}};
+  const details={...draft.fields.update_details,nafmii_update:value};
+  const form=document.querySelector<HTMLFormElement>('#draft-form');
+  if(form){retainUpdateDetails(form,details);syncNafmiiUpdate(form,{market:draft.fields.market,update_details:details});}
+  draft.edit({update_details:details});void draft.save();
+}
+
+function syncNafmiiMaterialConfirmationSlots(projectId:string){
+  if(!isCurrentProjectWorkspace(projectId))return;
+  for(const slot of document.querySelectorAll<HTMLElement>('[data-nafmii-confirm-slot]')){
+    const kind=slot.dataset.nafmiiConfirmSlot as NafmiiConfirmationKind,html=nafmiiMaterialConfirmationHtml(projectId,kind);
+    if(slot.innerHTML!==html){const focused=slot.contains(document.activeElement);slot.innerHTML=html;if(focused)slot.querySelector<HTMLInputElement>('input')?.focus({preventScroll:true});}
+  }
 }
 
 function syncProjectExecution(projectId: string) {
   if (!isCurrentProjectWorkspace(projectId)) return;
+  const guide=document.querySelector<HTMLElement>('#nafmii-input-material-guide');
+  if(guide&&draft){const html=draft.fields.market==='nafmii'?renderNafmiiMaterialGuidance(draft.fields.update_details):'';if(guide.innerHTML!==html)guide.innerHTML=html;}
   const materials = confirmedMaterials(projectId), readiness = projectMaterialReadiness(projectId);
   const count = document.querySelector('#workspace-material-count'); if (count) count.textContent = `${materials.length} 份已保存材料`;
   projectExecution?.sync(materials, readiness.ready, readiness.message);
+  syncNafmiiMaterialConfirmationSlots(projectId);
 }
 
 function updateMaterialWorkspace(projectId: string) {
@@ -1003,6 +1045,8 @@ function updateMaterialWorkspace(projectId: string) {
       const partition = list.querySelectorAll('.material-partition')[index];
       if (!partition) return;
       partition.toggleAttribute('hidden', fresh.hasAttribute('hidden'));
+      const title=partition.querySelector('h3'),freshTitle=fresh.querySelector('h3');if(title&&freshTitle)title.textContent=freshTitle.textContent;
+      const help=partition.querySelector('.optional-material-help'),freshHelp=fresh.querySelector('.optional-material-help');if(help&&freshHelp)help.textContent=freshHelp.textContent;
     });
     const groups = list.querySelectorAll('.material-role-list');
     template.content.querySelectorAll('.material-role-list').forEach((desired, index) => {
@@ -1115,6 +1159,7 @@ async function removeUploadRow(upload:LocalUpload){
 
 function addUpload(projectId: string, role: UploadRole, file: File) {
   if (!identity || projectExecution && !projectExecution.materialsEditable) return;
+  if(role==='guarantorMaterials'&&draft?.fields.update_details.nafmii_update?.version==='nafmii-update-v2'&&draft.fields.update_details.nafmii_update.plan.guarantor_audit_confirmed)setNafmiiMaterialConfirmation('guarantor',false);
   const upload: LocalUpload = { key: crypto.randomUUID(), owner: identity, projectId, role, file, phase: 'queued', sentBytes: 0 };
   const uploads = localUploads.get(projectId) ?? [];
   uploads.push(upload); localUploads.set(projectId, uploads);
@@ -1299,6 +1344,13 @@ async function refreshProjectMaterials(projectId: string, token: number) {
 }
 
 function bindMaterialWorkspace(projectId: string) {
+  document.querySelector('#workspace-materials')!.addEventListener('change',event=>{
+    const target=event.target;if(!(target instanceof HTMLInputElement))return;
+    const kind=target.dataset.nafmiiMaterialConfirmation;
+    if(kind!=='baseline'&&kind!=='guarantor')return;
+    if(!nafmiiMaterialConfirmationReady(projectId,kind)||!nafmiiMaterialConfirmationEditable(projectId)){syncProjectExecution(projectId);return;}
+    setNafmiiMaterialConfirmation(kind,target.checked);
+  });
   const host = document.querySelector<HTMLElement>('#material-partitions')!;
   host.addEventListener('change', event => {
     if (projectExecution && !projectExecution.materialsEditable) return;

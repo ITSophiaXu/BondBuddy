@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { legacyAuthoringSourcePin, validateNoneBaseline, NoneBaselineConflict } from '@bondbuddy/api/none-baseline';
-import { ReviewResultPinSchema, SourceFormatPolicySchema, sameFormatTemplate, type ReviewResultPin } from '@bondbuddy/contracts';
+import { resolveNafmiiUpdate, ReviewResultPinSchema, SourceFormatPolicySchema, sameFormatTemplate, type ReviewResultPin } from '@bondbuddy/contracts';
 import { Value } from '@sinclair/typebox/value';
 import { isUnifiedInput, isMarketOffering, UpdateDetailsSchema, isReviewReport, isReviewRevisionPin, executableRevisionFinding,
   type ReviewRevisionPin, type ReviewEvidenceRef, type UnifiedAuthoringInput, type UpdateDetails, type Market, type Offering } from '@bondbuddy/contracts';
@@ -24,7 +25,7 @@ export type UnifiedManifest = Record<string, unknown> & { issuer_name: string; m
   materials: { material_id: string; material_version: number; role: string; sha256: string }[] };
 export type UnifiedRecord = Omit<DocumentParseRecord, 'extraction_method'> & { extraction_method: 'native_text' | 'ocr' };
 export type UnifiedMaterial = { pin: UnifiedManifest['materials'][number]; filename: string; mediaType: string; objectKey: string; records: UnifiedRecord[]; pending?: string[] };
-export type UnifiedInput = { manifest: UnifiedManifest; materials: UnifiedMaterial[]; requirements: string[] };
+export type UnifiedInput = { external_verification?: import('./nafmii-external-verification.js').NafmiiExternalReport; manifest: UnifiedManifest; materials: UnifiedMaterial[]; requirements: string[] };
 export class UnifiedInputPending extends Error {}
 
 /** Preserve the pre-format-policy source order for both authoring and its gate. */
@@ -92,6 +93,8 @@ export async function unifiedInputGate(pool: Pool, run: RunRow, input: InputRevi
   if (!Value.Check(UpdateDetailsSchema, m.update_details) || m.update_details.authoring_mode !== 'unified_v1' ||
       !Array.isArray(m.materials) || !Array.isArray(m.authoring.source_prospectuses) || !Array.isArray(m.authoring.knowledge) || !Array.isArray(m.authoring.requirements)) return fail;
   if(Object.hasOwn(m.authoring,'word_delivery_policy') && (m.authoring.word_delivery_policy!=='revision_only_v1'||run.task_kind!=='update'||m.authoring.review_revision))return fail;
+  if (m.authoring.nafmii_update && (!isDeepStrictEqual(resolveNafmiiUpdate(m.market, m.update_details).plan, m.authoring.nafmii_update)
+      || !m.authoring.knowledge.some(k => k.path === 'knowledge/nafmii/update-20261217.md'))) return fail;
   const format=m.authoring.format_policy;
   if(Object.hasOwn(m.authoring,'format_policy')){
     if(!Value.Check(SourceFormatPolicySchema,format))return fail;

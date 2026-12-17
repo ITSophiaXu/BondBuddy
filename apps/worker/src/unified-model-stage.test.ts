@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { emptyUpdateDetails } from '@bondbuddy/contracts';
+import { nafmiiExternalScope,nafmiiExternalReport } from './nafmii-external-verification.js';
+import { inputManifestHash } from '@bondbuddy/api/production-rule-pin';
+import { emptyNafmiiUpdate,resolveNafmiiUpdate,emptyUpdateDetails } from '@bondbuddy/contracts';
 import { chunkEvidence, promptLocator, unifiedModelGenerationStage } from './unified-model-stage.js';
 import type { UnifiedInput } from './unified-input.js';
 import type { StageContext } from './run-pipeline.js';
@@ -161,4 +163,20 @@ test('chunking bounds serialized UTF-8 including locator overhead without losing
   assert.ok(chunks.length>1);
   assert.ok(chunks.every(chunk=>Buffer.byteLength(JSON.stringify(chunk))<=2000));
   assert.throws(()=>chunkEvidence(records,18000,600,20),/block_too_large/);
+});
+
+test('structured generation accepts only host-grounded external evidence identifiers from the frozen report',async()=>{
+ const i=input();i.manifest.market='nafmii';i.manifest.offering='mtn';i.manifest.update_details.nafmii_update={...emptyNafmiiUpdate(),project_stage:'filing',update_mode:'chapter_eight',latest_baseline_confirmed:true,external_checks:['registry']};
+ i.manifest.authoring.nafmii_update=resolveNafmiiUpdate('nafmii',i.manifest.update_details).plan!;
+ const scope=nafmiiExternalScope(i)!,subject=i.manifest.issuer_name,url='https://www.gsxt.gov.cn/synthetic',quote=subject+'注册资本500万元';
+ const events=[{observed_at:'2026-12-17T00:00:00Z',item:{type:'web_search',id:'actual-external',action:{type:'search',query:subject+' 工商登记'},results:[{url,text:quote}]}}];
+ const report=nafmiiExternalReport('f'.repeat(64),scope,{checks:[{task_id:scope.tasks[0].id,sources:[{url,quote}],notes:''}]},events,'2026-12-17T00:00:01Z');
+ const context=ctx();context.checkpoint.nafmii_external_verification={report,sha256:inputManifestHash(report)};
+ const result=await unifiedModelGenerationStage({direct:true,load:async()=>i,model:op=>({name:op.name,run:async c=>{
+  const prompt=await op.buildPrompt(c),id=report.checks[0].sources[0].evidence_id;assert.ok(prompt.includes(id));
+  const block={kind:'paragraph',text:'合成新增章披露：'+quote,rows:[],evidence:[id],pending:[]};
+  const value={reviewed:['m1r0','m1r1'],edits:[],additions:[{after_record_id:'m1r1',blocks:[block]}],summary:['合成外部来源交接']};
+  assert.ok(op.validate(value));assert.equal(op.validate({...value,additions:[{after_record_id:'m1r1',blocks:[{...block,evidence:['invented-external-url']}]}]}),false);return {kind:'done',value};
+ }})}).run(context);
+ assert.equal(result.kind,'done');if(result.kind==='done')assert.match((result.value as any).additions[0].blocks[0].evidence[0],/^external:https:/);
 });

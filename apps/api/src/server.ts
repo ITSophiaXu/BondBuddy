@@ -639,6 +639,8 @@ export function createServer(settings: Settings = {}) {
       const submittedDetails='update_details' in b ? b.update_details as UpdateDetails : undefined;
       const priorDetails={...emptyUpdateDetails(),...old.update_details};
       const details={...emptyUpdateDetails(),...(submittedDetails ?? priorDetails),
+        ...(!submittedDetails || !Object.hasOwn(submittedDetails,'nafmii_update')
+          ? (priorDetails.nafmii_update === undefined ? {} : {nafmii_update:priorDetails.nafmii_update}) : {}),
         // Compatibility for browsers predating target periods: omission preserves the server value;
         // an explicit [] is the only way to clear the list.
         ...(!submittedDetails || !Object.hasOwn(submittedDetails,'target_reporting_periods')
