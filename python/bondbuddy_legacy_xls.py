@@ -243,7 +243,10 @@ def preserve_numeric_roundtrip(source, result):
             with zipfile.ZipFile(preserved, 'w') as destination:
                 for member in package.infolist():
                     destination.writestr(member, changed.get(member.filename, package.read(member.filename)))
-        return preserved, count
+        # Replace the temporary Calc derivative before the caller copies it.
+        # At most two output files coexist, matching the reserved disk budget.
+        preserved.replace(result)
+        return result, count
     finally:
         expression_book.close()
         book.release_resources()
