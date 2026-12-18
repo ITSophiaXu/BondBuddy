@@ -110,6 +110,10 @@ test('type dropdowns expand only for an explicit different answer and retain tha
   await expect(market).toBeHidden();
   await expect(market).not.toHaveAttribute('required','');
   await card.locator('[data-source-field="same_offering"][value="false"]').check();await expect(market).toBeVisible();
+  await market.selectOption('nafmii');await expect(market).toBeVisible();
+  await card.locator('[data-source-field="offering"]').selectOption('mtn');
+  await expect(card.locator('[data-source-field="same_offering"][value="false"]')).toBeChecked();
+  await expect(card.locator('[data-source-field="offering"]')).toBeVisible();
   await card.locator('[data-source-field="relation"][value="different_issuer"]').check();
   await card.locator('[data-source-field="same_offering"][value="true"]').check();await expect(market).toBeVisible();
   await expect(market).toHaveAttribute('required','');
