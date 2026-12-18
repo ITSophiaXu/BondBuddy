@@ -1,0 +1,114 @@
+{
+  "checked_at": "2026-12-18T15:00:47.627490+00:00",
+  "pr": 2087,
+  "base": "development/v1.0.3",
+  "integrated_base_commit": "25b3d0d7c5b04a439354184b553ae05f08350705",
+  "runtime_commit": "7918971b8c3492be5ff15bc26c6c28c95d248cd5",
+  "test_fixture_commit": "891619ff1cbeb793136899e5e7323fde68340eac",
+  "tested_tree": "76058d5f122fee007819c142648845183cd4cb97",
+  "runtime_unchanged_after_runtime_commit": true,
+  "runtime_source_sha256": {
+    "apps/api/src/pdf-word.ts": "cac67786305a064909731fb568d7f90f8a98615fdba54ec1cbe130dd85618f14",
+    "apps/api/src/pdf-word-billing.ts": "ac6b7a854d2ba886976876ba59162ccde27e937273af6bed045c6eb286cc8a69",
+    "apps/api/src/task-refunds.ts": "c14cec95683b04cfa0eece42aec7687a6ad5e802b45c93401ff1e295d907c80f",
+    "apps/api/src/credit-history.ts": "943bbb7fe96f285ff0e6426a16b07578405397777126e006c60615088e8afe3e",
+    "apps/api/src/billing-audit.ts": "ad9f87bd12a17aabc5e8c57b988cc0b05297c583ae2585199e2c20b03b2d88a8",
+    "apps/api/src/auth.ts": "9ca88f57e93c8c043150a9a9cc6158e1120ecc0e346524eb6097caf07c3d5d2a",
+    "apps/worker/src/pdf-word.ts": "65005dca4a7adebffded5e6da2e5096488d93d4c0427662020c83cb216c99fdd",
+    "apps/web/src/pdf-word.ts": "2c006ed130973bcd5f90c1714668952f770b11d49708c51803cdd936870b067f",
+    "apps/web/src/pdf-word-upload.ts": "e6c1c40deceadf6386c70c5e72d41af78f247296311ccd36aaaeafe67b1ff3be",
+    "packages/contracts/src/pdf-word.ts": "935629c71b3efb0b5e1dca20c08cfe5af95b7866f0120a40dd18e83e061040c7",
+    "db/migrations/0192_pdf_word_page_credits.sql": "4155125cf852bcb078c292292eef09d423c228a8b9e82bc0f49176d3a46b63a6"
+  },
+  "scope": {
+    "full_document_only": true,
+    "points_per_source_pdf_page": 10,
+    "page_selection": false,
+    "reservation": "same transaction as queue",
+    "settlement": "delivered source pages with stored/readback-verified DOCX",
+    "quality_refund": "per delivered page; existing independent approval; original source lots",
+    "legacy_accepted_tasks": "no retroactive charges"
+  },
+  "checks": [
+    {
+      "name": "full_repository_build_and_telemetry",
+      "status": "passed",
+      "controls": 1290
+    },
+    {
+      "name": "conversion_qa_scan_contract_regression",
+      "passed": 38,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "name": "current_wallet_history_quality_refund_safety_int64",
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "name": "edge_browser_quote_upload_download_reuse",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0,
+      "api": "mocked",
+      "viewports": [
+        1440,
+        390
+      ]
+    },
+    {
+      "name": "python_native_docx_converter",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "name": "shared_contract_gate",
+      "passed": 74,
+      "synthetic_examples": 184,
+      "internal_library_examples": 12,
+      "data_lifecycle_examples": 4,
+      "failed": 0
+    }
+  ],
+  "real_model_requests": 0,
+  "supplier_responses": "synthetic only; an unexpected test OCR fetch is rejected by default",
+  "production_changes": false,
+  "new_migrations": [
+    "0191_pdf_word_tools.sql",
+    "0192_pdf_word_page_credits.sql"
+  ],
+  "known_baseline_failure": {
+    "issue": "https://github.com/ITSophiaXu/BondBuddy/issues/2101",
+    "suite": "apps/api/src/billing.pg.test.ts",
+    "actual_result": "failed before billing because historical similar-business new-authoring fixture is no longer allowed",
+    "counted_as_pass": false
+  },
+  "known_ocr_layout_issues": [
+    2094,
+    2095
+  ],
+  "old_real_ocr_evidence_commit": "b35c8eeec5401900ff7775f168fbcbbd10c986e6",
+  "old_real_ocr_evidence_is_not_current_billing_evidence": true,
+  "local_logs": {
+    "browser-final.log": "54a9e2bd55541e79b490ebae99cf8225faee9a9ed0e003d71e3fddeee42fbbf5",
+    "browser-tests.log": "ecc515661e65cdce4a6d02fd0daf82c373e91d19d68f83ea2fcbb96f2863d529",
+    "build-final.log": "8b207dacbc40f2a20ec4d82954c046ca0a80dd08e1494c34e0233d742efe13e9",
+    "contracts-gate.log": "b98aec28838e510f4539ee187fd8a5574b8a18c915de7d31c38b5a0a539dc3d2",
+    "conversion-tests.log": "e2e3f92b3d3a33549e841c10e3a80e810d189585a938ac1786b295bc64edeb94",
+    "wallet-current-tests.log": "2d3937bb60b01b0a0c7aea8d1b6e090960939ff608cab4071e4b9b367fa34a8e",
+    "wallet-tests.log": "8698f3f2d4fb89240191aba2291eec605fb1f5e11b6f8adae78985a53ca5a2c3"
+  },
+  "screenshots": {
+    "implementation-1440.png": "80b35d7782dcad9ae7b2d4156f420d67b62a1511f8d14ae590c6ef4fa16bac1e",
+    "implementation-390.png": "a76bf563c2891e54f2abc05e555e0f30a51bd7b06e6d34950f976cf38c4e66cd",
+    "insufficient-1440.png": "13878a366e38558d6fa2bf0d66a39789bdd53ead1a4db9e0766605a396fedbf6",
+    "insufficient-390.png": "30abdc25c84fdc03b42cfca5c1b5945fe177d1345bd8361be1070b3da6f086c4",
+    "prototype-quote-1440.png": "3c7845286ebf0dd74d58f76fcd0516caf9d67f0b90e037a8b3fb66283406c55e",
+    "prototype-quote-390.png": "514ca79381a38f533af6b7b4d44d989f181d20d053b285a83969833665607408",
+    "quote-1440.png": "2585af410cb3d25fab39ec3112d1f3a37387bd70a6c6542a58557198edf6b1cd",
+    "quote-390.png": "f67f0b995a3903da5d240e52184400e3a8b4672fa283b6190e9c3c597dc57585"
+  }
+}
