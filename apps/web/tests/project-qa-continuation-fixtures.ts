@@ -57,7 +57,7 @@ export function fixture(){
   return {owner:ownerId,workspace,otherWorkspace,project:project(projectId),otherProject:project(otherProjectId),calls:[] as Call[],unexpected:[] as string[],errors:[] as string[],
     drafts:[] as DraftRequest[],answers:[] as AnswerRequest[],prepares:[] as PrepareRequest[],accepted:new Map<string,Accepted>(),
     dropDraft:false,dropAnswer:undefined as 'before'|'after'|undefined,dropPrepare:undefined as 'before'|'after'|undefined,
-    rejectAnswer:undefined as 'CREDITS_INSUFFICIENT'|'INPUT_REVISION_CONFLICT'|'QUOTE_CHANGED'|undefined,
+    rejectAnswer:undefined as 'MATERIAL_FORMAT_UNSUPPORTED'|'CREDITS_INSUFFICIENT'|'INPUT_REVISION_CONFLICT'|'QUOTE_CHANGED'|undefined,
     workspaceRead:undefined as QaWorkspace|undefined,omitRequestedRun:false,allowUploads:false,uploads:[] as Dto<'UploadCreateRequest'>[],uploadBytes:0,
     uploadMaterial:undefined as Dto<'MaterialResponse'>|undefined,available:10000};
 }
@@ -127,7 +127,7 @@ export async function install(page:Page,state=fixture()){
         if(drop==='before')return route.abort('connectionreset');
         if(operation==='answer'){
           const answer=b as AnswerRequest;
-          if(state.rejectAnswer){const code=state.rejectAnswer;state.rejectAnswer=undefined;return problem(route,code==='CREDITS_INSUFFICIENT'?402:409,code);}
+          if(state.rejectAnswer){const code=state.rejectAnswer;state.rejectAnswer=undefined;return problem(route,code==='MATERIAL_FORMAT_UNSUPPORTED'?422:code==='CREDITS_INSUFFICIENT'?402:409,code);}
           if(answer.expected_revision!==state.workspace.revision)return problem(route,409,'INPUT_REVISION_CONFLICT');
           expect(answer.expected_points).toBe(state.workspace.draft.source?PROJECT_QA_LIST_PRICE.points:state.workspace.draft.questions.length*PROJECT_QA_PRICE.points);
           expect(answer.price_version).toBe(state.workspace.draft.source?PROJECT_QA_LIST_PRICE.version:PROJECT_QA_PRICE.version);

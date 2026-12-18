@@ -48,13 +48,24 @@ async function validateStagedDraft(db:Db,owner:string,id:string,d:QaDraft){
 function assertQaCoreDocument(file:{filename:string;media_type:string},kind:'source'|'prospectus'){
  const issue=qaCoreDocumentIssue(file.filename,kind,file.media_type);if(issue)throw new Problem(422,'MATERIAL_FORMAT_UNSUPPORTED',issue);
 }
+async function qaProspectus(db:Db,owner:string,id:string,materials:QaDraft['materials'],source:QaInput['source']['asset']){
+ const prospectus=await projectFileSource(db,owner,id);
+ if(prospectus){
+  const file=await readProjectFileAsset(db,owner,prospectus.asset);
+  // Generated artifacts store the filename on the pinned prospectus version.
+  const filename=prospectus.asset.kind==='artifact'?prospectus.filename:file.filename;
+  assertQaCoreDocument({filename,media_type:file.media_type},'prospectus');
+ }
+ const issue=qaProspectusIssue(prospectus,materials,source);
+ if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);
+ return prospectus;
+}
 async function validateDraft(db:Db,owner:string,id:string,d:QaDraft,starting=false){
  if(!d.preparation_id)throw new Problem(422,'INPUT_REQUIRED','请先上传本项目的问题清单。');
  const p=await preparation(db,owner,id,d.preparation_id);if(starting)assertQaCoreDocument(await readProjectFileAsset(db,owner,p.manifest.source.asset),'source');if(d.questions.length||starting)validateQaQuestions(d.questions,p.result);
  const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
  for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key)||key===inputManifestHash(p.manifest.source.asset))throw new Problem(422,'VALIDATION_FAILED','材料已变化，或问题清单被选为事实依据，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
- const prospectus=starting?await projectFileSource(db,owner,id):null;
- if(starting){if(prospectus)assertQaCoreDocument(await readProjectFileAsset(db,owner,prospectus.asset),'prospectus');const issue=qaProspectusIssue(prospectus,d.materials,p.manifest.source.asset);if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);}
+ const prospectus=starting?await qaProspectus(db,owner,id,d.materials,p.manifest.source.asset):null;
  return {p,prospectus,materials:d.materials.map(asset=>available.find(m=>inputManifestHash(m.asset)===inputManifestHash(asset))!)};
 }
 async function validateDirectDraft(db:Db,owner:string,id:string,d:QaDraft,starting=false){
@@ -63,8 +74,7 @@ async function validateDirectDraft(db:Db,owner:string,id:string,d:QaDraft,starti
  assertQaCoreDocument(source,'source');
  const available=await qaMaterials(db,owner,id),keys=new Set(available.map(m=>inputManifestHash(m.asset))),used=new Set<string>();
  for(const asset of d.materials){const key=inputManifestHash(asset);if(!keys.has(key)||used.has(key)||key===inputManifestHash(d.source))throw new Problem(422,'VALIDATION_FAILED','材料已变化，或问题清单被选为事实依据，请重新选择。');used.add(key);await readProjectFileAsset(db,owner,asset);}
- const prospectus=starting?await projectFileSource(db,owner,id):null;
- if(starting){if(prospectus)assertQaCoreDocument(await readProjectFileAsset(db,owner,prospectus.asset),'prospectus');const issue=qaProspectusIssue(prospectus,d.materials,d.source);if(issue)throw new Problem(422,'INPUT_REQUIRED',issue);}
+ const prospectus=starting?await qaProspectus(db,owner,id,d.materials,d.source):null;
  return {source:{filename:source.filename,asset:d.source},prospectus,materials:d.materials.map(asset=>available.find(m=>inputManifestHash(m.asset)===inputManifestHash(asset))!)};
 }
 async function notify(c:PoolClient,owner:string,id:string,type:string,payload:unknown){
