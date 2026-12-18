@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -18,6 +19,18 @@ spec = importlib.util.spec_from_file_location("adapter", Path(__file__).with_nam
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
 g = a.g
+
+
+def source_paths(paths, web_only):
+    # Historical screenshots, customer sample PDFs and reference originals are not
+    # web build inputs. Keep all application code, styles, fixtures and metadata.
+    excluded = ("docs/", "evidence/", "tests/samples/", "apps/web/test-evidence/",
+                "apps/web/ux-evidence/", "knowledge/nafmii/originals/",
+                "knowledge/nafmii/official/", "knowledge/exchange-bonds/verification/")
+    result = [p for p in paths if not web_only or not p.startswith(excluded)]
+    g.require(result and len(result) <= 15000 and "package.json" in result and "package-lock.json" in result,
+              "Incomplete or oversized source context")
+    return result
 
 
 def safe_extract(archive, destination, prefixes):
@@ -42,25 +55,26 @@ def browser_check(report, minimum):
 
 
 def pipe_to_container(command, container, compressed=None):
-    if compressed:
-        source = gzip.open(compressed, "rb")
-        producer = None
-    else:
-        producer = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        source = producer.stdout
-    receiver = subprocess.Popen(["docker", "cp", "-a", "-", container + ":/app"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        shutil.copyfileobj(source, receiver.stdin, 1024 * 1024)
-        receiver.stdin.close()
-        receiver.wait(timeout=180)
-        g.require(receiver.returncode == 0, "Cannot stage isolated build context")
-        if producer:
-            producer.wait(timeout=180)
-            g.require(producer.returncode == 0, "Git archive failed")
-    finally:
-        source.close()
-        for process in [receiver, producer]:
-            if process and process.poll() is None: process.kill()
+    # Never leave an unread stderr PIPE: a failed lazy Git fetch can fill it and
+    # deadlock the archive/copy pair. Bound both processes, including fetch children.
+    with tempfile.TemporaryFile() as errors:
+        producer = subprocess.Popen(["gzip", "-dc", str(compressed)] if compressed else command,
+                                    stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
+        receiver = None
+        try:
+            receiver = subprocess.Popen(["docker", "cp", "-a", "-", container + ":/app"], stdin=producer.stdout,
+                                        stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True)
+            producer.stdout.close()
+            receiver.wait(timeout=180)
+            producer.wait(timeout=10)
+            g.require(receiver.returncode == producer.returncode == 0, "Cannot stage isolated build context")
+        finally:
+            if not producer.stdout.closed: producer.stdout.close()
+            for process in [receiver, producer]:
+                if process and process.poll() is None:
+                    if os.name == 'posix': os.killpg(process.pid, signal.SIGKILL)
+                    else: process.kill()
+                    process.wait(timeout=10)
 
 
 def build(config, commit, services):
@@ -92,7 +106,10 @@ def build(config, commit, services):
             a.execute(["docker", "start", name])
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
-            pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit], name)
+            paths = a.execute(["git", "-C", repo, "ls-tree", "-r", "--name-only", "-z", commit]).decode().rstrip("\0").split("\0")
+            selected_paths = source_paths(paths, set(services) == {"web"})
+            pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit, "--",
+                               *[":(literal)" + p for p in selected_paths]], name)
             pipe_to_container(None, name, compressed=archive_path)
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])

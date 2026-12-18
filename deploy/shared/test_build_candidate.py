@@ -5,6 +5,9 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import subprocess
+import sys
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('builder', Path(__file__).with_name('build_candidate.py'))
 b = importlib.util.module_from_spec(spec)
@@ -12,6 +15,30 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_large_producer_stderr_does_not_deadlock_archive_stream(self):
+        original = subprocess.Popen
+        def launch(args, **kwargs):
+            if args[0] == 'docker':
+                args = [sys.executable, '-c', "import sys; assert sys.stdin.buffer.read()==b'x'*1048576"]
+            return original(args, **kwargs)
+        with patch.object(b.subprocess, 'Popen', side_effect=launch):
+            b.pipe_to_container([sys.executable, '-c', "import sys; sys.stderr.buffer.write(b'e'*1048576); sys.stdout.buffer.write(b'x'*1048576)"], 'synthetic')
+
+    def test_web_context_keeps_code_styles_extension_and_behavior_fixtures(self):
+        code = ['package.json', 'package-lock.json', 'apps/web/src/main.ts',
+                'apps/web/tests/integrity-direct-start.spec.ts', 'apps/browser-extension/background.js',
+                'packages/contracts/src/index.ts', 'product-prototype/public/styles.css',
+                'apps/worker/src/stage.ts', 'knowledge/nafmii/drafts/policy.json']
+        archives = ['docs/old.pdf', 'evidence/screenshot.png', 'tests/samples/customer.pdf',
+                    'apps/web/test-evidence/old.png', 'apps/web/ux-evidence/old.webm',
+                    'knowledge/nafmii/originals/reference.pdf']
+        self.assertEqual(b.source_paths(code + archives, True), code)
+        self.assertEqual(b.source_paths(code + archives, False), code + archives)
+
+    def test_incomplete_source_context_is_rejected(self):
+        for paths in [[], ['apps/web/src/main.ts'], ['package.json']]:
+            with self.assertRaises(b.g.Rejected): b.source_paths(paths, True)
+
     def unpack(self, name, kind=None, link=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
