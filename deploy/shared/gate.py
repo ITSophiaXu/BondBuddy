@@ -306,6 +306,7 @@ class Gate:
                 if runtime_drift:
                     atomic_json(self.pending_path, {**pending, "stage": "external-drift"})
                 require(not runtime_drift, "Runtime changed before switch")
+                verify_authorization(plan, self.policy)
                 atomic_json(self.pending_path, {**pending, "stage": "switching"})
                 self.passed("apply", request)
                 self.passed("health", request)
@@ -354,6 +355,7 @@ class Gate:
             if state.get("transaction_id") == pending["transaction_id"]:
                 # The durable state committed before the crash; verify, then clear, without reverting it.
                 request = self.request(pending["transaction_id"], pending["manifest"], before)
+                request["operation"] = "deploy" if state["snapshot"] == pending["manifest"]["snapshot"] else "rollback"
                 require(self.call("snapshot", request) == state["snapshot"], "Committed transaction runtime drift")
                 self.passed("health", request)
                 self.passed("resume", request)
