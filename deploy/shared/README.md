@@ -104,7 +104,26 @@ preflight receipt 包含 `status: passed`、相同的 `integration_commit/integr
 ## 本地验证
 
 ```text
-python3 -m unittest discover -s deploy/shared -p test_gate.py -v
+python3 -m unittest discover -s deploy/shared -p 'test_*.py' -v
 ```
 
 演练使用合成 hook、临时 Git 仓库及真实跨进程锁。它验证门禁自身的状态、拒绝及恢复行为，不代表云端适配器、真实模型质量、用户验收或生产接入已通过。公共 workflow 另用合成 HTTP 在真实 Chromium 保护 #2077 页面行为，无真实 worker/模型/积分调用。
+
+## 单机内测适配器
+
+`compose_adapter.py` 仅接受绑定到独立内测 origin 的 JSON Compose，明确拒绝正式环境。它读取实际容器及运行文件（含挂载覆盖）、完整 schema 与迁移清单；变更只允许准备清单中的镜像及对应 release SHA。恢复使用切换前的原始 Compose 字节，不恢复旧数据库。迁移与依赖变化需要独立审核，不能借普通发布隐式执行。
+
+安装后的日常入口为：
+
+```sh
+sudo /usr/local/bin/bb-test-deploy status
+sudo /usr/local/bin/bb-test-deploy prepare <test/staging完整SHA> web
+sudo /usr/local/bin/bb-test-deploy deploy <prepare返回的manifest路径>
+sudo /usr/local/bin/bb-test-deploy logs web
+```
+
+`prepare` 自行拉取共享分支并在同一锁内构建、封存候选，不接受开发者上传的镜像或通过凭据。`build_candidate.py` 只执行固定的 root 管理构建配方；候选脚本在无网络、无宿主挂载、无凭据、有限资源的临时容器内以 UID 65532 运行。依赖缓存由 Linux CI 产生，校验压缩包及 package-lock SHA。浏览器回归必须有足量实际成功结果，缺失/跳过/失败/重试异常均拒绝。
+
+应用变更沿用既有、绑定精确 commit/tree 的质量凭据；凭据由原有受控发布者审核登记，普通部署账号不能自填。缺失时停止并报告，不自动调用模型。历史混合镜像按组件逐个重建核实，未核实的组件禁止替换；不能把前端字节一致冒充所有后端来源已归一。
+
+`prepare <sha> none` 只用于管理员接入与基础设施验收，要求镜像、配置、schema、实际运行文件完全不变，仍执行真实备份/异地读回/隔离恢复、版本门禁和健康检查；它不签发新的应用或模型质量凭据，也不表示新业务已验收。`status` 同时返回实际快照及与登记是否一致，`logs` 仅允许指定应用组件最近100行。`recover` 只处理本门禁留下的密封 pending 事务。
