@@ -1,3 +1,4 @@
+import { sourceRequiredMessage } from './source-prospectus';
 import {usageLimitText} from './usage-billing.js';
 import { canReviewFirstDraft, checkedFirstDraftExclusions, sameFirstDraftExclusions } from './first-draft-confirmation';
 import type { FirstDraftConfirmationRequest, FirstDraftExclusionsResponse, ProspectusVersions } from '@bondbuddy/contracts';
@@ -343,7 +344,9 @@ export class ProjectExecution {
     const sourceGaps = sourceProspectusInputGaps(this.eligibleMaterials(), this.draft.fields.update_details.source_prospectuses);
     if (sourceGaps.length) {
       const first = sourceGaps[0], material = this.materials.find(m => m.material_id === first.material_id);
-      return { reason: `请补齐“${material?.filename ?? '历史／参考募集书'}”的${first.missing.join('、')}后继续${sourceGaps.length > 1 ? `（共 ${sourceGaps.length} 份原稿待补充）` : ''}。`, sourceGap: first };
+      const source = this.draft.fields.update_details.source_prospectuses?.find(s => s.material_id === first.material_id && s.material_version === material?.material_version && s.sha256 === material?.sha256);
+      const missing = first.missing.filter(field => field !== '原品种');
+      return { reason: `请补齐“${material?.filename ?? '历史／参考募集书'}”的原稿信息：${sourceRequiredMessage(source, this.draft.fields)}${sourceGaps.length > 1 ? `（共 ${sourceGaps.length} 份原稿待补充）` : ''}`, sourceGap: { ...first, missing: missing.length ? missing : [scopeIssue ? '更新范围确认' : '原发行市场'] } };
     }
     if (scopeIssue) return { reason: scopeIssue.message, sourceGap: { material_id: scopeIssue.material_id, missing: ['更新范围确认'] } };
     if (this.taskKind === 'update') {
