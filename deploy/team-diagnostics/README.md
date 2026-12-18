@@ -41,6 +41,8 @@ processes authoring
 
 新内容接口以JSON/base64返回脱敏后的UTF-8字节；不沿用v2的直接 `--all` 文本输出，避免单次大响应丢失尾部。`--since`、`--until`、`--tail`保留，`--tail`选择最近N条并仍可分页。归档通常在采集后约15秒可查询；实时跟踪使用重复分页读取，v2的 `--follow` 容器直连不再开放。
 
+内容读取跟随当前 API 容器的存储配置：COS 使用已部署 API 的 `privateBlobsFromEnv` 有界读取器，Azure 使用 `BB_STORAGE_CONTAINER`（未配置时为原默认容器）。COS 配置或模块缺失时直接拒绝，不回退 Azure。数据库引用中的归属、删除与保留期检查、对象大小上限、原始 SHA256 和凭据脱敏继续生效；执行日志同时接受原 `exec.log` 及与引用 SHA 一致的 `exec-SHA256.log`。这只允许读取已保存证据，不会重放模型调用或补造缺失 token 用量。
+
 一次导出全部匹配记录，在开发电脑执行；无需服务器写权限：
 
 ```sh
@@ -84,9 +86,12 @@ python3 export.py --target bondbuddy-logs --ssh-config ./ssh_config --query "con
 
 ```sh
 python3 -B -m unittest -v test_diagnostics
+node --experimental-vm-modules test-read-content.mjs
 node test-integration.mjs
 docker build -f Dockerfile.test -t bondbuddy-diagnostics-ssh-test .
 docker run --rm --network none bondbuddy-diagnostics-ssh-test
 ```
 
-第一组验证权限拒绝、采集重放、相同时间戳、分页、字节上限、脱敏、留存及导出；第二组从当前迁移建立独立PG16并验证真实视图/权限，再用独立Azurite验证三种私有内容读取；第三组使用真实loopback SSH/sudo验证个人与机器身份、1,205条记录的上传/分页导出和撤权。合成数据，无真实模型调用，不连接生产数据库/存储。集成脚本只清理自身随机名称且标签匹配的测试资源。最终本批结果见[验证与发布交接](VALIDATION.md)。
+Python 单元测试验证权限拒绝、采集重放、相同时间戳、分页、字节上限、脱敏、留存及导出；PG/Azurite 集成测试从当前迁移建立独立 PG16 并验证真实视图/权限，再验证三种私有内容读取；SSH 容器测试使用真实 loopback SSH/sudo 验证个人与机器身份、1,205 条记录的上传/分页导出和撤权。合成数据，无真实模型调用，不连接生产数据库/存储。集成脚本只清理自身随机名称且标签匹配的测试资源。最终本批结果见[验证与发布交接](VALIDATION.md)。
+
+`test-read-content.mjs` 使用隔离的 Node VM 和模拟存储，离线覆盖 Azure/COS、两种执行日志命名、跨主体路径拒绝、大小/哈希校验、配置缺失、超时及脱敏。它不访问真实存储或模型，实际环境仍需由管理员以个人 reader 身份核验元数据、prompt 和执行日志可读，以及非只读命令被拒绝。
