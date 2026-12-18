@@ -8,7 +8,7 @@ import { fixtureRequest, fixtureJson } from './billing-fixture-wire';
 test.afterEach(async ({ page }) => { await assertFixture(page); });
 
 for (const [market, offering, first] of [['sse', 'private', 'relation'], ['nafmii', 'mtn', 'same_offering']] as const) {
-  test(`confirmed source fills omitted ${market}/${offering} in either answer order and pins it before quoting`, async ({ page }) => {
+  test(`source market stays required while ${offering} is inferred after either answer order`, async ({ page }) => {
     const s = fixture();
     Object.assign(s.project, { market, offering });
     s.project.update_details!.target_reporting_periods = reportingWindow(market, offering, '2026-06-30');
@@ -33,24 +33,26 @@ for (const [market, offering, first] of [['sse', 'private', 'relation'], ['nafmi
     await page.goto(`/#/projects/${projectId}?step=materials`);
     const card = page.locator(`[data-source-material="${historicalId}"]`);
     const choose = (field: string) => card.locator(`[data-source-field="${field}"][value="${field === 'relation' ? 'same_issuer' : 'true'}"]`).check();
-    await expect(card.locator('[data-source-field="market"]')).toBeHidden();
-    await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
-    await expect(card.locator('[data-source-required-message]')).toHaveText('请确认历史募集书与本次募集书是否为同一个企业。');
+    await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+    await expect(card.locator('[data-source-field="market"]')).toHaveValue('');
+    await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
+    await expect(card.locator('[data-source-required-message]')).toHaveText('请选择原发行市场。');
     await choose(first);
-    await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+    await expect(card.locator('[data-source-field="market"]')).toBeVisible();
     await choose(first === 'relation' ? 'same_offering' : 'relation');
-    for (const [field, value] of [['market', market], ['offering', offering]]) {
-      const control = card.locator(`[data-source-field="${field}"]`);
-      await expect(control).toBeHidden(); await expect(control).toHaveValue(value);
-      await expect(control).not.toHaveAttribute('required', '');
-    }
+    await expect(card.locator('[data-source-field="market"]')).toHaveValue('');
+    await expect(page.locator('#execute-input')).toBeDisabled();
+    await card.locator('[data-source-field="market"]').selectOption(market);
+    await expect(card.locator('[data-source-field="market"]')).toHaveAttribute('required', '');
+    const marketBounds = await card.locator('.source-market').boundingBox(), questionBounds = await card.locator('.source-scope-question').first().boundingBox();
+    expect(marketBounds!.y + marketBounds!.height).toBeLessThanOrEqual(questionBounds!.y);
     await expect(card.locator('[data-source-required-message]')).toHaveText('原稿信息已填写完整。');
     await expect(page.locator('#save-state')).toHaveText('已保存');
-    expect(s.project.update_details!.source_prospectuses.find(p => p.material_id === historicalId)).toMatchObject({ market, offering, reporting_periods: periods });
+    expect(s.project.update_details!.source_prospectuses.find(p => p.material_id === historicalId)).toMatchObject({ market, offering, reporting_periods: reportingWindow(market, offering, periods.at(-1)!.end!) });
     expectNoExecution(s);
     await page.reload();
-    await expect(card.locator('[data-source-field="market"]')).toBeHidden();
-    await expect(card.locator('[data-source-field="offering"]')).toBeHidden();
+    await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+    await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
     await card.locator('[data-source-field="quarter"][value="06-30"]').check();
     await expect(page.locator('#save-state')).toHaveText('已保存');
     expect(s.project.update_details!.source_prospectuses.find(p => p.material_id === historicalId)!.reporting_periods).toEqual(reportingWindow(market, offering, '2023-06-30'));
@@ -67,15 +69,15 @@ for (const [market, offering, first] of [['sse', 'private', 'relation'], ['nafmi
   });
 }
 
-test('already confirmed incomplete drafts fill after restoration, without changing declared periods or known cross-market facts', async ({ page }) => {
+test('only the missing offering is inferred after restoration; selected cross-market facts and periods are preserved', async ({ page }) => {
   const s = fixture();
-  s.project.update_details!.source_prospectuses = s.materials.filter(m => ['historical', 'reference'].includes(m.role)).map(m => sourceDeclaration(m, { market: m.material_id === historicalId ? null : 'szse', offering: m.material_id === historicalId ? null : 'private' }));
+  s.project.update_details!.source_prospectuses = s.materials.filter(m => ['historical', 'reference'].includes(m.role)).map(m => sourceDeclaration(m, { market: m.material_id === historicalId ? 'sse' : 'szse', offering: m.material_id === historicalId ? null : 'private' }));
   const periods = structuredClone(s.project.update_details!.source_prospectuses[0].reporting_periods);
   await install(page, s); await page.goto(`/#/projects/${projectId}?step=materials`);
   const card = page.locator(`[data-source-material="${historicalId}"]`);
   await expect(page.locator('#save-state')).toHaveText('已保存');
   await expect.poll(() => s.patches.length).toBe(1);
-  await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   expect(s.project.update_details!.source_prospectuses.map(p => [p.market, p.offering])).toEqual([['sse', 'private'], ['szse', 'private']]);
   expect(s.project.update_details!.source_prospectuses[0].reporting_periods).toEqual(periods);
   if (process.env.BB_CONFIRMED_TYPE_EVIDENCE) {
@@ -87,7 +89,7 @@ test('already confirmed incomplete drafts fill after restoration, without changi
       await card.screenshot({ path: join(process.env.BB_CONFIRMED_TYPE_EVIDENCE, `confirmed-source-${width}.png`) });
     }
   }
-  await page.reload(); await expect(card.locator('[data-source-field="market"]')).toBeHidden();
+  await page.reload(); await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   expect(s.patches).toHaveLength(1); expectNoExecution(s);
 });
 

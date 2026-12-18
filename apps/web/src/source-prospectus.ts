@@ -1,4 +1,4 @@
-import { MARKET_LABELS, MARKET_OFFERINGS, MARKETS, OFFERING_LABELS, reportingWindow, sourceProspectusMissingFields, sourceUpdateScopeMessage, type SourceProspectus, type SourceUpdateTarget, type TargetReportingPeriod } from '@bondbuddy/contracts';
+import { MARKET_LABELS, MARKET_OFFERINGS, MARKETS, reportingWindow, sourceProspectusMissingFields, sourceUpdateScopeMessage, type SourceProspectus, type SourceUpdateTarget, type TargetReportingPeriod } from '@bondbuddy/contracts';
 import type { Dto } from './api.js';
 import { esc } from './ui.js';
 import { cutoffSelection, quarterCutoff, QUARTER_ENDS } from './reporting-cutoff.js';
@@ -13,11 +13,13 @@ export const sourcePeriodSummary = (periods: readonly TargetReportingPeriod[] = 
   : '请选择原稿最新报告期的年份和期末。';
 const emptyTarget: SourceUpdateTarget = { issuer_name: null, market: null, offering: null };
 export const sourceRequiredMessage = (source?: SourceProspectus, target: SourceUpdateTarget = emptyTarget) => {
-  const showTypeFields = sourceTypeInputVisible(source, target);
-  const missing = sourceProspectusMissingFields(source && !showTypeFields ? completeConfirmedSourceType(source, target) : source);
+  const missing = sourceProspectusMissingFields(source ? completeConfirmedSourceType(source, target) : source);
   const scope = sourceUpdateScopeMessage(source, target);
-  if (scope.startsWith('即将上线') || !showTypeFields && scope) return scope;
-  if (!showTypeFields && (!target.market || !target.offering)) return '请先在项目信息中填写本次发行市场和品种，原稿将自动沿用。';
+  if (scope.startsWith('即将上线')) return scope;
+  if (!source?.market) return '请选择原发行市场。';
+  if (scope) return scope;
+  if (!target.offering) return '请先在项目信息中填写本次品种。';
+  if (!(MARKET_OFFERINGS[source.market] as readonly string[]).includes(target.offering)) return '原发行市场与本次品种不匹配，请核对原发行市场；当前不支持跨品种更新。';
   return missing.length ? `请补齐${missing.join('、')}后继续。` : scope || '原稿信息已填写完整。';
 };
 function answers(source: SourceProspectus | undefined, target: SourceUpdateTarget) {
@@ -27,17 +29,13 @@ function answers(source: SourceProspectus | undefined, target: SourceUpdateTarge
     offering: c && c.target_market === target.market && c.target_offering === target.offering ? c.same_offering : null
   };
 }
-/** Fill omitted type declarations only after both confirmations for this target. */
+/** The market is always user-selected. Infer only the offering after both confirmations. */
 export function completeConfirmedSourceType(source: SourceProspectus, target: SourceUpdateTarget): SourceProspectus {
   const answer = answers(source, target);
-  if (answer.relation !== 'same_issuer' || answer.offering !== true || !target.market || !target.offering) return source;
-  const market = source.market || target.market, offering = source.offering || target.offering;
+  if (answer.relation !== 'same_issuer' || answer.offering !== true || !source.market || !target.offering) return source;
+  const market = source.market, offering = source.offering || target.offering;
   if (!(MARKET_OFFERINGS[market] as readonly string[]).includes(offering) || market === source.market && offering === source.offering) return source;
   return { ...source, market, offering };
-}
-function sourceTypeInputVisible(source: SourceProspectus | undefined, target: SourceUpdateTarget) {
-  const answer = answers(source, target);
-  return !!answer.relation && answer.relation !== 'same_issuer' || answer.offering === false;
 }
 export function sourceFields(material: Dto<'MaterialResponse'>, sources: readonly SourceProspectus[] = [], targetCutoff: string | null = null, target: SourceUpdateTarget = emptyTarget) {
   if (!['historical', 'reference'].includes(material.role)) return '';
@@ -46,12 +44,10 @@ export function sourceFields(material: Dto<'MaterialResponse'>, sources: readonl
   const saved = cutoffSelection(cutoff), transient = selections.get(key(material));
   const selection = transient?.signature === JSON.stringify(source?.reporting_periods ?? []) ? transient : saved;
   const answer = answers(source, target);
-  const hideTypeFields = !sourceTypeInputVisible(source, target);
   const choice = (field: string, value: string, label: string, checked: boolean) => `<label class="source-answer"><input data-telemetry-id="source-prospectus.input-001" type="radio" data-source-field="${field}" name="source-${field}-${esc(material.material_id)}" value="${value}"${checked ? ' checked' : ''}><span>${label}</span></label>`;
   return `<fieldset class="source-prospectus" data-source-material="${esc(material.material_id)}" data-source-material-version="${material.material_version}" data-source-sha256="${esc(material.sha256)}"><legend>原稿信息（上传后必填）</legend><div class="source-fields">
+    <label class="source-market">原发行市场<select data-telemetry-id="source-prospectus.select-002" aria-label="原发行市场" data-source-field="market" required><option value="">请选择</option>${MARKETS.map(key => option(key, MARKET_LABELS[key], source?.market)).join('')}</select></label>
     <fieldset class="source-scope-question"><legend>是否与本次募集书为同一个企业？</legend><div class="source-answers" role="radiogroup" aria-label="是否同企业">${choice('relation','same_issuer','是，同企业',answer.relation === 'same_issuer')}${choice('relation','different_issuer','不是',!!answer.relation && answer.relation !== 'same_issuer')}</div></fieldset>
-    <label data-source-type-field${hideTypeFields ? ' hidden' : ''}>原发行市场<select data-telemetry-id="source-prospectus.select-002" aria-label="原发行市场" data-source-field="market"${hideTypeFields ? '' : ' required'}><option value="">请选择</option>${MARKETS.map(key => option(key, MARKET_LABELS[key], source?.market)).join('')}</select></label>
-    <label data-source-type-field${hideTypeFields ? ' hidden' : ''}>原品种<select data-telemetry-id="source-prospectus.select-003" aria-label="原品种" data-source-field="offering"${hideTypeFields ? '' : ' required'}><option value="">请选择</option>${(source?.market ? MARKET_OFFERINGS[source.market] : []).map(key => option(key, OFFERING_LABELS[key], source?.offering)).join('')}</select></label>
     </div><div class="source-coming-soon" data-source-issuer-soon role="status"${source?.relation && source.relation !== 'same_issuer' ? '' : ' hidden'}><strong>即将上线</strong><span>当前只支持同企业的募集书更新。</span></div>
     <fieldset class="source-scope-question source-offering-question"><legend>历史募集书和本次募集书，是否为同一品种？</legend><div class="source-answers" role="radiogroup" aria-label="是否同品种">${choice('same_offering','true','同品种，更新报告期',answer.offering === true)}${choice('same_offering','false','跨品种更新',answer.offering === false)}</div><div class="source-coming-soon" data-source-offering-soon role="status"${answer.offering === false || source?.offering && target.offering && source.offering !== target.offering ? '' : ' hidden'}><strong>即将上线</strong><span>当前只支持同品种、同企业的募集书报告期更新。</span></div></fieldset>
     <div class="source-period"><label>原稿最新报告期<select data-telemetry-id="source-prospectus.select-004" aria-label="原稿最新报告期年份" data-source-field="year">${saved.years.map(y => option(y, `${y} 年`, selection.year)).join('')}</select></label><div class="quarter-grid" role="radiogroup" aria-label="原稿最新报告期期末">${QUARTER_ENDS.map(([v,l]) => `<label class="quarter"><input data-telemetry-id="source-prospectus.input-005" type="radio" data-source-field="quarter" name="source-quarter-${esc(material.material_id)}" value="${v}"${selection.quarter === v ? ' checked' : ''}>${l}</label>`).join('')}</div><small data-source-period-summary>${esc(sourcePeriodSummary(source?.reporting_periods))}</small>${saved.legacy ? '<small>已保留原稿的实际报告期；选择新的期末后才会调整。</small>' : ''}</div>
@@ -59,13 +55,8 @@ export function sourceFields(material: Dto<'MaterialResponse'>, sources: readonl
 }
 export function syncSourceScope(element: HTMLElement, source: SourceProspectus, target: SourceUpdateTarget) {
   const answer = answers(source, target);
-  const hideTypeFields = !sourceTypeInputVisible(source, target);
-  element.querySelectorAll<HTMLElement>('[data-source-type-field]').forEach(el => { el.hidden = hideTypeFields; });
-  element.querySelectorAll<HTMLSelectElement>('[data-source-type-field] select').forEach(el => { el.required = !hideTypeFields; });
   const market = element.querySelector<HTMLSelectElement>('[data-source-field="market"]')!;
-  const offering = element.querySelector<HTMLSelectElement>('[data-source-field="offering"]')!;
   market.value = source.market ?? '';
-  offering.innerHTML = `<option value="">请选择</option>${(source.market ? MARKET_OFFERINGS[source.market] : []).map(key => option(key, OFFERING_LABELS[key], source.offering)).join('')}`;
   element.querySelectorAll<HTMLInputElement>('[data-source-field="relation"]').forEach(el => { el.checked = el.value === 'same_issuer' ? answer.relation === 'same_issuer' : !!answer.relation && answer.relation !== 'same_issuer'; });
   element.querySelector<HTMLElement>('[data-source-issuer-soon]')!.hidden = !source.relation || source.relation === 'same_issuer';
   element.querySelector<HTMLElement>('[data-source-offering-soon]')!.hidden = !(answer.offering === false || source.offering && target.offering && source.offering !== target.offering);
@@ -76,7 +67,10 @@ export function readSourceFields(element: HTMLElement, material: Dto<'MaterialRe
   const value = (name: string) => element.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-source-field="${name}"]`)!.value.trim();
   const radio = (name: string) => element.querySelector<HTMLInputElement>(`[data-source-field="${name}"]:checked`)?.value;
   const market = value('market') as SourceProspectus['market'];
-  const offering = value('offering') as SourceProspectus['offering'];
+  const typeStillCurrent = previous?.update_confirmation?.target_market === target.market && previous?.update_confirmation?.target_offering === target.offering;
+  const sameOffering = changedField === 'same_offering' ? radio('same_offering') === 'true'
+    : !typeStillCurrent ? null : previous?.update_confirmation?.same_offering ?? null;
+  const offering = sameOffering === true ? target.offering : previous?.offering;
   const selectedOffering = market && offering && (MARKET_OFFERINGS[market] as readonly string[]).includes(offering) ? offering : null;
   const year = value('year'), quarter = element.querySelector<HTMLInputElement>('[data-source-field="quarter"]:checked')?.value ?? '';
   const cutoff = quarterCutoff(year, quarter);
@@ -91,9 +85,6 @@ export function readSourceFields(element: HTMLElement, material: Dto<'MaterialRe
     ? previous.relation : radio('relation') as SourceProspectus['relation'] || null;
   if (changedField !== 'relation' && previous?.update_confirmation?.target_issuer_name !== target.issuer_name)
     relation = previous?.relation && previous.relation !== 'same_issuer' ? previous.relation : null;
-  const typeStillCurrent = previous?.update_confirmation?.target_market === target.market && previous?.update_confirmation?.target_offering === target.offering;
-  const sameOffering = changedField === 'same_offering' ? radio('same_offering') === 'true'
-    : !typeStillCurrent || ['market','offering'].includes(changedField ?? '') && previous?.update_confirmation?.same_offering !== false ? null : previous?.update_confirmation?.same_offering ?? null;
   return completeConfirmedSourceType({ material_id: material.material_id, material_version: material.material_version, sha256: material.sha256,
     issuer_name: previous?.issuer_name ?? null, relation,
     market: market || null, offering: selectedOffering,
