@@ -29,7 +29,7 @@ jobs:
           POSTGRES_DB: pdf_word_ci
         ports: ['5432:5432']
         options: >-
-          --health-cmd 'pg_isready -U postgres -d pdf_word_ci'
+          --health-cmd "pg_isready -U postgres -d pdf_word_ci"
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       DATABASE_URL: postgresql://postgres:synthetic-ci-only@127.0.0.1:5432/pdf_word_ci
