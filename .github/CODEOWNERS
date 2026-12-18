@@ -1,0 +1,9 @@
+# Branch protection must require code-owner review for these rules to be enforced.
+# Normal product changes retain the repository's existing review process.
+/AGENTS.md @ITSophiaXu
+/.github/CODEOWNERS @ITSophiaXu
+/.github/workflows/shared-deployment-gate.yml @ITSophiaXu
+/deploy/shared/ @ITSophiaXu
+/deploy/m1/scripts/deploy.sh @ITSophiaXu
+/deploy/m1/scripts/deploy-role.sh @ITSophiaXu
+/deploy/m1/scripts/rollback.sh @ITSophiaXu

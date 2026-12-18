@@ -6,6 +6,9 @@ export BB_ROLE_READONLY=0
 export BB_PENDING_COMMAND=1
 source "$(dirname "$0")/role-lib.sh"
 sha="$(git -C "$BB_REPO" rev-parse --verify "${1:?git-sha required}^{commit}")"; shift
+if [ -e /etc/bondbuddy-deploy/entry-policy.json ]; then
+  /usr/bin/python3 /opt/bondbuddy-deploy/gate.py verify-entry --policy /etc/bondbuddy-deploy/entry-policy.json --commit "$sha"
+fi
 rollback=0
 case "${1:-}" in '') ;; --rollback) rollback=1; shift;; *) echo 'unexpected deployment argument' >&2; exit 2;; esac
 [ "$#" = 0 ] || exit 2
