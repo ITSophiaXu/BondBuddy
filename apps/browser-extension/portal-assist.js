@@ -16,9 +16,20 @@
   let watcher = null;
   let settleTimer = null;
   let autoCapturedThisPage = false;
+  let sawBlocker = false;
+  let beforeCaptchaSnapshot = null;
+  let postCaptchaObserver = null;
+  let postCaptchaInterval = null;
+  let autoCountdownTimer = null;
+  let autoCountdownSeconds = 0;
+  let autoCountdownCancelled = false;
+  let navigatedAfterCaptcha = false;
 
   const CAPTCHA_RE = /captcha|验证码|滑块验证|滑动验证|拼图验证|geetest|nc_1|yidun|tcaptcha|安全验证|人机验证|图形验证/i;
   const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
+  const CAPTCHA_ERROR_RE = /验证码错误|验证码不正确|验证失败|请重新输入验证码|校验失败/;
+  const SETTLED_RESULT_RE = /未查询到|没有相关结果|暂无数据|共\s*0\s*条|查询结果|条记录|记录列表/;
+  const WAF_BLOCKED_RE = /sorry,?\s*you have been blocked|you are unable to access|403 forbidden|access denied|访问受到安全防护限制|您的访问被拒绝|请求被拦截|无权访问/i;
   const NON_BLOCKER_RE = /result|verified|passed|success/i;
   const EXCLUDE_INPUT_RE = /captcha|验证码|yzm|verifycode|checkcode|imgcode|authcode|vcode|randcode|smscode|password|pwd|phone|mobile|email|短信|身份证/i;
   const CREDIT_CODE_ONLY_RE = /统一社会信用代码|组织机构代码|注册号/;
@@ -43,6 +54,11 @@
     if (text.length < 30 && !findBestSearchInput()) return true;
     if (/正在安全检查|请稍候|checkingyourbrowser|justamoment/i.test(text) && !findBestSearchInput()) return true;
     return false;
+  }
+
+  function isWafBlockedPage() {
+    const text = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 4000);
+    return WAF_BLOCKED_RE.test(text) && !findBestSearchInput();
   }
 
   function hasBlockerOnPage() {
@@ -238,6 +254,25 @@
     return text.replace(/\s+/g, ' ').trim().slice(0, 1500);
   }
 
+  function stopPostCaptchaWatch() {
+    if (postCaptchaObserver) {
+      postCaptchaObserver.disconnect();
+      postCaptchaObserver = null;
+    }
+    if (postCaptchaInterval) {
+      clearInterval(postCaptchaInterval);
+      postCaptchaInterval = null;
+    }
+  }
+
+  function clearAutoCountdown() {
+    if (autoCountdownTimer) {
+      clearTimeout(autoCountdownTimer);
+      autoCountdownTimer = null;
+    }
+    autoCountdownSeconds = 0;
+  }
+
   function stopWatcher() {
     if (watcher) {
       watcher.disconnect();
@@ -247,6 +282,8 @@
       clearTimeout(settleTimer);
       settleTimer = null;
     }
+    stopPostCaptchaWatch();
+    clearAutoCountdown();
   }
 
   function teardownBar() {
@@ -257,6 +294,106 @@
     captureCount = 0;
     busy = false;
     autoCapturedThisPage = false;
+    sawBlocker = false;
+    beforeCaptchaSnapshot = null;
+    autoCountdownCancelled = false;
+    navigatedAfterCaptcha = false;
+  }
+
+  function isPostCaptchaAutoCaptureEligible(job) {
+    return Boolean(job && job.siteId !== 'judgments' && (job.minPages || 1) <= 1);
+  }
+
+  function startAutoCaptureCountdown() {
+    if (!currentJob || busy || autoCapturedThisPage || autoCountdownCancelled || autoCountdownSeconds > 0) return;
+    stopPostCaptchaWatch();
+    autoCountdownSeconds = 2;
+    const actionLabel = batchMode ? '自动截屏并进入下一站' : '自动截屏并回传';
+    statusText = `已检测到查询结果，${autoCountdownSeconds} 秒后${actionLabel}…`;
+    renderBar();
+
+    const tick = () => {
+      autoCountdownTimer = null;
+      if (!currentJob || autoCountdownCancelled || autoCapturedThisPage) return;
+      if (hasBlockerOnPage() || CAPTCHA_ERROR_RE.test(extractPageExcerpt())) {
+        clearAutoCountdown();
+        statusText = '检测到验证尚未完成，请完成验证后继续。';
+        renderBar();
+        startPostCaptchaWatch({ navigated: false });
+        return;
+      }
+      autoCountdownSeconds -= 1;
+      if (autoCountdownSeconds > 0) {
+        statusText = `已检测到查询结果，${autoCountdownSeconds} 秒后${actionLabel}…`;
+        renderBar();
+        autoCountdownTimer = setTimeout(tick, 1000);
+        return;
+      }
+      autoCapturedThisPage = true;
+      performNativeCapture((res) => {
+        if (res && res.ok) {
+          chrome.runtime.sendMessage({ type: 'ASSIST_FINISH' }, () => {
+            void chrome.runtime.lastError;
+            teardownBar();
+          });
+        } else {
+          autoCapturedThisPage = false;
+        }
+      });
+    };
+
+    autoCountdownTimer = setTimeout(tick, 1000);
+  }
+
+  function checkPostCaptchaSettled() {
+    if (!currentJob || busy || autoCapturedThisPage || autoCountdownCancelled || autoCountdownSeconds > 0) return;
+    if (!isPostCaptchaAutoCaptureEligible(currentJob) || captureCount > 0) return;
+    if (isBlankOrWafChallenge()) return;
+
+    const blockerNow = hasBlockerOnPage();
+    const currentText = extractPageExcerpt();
+    if (blockerNow) {
+      sawBlocker = true;
+      beforeCaptchaSnapshot = { url: window.location.href, text: currentText };
+      return;
+    }
+
+    if (!navigatedAfterCaptcha && !sawBlocker) return;
+    if (CAPTCHA_ERROR_RE.test(currentText)) return;
+
+    const urlChanged = beforeCaptchaSnapshot ? window.location.href !== beforeCaptchaSnapshot.url : false;
+    const textChangedMaterially = beforeCaptchaSnapshot
+      ? currentText !== beforeCaptchaSnapshot.text &&
+        (Math.abs(currentText.length - beforeCaptchaSnapshot.text.length) >= 24 || SETTLED_RESULT_RE.test(currentText))
+      : false;
+    const hasSettledOutput = navigatedAfterCaptcha || urlChanged || textChangedMaterially || SETTLED_RESULT_RE.test(currentText);
+    if (!hasSettledOutput) return;
+
+    startAutoCaptureCountdown();
+  }
+
+  function startPostCaptchaWatch(options = {}) {
+    if (!currentJob || !isPostCaptchaAutoCaptureEligible(currentJob) || autoCountdownCancelled || autoCapturedThisPage || captureCount > 0) {
+      return;
+    }
+    stopPostCaptchaWatch();
+    navigatedAfterCaptcha = Boolean(options.navigated);
+    sawBlocker = hasBlockerOnPage();
+    beforeCaptchaSnapshot = { url: window.location.href, text: extractPageExcerpt() };
+
+    if (document.body) {
+      postCaptchaObserver = new MutationObserver(() => {
+        checkPostCaptchaSettled();
+      });
+      postCaptchaObserver.observe(document.body, { childList: true, subtree: true, attributes: true });
+    }
+    postCaptchaInterval = setInterval(() => {
+      checkPostCaptchaSettled();
+    }, 600);
+
+    if (navigatedAfterCaptcha && !sawBlocker) {
+      setTimeout(() => checkPostCaptchaSettled(), 350);
+    }
   }
 
   function ensureHost() {
@@ -362,13 +499,21 @@
     if (!currentJob) return;
     stopWatcher();
     userControlMode = true;
-    statusText = message || '完成验证码/查询并核对结果后，请点击下方「截取本页并下一站」或「截取本页（继续翻页）」。';
+    const autoEligible = isPostCaptchaAutoCaptureEligible(currentJob) && !autoCountdownCancelled && captureCount === 0;
+    statusText =
+      message ||
+      (autoEligible
+        ? '请完成验证码/查询，检测到结果后将自动倒计时 2 秒截屏并进入下一站（也可随时手动点击截取）。'
+        : '完成验证码/查询并核对结果后，请点击下方「截取本页并下一站」或「截取本页（继续翻页）」。');
     chrome.runtime.sendMessage({
       type: 'ASSIST_NEEDS_HUMAN',
       stage: 'captcha_detected',
       message: `${currentJob.siteName} 等待您完成验证并点击悬浮条截屏。`,
     });
     renderBar();
+    if (autoEligible) {
+      startPostCaptchaWatch({ navigated: false });
+    }
   }
 
   function watchForHumanVerification() {
@@ -388,6 +533,18 @@
   }
 
   function attemptAutoFillAndRun(job, isRetry = false) {
+    if (isWafBlockedPage()) {
+      if (batchMode) {
+        chrome.runtime.sendMessage({ type: 'ASSIST_SKIP', reason: 'waf_blocked_ip' }, () => {
+          void chrome.runtime.lastError;
+          teardownBar();
+        });
+      } else {
+        enterActiveUserControl('当前网络 IP 被官网拦截（如开启了海外 VPN/代理请关闭后重试），可手动处理或取消。');
+      }
+      return;
+    }
+
     if (isBlankOrWafChallenge()) {
       statusText = '检测到官网安全检查/加载中，正在等待页面跳转完成后自动填词…';
       chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'waf_loading', message: statusText });
@@ -445,9 +602,7 @@
     }
 
     if (!input) {
-      statusText = '未识别到搜索框，正在等待页面渲染；如需手动查询后可点击「截取本页并下一站」。';
-      chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'manual_needed', message: statusText });
-      renderBar();
+      enterActiveUserControl('未识别到搜索框，请手动查询后点击下方「截取本页并下一站」或「跳过」。');
       return;
     }
 
@@ -582,15 +737,20 @@
         <div class="meta"></div>
         <div class="status" role="status" data-bb-status></div>
         ${
-          userControlMode
+          autoCountdownSeconds > 0
             ? `<div class="actions">
+          <button type="button" class="skip" data-bb-action="cancel-auto" ${busy ? 'disabled' : ''}>取消自动（手动控制）</button>
+          ${batchMode ? `<button type="button" class="cancel" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
+        </div>`
+            : userControlMode
+              ? `<div class="actions">
           <button type="button" class="capture" data-bb-action="capture-next" ${busy ? 'disabled' : ''}>${batchMode ? '截取本页并下一站' : '截取本页并回传'}</button>
           <button type="button" class="skip" data-bb-action="capture-more" ${busy ? 'disabled' : ''}>截取本页（继续翻页）</button>
           ${captureCount > 0 ? `<button type="button" class="skip" data-bb-action="finish" ${busy ? 'disabled' : ''}>完成此站</button>` : ''}
           ${batchMode ? `<button type="button" class="cancel" data-bb-action="skip" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
           <button type="button" class="cancel" data-bb-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
         </div>`
-            : ''
+              : ''
         }
       </div>
     `;
@@ -598,7 +758,18 @@
     shadow.querySelector('.meta').textContent = `${currentJob.siteName} · ${currentJob.subjectName}`;
     shadow.querySelector('[data-bb-status]').textContent = statusText;
 
+    shadow.querySelector('[data-bb-action="cancel-auto"]')?.addEventListener('click', () => {
+      clearAutoCountdown();
+      stopPostCaptchaWatch();
+      autoCountdownCancelled = true;
+      userControlMode = true;
+      statusText = '已切换为手动控制。核对结果后，请点击下方「截取本页并下一站」或「截取本页（继续翻页）」。';
+      renderBar();
+    });
+
     shadow.querySelector('[data-bb-action="capture-next"]')?.addEventListener('click', () => {
+      stopPostCaptchaWatch();
+      clearAutoCountdown();
       autoCapturedThisPage = true;
       performNativeCapture((res) => {
         if (res && res.ok) {
@@ -613,6 +784,9 @@
     });
 
     shadow.querySelector('[data-bb-action="capture-more"]')?.addEventListener('click', () => {
+      stopPostCaptchaWatch();
+      clearAutoCountdown();
+      autoCountdownCancelled = true;
       performNativeCapture(null, { stayForPagination: true });
     });
 
@@ -661,6 +835,9 @@
       batchTotal = typeof message.batchTotal === 'number' ? message.batchTotal : 1;
       userControlMode = Boolean(message.userIntervened || message.job.requiresCooperation);
       autoCapturedThisPage = false;
+      autoCountdownCancelled = false;
+      clearAutoCountdown();
+      stopPostCaptchaWatch();
 
       if (message.autoFill) {
         statusText = userControlMode
@@ -675,14 +852,27 @@
         if (input && !input.value.trim()) {
           setNativeValue(input, currentJob.query);
         }
-        const focusedCaptcha = hasBlockerOnPage() && focusCaptchaInputIfPresent();
+        const blockerNow = hasBlockerOnPage();
+        const focusedCaptcha = blockerNow && focusCaptchaInputIfPresent();
         statusText =
           captureCount > 0
             ? `已截 ${captureCount} 页。翻页后可继续点「截取本页（继续翻页）」，或点「完成此站」进入下一站。`
             : focusedCaptcha
-              ? '已定位到验证码输入框。请输入验证码并查询，确认结果后点击「截取本页并下一站」。'
+              ? '已定位到验证码输入框。请输入验证码并查询，检测到结果后将自动倒计时 2 秒截屏并进入下一站。'
               : '结果页已加载。核对结果后，请点击「截取本页并下一站」或「截取本页（继续翻页）」。';
         renderBar();
+        if (captureCount === 0 && isPostCaptchaAutoCaptureEligible(currentJob)) {
+          startPostCaptchaWatch({ navigated: !blockerNow });
+        }
+      } else if (isWafBlockedPage()) {
+        if (batchMode) {
+          chrome.runtime.sendMessage({ type: 'ASSIST_SKIP', reason: 'waf_blocked_ip' }, () => {
+            void chrome.runtime.lastError;
+            teardownBar();
+          });
+        } else {
+          enterActiveUserControl('当前网络 IP 被官网拦截（如开启了海外 VPN/代理请关闭后重试），可手动处理或取消。');
+        }
       } else if (isBlankOrWafChallenge()) {
         statusText = '检测到官网安全检查/加载中，正在等待结果页完成…';
         renderBar();
