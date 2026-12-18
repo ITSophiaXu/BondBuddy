@@ -1,0 +1,70 @@
+name: PDF Word tool regression
+on:
+  pull_request:
+    branches: [development/v1.0.3]
+    paths:
+      - 'apps/api/**'
+      - 'apps/worker/**'
+      - 'apps/web/**'
+      - 'packages/contracts/**'
+      - 'python/**'
+      - 'db/**'
+      - 'package*.json'
+      - '.github/workflows/pdf-word-pr.yml'
+permissions:
+  contents: read
+concurrency:
+  group: pdf-word-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  synthetic-conversion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: pdf_word_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd 'pg_isready -U postgres -d pdf_word_ci'
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:synthetic-ci-only@127.0.0.1:5432/pdf_word_ci
+      BB_TEST_DATABASE_URL: postgresql://postgres:synthetic-ci-only@127.0.0.1:5432/pdf_word_ci
+      BB_TEST_LIVE_AUTHORING: '0'
+      BB_PDF_WORD_ENABLED: '0'
+      BB_PDF_WORD_OCR_ENABLED: '0'
+      BONDBUDDY_TEST_PYTHON: python3
+      PYTHONPATH: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: python/requirements.txt
+      - run: npm ci
+      - run: python3 -m pip install -r python/requirements.txt
+      - run: npm run build
+      - run: node db/migrate.mjs
+      - run: npm run check:contracts
+      - name: Real PDF and Word with synthetic provider only
+        run: |
+          python3 -B -m unittest python/tests/test_pdf_word.py -v
+          node --test packages/contracts/dist/pdf-word.test.js apps/worker/dist/pdf-word.integration.test.js apps/worker/dist/project-qa-pdf.test.js apps/api/dist/scanned-pdf-upload.test.js
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: npx playwright test tests/pdf-word.spec.ts --reporter=list
+        working-directory: apps/web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-word-synthetic-evidence
+          path: evidence/pdf-word-tool-20261218

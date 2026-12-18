@@ -6,7 +6,7 @@
 
 - 运行时代码测试提交：`04e2dc410fb51eaaec68cfc024318fe87f256f24`。
 - 开发基线：`9ab739dd6ebefcb372ed07121c3e90f04fc8ef97`，`development/v1.0.3`；由初始`451871d0d` rebase，期间主线新增仅共享部署适配器，不涉及本功能业务文件。
-- 分支：`feat/pdf-to-word-tool-20261218`；之后的提交仅补文档白名单、验收记录和对照截图，不替换实际测试代码版本。
+- 分支：`feat/pdf-to-word-tool-20261218`；后续提交补充文档、对照截图、CI及无额外依赖的合成PDF fixture；运行时代码与本提交一致，不用后来的PR head替换实际运行版本。
 - 独立原型：[`docs/prototypes/pdf-word-download.html`](../prototypes/pdf-word-download.html)，SHA256 `76dbf5b592a2584d7fbfc35af9dd3ffc84d33f18fb4d2b6a654e720eaae3b171`。来自本chat用户2026-12-18确认的下载版；已去掉站内预览及OCR供应商同意步骤。
 
 交付包括小工具导航、独立上传、项目扫描件安全暂存/带入、明确开始、持久队列、逐页OCR/原生表格、进度恢复、Word/原PDF下载、部分稿标注、取消、鉴权、到期清理及埋点。最终材料仍通过原项目上传入口提交，转换不自动启动募集书更新。
@@ -59,3 +59,5 @@
 - 关闭浏览器恢复、未知付费提交、取消和部分稿已做工程测试；不提供一键付费重识别，不把成功转换或下载当作专业核验。
 
 运行配置、保留/清理与回滚见[runbook](../runbooks/pdf-word-tool.md)。
+
+CI新增`pdf-word-pr.yml`，对本功能路径自动执行构建、空库迁移、上述定向回归和Chromium界面测试；仅使用合成供应商和本地服务，没有供应商secret或真实模型开关。合成PDF改用项目已有pypdf生成，无新增运行时或测试依赖。远端CI实际结果另以PR checks为准。

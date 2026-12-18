@@ -5,23 +5,20 @@ from unittest.mock import patch
 from pathlib import Path
 from docx import Document
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 from PIL import Image, ImageDraw
-from reportlab.pdfgen import canvas
 from bondbuddy_pdf_word import VERSION, LayoutHTML, checked_table, inspect, extract_page, remote_page, compose, prepare_page
 
 
 def sample(root):
-    c = canvas.Canvas(str(root / "native.pdf"))
-    c.drawString(60, 780, "Synthetic cash flow, 2025, unit CNY")
-    for y in [700, 670, 640]:
-        c.line(60, y, 480, y)
-    for x in [60, 320, 480]:
-        c.line(x, 640, x, 700)
-    c.drawString(70, 680, "Item")
-    c.drawString(330, 680, "2025")
-    c.drawString(70, 650, "Operating cash flow")
-    c.drawString(330, 650, "-125,600.00")
-    c.save()
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595, height=842)
+    font = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'), NameObject('/BaseFont'): NameObject('/Helvetica')})
+    page[NameObject('/Resources')] = DictionaryObject({NameObject('/Font'): DictionaryObject({NameObject('/F1'): writer._add_object(font)})})
+    stream = DecodedStreamObject()
+    stream.set_data(b'BT /F1 12 Tf 60 780 Td (Synthetic cash flow, 2025, unit CNY) Tj ET\n60 700 m 480 700 l S\n60 670 m 480 670 l S\n60 640 m 480 640 l S\n60 640 m 60 700 l S\n320 640 m 320 700 l S\n480 640 m 480 700 l S\nBT /F1 12 Tf 70 680 Td (Item) Tj ET\nBT /F1 12 Tf 330 680 Td (2025) Tj ET\nBT /F1 12 Tf 70 650 Td (Operating cash flow) Tj ET\nBT /F1 12 Tf 330 650 Td (-125,600.00) Tj ET')
+    page[NameObject('/Contents')] = writer._add_object(stream)
+    writer.write(root / 'native.pdf')
     image = Image.new("RGB", (900, 1200), "white")
     ImageDraw.Draw(image).text((100, 100), "Synthetic scanned audit", fill="black")
     image.save(root / "scan.pdf", "PDF")
