@@ -25,7 +25,10 @@ jobs:
       - name: Real Git, competing deployers, functional failures and crash recovery
         run: python3 -m unittest discover -s deploy/shared -p test_gate.py -v
       - name: Shell entry syntax
-        run: bash -n deploy/shared/bb-test-deploy deploy/shared/bb-prod-deploy deploy/m1/scripts/deploy.sh deploy/m1/scripts/deploy-role.sh deploy/m1/scripts/rollback.sh
+        run: |
+          for script in deploy/shared/bb-test-deploy deploy/shared/bb-prod-deploy deploy/m1/scripts/deploy.sh deploy/m1/scripts/deploy-role.sh deploy/m1/scripts/rollback.sh; do
+            bash -n "$script"
+          done
   task-start-preservation:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
