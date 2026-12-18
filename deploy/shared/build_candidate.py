@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -54,25 +55,26 @@ def browser_check(report, minimum):
 
 
 def pipe_to_container(command, container, compressed=None):
-    if compressed:
-        source = gzip.open(compressed, "rb")
-        producer = None
-    else:
-        producer = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        source = producer.stdout
-    receiver = subprocess.Popen(["docker", "cp", "-a", "-", container + ":/app"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        shutil.copyfileobj(source, receiver.stdin, 1024 * 1024)
-        receiver.stdin.close()
-        receiver.wait(timeout=180)
-        g.require(receiver.returncode == 0, "Cannot stage isolated build context")
-        if producer:
-            producer.wait(timeout=180)
-            g.require(producer.returncode == 0, "Git archive failed")
-    finally:
-        source.close()
-        for process in [receiver, producer]:
-            if process and process.poll() is None: process.kill()
+    # Never leave an unread stderr PIPE: a failed lazy Git fetch can fill it and
+    # deadlock the archive/copy pair. Bound both processes, including fetch children.
+    with tempfile.TemporaryFile() as errors:
+        producer = subprocess.Popen(["gzip", "-dc", str(compressed)] if compressed else command,
+                                    stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
+        receiver = None
+        try:
+            receiver = subprocess.Popen(["docker", "cp", "-a", "-", container + ":/app"], stdin=producer.stdout,
+                                        stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True)
+            producer.stdout.close()
+            receiver.wait(timeout=180)
+            producer.wait(timeout=10)
+            g.require(receiver.returncode == producer.returncode == 0, "Cannot stage isolated build context")
+        finally:
+            if not producer.stdout.closed: producer.stdout.close()
+            for process in [receiver, producer]:
+                if process and process.poll() is None:
+                    if os.name == 'posix': os.killpg(process.pid, signal.SIGKILL)
+                    else: process.kill()
+                    process.wait(timeout=10)
 
 
 def build(config, commit, services):
