@@ -44,7 +44,7 @@ import './ocr-review.css';
 import './admin-dashboard.css';
 import { ApiClient, ApiError, errorReference, friendlyError, type Dto } from './api';
 import { UserFacingError } from './user-facing-error';
-import { sourceFields as renderSourceFields, readSourceFields, sourcePeriodSummary, syncSourceScope, clearSourceSelections } from './source-prospectus.js';
+import { sourceFields as renderSourceFields, readSourceFields, sourcePeriodSummary, syncSourceScope, clearSourceSelections, completeConfirmedSourceType } from './source-prospectus.js';
 import { retainUpdateDetails } from './update-form.js';
 import { uploadErrorMessage, InvalidUploadFileError, uploadNeedsReplacement } from './upload-error';
 import { Draft } from './draft';
@@ -739,7 +739,21 @@ function renderProject(project: Dto<'ProjectResponse'>, step: 'details' | 'mater
         await refreshProjectMaterials(project.project_id,prospectusEpoch);
         const fresh=await api.project(project.project_id);
         return prospectusEpoch===epoch&&!!draft&&draft.adoptUnchanged(fresh);
-      },()=>projectMaterialReadiness(project.project_id).message,editable=>prospectusPanel?.setReadOnly(!editable),()=>prospectusPanel?.selectedVersion??null);
+      },()=>projectMaterialReadiness(project.project_id).message,editable=>{
+        prospectusPanel?.setReadOnly(!editable);
+        // Repair older confirmed drafts only after task/material restoration permits edits.
+        if (!editable || !draft || ['conflict','error'].includes(draft.state)) return;
+        const sources = draft.fields.update_details.source_prospectuses ?? [];
+        const materials = confirmedMaterials(project.project_id);
+        const completed = sources.map(source => materials.some(material => ['historical','reference'].includes(material.role) &&
+          material.material_id === source.material_id && material.material_version === source.material_version && material.sha256 === source.sha256)
+          ? completeConfirmedSourceType(source, draft!.fields) : source);
+        if (!completed.some((source, index) => source !== sources[index])) return;
+        const details = { ...draft.fields.update_details, source_prospectuses: completed };
+        draft.edit({ update_details: details });
+        retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!, details);
+        updateMaterialWorkspace(project.project_id);
+      },()=>prospectusPanel?.selectedVersion??null);
     if (staleInputNoticeProjectId === project.project_id) staleInputNoticeProjectId = undefined;
     projectExecution.mount(document.querySelector<HTMLElement>('#execution-root')!, document.querySelector<HTMLElement>('#execution-actions')!);
   }
@@ -1317,10 +1331,6 @@ function bindMaterialWorkspace(projectId: string) {
     const details = { ...draft.fields.update_details, authoring_mode: 'unified_v1' as const, source_prospectuses: [...sources, value] };
     draft.edit({ update_details: details });
     retainUpdateDetails(document.querySelector<HTMLFormElement>('#draft-form')!, details);
-    if (target.dataset.sourceField === 'market') {
-      const template = document.createElement('template'); template.innerHTML = sourceFields(material, details.source_prospectuses);
-      source.querySelector('[data-source-field="offering"]')!.innerHTML = template.content.querySelector('[data-source-field="offering"]')!.innerHTML;
-    }
     source.querySelector('[data-source-period-summary]')!.textContent = sourcePeriodSummary(value.reporting_periods);
     syncSourceScope(source, value, draft.fields);
     updateMaterialWorkspace(projectId);

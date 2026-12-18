@@ -9,9 +9,11 @@
   border-radius: 8px;
 }
 .source-prospectus legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
-.source-prospectus .source-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; align-items: end; }
+.source-prospectus .source-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; align-items: start; }
 .source-prospectus .source-fields > label,
 .source-prospectus .source-period > label { display: flex; flex-direction: column; min-width: 0; gap: 6px; margin: 0; font-size: 12px; line-height: 1.5; }
+.source-prospectus .source-fields > [hidden] { display: none; }
+.source-prospectus .source-fields > .source-market { width: 220px; max-width: 100%; justify-self: start; }
 .source-prospectus select { box-sizing: border-box; width: 100%; min-width: 0; height: 40px; padding: 8px 10px; border: 1px solid #d5dece; border-radius: 6px; background: white; color: var(--ink); font: inherit; }
 .source-prospectus .source-period { display: grid; grid-template-columns: 130px minmax(0,340px); align-items: end; gap: 8px 12px; margin-top: 14px; }
 .source-prospectus .source-period .quarter-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; margin: 0; max-width: none; }
@@ -39,7 +41,7 @@
   .material-file-row:has(.source-prospectus) > .material-file-main { width: 100%; }
 }
 @container (max-width: 640px) {
-  .source-prospectus .source-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .source-prospectus .source-fields { grid-template-columns: minmax(0,1fr); }
   .source-prospectus .source-fields > .source-scope-question { grid-column: 1/-1; }
 }
 @container (max-width: 440px) {

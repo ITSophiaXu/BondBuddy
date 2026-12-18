@@ -15,17 +15,25 @@ test('only the source card changes: confirmations persist, unsupported answers b
   await expect(card.locator('[data-source-field="relation"]:checked')).toHaveCount(0);
   await expect(card.locator('[data-source-field="same_offering"]:checked')).toHaveCount(0);
   await expect(card.locator('select[data-source-field="relation"]')).toHaveCount(0);
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+  await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
   await expect(page.locator('#execute-input')).toBeDisabled();
   await card.locator('[data-source-field="relation"][value="different_issuer"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+  await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
   await expect(card.locator('[data-source-issuer-soon]')).toBeVisible();
   await expect(page.locator('#execute-input')).toBeDisabled();
   await card.locator('[data-source-field="relation"][value="same_issuer"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   await card.locator('[data-source-field="same_offering"][value="false"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   await expect(card.locator('[data-source-offering-soon]')).toContainText('即将上线');
   await expect(page.locator('#execute-input')).toBeDisabled();
   await card.locator('[data-source-field="market"]').selectOption('szse');
   await card.locator('[data-source-field="same_offering"][value="true"]').check();
-  await expect(card.locator('[data-source-field="offering"]')).toHaveValue('private');
+  expect(s.project.update_details!.source_prospectuses.find(p=>p.material_id===historicalId)?.offering).toBe('private');
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+  await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
   await expect(page.locator('#save-state')).toHaveText('已保存');
   await expect(page.locator('#execute-input')).toBeEnabled();
   await page.reload();
@@ -44,8 +52,8 @@ test('only the source card changes: confirmations persist, unsupported answers b
     }
     await page.setViewportSize({width:1440,height:1100});
   }
-  await card.locator('[data-source-field="offering"]').selectOption('public');
-  await card.locator('[data-source-field="same_offering"][value="true"]').check();
+  await card.locator('[data-source-field="same_offering"][value="false"]').check();
+  await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
   await expect(page.locator('#execute-input')).toBeDisabled();
   await expect(card.locator('[data-source-offering-soon]')).toBeVisible();
   if(process.env.BB_UPDATE_SCOPE_EVIDENCE)await card.screenshot({path:join(process.env.BB_UPDATE_SCOPE_EVIDENCE,'source-card-blocked.png')});
@@ -76,10 +84,39 @@ test('sidebar placeholders and direct feature URLs stay on the current page with
 test('card prototype follows the same supported and unavailable answer states',async({page})=>{
   await page.goto('/@fs/'+resolve('../../product-prototype/public/source-update-scope.html').replaceAll('\\','/'));
   const card=page.locator('.source-prospectus');await expect(card).toBeVisible();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+  await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
+  await card.locator('[data-source-field="same_offering"][value="false"]').check();
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
   await card.locator('[data-source-field="relation"][value="same_issuer"]').check();
   await card.locator('[data-source-field="same_offering"][value="true"]').check();
   await expect(card.locator('[data-source-required-message]')).toHaveText('原稿信息已填写完整。');
-  if(process.env.BB_UPDATE_SCOPE_EVIDENCE)await card.screenshot({path:join(process.env.BB_UPDATE_SCOPE_EVIDENCE,'prototype-supported.png')});
+  await expect(card.locator('[data-source-field="market"]')).toBeVisible();
+  await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
+  if(process.env.BB_UPDATE_SCOPE_EVIDENCE)for(const width of [1440,390]){
+    await page.setViewportSize({width,height:1100});
+    await card.screenshot({path:join(process.env.BB_UPDATE_SCOPE_EVIDENCE,`prototype-supported-${width}.png`)});
+  }
+});
+
+test('market is always mandatory above both questions; differing answers never reveal an offering selector',async({page})=>{
+  const s=fixture();
+  s.project.update_details!.source_prospectuses=s.materials.filter(m=>['historical','reference'].includes(m.role)).map(m=>sourceDeclaration(m));
+  const original=s.project.update_details!.source_prospectuses.find(p=>p.material_id===historicalId)!;delete original.update_confirmation;
+  await install(page,s);await page.goto(`/#/projects/${projectId}?step=materials`);
+  const card=page.locator(`[data-source-material="${historicalId}"]`),market=card.locator('[data-source-field="market"]');
+  await expect(market).toBeVisible();await expect(market).toHaveAttribute('required','');
+  for(const [field,value] of [['same_offering','false'],['relation','different_issuer'],['same_offering','true'],['relation','same_issuer']]){
+    await card.locator(`[data-source-field="${field}"][value="${value}"]`).check();
+    await expect(market).toBeVisible();await expect(card.locator('[data-source-field="offering"]')).toHaveCount(0);
+  }
+  await market.selectOption('');await expect(card.locator('[data-source-required-message]')).toHaveText('请选择原发行市场。');
+  await expect(page.locator('#execute-input')).toBeDisabled();
+  await expect(page.locator('#save-state')).toHaveText('已保存');
+  await page.reload();await expect(market).toBeVisible();await expect(market).toHaveValue('');
+  await market.selectOption('szse');await expect(page.locator('#save-state')).toHaveText('已保存');
+  await page.reload();await expect(market).toHaveValue('szse');
+  expect(s.project.update_details!.source_prospectuses.find(p=>p.material_id===historicalId)?.offering).toBe('private');expectNoExecution(s);
 });
 
 test('active update retains stop and status without a pause control',async({page})=>{
