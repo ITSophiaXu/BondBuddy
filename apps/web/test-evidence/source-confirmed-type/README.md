@@ -1,3 +1,9 @@
+> 2026-12-18 用户进一步纠正：两项下拉框默认隐藏，仅明确选择不同企业/品种时展开。开发源码226200293，构建和9项回归通过；内测集成15项及最终9项复验通过，真实API保存刷新、持续编辑和旧草稿修复通过，生产未部署。以下12月17日记录保留为历史。
+
+![默认隐藏桌面](default-hidden-1440.png)
+
+![默认隐藏手机](default-hidden-390.png)
+
 # 同企业同品种确认后的原稿信息卡片
 
 关联问题：#2079。基线：`development/v1.0.3`，`f9f74a1931cb32bf66d7d966de16b0f149ed7160`。原型入口：`product-prototype/public/source-update-scope.html`；实现：`apps/web/src/source-prospectus.ts`、`main.ts`。截图与测试取自本 PR 的实现及共用卡片原型，未混用其他工作区。
