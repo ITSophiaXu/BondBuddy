@@ -91,7 +91,7 @@ def build(config, commit, services):
         try:
             a.execute(["docker", "start", name])
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
-                       "rm -rf /app/apps /app/packages /app/python /app/knowledge /app/db /app/scripts /app/node_modules /app/.local && mkdir -p /app"])
+                       "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
             pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit], name)
             pipe_to_container(None, name, compressed=archive_path)
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
