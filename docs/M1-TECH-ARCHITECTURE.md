@@ -980,3 +980,10 @@ Source disagreements also distinguish explicitly comparable main/closing balance
 ### Legacy DOC upload normalization (#2059)
 
 New DOC uploads in update and QA projects use the existing persistent upload-confirmation outbox. Before material registration/adoption, a bounded LibreOffice Writer process converts a verified original to DOCX, followed by strict OOXML inspection and object-store readback. The immutable upload retains the raw identity; the material and downstream consumers use the canonical DOCX identity. Optional contract `source_document` binds the two without exposing object keys. Migration 0188 extends reuse/retention guards for both identities; copies retain provenance and pin their original. QA question lists, adopted prospectuses and supplements also accept DOC; only the validated DOCX becomes a source or material pin. Migration 0189 pins an immutable explicit `conversion_target=docx` on QA DOC uploads so QA attached to another project kind uses the same path without changing unrelated clients. XLS conversion is excluded. See [conversion runtime/rollback notes](runbooks/legacy-doc-conversion.md) and [local evidence](acceptance/legacy-doc-conversion-20261216/README.md). Code availability does not imply deployment or layout acceptance.
+
+
+### PDF转Word全文积分结算
+
+转换任务以独立`pdf_word_id`接入统一积分钱包，原有业务`run_id`与转换ID互斥绑定，不制造项目或募集书任务。每原PDF页10积分，免费检查原件页数/SHA后锁定不可变报价；预留与入队同事务，经过对象存储readback的Word交付与按页结算/释放同事务。处理中取消安全收尾在途页，未知供应商提交不自动重发，未交付页不扣用户积分。
+
+报价、原始批次分配、账务事件和按页质量退分证据独立保留；原件、布局和Word仍按转换内容期限清理，账务历史不依赖已清理的文件。使用既有账户锁、钱包隔离、审计和独立审批售后。新增迁移0192及共享契约，见[全文计费决定](product-decisions/2026-12-18-pdf-word-download-tool.md)。本次代码不包含部署或新增真实模型调用授权。
