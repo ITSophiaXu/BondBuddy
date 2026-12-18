@@ -20,11 +20,11 @@ function runner(o:Options){return o.python??(async(args:string[])=>{const env=o.
 async function json(path:string){const s=await stat(path);if(s.size>MAX_JSON)throw Error('PDF_WORD_LAYOUT_LIMIT');return JSON.parse(await readFile(path,'utf8'));}
 async function saveJson(blobs:PrivateBlobs,key:string,value:unknown){const bytes=Buffer.from(JSON.stringify(value));if(bytes.length>MAX_JSON)throw Error('PDF_WORD_LAYOUT_LIMIT');await blobs.put(key,bytes,'application/json');const check=await blobs.getIfExistsBounded(key,MAX_JSON);if(!check?.equals(bytes))throw Error('PDF_WORD_STORAGE_UNCONFIRMED');return hash(bytes);}
 
-export async function runPdfWordOnce(o:Options):Promise<'idle'|'completed'|'partial'|'failed'|'uncertain'|'stopped'>{
+export async function runPdfWordOnce(o:Options):Promise<'idle'|'completed'|'partial'|'failed'|'uncertain'|'cancelled'|'stopped'>{
  const env=o.env??process.env;if(env.BB_PDF_WORD_ENABLED!=='1')return 'idle';
  const token=randomUUID();
  const j=(await o.pool.query(`UPDATE bb_pdf_word_jobs SET state='processing',lease_token=$1,lease_until=now()+interval '60 seconds',updated_at=now()
- WHERE id=(SELECT id FROM bb_pdf_word_jobs WHERE expires_at>now() AND version=$2 AND EXISTS(SELECT 1 FROM bb_users u WHERE u.id=owner_user_id AND u.status='active') AND (state='queued' OR state='processing' AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,[token,PDF_WORD_VERSION])).rows[0];
+ WHERE id=(SELECT id FROM bb_pdf_word_jobs WHERE expires_at>now() AND version=$2 AND (NOT billing_required OR EXISTS(SELECT 1 FROM bb_credit_reservations res WHERE res.owner_user_id=bb_pdf_word_jobs.owner_user_id AND res.pdf_word_id=bb_pdf_word_jobs.id AND res.state='held' AND res.billing_policy='pdf_word_pages_v1')) AND EXISTS(SELECT 1 FROM bb_users u WHERE u.id=owner_user_id AND u.status='active') AND (state='queued' OR state='processing' AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,[token,PDF_WORD_VERSION])).rows[0];
  if(!j)return 'idle';
  let lost=false,directory:string|undefined;
  const active=async()=>{o.signal?.throwIfAborted();if(lost)throw Error('PDF_WORD_LEASE_LOST');const ok=await o.pool.query("UPDATE bb_pdf_word_jobs SET lease_until=now()+interval '60 seconds' WHERE owner_user_id=$1 AND id=$2 AND state='processing' AND lease_token=$3 AND lease_until>now() AND expires_at>now()",[j.owner_user_id,j.id,token]);if(!ok.rowCount){lost=true;throw Error('PDF_WORD_LEASE_LOST');}};
@@ -39,10 +39,13 @@ export async function runPdfWordOnce(o:Options):Promise<'idle'|'completed'|'part
   if(!proof||proof.sha256!==j.source_sha256.trim()||proof.byteSize!==Number(j.source_bytes))throw Error('PDF_WORD_SOURCE_CHANGED');
   const index=join(directory,'index.json');await python(['inspect',source,index,String(pdfWordMaxPages())]);
   const info=await json(index);if(info.version!==PDF_WORD_VERSION||!Number.isInteger(info.page_count)||info.page_count<1||info.page_count>pdfWordMaxPages())throw Error('PDF_WORD_PAGE_LIMIT');
+  if(j.billing_required&&j.page_count!==info.page_count)throw Error('PDF_WORD_QUOTE_PAGE_MISMATCH');
   await active();await o.pool.query('UPDATE bb_pdf_word_jobs SET page_count=$4 WHERE owner_user_id=$1 AND id=$2 AND lease_token=$3',[j.owner_user_id,j.id,token,info.page_count]);
   const manifest:{pages:Array<{page:number;path?:string}>}={pages:[]};let completed=0,uncertain=false,layoutBytes=0;const failed:number[]=[];
   for(let page=1;page<=info.page_count;page++){
    await active();
+   const cancelled=(await o.pool.query('SELECT cancel_requested FROM bb_pdf_word_jobs WHERE id=$1',[j.id])).rows[0]?.cancel_requested;
+   if(cancelled){for(let remaining=page;remaining<=info.page_count;remaining++){failed.push(remaining);manifest.pages.push({page:remaining});}break;}
    const prefix=`users/${j.owner_user_id}/pdf-word/${j.id}/page-${page}`,path=join(directory,`page-${page}.json`);
    let record=(await o.pool.query('SELECT * FROM bb_pdf_word_pages WHERE owner_user_id=$1 AND conversion_id=$2 AND page=$3',[j.owner_user_id,j.id,page])).rows[0];
    try{
@@ -102,7 +105,8 @@ export async function runPdfWordOnce(o:Options):Promise<'idle'|'completed'|'part
    if(layoutBytes>128*1024*1024){for(let remaining=page+1;remaining<=info.page_count;remaining++){failed.push(remaining);manifest.pages.push({page:remaining});}page=info.page_count;}
    await active();await o.pool.query('UPDATE bb_pdf_word_jobs SET completed_pages=$4,failed_pages=$5,updated_at=now() WHERE owner_user_id=$1 AND id=$2 AND lease_token=$3',[j.owner_user_id,j.id,token,completed,failed]);
   }
-  if(!completed){await finish(uncertain?'uncertain':'failed',uncertain?'PDF_WORD_RESULT_UNCERTAIN':'PDF_WORD_NO_PAGES',failed);return uncertain?'uncertain':'failed';}
+  const cancelled=Boolean((await o.pool.query('SELECT cancel_requested FROM bb_pdf_word_jobs WHERE id=$1',[j.id])).rows[0]?.cancel_requested);
+  if(!completed){const state=cancelled?'cancelled':uncertain?'uncertain':'failed';await finish(state,uncertain?'PDF_WORD_RESULT_UNCERTAIN':cancelled?null:'PDF_WORD_NO_PAGES',failed);return state;}
   const manifestPath=join(directory,'manifest.json'),output=join(directory,'result.docx');await writeFile(manifestPath,JSON.stringify(manifest));await python(['compose',manifestPath,output]);await active();
   const size=(await stat(output)).size;if(size<1||size>PDF_WORD_MAX_BYTES)throw Error('PDF_WORD_OUTPUT_LIMIT');
   const localHash=hash(await readFile(output)),outputKey=`users/${j.owner_user_id}/pdf-word/${j.id}/result-${localHash}.docx`;
@@ -111,8 +115,8 @@ export async function runPdfWordOnce(o:Options):Promise<'idle'|'completed'|'part
   if(!intent.rowCount)throw Error('PDF_WORD_LEASE_LOST');
   await putBlobFile(o.blobs,outputKey,output,'application/vnd.openxmlformats-officedocument.wordprocessingml.document');const stored=await readBlobToFile(o.blobs,outputKey,null,PDF_WORD_MAX_BYTES);
   if(!stored||stored.sha256!==localHash||stored.byteSize!==size)throw Error('PDF_WORD_STORAGE_UNCONFIRMED');
-  await active();await o.pool.query('UPDATE bb_pdf_word_jobs SET output_key=$4,output_sha256=$5,output_bytes=$6 WHERE owner_user_id=$1 AND id=$2 AND lease_token=$3',[j.owner_user_id,j.id,token,outputKey,localHash,size]);
-  const state=uncertain?'uncertain':failed.length?'partial':'completed';await finish(state,uncertain?'PDF_WORD_RESULT_UNCERTAIN':failed.length?'PDF_WORD_PARTIAL':null,failed);return state;
+  await active();await o.pool.query('UPDATE bb_pdf_word_jobs SET output_key=$4,output_sha256=$5,output_bytes=$6,output_verified_at=now() WHERE owner_user_id=$1 AND id=$2 AND lease_token=$3',[j.owner_user_id,j.id,token,outputKey,localHash,size]);
+  const state=cancelled?'cancelled':uncertain?'uncertain':failed.length?'partial':'completed';await finish(state,uncertain?'PDF_WORD_RESULT_UNCERTAIN':failed.length?'PDF_WORD_PARTIAL':null,failed);return state;
  }catch(error){
   if(lost||o.signal?.aborted)return 'stopped';
   await finish('failed',error instanceof Error&&/^PDF_WORD_[A-Z_]+$/.test(error.message)?error.message:'PDF_WORD_CONVERSION_FAILED');return 'failed';

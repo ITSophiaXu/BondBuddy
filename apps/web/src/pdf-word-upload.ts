@@ -3,7 +3,7 @@ import type {ApiClient} from './api.js';
 import {esc} from './ui.js';
 const offers=new Map<string,PdfWordJob>();
 const shown=new Set<string>();
-export const pdfWordUploadHref=(owner:string,uploadId:string|undefined)=>uploadId&&offers.has(owner+':'+uploadId)?'#/tools/pdf-word?conversion='+encodeURIComponent(offers.get(owner+':'+uploadId)!.conversion_id):null;
+export const pdfWordUploadHref=(owner:string,uploadId:string|undefined)=>uploadId&&offers.has(owner+':'+uploadId)?'#/tools/pdf-word?conversion='+encodeURIComponent(offers.get(owner+':'+uploadId)!.conversion_id)+'&project='+encodeURIComponent(offers.get(owner+':'+uploadId)!.project_id??''):null;
 export async function offerPdfWord(api:ApiClient,owner:string,projectId:string,uploadId:string,current:()=>boolean){
  const key=owner+':'+uploadId;
  const response=await api.request<{items:PdfWordJob[]}>('GET',`/document-conversions?project_id=${encodeURIComponent(projectId)}&upload_id=${encodeURIComponent(uploadId)}`).catch(()=>null);

@@ -31,15 +31,15 @@ export async function consumptionHistory(db:Pool,owner:string,query:Query){
     SELECT * FROM bb_credit_reservations WHERE owner_user_id=$1
     AND ($2::timestamptz IS NULL OR (created_at,id)<($2::timestamptz,$3::text))
     ORDER BY created_at DESC,id DESC LIMIT $4)
-    SELECT c.*,to_char(c.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+    SELECT c.*,COALESCE(c.run_id,c.pdf_word_id) AS run_id,to_char(c.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
       r.project_id,p.deleted_at,p.kind AS project_kind,
-      COALESCE(i.manifest->>'name',i.manifest->>'project_name',i.manifest#>>'{assistant_context,project_name}',p.name,'项目任务') AS project_name,
-      COALESCE(CASE WHEN i.manifest->>'version'='project-qa-v1' THEN 'qa' WHEN i.manifest->>'version'='integrity-round-v1' THEN 'integrity_check' END,q.task_type,mq.task_type,CASE WHEN fq.id IS NOT NULL THEN 'project_file_update' WHEN cq.id IS NOT NULL THEN 'project_file_check' ELSE r.task_kind END) AS task_type,
+      COALESCE(CASE WHEN c.pdf_word_id IS NOT NULL THEN 'PDF转换工具' END,i.manifest->>'name',i.manifest->>'project_name',i.manifest#>>'{assistant_context,project_name}',p.name,'项目任务') AS project_name,
+      COALESCE(CASE WHEN c.pdf_word_id IS NOT NULL THEN 'pdf_word' END,CASE WHEN i.manifest->>'version'='project-qa-v1' THEN 'qa' WHEN i.manifest->>'version'='integrity-round-v1' THEN 'integrity_check' END,q.task_type,mq.task_type,CASE WHEN fq.id IS NOT NULL THEN 'project_file_update' WHEN cq.id IS NOT NULL THEN 'project_file_check' ELSE r.task_kind END) AS task_type,
       (q.pricing_mode='outcome_cny_v1' OR mq.pricing_mode='outcome_cny_v1' OR fq.price_version IN ('outcome-cny-20261028-v1','outcome-cny-20261028-v2') OR cq.price_version IN ('outcome-cny-20261028-v1','outcome-cny-20261028-v2') OR qq.price_version IN ('outcome-cny-20261028-v1','outcome-cny-20261028-v2') OR i.manifest->>'pricing_mode'='outcome_cny_v1') AS outcome_cny,
       COALESCE(q.price_version,mq.fixed_price_version,fq.price_version,cq.price_version,qq.price_version,i.manifest->>'price_version') AS outcome_price_version,
       COALESCE(e.charged,0)::text AS charged,COALESCE(e.released,0)::text AS released,COALESCE(e.corrected,0)::text AS corrected
-    FROM selected c JOIN bb_runs r ON r.id=c.run_id AND r.owner_user_id=c.owner_user_id
-    JOIN bb_projects p ON p.id=r.project_id AND p.owner_user_id=c.owner_user_id
+    FROM selected c LEFT JOIN bb_runs r ON r.id=c.run_id AND r.owner_user_id=c.owner_user_id
+    LEFT JOIN bb_projects p ON p.id=r.project_id AND p.owner_user_id=c.owner_user_id
     LEFT JOIN bb_input_revisions i ON i.project_id=r.project_id AND i.owner_user_id=c.owner_user_id AND i.revision=r.input_revision
     LEFT JOIN bb_credit_quotes q ON q.id=c.quote_id AND q.owner_user_id=c.owner_user_id
     LEFT JOIN bb_m4_quotes mq ON mq.id=c.quote_id AND mq.owner_user_id=c.owner_user_id
@@ -51,7 +51,7 @@ export async function consumptionHistory(db:Pool,owner:string,query:Query){
       FROM bb_credit_events WHERE owner_user_id=c.owner_user_id AND reservation_id=c.id) e ON true
     ORDER BY c.created_at DESC,c.id DESC`,[owner,after?.time??null,after?.id??null,limit+1])).rows;
   const result=page(rows,limit,owner,'consumption');
-  const labels:Record<string,string>={...BILLING_TASKS,...M4_BILLING_TASKS,update:'更新募集书',review:'复核募集书',generation:'文件生成',project_file_update:'更新关联文件',project_file_check:'关联文件一致性检查',integrity_check:'诚信核查',qa:'项目问答'};
+  const labels:Record<string,string>={...BILLING_TASKS,...M4_BILLING_TASKS,update:'更新募集书',review:'复核募集书',generation:'文件生成',project_file_update:'更新关联文件',project_file_check:'关联文件一致性检查',integrity_check:'诚信核查',qa:'项目问答',pdf_word:'PDF 转 Word'};
   return {page:result.page,items:result.items.map(r=>({...(r.outcome_cny?commerceMetadata(Number(r.points),Number(r.points),1,r.outcome_price_version):{}),reservation_id:r.id,run_id:r.run_id,
     project_id:r.deleted_at||r.project_kind==='qa'?null:r.project_id,project_name:r.deleted_at?'已删除项目':r.project_name,
     task_name:labels[r.task_type]??'项目任务',created_at:date(r.created_at),finalized_at:r.finalized_at?date(r.finalized_at):null,

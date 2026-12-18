@@ -282,7 +282,7 @@ export function installAuth(app: FastifyInstance, config: AuthConfig) {
       // Material soft deletion creates storage tombstones (0006); the lifecycle job purges bytes that no snapshot pins.
       const materials=await client.query('UPDATE bb_material_versions SET deleted_at=now() WHERE owner_user_id=$1 AND deleted_at IS NULL',[p.userId]);
       const projects=await client.query('UPDATE bb_projects SET deleted_at=now(),updated_at=now() WHERE owner_user_id=$1 AND deleted_at IS NULL',[p.userId]);
-      await client.query("UPDATE bb_pdf_word_jobs SET state=CASE WHEN state IN ('uploading','ready','queued','processing') THEN 'cancelled' ELSE state END,lease_token=NULL,lease_until=NULL,expires_at=now(),updated_at=now() WHERE owner_user_id=$1",[p.userId]);
+      await client.query("UPDATE bb_pdf_word_jobs SET cancel_requested=CASE WHEN state IN ('uploading','ready','queued','processing') THEN true ELSE cancel_requested END,state=CASE WHEN state IN ('uploading','ready','queued','processing') THEN 'cancelled' ELSE state END,lease_token=NULL,lease_until=NULL,expires_at=now(),updated_at=now() WHERE owner_user_id=$1",[p.userId]);
       const artifacts=await client.query("UPDATE bb_artifact_versions SET delivery_status='revoked' WHERE owner_user_id=$1 AND delivery_status<>'revoked'",[p.userId]);
       await client.query('DELETE FROM bb_artifact_download_grants WHERE owner_user_id=$1',[p.userId]);
       const sessions=await client.query("UPDATE bb_auth_sessions SET revoked_at=now(),revoked_reason='account_closed' WHERE user_id=$1 AND revoked_at IS NULL",[p.userId]);

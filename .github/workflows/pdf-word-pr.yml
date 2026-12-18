@@ -59,6 +59,7 @@ jobs:
         run: |
           python3 -B -m unittest python/tests/test_pdf_word.py -v
           node --test packages/contracts/dist/pdf-word.test.js apps/worker/dist/pdf-word.integration.test.js apps/worker/dist/project-qa-pdf.test.js apps/api/dist/scanned-pdf-upload.test.js
+          node --test --test-concurrency=1 apps/api/dist/credit-history.test.js apps/api/dist/task-refunds.pg.test.js apps/api/dist/billing.pg.test.js apps/api/dist/billing-safety.pg.test.js apps/api/dist/billing-int64.pg.test.js
       - run: npx playwright install --with-deps chromium
         working-directory: apps/web
       - run: npx playwright test tests/pdf-word.spec.ts --reporter=list
