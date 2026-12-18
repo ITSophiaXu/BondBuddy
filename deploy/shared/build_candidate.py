@@ -33,7 +33,7 @@ def source_paths(paths, web_only):
     return result
 
 
-def archive_command(repo, commit, web_only):
+def archive_command(repo, commit, web_only, view):
     raw = a.execute(["git", "-C", repo, "ls-tree", "-r", "-z", commit])
     objects = {}
     for row in raw.rstrip(b"\0").split(b"\0"):
@@ -43,10 +43,15 @@ def archive_command(repo, commit, web_only):
         objects[path.decode()] = oid
     paths = source_paths(list(objects), web_only)
     ids = sorted({objects[path] for path in paths})
-    # git archive otherwise prefetches EVERY blob before applying its pathspec.
-    # Query without lazy fetching, fetch only selected missing blobs, then disable
-    # proactive archive fetching for this invocation (repository config is intact).
-    statuses = a.execute(["git", "-c", "remote.origin.promisor=false", "-C", repo, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    # Older Git still lazily fetches from promisor packs despite a per-command
+    # remote override. A temporary object view has NO remote and shares only the
+    # trusted source object store; queries/archive cannot issue network requests.
+    view = Path(view)
+    g.require(not view.exists(), "Archive object view must be new")
+    a.execute(["git", "init", "--bare", str(view)])
+    object_directory = a.execute(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"]).decode().strip()
+    (view / "objects" / "info" / "alternates").write_text(object_directory + "\n")
+    statuses = a.execute(["git", "--git-dir", str(view), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
                          ("\n".join(ids) + "\n").encode()).decode().splitlines()
     g.require(len(statuses) == len(ids), "Incomplete source-object inventory")
     missing = []
@@ -57,7 +62,7 @@ def archive_command(repo, commit, web_only):
     if missing:
         a.execute(["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin", "--stdin"],
                   ("\n".join(missing) + "\n").encode(), timeout=300)
-    return ["git", "-c", "remote.origin.promisor=false", "-C", repo, "archive", "--format=tar", commit, "--",
+    return ["git", "--git-dir", str(view), "archive", "--format=tar", commit, "--",
             *[":(literal)" + path for path in paths]]
 
 
@@ -134,7 +139,7 @@ def build(config, commit, services):
             a.execute(["docker", "start", name])
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
-            pipe_to_container(archive_command(repo, commit, set(services) == {"web"}), name)
+            pipe_to_container(archive_command(repo, commit, set(services) == {"web"}, temporary / 'archive.git'), name)
             pipe_to_container(None, name, compressed=archive_path)
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])

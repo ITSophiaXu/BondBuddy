@@ -30,10 +30,32 @@ class BuilderTests(unittest.TestCase):
             blob.chmod(0o600); blob.unlink()
             git('config', 'remote.origin.url', str(root/'unavailable-origin'))
             git('config', 'remote.origin.promisor', 'true')
-            command = b.archive_command(str(root), commit, True)
+            command = b.archive_command(str(root), commit, True, root/'view.git')
             result = subprocess.check_output(command, stderr=subprocess.PIPE, timeout=10)
             with tarfile.open(fileobj=io.BytesIO(result)) as tar:
                 self.assertEqual(sorted(tar.getnames()), ['package-lock.json', 'package.json'])
+
+    def test_only_selected_missing_blob_is_fetched_into_the_object_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode().strip()
+            git('init'); git('config', 'user.email', 'synthetic@example.invalid'); git('config', 'user.name', 'Synthetic')
+            (root/'package.json').write_text('{}'); (root/'package-lock.json').write_text('{"lockfileVersion":3}')
+            (root/'docs').mkdir(); (root/'docs'/'excluded.txt').write_text('Historical evidence only')
+            git('add', '.'); git('commit', '-m', 'synthetic selected fetch')
+            commit = git('rev-parse', 'HEAD')
+            git('clone', '--bare', str(root), str(root/'upstream.git'))
+            package = git('rev-parse', 'HEAD:package.json')
+            evidence = git('rev-parse', 'HEAD:docs/excluded.txt')
+            for oid in [package, evidence]:
+                blob = root/'.git'/'objects'/oid[:2]/oid[2:]; blob.chmod(0o600); blob.unlink()
+            git('config', 'remote.origin.url', str(root/'upstream.git'))
+            git('config', 'remote.origin.promisor', 'true')
+            command = b.archive_command(str(root), commit, True, root/'view.git')
+            subprocess.check_output(command, stderr=subprocess.PIPE, timeout=10)
+            missing = subprocess.check_output(['git', '--git-dir', str(root/'view.git'), 'cat-file', '--batch-check'], input=(evidence+'\n').encode())
+            self.assertIn(b' missing', missing)
 
     def test_large_producer_stderr_does_not_deadlock_archive_stream(self):
         original = subprocess.Popen
