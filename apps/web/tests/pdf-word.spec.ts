@@ -59,7 +59,7 @@ for(const width of [1440,390])test(`partial result has explicit gaps and no prev
  await page.setViewportSize({width,height:960});await fixture(context,[job('partial')]);await page.goto(`/#/tools/pdf-word?conversion=${conversion}`);
  await expect(page.getByRole('heading',{name:'部分完成',exact:true})).toBeVisible();await expect(page.locator('.pdf-word-result')).toContainText('未完成页面：17');await expect(page.getByRole('button',{name:'下载部分工作稿',exact:true})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
- await page.screenshot({path:`../../evidence/pdf-word-billing-20261218/implementation-${width}.png`,fullPage:true});
+ await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`../../evidence/pdf-word-billing-20261218/implementation-${width}.png`,fullPage:true});
 });
 
 
@@ -68,9 +68,9 @@ for(const width of [1440,390])test(`insufficient balance shows exact full-docume
  const state=await fixture(context,[job()]);state.available='80';await page.goto(`/#/tools/pdf-word?conversion=${conversion}`);
  await expect(page.locator('[data-pdf-word-price]')).toContainText('还差 3200 积分');await expect(page.getByRole('button',{name:/开始全文转换/})).toBeDisabled();
  await expect(page.getByRole('link',{name:'前往充值',exact:true})).toHaveAttribute('href','#/account');expect(state.starts).toBe(0);
- await page.screenshot({path:`../../evidence/pdf-word-billing-20261218/insufficient-${width}.png`,fullPage:true});
+ await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`../../evidence/pdf-word-billing-20261218/insufficient-${width}.png`,fullPage:true});
  state.available='10000';await page.getByRole('button',{name:'刷新',exact:true}).click();await expect(page.getByRole('button',{name:/开始全文转换/})).toBeEnabled();
- await page.screenshot({path:`../../evidence/pdf-word-billing-20261218/quote-${width}.png`,fullPage:true});
+ await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`../../evidence/pdf-word-billing-20261218/quote-${width}.png`,fullPage:true});
  await page.getByRole('button',{name:/开始全文转换/}).click();await expect(page.locator('[data-pdf-word-price]')).toContainText('已冻结 3280 积分');expect(state.starts).toBe(1);
 });
 test('existing identical-file result skips upload and never creates another paid start',async({page,context})=>{
