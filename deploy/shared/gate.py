@@ -140,7 +140,8 @@ def ancestor(repo, before, after):
 
 
 def validate_snapshot(snapshot):
-    require(isinstance(snapshot, dict) and set(snapshot) == {"components", "config_sha256", "schema_sha256"},
+    required = {"components", "config_sha256", "schema_sha256"}
+    require(isinstance(snapshot, dict) and required <= set(snapshot) <= required | {"runtime_sha256"},
             "Snapshot must include components, config and database schema fingerprints")
     require(isinstance(snapshot["components"], dict) and snapshot["components"], "Empty component snapshot")
     for name, image in snapshot["components"].items():
@@ -149,6 +150,10 @@ def validate_snapshot(snapshot):
                 "Component must identify an immutable image ID: " + str(name))
     require(all(DIGEST.fullmatch(snapshot.get(k, "")) for k in ["config_sha256", "schema_sha256"]),
             "Invalid config/schema fingerprint")
+    if "runtime_sha256" in snapshot:
+        require(isinstance(snapshot["runtime_sha256"], dict) and snapshot["runtime_sha256"] and
+                set(snapshot["runtime_sha256"]) <= set(snapshot["components"]) and
+                all(DIGEST.fullmatch(v) for v in snapshot["runtime_sha256"].values()), "Invalid runtime file fingerprints")
 
 
 def validate_manifest(plan, state, policy):
@@ -168,6 +173,8 @@ def validate_manifest(plan, state, policy):
     validate_snapshot(plan["snapshot"])
     require(set(plan["snapshot"]["components"]) == set(state["snapshot"]["components"]),
             "Deployment must preserve the complete component inventory")
+    require(set(plan["snapshot"].get("runtime_sha256", {})) == set(state["snapshot"].get("runtime_sha256", {})),
+            "Runtime file protection inventory cannot be removed")
     prs = plan.get("included_prs")
     require(isinstance(prs, dict) and prs and all(re.fullmatch(r"[1-9][0-9]*", k) and SHA.fullmatch(v or "") for k, v in prs.items()),
             "Exact merged PR heads required")
@@ -326,6 +333,13 @@ class Gate:
                           "integration_commit": plan["integration_commit"], "integration_tree": plan["integration_tree"],
                           "component_sources": plan["component_sources"], "included_prs": plan["included_prs"],
                           "required_checks": plan["required_checks"], "snapshot": plan["snapshot"], "transaction_id": txid}
+            # Legacy adoption may have an exact immutable image plus only a base SHA and
+            # recorded overlays. Do not silently relabel unchanged mixed components.
+            next_state["component_provenance"] = {
+                name: state.get("component_provenance", {}).get(name, {"mode": "recorded-source", "commit": plan["component_sources"][name]})
+                if image == state["snapshot"]["components"][name] else
+                {"mode": "integrated-build", "commit": plan["integration_commit"], "tree": plan["integration_tree"], "manifest_sha256": digest(plan)}
+                for name, image in plan["snapshot"]["components"].items()}
             atomic_json(self.journal / (txid + ".json"), {"status": "passed", "manifest_sha256": digest(plan), "before": state, "after": next_state})
             atomic_json(self.state_path, next_state)
             self.pending_path.unlink()
@@ -417,8 +431,10 @@ def main(argv=None):
         result = {"status": "passed"}
     else:
         state = read_json(gate.state_path)
+        actual = gate.call("snapshot", {"transaction_id": "status"})
         result = {"environment": policy["environment"], "state_sha256": digest(state), "state": state,
-                  "pending": gate.pending_path.exists()}
+                  "pending": gate.pending_path.exists(), "runtime_matches_registry": actual == state["snapshot"],
+                  "actual_snapshot": actual}
     print(json.dumps(result, ensure_ascii=True))
 
 

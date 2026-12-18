@@ -130,6 +130,22 @@ class TransactionTests(unittest.TestCase):
         del self.f.plan["snapshot"]["components"]["api"]
         self.rejected("component inventory")
 
+    def test_runtime_file_protection_inventory_cannot_be_dropped(self):
+        self.f.state["snapshot"]["runtime_sha256"] = {"web": H}
+        self.f.plan["expected_state_sha256"] = gate.digest(self.f.state)
+        gate.atomic_json(self.f.policy["state_file"], self.f.state)
+        self.rejected("Runtime file protection")
+
+    def test_unchanged_mixed_provenance_is_not_relabelled_as_a_clean_build(self):
+        legacy = {"mode": "legacy-base-plus-overlays", "base_commit": A, "source_complete": False, "runtime_image": self.f.state["snapshot"]["components"]["api"]}
+        self.f.state["component_provenance"] = {"api": legacy}
+        self.f.plan["expected_state_sha256"] = gate.digest(self.f.state)
+        gate.atomic_json(self.f.policy["state_file"], self.f.state)
+        self.f.engine().deploy(self.f.plan)
+        result = gate.read_json(self.f.policy["state_file"])
+        self.assertEqual(result["component_provenance"]["api"], legacy)
+        self.assertEqual(result["component_provenance"]["web"]["mode"], "integrated-build")
+
     def test_mutable_image_tag_is_not_an_artifact_identity(self):
         self.f.plan["snapshot"]["components"]["web"] = "bondbuddy-web:latest"
         self.rejected("immutable image")
