@@ -583,7 +583,8 @@ export class ProjectQaWorkspace {
    location.hash=this.href({run:ack.run_id});
   }catch(error){
    if(!this.live())throw error;
-   if(error instanceof ApiError&&error.status>=400&&error.status<500&&noAcceptance.has(error.code)){
+   const formatRejected=pending.kind==='answer'&&error instanceof ApiError&&error.status===422&&error.code==='MATERIAL_FORMAT_UNSUPPORTED';
+   if(error instanceof ApiError&&error.status>=400&&error.status<500&&(formatRejected||noAcceptance.has(error.code))){
     if(pending.kind==='prepare'&&error.code==='PROJECT_RUN_ACTIVE'){
      // The upload already handed its exact source to this durable request. Keep
      // that handoff retryable when another project task temporarily owns the slot.
@@ -595,6 +596,10 @@ export class ProjectQaWorkspace {
     if(!finish.ok){this.paint();throw error;}
     this.pending=undefined;
     if(finish.foreign){const fresh=await this.read();if(!this.live())return;this.restore(fresh);this.scanJournal();}
+    if(formatRejected){
+     const notice=new UserFacingError('本次回答请求未受理。问题清单和募集说明书需为 Word 文档，请核对文件和当前募集书版本后重新开始。已保留材料和回答要求。');
+     this.message=notice.message;this.dialog?.close();this.paint();throw notice;
+    }
     if(error.code==='INPUT_REVISION_CONFLICT'||error.code==='INPUT_REQUIRED'){
      const fresh=await this.read();this.server=structuredClone(fresh);this.state!.runs=fresh.runs;this.state!.materials=fresh.materials;this.state!.prospectus=fresh.prospectus;this.conflict=fresh.revision!==this.state!.revision||!qaSameDraft(fresh.draft,this.state!.draft);
     }
