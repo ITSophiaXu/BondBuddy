@@ -93,7 +93,7 @@ export function readSourceFields(element: HTMLElement, material: Dto<'MaterialRe
     relation = previous?.relation && previous.relation !== 'same_issuer' ? previous.relation : null;
   const typeStillCurrent = previous?.update_confirmation?.target_market === target.market && previous?.update_confirmation?.target_offering === target.offering;
   const sameOffering = changedField === 'same_offering' ? radio('same_offering') === 'true'
-    : ['market','offering'].includes(changedField ?? '') || !typeStillCurrent ? null : previous?.update_confirmation?.same_offering ?? null;
+    : !typeStillCurrent || ['market','offering'].includes(changedField ?? '') && previous?.update_confirmation?.same_offering !== false ? null : previous?.update_confirmation?.same_offering ?? null;
   return completeConfirmedSourceType({ material_id: material.material_id, material_version: material.material_version, sha256: material.sha256,
     issuer_name: previous?.issuer_name ?? null, relation,
     market: market || null, offering: selectedOffering,
