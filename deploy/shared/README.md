@@ -57,7 +57,7 @@ JSON 使用 `schema_version: "bondbuddy-shared-deploy-v1"`。
 
 ## 管理员适配器契约
 
-适配器代码及配置由管理员安装，调用方 manifest 不得指定命令、脚本、Compose 路径或任意 Docker 参数。每次通过 stdin 接收 JSON：`transaction_id`、`manifest_sha256`、`manifest`、`before`；恢复时另有 `operation: rollback`。stdout 只返回单个 JSON。stderr/输出不向普通调用方转发，以免泄露私有配置。超时/失败会阻断；不得用固定 `passed` 占位程序上线。
+适配器代码及配置由管理员安装，调用方 manifest 不得指定命令、脚本、Compose 路径或任意 Docker 参数。每次通过 stdin 接收 JSON：`transaction_id`、`manifest_sha256`、`manifest`、`before`；恢复时另有 `operation: rollback`。stdout 只返回单个 JSON。stderr/输出不向普通调用方转发，以免泄露私有配置。超时/失败会阻断；不得用固定 `passed` 占位程序上线。全局锁已由引擎持有，适配器不得再次争用同一把锁；如保留角色锁，获取顺序固定为全局锁→角色锁，不能反向。
 
 | Hook | 必须实际完成并返回 |
 |---|---|

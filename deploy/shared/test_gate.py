@@ -291,6 +291,33 @@ class TransactionTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(gate.Rejected):
                 gate.verify_authorization(f.plan, f.policy)
 
+    def test_production_rechecks_withdrawn_approval_immediately_before_switch(self):
+        f = self.dir_fixture("production")
+        f.approve()
+        original = f.hook
+        def withdraw(policy, name, request):
+            result = original(policy, name, request)
+            if name == "drain":
+                (Path(f.policy["approvals_directory"]) / (gate.digest(f.plan) + ".json")).unlink()
+            return result
+        with self.assertRaisesRegex(gate.Rejected, "previous compatible"):
+            gate.Gate(f.policy, withdraw, lambda *args: None).deploy(f.plan)
+        self.assertNotIn("apply", f.calls)
+        self.assertEqual(f.actual, f.state["snapshot"])
+
+    def test_interrupted_rollback_commit_uses_rollback_health_context(self):
+        tx = "synthetic-completed-rollback"
+        state = {**self.f.state, "generation": 5, "transaction_id": tx}
+        gate.atomic_json(self.f.policy["state_file"], state)
+        gate.atomic_json(self.f.engine().pending_path, {"transaction_id": tx, "manifest": self.f.plan, "before": self.f.state})
+        original = self.f.hook
+        def old_health(policy, name, request):
+            if name in ("health", "resume"):
+                self.assertEqual(request.get("operation"), "rollback")
+            return original(policy, name, request)
+        result = gate.Gate(self.f.policy, old_health, lambda *args: None).recover()
+        self.assertEqual(result["status"], "committed_transaction_verified")
+
     def test_duplicate_json_keys_are_rejected(self):
         p = Path(self.temp.name) / "duplicate.json"
         p.write_text('{"environment":"test","environment":"production"}')
