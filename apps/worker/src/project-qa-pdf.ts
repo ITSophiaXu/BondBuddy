@@ -4,6 +4,8 @@ import {createHash} from 'node:crypto';
 import {Value} from '@sinclair/typebox/value';
 import {ProjectFileTextSchema,ProjectFileSpanSchema,type ProjectFileText} from '@bondbuddy/contracts';
 import type {PrivateBlobs} from '@bondbuddy/api/data';
+import {recognizePdfPage as recognizeQaPdfPage,validOcrReceipt as validReceipt} from './deepseek-ocr-client.js';
+export {recognizeQaPdfPage};
 
 const VERSION='qa-pdf-ocr-v1';
 const LIMIT=16*1024*1024;
@@ -16,7 +18,6 @@ const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
 const validSnapshot=(v:unknown,hash:string):v is ProjectFileText=>Value.Check(ProjectFileTextSchema,v)&&v.sha256===hash&&v.format==='pdf';
 function validPage(v:any,page:number):v is Page{return v?.version===VERSION&&v.page===page&&typeof v.needs_fallback==='boolean'&&typeof v.warning==='string'&&Array.isArray(v.spans)&&v.spans.length<=100000&&v.spans.every((s:unknown)=>Value.Check(ProjectFileSpanSchema,s));}
 function validIndex(v:any,hash:string):v is Index{return v?.version===VERSION&&Number.isInteger(v.page_count)&&v.page_count>0&&v.page_count<=1000&&validSnapshot(v.snapshot,hash)&&Array.isArray(v.pending_pages)&&v.pending_pages.length<=v.page_count&&new Set(v.pending_pages).size===v.pending_pages.length&&v.pending_pages.every((p:unknown)=>Number.isInteger(p)&&Number(p)>=1&&Number(p)<=v.page_count);}
-function validReceipt(value:any){return value&&!value.error&&value.object==='ocr.result'&&value.page_count===1&&Array.isArray(value.pages)&&value.pages.length===1&&value.pages[0].index===0&&typeof value.pages[0].text==='string'&&['stop','length'].includes(value.pages[0].finish_reason);}
 function remoteOrLocal(receipt:any,local:Page):Page{
  if(!validReceipt(receipt))throw Error('QA_OCR_CACHE_INVALID');
  const remote=qaRemotePage(receipt.pages[0].text,local.page,receipt.pages[0].finish_reason==='stop');
@@ -25,20 +26,6 @@ function remoteOrLocal(receipt:any,local:Page):Page{
  return remote;
 }
 
-/** Fixed official endpoint. A model/base-URL override cannot redirect the credential. */
-export async function recognizeQaPdfPage(bytes:Buffer,key:string,signal:AbortSignal|undefined,fetcher:typeof fetch=fetch){
- if(!bytes.length||bytes.length>100*1024*1024)throw Error('QA_OCR_INPUT_LIMIT');
- const form=new FormData();form.set('purpose','rich_layout_recognition');form.set('file',new Blob([new Uint8Array(bytes)],{type:'application/pdf'}),'page.pdf');
- const timeout=AbortSignal.timeout(180000);
- const response=await fetcher('https://api.deepseek.com/v1/tools/ocr',{method:'POST',headers:{Authorization:`Bearer ${key}`},body:form,redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout});
- if(!response.ok||!response.body)throw Error('QA_OCR_HTTP_FAILED');
- const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
- try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>LIMIT)throw Error('QA_OCR_RESPONSE_LIMIT');chunks.push(value);}}
- finally{await reader.cancel().catch(()=>{});}
- const value=JSON.parse(Buffer.concat(chunks).toString('utf8'));
- if(!validReceipt(value))throw Error('QA_OCR_RESPONSE_INVALID');
- return value as {id?:string;object:string;page_count:1;pages:Array<{index:0;text:string;finish_reason:'stop'|'length'}>;usage?:unknown};
-}
 function ocrHtmlText(html:string):string{
  return html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(entity,value:string)=>{
   const known:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};

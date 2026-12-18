@@ -1,4 +1,5 @@
 import {legacyUploadConverts} from '@bondbuddy/contracts';
+import {stageScannedPdf} from './pdf-word.js';
 import {prepareConvertedDocUpload,type NormalizedDoc} from './legacy-doc-conversion.js';
 import { Pool, type PoolClient } from 'pg';
 import { mkdir } from 'node:fs/promises';
@@ -203,6 +204,7 @@ export async function prepareStoredUpload(pool:Pool,blobs:PrivateBlobs,user:stri
     return result;
   }catch(error){
     const e=direct&&error instanceof Problem&&error.status===413?new Problem(422,'MATERIAL_CONTENT_MISMATCH','Stored bytes exceed the upload limit'):error;
+    if(e instanceof Problem&&e.uploadReason==='scanned_pdf')await stageScannedPdf(pool,blobs,user,id,uploadId,copy);
     if(direct&&version&&e instanceof Problem&&[415,422].includes(e.status))Object.assign(e,{rejectedUploadVersion:{key:u.object_key,etag:version.etag}});
     throw e;
   }finally{await discardSpool(copy);release();}

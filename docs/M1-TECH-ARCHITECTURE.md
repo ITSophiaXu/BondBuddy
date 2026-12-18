@@ -1,3 +1,5 @@
+> 2026-12-18：新增独立[PDF转Word下载工具](runbooks/pdf-word-tool.md)，按[用户决定](product-decisions/2026-12-18-pdf-word-download-tool.md)上传扫描件带入工具、异步转换、下载后本地核对，再从原材料入口上传；没有站内预览或OCR供应商同意步骤。新增0191及独立owner隔离任务/页表，官方OCR客户端与QA共用，逐页提交意图防止未知请求自动重发。部署开关默认关闭，不改变固定计价或每日累计使用政策；真实财报OCR验收和统一发布另行完成。
+
 > 2026-11-17：#994/#1324 续跑改用有界 `bb_continuation.status/checkpoint`，绑定实际输入、操作/双 Word 和 PDF 页内读取视图；CLI0.169 SessionStart 在首次、恢复和自动压缩后重新注入磁盘最新状态。游标仅为未核验执行记录，缺失/失效只触发定向核对；最终纯分页失败在业务完成后正常结束模型交宿主独立重建/渲染，全部质量门禁、预算与原 deadline 保持。无迁移或公共契约变化，详见[续跑与分页交接](verification/large-pdf-continuation-20261117.md)。
 
 > 2026-11-17：#994 候选选择性整合 #1339 / PR #1340 的预检交接：当前输入与操作快照经固定工具重新核对，且全部失败仅为 WORD_PAGE_COUNT_UNAVAILABLE 时，报告携带绑定 operations SHA 的 host_handoff；预检仍失败、退出码 1，模型先完成剩余业务再将真实分页交给宿主。完整初始指令、旧 pinned prompt 的运行时策略和压缩 handoff 同步约束。宿主独立重建双稿、真实渲染和70%篇幅门禁保持；交接不表示编制、质量或业务验收通过。

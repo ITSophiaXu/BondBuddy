@@ -14,6 +14,7 @@ export const BEHAVIOR_PAGES = {
   files: "项目文件",
   artifact: "成果查看",
   ocr: "OCR校对",
+  pdf_word: "PDF转Word",
   account: "我的账号",
   billing: "积分与支付",
   prices: "价格管理",
