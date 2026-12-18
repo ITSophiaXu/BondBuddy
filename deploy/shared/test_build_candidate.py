@@ -1,0 +1,58 @@
+"""Exercise untrusted archive boundaries and non-empty behavior evidence offline."""
+import importlib.util
+import io
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location('builder', Path(__file__).with_name('build_candidate.py'))
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+
+
+class BuilderTests(unittest.TestCase):
+    def unpack(self, name, kind=None, link=None):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / 'build.tar'
+            with tarfile.open(archive, 'w') as tar:
+                item = tarfile.TarInfo(name)
+                if kind:
+                    item.type = kind
+                    item.linkname = link or ''
+                    tar.addfile(item)
+                else:
+                    item.size = 4
+                    tar.addfile(item, io.BytesIO(b'code'))
+            b.safe_extract(archive, root / 'output', ['apps/web/dist'])
+            if not kind:
+                self.assertEqual((root / 'output' / name).read_bytes(), b'code')
+
+    def test_build_output_is_extracted_under_expected_prefix(self):
+        self.unpack('apps/web/dist/index.html')
+
+    def test_parent_traversal_absolute_and_other_component_outputs_are_rejected(self):
+        for name in ['apps/web/dist/../../../../escape', '/apps/web/dist/x', 'etc/sudoers', 'apps/api/dist/index.js']:
+            with self.subTest(name=name), self.assertRaises(b.g.Rejected):
+                self.unpack(name)
+
+    def test_link_cannot_escape_host_build_context(self):
+        with self.assertRaises((b.g.Rejected, tarfile.FilterError)):
+            self.unpack('apps/web/dist/escape', tarfile.SYMTYPE, '/etc')
+
+    def test_special_device_and_hardlink_are_rejected(self):
+        for kind in [tarfile.CHRTYPE, tarfile.FIFOTYPE, tarfile.LNKTYPE]:
+            with self.subTest(kind=kind), self.assertRaises(b.g.Rejected):
+                self.unpack('apps/web/dist/device', kind, '/etc/passwd')
+
+    def test_empty_skipped_failed_flaky_or_missing_browser_summaries_do_not_pass(self):
+        valid = {'expected': 12, 'unexpected': 0, 'flaky': 0, 'skipped': 0}
+        self.assertEqual(b.browser_check({'stats': valid}, 12)['tests'], 12)
+        for stats in [{}, {**valid, 'expected': 0}, {**valid, 'expected': True},
+                      *[{**valid, key: 1} for key in ['unexpected', 'flaky', 'skipped']]]:
+            with self.subTest(stats=stats), self.assertRaises(b.g.Rejected):
+                b.browser_check({'stats': stats}, 12)
+
+
+if __name__ == '__main__': unittest.main()
