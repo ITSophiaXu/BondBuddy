@@ -47,6 +47,19 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Synthetic HTTP behavior in real Chromium; no model, worker or credit calls
         working-directory: apps/web
-        run: >-
-          npx playwright test integrity-direct-start.spec.ts project-qa-single-start.spec.ts
-          --reporter=line
+        run: |
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/shared-direct-start.json" \
+            npx playwright test integrity-direct-start.spec.ts project-qa-single-start.spec.ts --reporter=line,json
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/shared-authoring-start.json" \
+            npx playwright test project-execution.spec.ts \
+            --grep 'commercial scope authoring|automatic authoring|double click and editing locks|M2 exact balance|M2 balance refresh|ready input saves' \
+            --reporter=line,json
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          for (const [file, minimum] of [['shared-direct-start.json', 12], ['shared-authoring-start.json', 9]]) {
+            const {stats} = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, file), 'utf8'));
+            if (!stats || stats.expected < minimum || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0)
+              throw new Error(`Functional preservation is incomplete: ${file} ${JSON.stringify(stats)}`);
+          }
+          NODE
