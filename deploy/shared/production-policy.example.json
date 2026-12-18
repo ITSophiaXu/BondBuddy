@@ -1,0 +1,22 @@
+{
+  "environment": "production",
+  "integration_ref": "refs/heads/master",
+  "repository": "/opt/bondbuddy-deploy/source",
+  "state_file": "/var/lib/bondbuddy-deploy/production/current.json",
+  "lock_file": "/var/lib/bondbuddy-deploy/production/deployment.lock",
+  "journal_directory": "/var/lib/bondbuddy-deploy/production/journal",
+  "approvals_directory": "/var/lib/bondbuddy-deploy/production/approvals",
+  "home_directory": "/root",
+  "required_checks": ["task-start-and-reservations", "retained-production-features", "prospectus-quality"],
+  "hook_timeout_seconds": 900,
+  "hooks": {
+    "snapshot": ["/opt/bondbuddy-deploy/adapters/production", "snapshot"],
+    "preflight": ["/opt/bondbuddy-deploy/adapters/production", "preflight"],
+    "backup": ["/opt/bondbuddy-deploy/adapters/production", "backup"],
+    "drain": ["/opt/bondbuddy-deploy/adapters/production", "drain"],
+    "apply": ["/opt/bondbuddy-deploy/adapters/production", "apply"],
+    "health": ["/opt/bondbuddy-deploy/adapters/production", "health"],
+    "rollback": ["/opt/bondbuddy-deploy/adapters/production", "rollback"],
+    "resume": ["/opt/bondbuddy-deploy/adapters/production", "resume"]
+  }
+}
