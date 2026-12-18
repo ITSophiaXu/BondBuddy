@@ -31,8 +31,9 @@ class BuilderTests(unittest.TestCase):
             git('config', 'remote.origin.url', str(root/'unavailable-origin'))
             git('config', 'remote.origin.promisor', 'true')
             command = b.archive_command(str(root), commit, True, root/'view.git')
-            result = subprocess.check_output(command, stderr=subprocess.PIPE, timeout=10)
-            with tarfile.open(fileobj=io.BytesIO(result)) as tar:
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
                 self.assertEqual(sorted(tar.getnames()), ['package-lock.json', 'package.json'])
 
     def test_only_selected_missing_blob_is_fetched_into_the_object_store(self):
@@ -53,7 +54,8 @@ class BuilderTests(unittest.TestCase):
             git('config', 'remote.origin.url', str(root/'upstream.git'))
             git('config', 'remote.origin.promisor', 'true')
             command = b.archive_command(str(root), commit, True, root/'view.git')
-            subprocess.check_output(command, stderr=subprocess.PIPE, timeout=10)
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
             missing = subprocess.check_output(['git', '--git-dir', str(root/'view.git'), 'cat-file', '--batch-check'], input=(evidence+'\n').encode())
             self.assertIn(b' missing', missing)
 

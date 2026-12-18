@@ -50,7 +50,7 @@ def archive_command(repo, commit, web_only, view):
     g.require(not view.exists(), "Archive object view must be new")
     a.execute(["git", "init", "--bare", str(view)])
     object_directory = a.execute(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"]).decode().strip()
-    (view / "objects" / "info" / "alternates").write_text(object_directory + "\n")
+    (view / "objects" / "info" / "alternates").write_bytes((object_directory + "\n").encode())
     statuses = a.execute(["git", "--git-dir", str(view), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
                          ("\n".join(ids) + "\n").encode()).decode().splitlines()
     g.require(len(statuses) == len(ids), "Incomplete source-object inventory")
