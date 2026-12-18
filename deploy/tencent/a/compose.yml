@@ -1,0 +1,139 @@
+name: bondbuddy-tencent-a
+x-log: &log
+  driver: json-file
+  options: {max-size: 50m, max-file: '5'}
+x-cos: &cos
+  BB_STORAGE_PROVIDER: cos
+  COS_BUCKET: ${COS_BUCKET:?set COS_BUCKET}
+  COS_REGION: ${COS_REGION:?set COS_REGION}
+  COS_ENDPOINT: ${COS_ENDPOINT:?set COS_ENDPOINT}
+  COS_SECRET_ID: ${COS_SECRET_ID:?set COS_SECRET_ID}
+  COS_SECRET_KEY: ${COS_SECRET_KEY:?set COS_SECRET_KEY}
+services:
+  # The sole business database runs on A; B connects through A's private IP.
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bondbuddy
+      POSTGRES_USER: bondbuddy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set database password}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ['${BB_DB_BIND_IP:?set A private IP}:5432:5432']
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U bondbuddy -d bondbuddy']
+      interval: 10s
+      retries: 12
+    logging: *log
+  api:
+    image: bondbuddy-t2-api:${BB_IMAGE_TAG:?set immutable image tag}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *cos
+      DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
+      BB_DIRECT_BLOB_UPLOADS: '0'
+      BB_RUN_RUNTIME_ENABLED: '1'
+      BB_READY_WORKER_GROUPS: authoring,general,review,parse
+      BB_DIRECT_DOCX_ENABLED: ${BB_DIRECT_DOCX_ENABLED:-0}
+      BB_DIRECT_DOCX_WORKER_GROUP: authoring
+      BB_ALLOWED_ORIGIN: ${BB_PUBLIC_ORIGIN:?set public HTTPS origin}
+      BB_UPLOAD_SPOOL_DIR: /var/lib/bondbuddy/upload-spool
+      BB_TRUSTED_PROXY_CIDR: ${BB_WEB_CIDR:?set Docker web IP CIDR}
+      BB_FILE_TEMPLATE_BUNDLE: /opt/bondbuddy/private-file-templates
+    volumes:
+      - uploadspool:/var/lib/bondbuddy/upload-spool
+      - ${BB_PAYMENT_SECRETS_DIR:?set private payment secrets directory}:/run/bondbuddy-payments:ro
+      - ${BB_FILE_TEMPLATE_HOST_DIR:?set private template directory}:/opt/bondbuddy/private-file-templates:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    networks: [backend]
+    tmpfs: [/tmp]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      retries: 12
+    logging: *log
+  parse-worker:
+    image: bondbuddy-t2-worker:${BB_IMAGE_TAG:?set immutable image tag}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *cos
+      DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
+      BB_WORKER_JOB_KINDS: parse
+      BB_WORKER_GROUP: parse
+      BB_WORKER_CONCURRENCY: '1'
+      BB_WORKER_INTERACTIVE_SLOTS: '0'
+      BB_WORKER_PARSE_SLOTS: '1'
+      BB_WORKER_LEASE_SECONDS: '120'
+      BB_PARSE_STAGING_DIR: /var/lib/bondbuddy/parse-staging
+      BB_UPLOAD_CONFIRMATION_ENABLED: '0'
+      BB_PLATFORM_PROBE_ENABLED: '0'
+    volumes: [parsestaging:/var/lib/bondbuddy/parse-staging]
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    networks: [backend]
+    tmpfs: [/tmp]
+    stop_grace_period: 30s
+    logging: *log
+  ops-scheduler:
+    image: bondbuddy-t2-worker:${BB_IMAGE_TAG:?set immutable image tag}
+    command: [node, apps/worker/dist/ops-scheduler.js]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *cos
+      DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
+      BB_LOG_ARCHIVE_ENABLED: '0'
+      BB_READY_WORKER_GROUPS: authoring,general,review,parse
+      BB_BLOB_BACKUP_ENABLED: '0'
+      BB_LOG_SINK_FILE: /var/lib/bb-logs/observability.ndjson
+    volumes: [logsink:/var/lib/bb-logs]
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    networks: [backend]
+    tmpfs: [/tmp]
+    logging: *log
+  web:
+    image: bondbuddy-t2-web:${BB_IMAGE_TAG:?set immutable image tag}
+    restart: unless-stopped
+    ports: ['80:8080', '443:8443']
+    volumes:
+      - ${BB_TLS_DIR:?set verified certificate directory}:/etc/bondbuddy/tls:ro
+    depends_on:
+      api: {condition: service_healthy}
+    networks:
+      backend: {ipv4_address: 10.233.0.10}
+    read_only: true
+    tmpfs: [/tmp, /var/cache/nginx]
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://127.0.0.1:8080/healthz']
+      interval: 10s
+      retries: 12
+    logging: *log
+  db-backup:
+    image: bondbuddy-t2-backup:${BB_IMAGE_TAG:?set immutable image tag}
+    restart: unless-stopped
+    environment:
+      <<: *cos
+      DATABASE_URL: ${DATABASE_URL:?set PostgreSQL 16 URL}
+      BB_DB_BACKUP_PREFIX: database/daily
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    networks: [backend]
+    tmpfs: [/tmp]
+    logging: *log
+volumes:
+  pgdata:
+  uploadspool:
+  parsestaging:
+  logsink:
+networks:
+  backend:
+    ipam: {config: [{subnet: 10.233.0.0/24}]}

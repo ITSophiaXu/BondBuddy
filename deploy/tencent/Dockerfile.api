@@ -1,0 +1,5 @@
+# syntax=docker/dockerfile:1.7
+# Built after the pinned Node 22 API target in deploy/m1/Dockerfile.
+ARG BASE_IMAGE=bondbuddy-t2-api-base:local
+FROM ${BASE_IMAGE}
+LABEL org.opencontainers.image.title="BondBuddy Tencent API"

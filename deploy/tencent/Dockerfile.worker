@@ -1,0 +1,6 @@
+# syntax=docker/dockerfile:1.7
+# The base target contains Node 22, Python 3.11, LibreOffice, chi_sim Tesseract,
+# and integrity-pinned Codex CLI 0.167.0. Keep it aligned with deploy/m1/Dockerfile.
+ARG BASE_IMAGE=bondbuddy-t2-worker-base:local
+FROM ${BASE_IMAGE}
+LABEL org.opencontainers.image.title="BondBuddy Tencent Worker"
