@@ -20,6 +20,18 @@ spec.loader.exec_module(a)
 g = a.g
 
 
+def source_paths(paths, web_only):
+    # Historical screenshots, customer sample PDFs and reference originals are not
+    # web build inputs. Keep all application code, styles, fixtures and metadata.
+    excluded = ("docs/", "evidence/", "tests/samples/", "apps/web/test-evidence/",
+                "apps/web/ux-evidence/", "knowledge/nafmii/originals/",
+                "knowledge/nafmii/official/", "knowledge/exchange-bonds/verification/")
+    result = [p for p in paths if not web_only or not p.startswith(excluded)]
+    g.require(result and len(result) <= 15000 and "package.json" in result and "package-lock.json" in result,
+              "Incomplete or oversized source context")
+    return result
+
+
 def safe_extract(archive, destination, prefixes):
     """A low-privilege build result is untrusted until bounded, data-filtered extraction."""
     with tarfile.open(archive) as tar:
@@ -92,7 +104,10 @@ def build(config, commit, services):
             a.execute(["docker", "start", name])
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
-            pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit], name)
+            paths = a.execute(["git", "-C", repo, "ls-tree", "-r", "--name-only", "-z", commit]).decode().rstrip("\0").split("\0")
+            selected_paths = source_paths(paths, set(services) == {"web"})
+            pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit, "--",
+                               *[":(literal)" + p for p in selected_paths]], name)
             pipe_to_container(None, name, compressed=archive_path)
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])
