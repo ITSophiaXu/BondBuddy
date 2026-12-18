@@ -1,0 +1,110 @@
+# BondBuddy 共享部署门禁
+
+适用于所有协作者及 AI，内测和正式环境分开维护版本与授权。
+
+本目录提供公共事务引擎、固定入口、旧发布脚本接入点和离线失败演练。**仓库代码存在不代表服务器已启用**：生产/测试的私有适配器、实际版本初始登记、分支保护与权限切换必须完成下方接入验收。示例配置中的 adapter 路径是接口约定，不是已安装程序；缺失时引擎拒绝发布，不降级执行手工命令。
+
+## 开发者和 AI 每次发布前
+
+1. 从最新 `development/v1.0.3` 建独立开发分支，完成开发 PR。内测固定集成分支是 `test/staging`；正式候选必须先按既定发布 PR 流程合入 `master`。`test/staging` 是可重现的累积候选，不是生产分支。
+2. 在干净的独立集成工作区 fetch 最新共享分支和 PR 的完整 head，通过三方 `git merge --no-ff` 集成。冲突逐段处理；不使用整份旧同名文件覆盖，不用 `checkout --theirs` 批量解决。再次合并最新共享 tip，经过检查后普通 push，**不允许 force-push**。受保护分支要求 PR 时，推独立集成分支并建面向该共享分支的 PR，检查通过后由合并队列/人员合并。
+3. 读取服务器 `bb-test-deploy status` 或 `bb-prod-deploy status`，保留其完整版本和 `state_sha256`，按固定集成 commit/tree 构建并验证实际组件产物。候选 manifest 包含全部组件镜像 ID、各组件 source commit、全部仍在测/已发布 PR 和功能回归 ID；不以 PR 最新 head、可变镜像 tag 或遗留 `current-version.json` 代替实际版本。
+4. 只通过 `sudo /usr/local/bin/bb-test-deploy deploy /path/to/manifest.json` 发起内测发布。正式仅已获该批授权的发布执行人可调用 `bb-prod-deploy`；新增入口不扩展正式权限。
+5. 已有他人先部署时，旧候选会被 generation/state/runtime 校验拒绝。重新读取状态、合并、构建验证，不能改数字冒充新候选。部署成功、自测通过、用户验收、允许生产发布分别登记。
+
+首次尚未有 `test/staging` 时，不直接从开发主线建空白测试站覆盖现有环境。先固定实际混合组件、重建累积源码、修复已知丢失功能、验证字节与行为，然后登记初始共享基线。2026-12-18 #2077 的历史仍在但功能退步，尤其不能作为“祖先关系已验证”的健康基线直接采纳。
+
+## 事务与门禁
+
+`gate.py deploy --policy <管理员配置> --manifest <候选>` 在服务器**同一把部署锁**内执行：
+
+- 验证环境、完整当前状态摘要和发布序号；实时 snapshot 必须与登记的全部组件/config/schema 指纹一致。
+- 从固定 BondBuddy origin 拉取环境指定分支；目标必须等于本次 fetched tip，tree 匹配，包含当前集成提交及新旧 PR 提交。生产分支是 `master`，不能直接把整个内测分支晋升到正式。
+- 管理员安装的 `preflight` 重新核对精确 commit/tree/manifest 的测试和产物证据，所有必需回归非空、全通过、无跳过/取消/TODO。已登记的 PR 和检查不能静默删除；更改/退休需要单独审核和管理员基线变更。
+- 验证备份 SHA、异地读回及隔离恢复凭据；关闭相关接单并检查全部受影响任务/解析/队列租约及外部进程。超时或无法确认安全时拒绝切换。
+- 持久化 pending 记录，复核运行版本未变化，调用受信 apply、health，再核对实际镜像/config/schema 与目标 manifest 完全一致，恢复接单，写 journal 和新版本。
+- 失败只调用密封的上一版本恢复适配器；不自动恢复旧数据库。恢复不能验证时保留 pending、保持接单关闭，拒绝继续发布。进程中断使用 `recover`，不会把已经提交成功的事务误回滚，也不允许恢复覆盖更晚的登记。
+
+Git 祖先与 PR 标签只是历史证据。后续正常提交仍可能把旧代码放回来，因此行为回归是独立的必需项。`/ready` 也不证明开始交互、扩展取证、上传转换和原稿选择功能保留。#2077 的合成 Chromium 测试已列入公共 workflow；其他已保留功能由对应环境的 required_checks 和适配器登记补齐，不能假称这些都已自动覆盖。
+
+## Manifest 和初始状态格式
+
+JSON 使用 `schema_version: "bondbuddy-shared-deploy-v1"`。
+
+初始状态由管理员核对实际容器和代码后登记，字段为：
+
+```json
+{
+  "schema_version": "bondbuddy-shared-deploy-v1",
+  "environment": "test",
+  "generation": 1,
+  "integration_commit": "完整40位SHA",
+  "integration_tree": "完整40位tree",
+  "component_sources": {"web": "完整40位源码SHA", "api": "完整40位源码SHA"},
+  "included_prs": {"2077": "已合入的完整PR head"},
+  "required_checks": ["task-start-and-reservations", "retained-staging-features", "prospectus-quality"],
+  "snapshot": {
+    "components": {"web": "sha256:64位实际镜像ID", "api": "sha256:64位实际镜像ID"},
+    "config_sha256": "64位实际生效配置摘要",
+    "schema_sha256": "64位完整迁移清单摘要"
+  }
+}
+```
+
+候选保留 `schema_version/environment/included_prs/required_checks/component_sources/snapshot`，增加：`integration_ref`、`integration_commit`、`integration_tree`、`expected_generation`、`expected_state_sha256`。后两个取自 status；snapshot 是计划切换后的**全部**组件/config/schema。没变化的镜像不能改写 source；更新的组件必须从固定集成 commit 构建。真实状态含哪些组件就列全哪些，不能照抄上面的两个示意组件。
+
+摘要统一使用 `gate.digest(value)`：JSON key 排序、ASCII 转义、无多余空白的 UTF-8 SHA256，不使用文件排版作为状态摘要。
+
+## 管理员适配器契约
+
+适配器代码及配置由管理员安装，调用方 manifest 不得指定命令、脚本、Compose 路径或任意 Docker 参数。每次通过 stdin 接收 JSON：`transaction_id`、`manifest_sha256`、`manifest`、`before`；恢复时另有 `operation: rollback`。stdout 只返回单个 JSON。stderr/输出不向普通调用方转发，以免泄露私有配置。超时/失败会阻断；不得用固定 `passed` 占位程序上线。
+
+| Hook | 必须实际完成并返回 |
+|---|---|
+| snapshot | 实际运行的全组件不可变 image ID，生效配置 SHA、完整 schema/迁移清单 SHA；格式即 snapshot，不能只回显 manifest 或读取遗留标签 |
+| preflight | 从精确候选运行/验证已有质量门禁与功能回归，核对镜像/产物字节来自该 tree；返回下述完整 receipt。构建及候选测试使用低权限隔离身份，不以 root 执行候选任意脚本 |
+| backup | 实际备份并验证异地副本及隔离恢复；返回 status=passed、backup_sha256、off_host_verified=true、restore_verified=true |
+| drain | 关闭新增工作入口，检查受影响的运行、排队、解析及外部执行；无法确认时失败。单次 active_runs=0 不足够 |
+| apply | 只应用已声明组件/配置及审核迁移，保留其余运行设置；复用当前环境既有发布器，返回 status=passed |
+| health | 验证 ready、相关 worker 与不收费的实际功能冒烟；恢复时检查旧运行版本。返回 status=passed |
+| rollback | 先判断 DB/对象身份兼容，只恢复密封的上一组件/配置；不覆盖新业务数据。不能安全恢复则失败并保持接单关闭 |
+| resume | 确认对应健康版本后恢复接单；返回 status=passed。必须幂等 |
+
+preflight receipt 包含 `status: passed`、相同的 `integration_commit/integration_tree/manifest_sha256` 和 `checks` 数组。每项必须包含 `id/status/tests/passed/failed/skipped/cancelled/todo/evidence_sha256`；tests 为正整数，passed=tests，其余计数均0。JSON“通过”本身不是可信凭据，**受信适配器必须核对原始测试日志、产物及已有质量 receipt**，不能接受上传者自填通过。
+
+真实 DeepSeek 不由此工具自动调用；质量证据缺失则失败。用户对本次模型范围/费用及生产批次的授权，仍走现有流程。不能为满足新门禁伪造通过、扩大旧授权或自动请求充值。
+
+## 正式批次授权
+
+生产还需管理员私有 approvals 目录中 `<manifest_sha256>.json`：
+
+```json
+{
+  "status": "approved",
+  "environment": "production",
+  "manifest_sha256": "本批完整manifest摘要",
+  "integration_commit": "本批已合master的固定SHA",
+  "user_authorization_reference": "用户验收与本批上线明确授权的私有记录引用",
+  "expires_at": "带时区的实际有效截止时间"
+}
+```
+
+该文件由原有正式管理员根据真实授权制作，不能由候选自动生成，也不能提交私有授权材料到 Git。换 commit、产物、基线或 manifest 后旧授权不适用。该门禁是额外的批次核对，不替代原质量、用户验收和发布 chat 职责。
+
+## 服务器接入与权限切换
+
+1. 先测试再正式，均先只读盘点：实际组件/镜像、源码、迁移、私有配置摘要、运行任务和现用发布/回退路径。生产的多角色/多主机适配器须在**一个协调器和同一部署锁**下统筹；不能两台各有一份独立“当前版本”。跨机受信调用需安装对应事务核验，不用传一个可自填环境变量当授权。
+2. 完成并测试当前环境全部真实适配器，复用既有备份、质量和角色发布安全机制。验证普通成功、候选过期、漏 PR、同文件行为回退、任务未排空、健康失败及 DB 不兼容恢复。没有这些适配器/证据，不启用正式入口。
+3. 管理员安装 gate.py 到 `/opt/bondbuddy-deploy/`、固定 launcher 到 `/usr/local/bin/`，从 example 单独制作私有 policy；所有配置/状态/审批及父目录 root 管理、不可被部署账号替换。状态/日志600，私有目录700，程序755。`entry-policy.json` 是本机 policy 的独立 root 文件，不能是用户可改链接。
+4. 在独立集成 PR 审核并初始化正确的 `test/staging`，为它和 `master` 开启禁止 force-push/删除、要求更新到最新 base 和必需 CI 检查。门禁文件采用 CODEOWNERS 审核时，先确认至少两位授权维护者及作者不能自审的安排，避免 owner 自己的 PR 无人能批。保留现有保护，不盲目替换。GitHub 设置必须回读确认；本 PR 不宣称规则已启用。
+5. 先验证新入口及 SSH/只读状态日志可用，再按本次具体授权收紧日常部署账号 sudo；只保留固定 launcher，检查 docker/lxd/可写发布脚本等旁路。保留 owner 应急管理。当前无限 sudo 未收回时，不能声称技术上不可绕过。
+6. 已接入服务器的旧 deploy.sh/deploy-role.sh/rollback.sh 看到固定 `/etc/bondbuddy-deploy/entry-policy.json` 后，只接受 gate 密封的对应 apply/rollback 事务；该检查没有环境变量开关。未接入的本地/历史环境保持兼容，但 AGENTS 要求停止手工共享发布、先接入，不能把兼容模式称为已受控。
+7. 接入公共规则需要发布 PR 合入并让各工作区 fetch 最新 AGENTS；不会即时更新其他已运行 AI。没有明确授权，不自动给其他人或其他 chat 发消息。
+
+## 本地验证
+
+```text
+python3 -m unittest discover -s deploy/shared -p test_gate.py -v
+```
+
+演练使用合成 hook、临时 Git 仓库及真实跨进程锁。它验证门禁自身的状态、拒绝及恢复行为，不代表云端适配器、真实模型质量、用户验收或生产接入已通过。公共 workflow 另用合成 HTTP 在真实 Chromium 保护 #2077 页面行为，无真实 worker/模型/积分调用。
