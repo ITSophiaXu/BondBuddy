@@ -33,6 +33,34 @@ def source_paths(paths, web_only):
     return result
 
 
+def archive_command(repo, commit, web_only):
+    raw = a.execute(["git", "-C", repo, "ls-tree", "-r", "-z", commit])
+    objects = {}
+    for row in raw.rstrip(b"\0").split(b"\0"):
+        header, path = row.split(b"\t", 1)
+        mode, kind, oid = header.decode().split()
+        g.require(kind == "blob" and g.SHA.fullmatch(oid), "Submodules require separate source review")
+        objects[path.decode()] = oid
+    paths = source_paths(list(objects), web_only)
+    ids = sorted({objects[path] for path in paths})
+    # git archive otherwise prefetches EVERY blob before applying its pathspec.
+    # Query without lazy fetching, fetch only selected missing blobs, then disable
+    # proactive archive fetching for this invocation (repository config is intact).
+    statuses = a.execute(["git", "-c", "remote.origin.promisor=false", "-C", repo, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                         ("\n".join(ids) + "\n").encode()).decode().splitlines()
+    g.require(len(statuses) == len(ids), "Incomplete source-object inventory")
+    missing = []
+    for oid, row in zip(ids, statuses):
+        actual, kind = row.split()
+        g.require(actual == oid and kind in ("blob", "missing"), "Unexpected source object")
+        if kind == "missing": missing.append(oid)
+    if missing:
+        a.execute(["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin", "--stdin"],
+                  ("\n".join(missing) + "\n").encode(), timeout=300)
+    return ["git", "-c", "remote.origin.promisor=false", "-C", repo, "archive", "--format=tar", commit, "--",
+            *[":(literal)" + path for path in paths]]
+
+
 def safe_extract(archive, destination, prefixes):
     """A low-privilege build result is untrusted until bounded, data-filtered extraction."""
     with tarfile.open(archive) as tar:
@@ -106,10 +134,7 @@ def build(config, commit, services):
             a.execute(["docker", "start", name])
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
-            paths = a.execute(["git", "-C", repo, "ls-tree", "-r", "--name-only", "-z", commit]).decode().rstrip("\0").split("\0")
-            selected_paths = source_paths(paths, set(services) == {"web"})
-            pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit, "--",
-                               *[":(literal)" + p for p in selected_paths]], name)
+            pipe_to_container(archive_command(repo, commit, set(services) == {"web"}), name)
             pipe_to_container(None, name, compressed=archive_path)
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])

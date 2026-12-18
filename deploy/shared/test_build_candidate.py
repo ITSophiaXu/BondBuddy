@@ -15,6 +15,26 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_partial_clone_archive_does_not_fetch_excluded_missing_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode().strip()
+            git('init'); git('config', 'user.email', 'synthetic@example.invalid'); git('config', 'user.name', 'Synthetic')
+            (root/'package.json').write_text('{}'); (root/'package-lock.json').write_text('{"lockfileVersion":3}')
+            (root/'docs').mkdir(); (root/'docs'/'excluded.txt').write_text('Historical evidence only')
+            git('add', '.'); git('commit', '-m', 'synthetic context')
+            commit = git('rev-parse', 'HEAD')
+            oid = git('rev-parse', 'HEAD:docs/excluded.txt')
+            blob = root/'.git'/'objects'/oid[:2]/oid[2:]
+            blob.chmod(0o600); blob.unlink()
+            git('config', 'remote.origin.url', str(root/'unavailable-origin'))
+            git('config', 'remote.origin.promisor', 'true')
+            command = b.archive_command(str(root), commit, True)
+            result = subprocess.check_output(command, stderr=subprocess.PIPE, timeout=10)
+            with tarfile.open(fileobj=io.BytesIO(result)) as tar:
+                self.assertEqual(sorted(tar.getnames()), ['package-lock.json', 'package.json'])
+
     def test_large_producer_stderr_does_not_deadlock_archive_stream(self):
         original = subprocess.Popen
         def launch(args, **kwargs):
