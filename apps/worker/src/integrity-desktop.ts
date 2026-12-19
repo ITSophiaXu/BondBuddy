@@ -7,6 +7,14 @@ import type {Page} from 'playwright';
 
 const exec = promisify(execFile);
 const screen = {width:1440,height:1000};
+const activeDisplays = new Set<number>();
+function allocateDisplay():number{
+ for(let i=0;i<64;i++){
+  const n=randomInt(1000,60000);
+  if(!activeDisplays.has(n)){activeDisplays.add(n);return n;}
+ }
+ throw Error('INTEGRITY_DISPLAY_UNAVAILABLE');
+}
 // Configure native XFCE plugins, rather than painting a toolbar into the evidence.
 // A single, always-visible light taskbar reserves the bottom 48 pixels for itself.
 const panelConfiguration = `<?xml version="1.0" encoding="UTF-8"?>
@@ -97,15 +105,15 @@ export async function startIntegrityDesktop(directory:string,base:NodeJS.Process
 }
 async function startDesktopAttempt(directory:string, base:NodeJS.ProcessEnv):Promise<IntegrityDesktop>{
  if(process.platform!=='linux')throw Error('INTEGRITY_DESKTOP_REQUIRES_LINUX');
- const display=':'+randomInt(1000,60000), authority=join(directory,'Xauthority');
+ const displayNum=allocateDisplay(), display=':'+displayNum, authority=join(directory,'Xauthority');
  const env:NodeJS.ProcessEnv={...base,HOME:directory,DISPLAY:display,XAUTHORITY:authority,TZ:'Asia/Shanghai',GTK_THEME:'Adwaita',XDG_CONFIG_HOME:join(directory,'.config'),XDG_RUNTIME_DIR:join(directory,'runtime')};
  const children:ChildProcess[]=[];
  const start=(file:string,args:string[],output=false)=>{const p=spawn(file,args,{env,detached:true,stdio:output?['ignore','pipe','ignore']:'ignore'});p.on('error',()=>{});children.push(p);return p;};
  const kill=(p:ChildProcess,signal:NodeJS.Signals)=>{try{if(p.pid)process.kill(-p.pid,signal);}catch{/* Already closed. */}};
- const close=async()=>{for(const p of children.reverse()){
+ const close=async()=>{try{for(const p of children.reverse()){
   if(p.exitCode!==null||p.signalCode!==null){kill(p,'SIGTERM');continue;}
   await new Promise<void>(resolve=>{const timer=setTimeout(()=>{kill(p,'SIGKILL');resolve();},2000);p.once('exit',()=>{clearTimeout(timer);resolve();});kill(p,'SIGTERM');});
- }};
+ }}finally{activeDisplays.delete(displayNum);}};
  try{
   await writeFile(authority,'',{mode:0o600});
   await mkdir(env.XDG_RUNTIME_DIR!,{mode:0o700});
