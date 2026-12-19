@@ -23,7 +23,7 @@ sudo /usr/local/bin/bb-test-deploy logs controller
 
 ## CI 构建产物与快速内测更新
 
-启用测试专用 ci_candidates_required 后，合并前 CI 编译全部应用并执行门禁和21项 Chromium 合成回归；test/staging 的最终合并提交再次经 CI 检查后，输出绑定 commit/tree/依赖摘要的运行包。两个检查都通过才由独立上传 job 发送到专用 forced-SSH 数据入口。该身份没有 shell、端口转发或应用部署权限；开发者原来的 sudo 权限不变。
+启用测试专用 ci_candidates_required 后，合并前 CI 编译全部应用并执行门禁和21项 Chromium 合成回归；test/staging 的最终合并提交再次经 CI 检查后，输出绑定 commit/tree/依赖摘要的运行包。两个检查都通过才由独立上传 job 发送到专用 forced-SSH 数据入口。包使用稳定tar和受限rsync做块增量传送，完整文件仍经SHA校验及root私密快照封存；不会在每次普通代码更新中重传约95MB未变知识库。该身份只有固定暂存目录的受限写入和固定导入命令，没有 shell、端口转发或应用部署权限；开发者原来的 sudo 权限不变。
 
 CI 完成后仍使用 bb-test-deploy update worker 等入口。测试机校验精确版本和包摘要，复用编译及浏览器回归产物，保留约两秒的本机控制器自测、当前版本/运行文件校验、同一部署锁、备份、排空、切换、就绪等待与恢复。CI 包未到、其他 commit/tree、依赖变化、报告失败/跳过或文件被修改时会明确拒绝；不静默把检查当作通过，也不转为需要所有者签发凭据。
 

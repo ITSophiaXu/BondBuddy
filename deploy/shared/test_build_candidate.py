@@ -15,6 +15,18 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_wait_for_ci_policy_message_remains_developer_readable_across_modules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config={"environment":"test","deployment_mode":"merged-test","ci_candidates_required":True,
+                    "allowed_services":["worker"],"private_directory":temporary,"repository":"fixed",
+                    "toolchain_metadata":"/fixed/toolchain.json"}
+            message="Merged test CI package is not ready; wait for Shared deployment safeguards"
+            meta={"platform":"linux","arch":"x64","package_lock_sha256":"c"*64}
+            with patch.object(b.a,"Adapter"), patch.object(b,"execute",return_value=("b"*40).encode()), patch.object(b.g,"read_json",return_value=meta), patch.object(b.ci,"load",side_effect=b.ci.g.Rejected(message)):
+                with self.assertRaisesRegex(b.g.Rejected,"wait for Shared"):
+                    b.build(config,"a"*40,["worker"])
+            self.assertIn(message.encode(),(Path(temporary)/"build-logs/latest.log").read_bytes())
+
     def test_ci_runtime_reuse_does_not_run_npm_archive_or_browser_again(self):
         from types import SimpleNamespace
         import json
@@ -30,9 +42,9 @@ class BuilderTests(unittest.TestCase):
                     path.mkdir(parents=True, exist_ok=True)
             for name in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
                 path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"compiled")
-            with tarfile.open(payload/"runtime.tar.gz","w:gz") as archive:
+            with tarfile.open(payload/"runtime.tar","w") as archive:
                 for name in b.ci.PREFIXES:archive.add(source/name,arcname=name)
-            meta={"run_id":"123","package_lock_sha256":b.a.sha(b"{}"),"files":{"runtime.tar.gz":b.ci.sha(payload/"runtime.tar.gz")}}
+            meta={"run_id":"123","package_lock_sha256":b.a.sha(b"{}"),"files":{"runtime.tar":b.ci.sha(payload/"runtime.tar")}}
             candidate={"directory":payload,"metadata":meta,"checks":[b.browser_check({"stats":{"expected":21,"unexpected":0,"flaky":0,"skipped":0}},21)]}
             adapter=SimpleNamespace(images=lambda:{"worker":{"image":"sha256:"+"1"*64}})
             with patch.object(b,"package_image",return_value=("sha256:"+"2"*64,"3"*64)) as package, patch.object(b,"build_step") as compile_step, patch.object(b,"archive_command") as archive:

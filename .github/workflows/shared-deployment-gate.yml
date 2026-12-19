@@ -91,7 +91,7 @@ jobs:
           name: merged-test-runtime-${{ github.sha }}
           path: ${{ runner.temp }}/test-candidate/
           retention-days: 7
-          compression-level: 0
+          compression-level: 6
 
   publish-test-candidate:
     if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
@@ -125,8 +125,11 @@ jobs:
           printf '%s\n' "$CI_UPLOAD_KEY" > "$RUNNER_TEMP/ci-ssh/key"
           printf '%s\n' "$CI_UPLOAD_KNOWN_HOSTS" > "$RUNNER_TEMP/ci-ssh/known_hosts"
           trap 'rm -f "$RUNNER_TEMP/ci-ssh/key"' EXIT
-          tar -cf - -C candidate candidate.json runtime.tar.gz direct.json authoring.json |
-            ssh -T -i "$RUNNER_TEMP/ci-ssh/key" \
-              -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-              -o UserKnownHostsFile="$RUNNER_TEMP/ci-ssh/known_hosts" -o ConnectTimeout=20 \
-              "bb-ci-upload@$CI_UPLOAD_HOST"
+          export RSYNC_RSH="ssh -T -i $RUNNER_TEMP/ci-ssh/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/ci-ssh/known_hosts -o ConnectTimeout=20"
+          rsync -tz --checksum --inplace --stats --timeout=120 \
+            candidate/candidate.json candidate/runtime.tar candidate/direct.json candidate/authoring.json \
+            "bb-ci-upload@$CI_UPLOAD_HOST:."
+          ssh -T -i "$RUNNER_TEMP/ci-ssh/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/ci-ssh/known_hosts" -o ConnectTimeout=20 \
+            "bb-ci-upload@$CI_UPLOAD_HOST" import-candidate
