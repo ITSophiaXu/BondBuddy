@@ -63,10 +63,25 @@ def pipe_to_container(command, container, compressed=None):
             if process and process.poll() is None: process.kill()
 
 
+def build_step(args, log_path, timeout):
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=timeout)
+        output = result.stdout + result.stderr
+        passed = result.returncode == 0
+    except subprocess.TimeoutExpired as error:
+        output = (error.stdout or b"") + (error.stderr or b"") + b"\nBuild step timed out.\n"
+        passed = False
+    with log_path.open("ab") as stream:
+        stream.write(output)
+    g.require(passed, "Build or regression check failed; run bb-test-deploy logs build")
+    return output
+
+
 def build(config, commit, services):
     adapter = a.Adapter(config)
     g.require(g.SHA.fullmatch(commit) and services and set(services) <= set(config["allowed_services"]), "Invalid build scope")
-    g.require(set(services) <= set(config.get("verified_source_services", [])), "Legacy source reconciliation is not complete for these components")
+    if not a.self_service(config):
+        g.require(set(services) <= set(config.get("verified_source_services", [])), "Legacy source reconciliation is not complete for these components")
     repo = config["repository"]
     tree = g.git(repo, "rev-parse", commit + "^{tree}")
     meta = g.read_json(config["toolchain_metadata"])
@@ -86,6 +101,10 @@ def build(config, commit, services):
                "--user", "0", "-e", "NODE_ENV=development", "-e", "CI=1", "-e", "HOME=/tmp/bb-build-home",
                "--entrypoint", "/bin/sleep", image, "infinity"])
     private = Path(config["private_directory"])
+    log_dir = private / "build-logs"
+    log_dir.mkdir(mode=0o700, exist_ok=True)
+    log_path = log_dir / "latest.log"
+    a.atomic_bytes(log_path, ("Merged test build " + commit + "\n").encode())
     with tempfile.TemporaryDirectory(prefix="build-", dir=private) as temporary:
         temporary = Path(temporary)
         try:
@@ -98,12 +117,12 @@ def build(config, commit, services):
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])
             # Only the following fixed commands run candidate scripts, as an unprivileged user
             # inside a networkless, secret-free, resource-limited disposable container.
-            log = a.execute(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", "cd /app && npm run build"], timeout=900)
+            log = build_step(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", "cd /app && npm run build"], log_path, timeout=900)
             command = ("cd /app/apps/web && PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/bb-reports/start.json "
                        "../../node_modules/.bin/playwright test integrity-direct-start.spec.ts project-qa-single-start.spec.ts --reporter=json && "
                        "PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/bb-reports/authoring.json ../../node_modules/.bin/playwright test project-execution.spec.ts "
                        "--grep 'commercial scope authoring|automatic authoring|double click and editing locks|M2 exact balance|M2 balance refresh|ready input saves' --reporter=json")
-            log += a.execute(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", command], timeout=600)
+            log += build_step(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", command], log_path, timeout=600)
             reports = []
             for report, minimum in [("start", 12), ("authoring", 9)]:
                 value = json.loads(a.execute(["docker", "exec", name, "cat", "/tmp/bb-reports/" + report + ".json"]))
@@ -159,6 +178,8 @@ def build(config, commit, services):
             g.atomic_json(private / "artifacts" / (commit + ".json"), record)
             return record
         finally:
+            if log_path.exists():
+                a.atomic_bytes(log_dir / (commit + ".log"), log_path.read_bytes())
             subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
 
 

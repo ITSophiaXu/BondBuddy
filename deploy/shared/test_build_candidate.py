@@ -5,6 +5,9 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import subprocess
+import sys
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('builder', Path(__file__).with_name('build_candidate.py'))
 b = importlib.util.module_from_spec(spec)
@@ -12,6 +15,91 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_failed_build_output_is_available_to_developer_without_admin(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temporary:
+            log=Path(temporary)/'build.log'
+            result=SimpleNamespace(returncode=1,stdout=b'compiling\n',stderr=b'synthetic type error\n')
+            with patch.object(b.subprocess,'run',return_value=result), self.assertRaisesRegex(b.g.Rejected,'logs build'):
+                b.build_step(['fixed-build'],log,10)
+            self.assertIn(b'synthetic type error',log.read_bytes())
+
+    def test_build_timeout_preserves_diagnostics(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            log=Path(temporary)/'build.log'
+            with patch.object(b.subprocess,'run',side_effect=subprocess.TimeoutExpired(['fixed'],10,output=b'partial output')), self.assertRaises(b.g.Rejected):
+                b.build_step(['fixed'],log,10)
+            self.assertIn(b'partial output',log.read_bytes())
+            self.assertIn(b'timed out',log.read_bytes())
+
+    def test_partial_clone_archive_does_not_fetch_excluded_missing_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode().strip()
+            git('init'); git('config', 'user.email', 'synthetic@example.invalid'); git('config', 'user.name', 'Synthetic')
+            (root/'package.json').write_text('{}'); (root/'package-lock.json').write_text('{"lockfileVersion":3}')
+            (root/'docs').mkdir(); (root/'docs'/'excluded.txt').write_text('Historical evidence only')
+            git('add', '.'); git('commit', '-m', 'synthetic context')
+            commit = git('rev-parse', 'HEAD')
+            oid = git('rev-parse', 'HEAD:docs/excluded.txt')
+            blob = root/'.git'/'objects'/oid[:2]/oid[2:]
+            blob.chmod(0o600); blob.unlink()
+            git('config', 'remote.origin.url', str(root/'unavailable-origin'))
+            git('config', 'remote.origin.promisor', 'true')
+            command = b.archive_command(str(root), commit, True, root/'view.git')
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
+                self.assertEqual(sorted(tar.getnames()), ['package-lock.json', 'package.json'])
+
+    def test_only_selected_missing_blob_is_fetched_into_the_object_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode().strip()
+            git('init'); git('config', 'user.email', 'synthetic@example.invalid'); git('config', 'user.name', 'Synthetic')
+            (root/'package.json').write_text('{}'); (root/'package-lock.json').write_text('{"lockfileVersion":3}')
+            (root/'docs').mkdir(); (root/'docs'/'excluded.txt').write_text('Historical evidence only')
+            git('add', '.'); git('commit', '-m', 'synthetic selected fetch')
+            commit = git('rev-parse', 'HEAD')
+            git('clone', '--bare', str(root), str(root/'upstream.git'))
+            package = git('rev-parse', 'HEAD:package.json')
+            evidence = git('rev-parse', 'HEAD:docs/excluded.txt')
+            for oid in [package, evidence]:
+                blob = root/'.git'/'objects'/oid[:2]/oid[2:]; blob.chmod(0o600); blob.unlink()
+            git('config', 'remote.origin.url', str(root/'upstream.git'))
+            git('config', 'remote.origin.promisor', 'true')
+            command = b.archive_command(str(root), commit, True, root/'view.git')
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            missing = subprocess.check_output(['git', '--git-dir', str(root/'view.git'), 'cat-file', '--batch-check'], input=(evidence+'\n').encode())
+            self.assertIn(b' missing', missing)
+
+    def test_large_producer_stderr_does_not_deadlock_archive_stream(self):
+        original = subprocess.Popen
+        def launch(args, **kwargs):
+            if args[0] == 'docker':
+                args = [sys.executable, '-c', "import sys; assert sys.stdin.buffer.read()==b'x'*1048576"]
+            return original(args, **kwargs)
+        with patch.object(b.subprocess, 'Popen', side_effect=launch):
+            b.pipe_to_container([sys.executable, '-c', "import sys; sys.stderr.buffer.write(b'e'*1048576); sys.stdout.buffer.write(b'x'*1048576)"], 'synthetic')
+
+    def test_web_context_keeps_code_styles_extension_and_behavior_fixtures(self):
+        code = ['package.json', 'package-lock.json', 'apps/web/src/main.ts',
+                'apps/web/tests/integrity-direct-start.spec.ts', 'apps/browser-extension/background.js',
+                'packages/contracts/src/index.ts', 'product-prototype/public/styles.css',
+                'apps/worker/src/stage.ts', 'knowledge/nafmii/drafts/policy.json']
+        archives = ['docs/old.pdf', 'evidence/screenshot.png', 'tests/samples/customer.pdf',
+                    'apps/web/test-evidence/old.png', 'apps/web/ux-evidence/old.webm',
+                    'knowledge/nafmii/originals/reference.pdf']
+        self.assertEqual(b.source_paths(code + archives, True), code)
+        self.assertEqual(b.source_paths(code + archives, False), code + archives)
+
+    def test_incomplete_source_context_is_rejected(self):
+        for paths in [[], ['apps/web/src/main.ts'], ['package.json']]:
+            with self.assertRaises(b.g.Rejected): b.source_paths(paths, True)
+
     def unpack(self, name, kind=None, link=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
