@@ -1,5 +1,5 @@
 import {test,expect,type BrowserContext,type Route} from '@playwright/test';
-import {fixtureJson,serveBehaviorTelemetry} from './billing-fixture-wire';
+import {fixtureJson} from './billing-fixture-wire';
 import type {PdfWordJob} from '@bondbuddy/contracts';
 const origin=process.env.BB_E2E_BASE_URL??'http://127.0.0.1:5173';
 const conversion='12345678-1234-4234-8234-123456789abc';
@@ -9,7 +9,6 @@ async function fixture(context:BrowserContext,items:PdfWordJob[]=[]){
  const state={items,starts:0,puts:0,creates:0,available:'10000',reuse:false};
  await context.addCookies([{name:'bb_csrf',value:'synthetic-csrf',url:origin}]);
  await context.route('**/api/v1/**',async(route:Route)=>{
-  if(await serveBehaviorTelemetry(route))return;
   const request=route.request(),u=new URL(request.url()),path=u.pathname.replace('/api/v1',''),method=request.method();
   const json=(value:unknown,status=200)=>route.fulfill({status,contentType:'application/json',body:fixtureJson(route,value)});
   if(path==='/me'||path==='/auth/refresh')return json({user_id:'pdf-user',session_status:'active'});
