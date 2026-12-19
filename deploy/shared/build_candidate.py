@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -18,6 +19,46 @@ spec = importlib.util.spec_from_file_location("adapter", Path(__file__).with_nam
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
 g = a.g
+
+
+def source_paths(paths, web_only):
+    excluded = ("docs/", "evidence/", "tests/samples/", "apps/web/test-evidence/",
+                "apps/web/ux-evidence/", "knowledge/nafmii/originals/",
+                "knowledge/nafmii/official/", "knowledge/exchange-bonds/verification/")
+    result = [p for p in paths if not web_only or not p.startswith(excluded)]
+    g.require(result and len(result) <= 15000 and "package.json" in result and "package-lock.json" in result,
+              "Incomplete or oversized source context")
+    return result
+
+
+def archive_command(repo, commit, web_only, view):
+    raw = a.execute(["git", "-C", repo, "ls-tree", "-r", "-z", commit])
+    objects = {}
+    for row in raw.rstrip(b"\0").split(b"\0"):
+        header, path = row.split(b"\t", 1)
+        mode, kind, oid = header.decode().split()
+        g.require(kind == "blob" and g.SHA.fullmatch(oid), "Submodules require separate source review")
+        objects[path.decode()] = oid
+    paths = source_paths(list(objects), web_only)
+    ids = sorted({objects[path] for path in paths})
+    view = Path(view)
+    g.require(not view.exists(), "Archive object view must be new")
+    a.execute(["git", "init", "--bare", str(view)])
+    object_directory = a.execute(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"]).decode().strip()
+    (view / "objects" / "info" / "alternates").write_bytes((object_directory + "\n").encode())
+    statuses = a.execute(["git", "--git-dir", str(view), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                         ("\n".join(ids) + "\n").encode()).decode().splitlines()
+    g.require(len(statuses) == len(ids), "Incomplete source-object inventory")
+    missing = []
+    for oid, row in zip(ids, statuses):
+        actual, kind = row.split()
+        g.require(actual == oid and kind in ("blob", "missing"), "Unexpected source object")
+        if kind == "missing": missing.append(oid)
+    if missing:
+        a.execute(["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin", "--stdin"],
+                  ("\n".join(missing) + "\n").encode(), timeout=300)
+    return ["git", "--git-dir", str(view), "archive", "--format=tar", commit, "--",
+            *[":(literal)" + path for path in paths]]
 
 
 def safe_extract(archive, destination, prefixes):
@@ -42,25 +83,24 @@ def browser_check(report, minimum):
 
 
 def pipe_to_container(command, container, compressed=None):
-    if compressed:
-        source = gzip.open(compressed, "rb")
-        producer = None
-    else:
-        producer = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        source = producer.stdout
-    receiver = subprocess.Popen(["docker", "cp", "-a", "-", container + ":/app"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        shutil.copyfileobj(source, receiver.stdin, 1024 * 1024)
-        receiver.stdin.close()
-        receiver.wait(timeout=180)
-        g.require(receiver.returncode == 0, "Cannot stage isolated build context")
-        if producer:
-            producer.wait(timeout=180)
-            g.require(producer.returncode == 0, "Git archive failed")
-    finally:
-        source.close()
-        for process in [receiver, producer]:
-            if process and process.poll() is None: process.kill()
+    with tempfile.TemporaryFile() as errors:
+        producer = subprocess.Popen(["gzip", "-dc", str(compressed)] if compressed else command,
+                                    stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
+        receiver = None
+        try:
+            receiver = subprocess.Popen(["docker", "cp", "-a", "-", container + ":/app"], stdin=producer.stdout,
+                                        stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True)
+            producer.stdout.close()
+            receiver.wait(timeout=180)
+            producer.wait(timeout=10)
+            g.require(receiver.returncode == producer.returncode == 0, "Cannot stage isolated build context")
+        finally:
+            if not producer.stdout.closed: producer.stdout.close()
+            for process in [receiver, producer]:
+                if process and process.poll() is None:
+                    if os.name == 'posix': os.killpg(process.pid, signal.SIGKILL)
+                    else: process.kill()
+                    process.wait(timeout=10)
 
 
 def build_step(args, log_path, timeout):
@@ -110,8 +150,8 @@ def build(config, commit, services):
         try:
             a.execute(["docker", "start", name])
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
-                       "rm -rf /app/apps /app/packages /app/python /app/knowledge /app/db /app/scripts /app/node_modules /app/.local && mkdir -p /app"])
-            pipe_to_container(["git", "-C", repo, "archive", "--format=tar", commit], name)
+                       "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
+            pipe_to_container(archive_command(repo, commit, set(services) == {"web"}, temporary / 'archive.git'), name)
             pipe_to_container(None, name, compressed=archive_path)
             a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])
