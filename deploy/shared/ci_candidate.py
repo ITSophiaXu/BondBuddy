@@ -184,4 +184,3 @@ if __name__ == "__main__":
     except Exception as error:
         print("Test CI candidate stopped: " + (str(error) if isinstance(error, g.Rejected) else type(error).__name__), file=sys.stderr)
         raise SystemExit(1)
-
