@@ -73,8 +73,8 @@ class Adapter:
     def compose_config(self):
         return g.read_json(self.compose_path)
 
-    def sql(self, text):
-        return execute(["docker", "exec", self.prefix + "postgres-1", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1",
+    def sql(self, text, container=None):
+        return execute(["docker", "exec", container or self.prefix + "postgres-1", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1",
                         "-U", "bondbuddy", "-d", "bondbuddy", "-c", text]).decode().strip()
 
     def images(self):
@@ -116,11 +116,11 @@ class Adapter:
         g.require(rows, "Empty runtime code fingerprint")
         return g.digest(sorted(rows))
 
-    def schema_hash(self):
-        dump = execute(["docker", "exec", self.prefix + "postgres-1", "pg_dump", "-U", "bondbuddy", "-d", "bondbuddy",
+    def schema_hash(self, container=None):
+        dump = execute(["docker", "exec", container or self.prefix + "postgres-1", "pg_dump", "-U", "bondbuddy", "-d", "bondbuddy",
                         "--schema-only", "--no-owner", "--no-privileges"]).decode()
         stable = "\n".join(line for line in dump.splitlines() if not line.startswith(("\\restrict ", "\\unrestrict ", "-- Started on:", "-- Completed on:")))
-        return g.digest({"schema": stable, "migrations": self.sql("SELECT filename FROM bb_schema_migrations ORDER BY filename").splitlines()})
+        return g.digest({"schema": stable, "migrations": self.sql("SELECT filename FROM bb_schema_migrations ORDER BY filename", container=container).splitlines()})
 
     def snapshot(self):
         rows = self.images()
@@ -131,6 +131,15 @@ class Adapter:
     def changed(self, request):
         return [name for name, image in request["manifest"]["snapshot"]["components"].items()
                 if request["before"]["snapshot"]["components"][name] != image]
+
+    def override_environment(self, target, selected):
+        overrides = self.cfg.get('environment_overrides', {})
+        g.require(isinstance(overrides, dict) and set(overrides) <= set(self.cfg['allowed_services']), 'Unapproved environment override service')
+        for name, values in overrides.items():
+            g.require(isinstance(values, dict) and set(values) <= {'BB_PDF_WORD_ENABLED'} and all(v in ('0','1') for v in values.values()), 'Unapproved environment override')
+            if name in selected:
+                target['services'][name].setdefault('environment', {}).update(values)
+        return target
 
     def ready(self):
         with urllib.request.urlopen(self.cfg["origin"] + "/api/v1/ready", timeout=20) as response:
@@ -184,7 +193,7 @@ class Adapter:
         return {"status": "passed", "backup_sha256": result["sha256"], "off_host_verified": True, "restore_verified": True}
 
     def drain(self, request):
-        if not self.changed(request):
+        if not self.changed(request) and request.get("operation") != "reviewed-test-migration":
             return {"status": "passed", "scope": "no-runtime-change"}
         marker = Path(self.cfg["admission_marker"])
         marker.write_text(request["transaction_id"])
@@ -192,7 +201,10 @@ class Adapter:
         # New public mutation requests are already closed by the installed Nginx snippet.
         count = int(self.sql("SELECT count(*) FROM bb_jobs WHERE state IN ('queued','running')"))
         leased = int(self.sql("SELECT count(*) FROM bb_review_messages WHERE lease_token IS NOT NULL"))
-        g.require(count == 0 and leased == 0, "Test tasks/leases are not drained; no component switched")
+        pdf = 0
+        if self.sql("SELECT to_regclass('public.bb_pdf_word_jobs') IS NOT NULL") == 't':
+            pdf = int(self.sql("SELECT count(*) FROM bb_pdf_word_jobs WHERE state IN ('queued','processing')"))
+        g.require(count == 0 and leased == 0 and pdf == 0, "Test tasks/leases are not drained; no component switched")
         return {"status": "passed"}
 
     def switch(self, request, rollback=False):
@@ -212,6 +224,7 @@ class Adapter:
                 env = target["services"][name].get("environment", {})
                 if "BB_RELEASE_SHA" in env:
                     env["BB_RELEASE_SHA"] = request["manifest"]["integration_commit"]
+            self.override_environment(target, changed)
         else:
             if not before_path.exists():
                 g.require(self.snapshot() == desired, "Unswitched runtime changed; do not overwrite it")
@@ -278,6 +291,7 @@ class Adapter:
                     env = target["services"][name].get("environment", {})
                     if "BB_RELEASE_SHA" in env:
                         env["BB_RELEASE_SHA"] = commit
+                self.override_environment(target, selected)
                 plan["snapshot"]["config_sha256"] = sha(config_bytes(target))
             g.validate_manifest(plan, state, gate_policy)
             g.verify_source(plan, state, gate_policy)

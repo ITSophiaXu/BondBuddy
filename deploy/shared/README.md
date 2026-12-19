@@ -143,3 +143,14 @@ sudo /usr/local/bin/bb-test-deploy logs web
 应用变更沿用既有、绑定精确 commit/tree 的质量凭据；凭据由原有受控发布者审核登记，普通部署账号不能自填。缺失时停止并报告，不自动调用模型。历史混合镜像按组件逐个重建核实，未核实的组件禁止替换；不能把前端字节一致冒充所有后端来源已归一。
 
 `prepare <sha> none` 只用于管理员接入与基础设施验收，要求镜像、配置、schema、实际运行文件完全不变，仍执行真实备份/异地读回/隔离恢复、版本门禁和健康检查；它不签发新的应用或模型质量凭据，也不表示新业务已验收。`status` 同时返回实际快照及与登记是否一致，`logs` 仅允许指定应用组件最近100行。`recover` 只处理本门禁留下的密封 pending 事务。
+
+
+## 独立内测迁移批次
+
+镜像更新不隐式执行迁移。管理员先逐项审阅兼容性，在固定私有 `reviewed_migrations_directory` 下登记批次 JSON（root 管理、不可被部署账号替换）：`environment=test`、与内测相同的 `origin`、最新已合 `test/staging` 的完整 `commit`、`migrations` 文件名→SHA256、`backward_compatible=true` 和实际 `user_authorization_reference`。此文件不得包含凭据或任意命令。
+
+公共入口 `bb-test-deploy migrate <batch-id>` 校验合并源码及逐文件字节，在无网络临时 PostgreSQL 中恢复当前内测数据库并试迁移，之后验证异地备份及隔离恢复、取得同一部署锁、关闭接单并排空；整批 SQL 与迁移记录使用同一事务提交。成功后仅将实际 schema 指纹登记为新基线，应用镜像和来源保持原样，再走常规 `update`。不得恢复旧库回退数据。若 SQL 失败且实际 schema 未变，恢复旧服务接单；无法核实则保留 pending 并保持接单关闭。
+
+中断使用 `bb-test-deploy migrate-recover`：只承认完全匹配试迁移的 schema，或确认整批尚未生效；不重发 SQL、不自动恢复数据库。普通发布与迁移使用同一个 pending 文件及锁，互相阻断。仅内测 `merged-test` 可用，不扩展正式权限。
+
+管理员可在私有适配器中登记 `environment_overrides`，目前仅接受已批准服务的 `BB_PDF_WORD_ENABLED` 为字符串 `0`/`1`。更新这些服务时，开关与镜像及完整配置摘要在同一发布事务落地；未选服务不改配置。不接受 OCR 开关、模型凭据或任意环境变量；真实模型调用另行授权。
