@@ -42,9 +42,9 @@ class BuilderTests(unittest.TestCase):
                     path.mkdir(parents=True, exist_ok=True)
             for name in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
                 path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"compiled")
-            with tarfile.open(payload/"runtime.tar.gz","w:gz") as archive:
+            with tarfile.open(payload/"runtime.tar","w") as archive:
                 for name in b.ci.PREFIXES:archive.add(source/name,arcname=name)
-            meta={"run_id":"123","package_lock_sha256":b.a.sha(b"{}"),"files":{"runtime.tar.gz":b.ci.sha(payload/"runtime.tar.gz")}}
+            meta={"run_id":"123","package_lock_sha256":b.a.sha(b"{}"),"files":{"runtime.tar":b.ci.sha(payload/"runtime.tar")}}
             candidate={"directory":payload,"metadata":meta,"checks":[b.browser_check({"stats":{"expected":21,"unexpected":0,"flaky":0,"skipped":0}},21)]}
             adapter=SimpleNamespace(images=lambda:{"worker":{"image":"sha256:"+"1"*64}})
             with patch.object(b,"package_image",return_value=("sha256:"+"2"*64,"3"*64)) as package, patch.object(b,"build_step") as compile_step, patch.object(b,"archive_command") as archive:
