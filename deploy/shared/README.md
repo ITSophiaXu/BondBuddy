@@ -12,9 +12,10 @@ sudo /usr/local/bin/bb-test-deploy update
 sudo /usr/local/bin/bb-test-deploy update web,api
 sudo /usr/local/bin/bb-test-deploy logs build
 sudo /usr/local/bin/bb-test-deploy logs deploy
+sudo /usr/local/bin/bb-test-deploy logs controller
 ```
 
-`update` 自动读取共享 `test/staging` 的最新合并提交，完成 prepare 与原有部署事务。仍校验版本、保留PR、构建产物与离线回归，但不要求人工质量凭据或旧组件的管理员来源登记；新构建的实际提交/镜像继续记账，未改组件保持原样。它不会签发真实模型质量凭据，也不会为测试自动调用模型。测试失败可由开发者自行查看有界构建日志与固定策略错误，再修复并合并；不需要所有者代查每次构建错误。
+`update` 自动读取共享 `test/staging` 的最新合并提交，完成 prepare 与原有部署事务。仍校验版本、保留PR、构建产物与离线回归，但不要求人工质量凭据或旧组件的管理员来源登记；新构建的实际提交/镜像继续记账，未改组件保持原样。它不会签发真实模型质量凭据，也不会为测试自动调用模型。构建日志从源码盘点/补取、容器准备一直记录到镜像打包，包含阶段、耗时、超时上限和脱敏错误；控制器诊断通过固定的 logs controller 读取，完整原始 traceback 留在管理员私密日志中。测试失败可由开发者自行查看有界构建日志与固定策略错误，再修复并合并；不需要所有者代查每次构建错误。
 
 `merged-test` 只接受 `environment=test`。未启用此模式的现有配置保持原有凭据规则；正式授权与生产门禁完全不受此模式影响。下文涉及原有人工质量凭据或来源预先登记的描述，仅适用于严格配置或正式发布，不是自主内测的前置审批。
 
