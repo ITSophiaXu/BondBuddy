@@ -288,7 +288,12 @@ def _build(config, commit, services):
     tree = execute(["git", "-C", repo, "rev-parse", commit + "^{tree}"]).decode().strip()
     meta = g.read_json(config["toolchain_metadata"])
     g.require(meta.get("platform") == "linux" and meta.get("arch") == "x64", "Linux runtime dependencies required")
-    candidate = ci.load(config, commit, tree, meta.get("package_lock_sha256"))
+    try:
+        candidate = ci.load(config, commit, tree, meta.get("package_lock_sha256"))
+    except ci.g.Rejected as error:
+        # Dynamic modules have distinct Rejected classes; preserve the fixed,
+        # developer-actionable policy message in the adapter's public diagnostics.
+        raise g.Rejected(str(error)) from error
     if candidate:
         return build_ci(config, commit, services, adapter, tree, candidate)
     lock = execute(["git", "-C", repo, "show", commit + ":package-lock.json"])

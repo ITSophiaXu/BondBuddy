@@ -15,6 +15,18 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_wait_for_ci_policy_message_remains_developer_readable_across_modules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config={"environment":"test","deployment_mode":"merged-test","ci_candidates_required":True,
+                    "allowed_services":["worker"],"private_directory":temporary,"repository":"fixed",
+                    "toolchain_metadata":"/fixed/toolchain.json"}
+            message="Merged test CI package is not ready; wait for Shared deployment safeguards"
+            meta={"platform":"linux","arch":"x64","package_lock_sha256":"c"*64}
+            with patch.object(b.a,"Adapter"), patch.object(b,"execute",return_value=("b"*40).encode()), patch.object(b.g,"read_json",return_value=meta), patch.object(b.ci,"load",side_effect=b.ci.g.Rejected(message)):
+                with self.assertRaisesRegex(b.g.Rejected,"wait for Shared"):
+                    b.build(config,"a"*40,["worker"])
+            self.assertIn(message.encode(),(Path(temporary)/"build-logs/latest.log").read_bytes())
+
     def test_ci_runtime_reuse_does_not_run_npm_archive_or_browser_again(self):
         from types import SimpleNamespace
         import json
