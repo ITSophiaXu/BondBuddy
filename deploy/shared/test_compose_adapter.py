@@ -48,6 +48,72 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(a.g.Rejected):
             a.Adapter({**self.cfg, "environment": "production"})
 
+    def test_self_service_cannot_be_enabled_for_production_or_unknown_mode(self):
+        with self.assertRaises(a.g.Rejected):
+            a.self_service({"environment": "production", "deployment_mode": "merged-test"})
+        with self.assertRaises(a.g.Rejected):
+            a.self_service({"environment": "test", "deployment_mode": "anything"})
+        self.assertFalse(a.self_service(self.cfg))
+
+    def test_merged_test_preflight_uses_automatic_build_without_owner_quality_receipt(self):
+        self.cfg["deployment_mode"] = "merged-test"
+        plan = self.request["manifest"]
+        a.g.atomic_json(self.adapter.private / "plans" / (a.g.digest(plan) + ".json"), plan)
+        record = {"integration_tree": A, "components": {"web": NEW}, "checks": [self.adapter.check("preserved-behaviors", {"automatic": True})]}
+        a.g.atomic_json(self.adapter.private / "plan-artifacts" / (a.g.digest(plan) + ".json"), record)
+        # Deliberately no quality_receipts, quality_verify_command or verified_source_services.
+        with patch.object(a, "execute", return_value=b"Ran 38 tests in 1.0s\n\nOK\n") as command:
+            receipt = self.adapter.preflight(self.request)
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(receipt["status"], "passed")
+        self.assertEqual({c["id"] for c in receipt["checks"]}, set(plan["required_checks"]))
+        self.assertNotIn("real_model", json.dumps(receipt))
+
+    def test_merged_test_still_rejects_build_record_for_other_artifact(self):
+        self.cfg["deployment_mode"] = "merged-test"
+        plan = self.request["manifest"]
+        a.g.atomic_json(self.adapter.private / "plans" / (a.g.digest(plan) + ".json"), plan)
+        a.g.atomic_json(self.adapter.private / "plan-artifacts" / (a.g.digest(plan) + ".json"), {"integration_tree": A, "components": {"web": OLD}, "checks": []})
+        with patch.object(a, "execute", return_value=b"Ran 38 tests in 1.0s\n\nOK\n"), self.assertRaises(a.g.Rejected):
+            self.adapter.preflight(self.request)
+
+    def test_merged_test_prepare_backend_needs_no_owner_source_or_quality_registration(self):
+        self.cfg.update({"deployment_mode": "merged-test", "config_path": str(self.dir / 'adapter.json'), "gate_policy": str(self.dir / 'policy.json')})
+        state = {"snapshot": self.request["before"]["snapshot"], "generation": 3, "component_sources": {"web": A, "api": A}, "required_checks": ["preserved-behaviors"]}
+        a.g.atomic_json(self.dir / 'state.json', state)
+        a.g.atomic_json(self.dir / 'policy.json', {"lock_file": str(self.dir/'lock'), "state_file": str(self.dir/'state.json'), "integration_ref": 'refs/heads/test/staging', "required_checks": ["source-and-artifacts"]})
+        def git(repo, *args):
+            if args[0] == 'fetch': return ''
+            if args[0] == 'show': return json.dumps({'12': A})
+            return A if args[-1].endswith('^{tree}') else B
+        def build(args, **kwargs):
+            self.assertIn('build_candidate.py', args[1])
+            a.g.atomic_json(self.adapter.private/'artifacts'/(B+'.json'), {'components': {'api': NEW}, 'runtime_sha256': {'api': '5'*64}})
+            return b''
+        with patch.object(self.adapter, 'snapshot', return_value=state['snapshot']), patch.object(a.g, 'git', side_effect=git), patch.object(a.g, 'validate_manifest'), patch.object(a.g, 'verify_source'), patch.object(a, 'execute', side_effect=build):
+            prepared = self.adapter.prepare(B, 'api')
+        self.assertEqual(prepared['services'], ['api'])
+        self.assertEqual(prepared['commit'], B)
+
+    def test_update_resolves_merged_tip_and_reuses_transactional_deploy(self):
+        self.cfg.update({"deployment_mode": "merged-test", "gate_policy": str(self.dir/'policy.json')})
+        a.g.atomic_json(self.dir/'policy.json', {"integration_ref": 'refs/heads/test/staging'})
+        with patch.object(a.g, 'git', side_effect=['', B]), patch.object(self.adapter, 'prepare', return_value={'manifest': '/fixed/plan.json'}) as prepare, patch.object(a, 'execute', return_value=b'{"status":"deployed"}') as execute:
+            result = self.adapter.update()
+        prepare.assert_called_once_with(B, 'web,api')
+        self.assertIn('/fixed/plan.json', execute.call_args.args[0])
+        self.assertEqual(result['deployment']['status'], 'deployed')
+
+    def test_update_requires_test_self_service_policy(self):
+        with self.assertRaises(a.g.Rejected): self.adapter.update()
+
+    def test_developer_diagnostic_log_is_fixed_path_and_bounded(self):
+        path=self.adapter.private/'build-logs'/'latest.log'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'a'*200000)
+        self.assertEqual(len(self.adapter.diagnostic_log('build')),128000)
+        with self.assertRaises(a.g.Rejected): self.adapter.diagnostic_log('../config')
+
     def test_apply_and_rollback_preserve_exact_original_configuration_bytes(self):
         with patch.object(self.adapter, "schema_hash", return_value="3" * 64), patch.object(a, "execute", return_value=b"") as commands:
             self.adapter.switch(self.request)
