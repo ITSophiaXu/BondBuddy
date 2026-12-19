@@ -15,6 +15,34 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_ci_runtime_reuse_does_not_run_npm_archive_or_browser_again(self):
+        from types import SimpleNamespace
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = root/"ci"; payload.mkdir()
+            source = root/"runtime"; source.mkdir()
+            for name in b.ci.PREFIXES:
+                path = source/name
+                if name.endswith(".json"):
+                    path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b"{}")
+                else:
+                    path.mkdir(parents=True, exist_ok=True)
+            for name in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
+                path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"compiled")
+            with tarfile.open(payload/"runtime.tar.gz","w:gz") as archive:
+                for name in b.ci.PREFIXES:archive.add(source/name,arcname=name)
+            meta={"run_id":"123","package_lock_sha256":b.a.sha(b"{}"),"files":{"runtime.tar.gz":b.ci.sha(payload/"runtime.tar.gz")}}
+            candidate={"directory":payload,"metadata":meta,"checks":[b.browser_check({"stats":{"expected":21,"unexpected":0,"flaky":0,"skipped":0}},21)]}
+            adapter=SimpleNamespace(images=lambda:{"worker":{"image":"sha256:"+"1"*64}})
+            with patch.object(b,"package_image",return_value=("sha256:"+"2"*64,"3"*64)) as package, patch.object(b,"build_step") as compile_step, patch.object(b,"archive_command") as archive:
+                record=b.build_ci({"private_directory":temporary},"a"*40,["worker"],adapter,"b"*40,candidate)
+            compile_step.assert_not_called();archive.assert_not_called()
+            self.assertEqual(package.call_count,1)
+            self.assertEqual(record["ci_provenance"]["run_id"],"123")
+            self.assertEqual(record["components"],{"worker":"sha256:"+"2"*64})
+            self.assertTrue((root/"artifacts"/("a"*40+".json")).is_file())
+
     def test_backend_source_excludes_generated_evidence_but_retains_runtime_knowledge(self):
         paths=['package.json','package-lock.json','apps/api/src/server.ts','apps/worker/src/runtime.ts',
                'apps/web/src/main.ts','apps/web/scripts/pack-integrity-extension.mjs','extensions/integrity/content.js',
