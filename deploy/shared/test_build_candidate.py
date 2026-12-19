@@ -22,7 +22,7 @@ class BuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             config={"private_directory":temporary}
             data={"files":{"runtime.tar":"c"*64}}
-            value={"packaging_version":2,"commit":"a"*40,"tree":"b"*40,"service":"worker","base_image":"sha256:"+"1"*64,
+            value={"packaging_version":3,"commit":"a"*40,"tree":"b"*40,"service":"worker","base_image":"sha256:"+"1"*64,
                    "image":"sha256:"+"2"*64,"runtime_sha256":"3"*64,"ci_runtime_sha256":"c"*64}
             b.g.atomic_json(b.image_cache_path(config,"a"*40,"worker"),value)
             with patch.object(b,"execute",return_value=json.dumps([{"Id":value["image"]}]).encode()):
@@ -85,6 +85,9 @@ class BuilderTests(unittest.TestCase):
                 if os.name=="posix":
                     self.assertEqual(((context/"overlay/package.json").stat().st_mode & 0o777),0o644)
                     self.assertEqual(((context/"overlay").stat().st_mode & 0o777),0o755)
+                    for directory in (context/"overlay").rglob("*"):
+                        if directory.is_dir() and not directory.is_symlink():
+                            self.assertEqual(directory.stat().st_mode & 0o777,0o755,str(directory))
                 return "sha256:"+"2"*64,"3"*64
             previous_mask=os.umask(0o077)
             try:
