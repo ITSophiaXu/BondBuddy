@@ -15,6 +15,36 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_prepared_images_are_bound_to_service_tree_payload_and_current_base(self):
+        import json
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temporary:
+            config={"private_directory":temporary}
+            data={"files":{"runtime.tar":"c"*64}}
+            value={"commit":"a"*40,"tree":"b"*40,"service":"worker","base_image":"sha256:"+"1"*64,
+                   "image":"sha256:"+"2"*64,"runtime_sha256":"3"*64,"ci_runtime_sha256":"c"*64}
+            b.g.atomic_json(b.image_cache_path(config,"a"*40,"worker"),value)
+            with patch.object(b,"execute",return_value=json.dumps([{"Id":value["image"]}]).encode()):
+                for base in [value["base_image"],value["image"]]:
+                    self.assertIsNotNone(b.cached_image(config,"a"*40,"b"*40,"worker",base,data))
+                self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"worker","sha256:"+"4"*64,data))
+                self.assertIsNone(b.cached_image(config,"a"*40,"d"*40,"worker",value["base_image"],data))
+                self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"worker",value["base_image"],{"files":{"runtime.tar":"e"*64}}))
+                self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"api",value["base_image"],data))
+            missing=b.a.CommandFailure(["docker"],SimpleNamespace(returncode=1,stdout=b"",stderr=b"missing"))
+            with patch.object(b,"execute",side_effect=missing):
+                self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"worker",value["base_image"],data))
+
+    def test_fast_mode_does_not_rebuild_or_unpack_when_ci_images_are_not_ready(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temporary:
+            config={"private_directory":temporary,"ci_require_prepared_images":True}
+            candidate={"metadata":{"run_id":"123","files":{"runtime.tar":"c"*64}}}
+            adapter=SimpleNamespace(images=lambda:{"worker":{"image":"sha256:"+"1"*64}})
+            with patch.object(b,"safe_extract") as unpack,patch.object(b,"package_image") as package,self.assertRaisesRegex(b.g.Rejected,"wait for or rerun"):
+                b.build_ci(config,"a"*40,["worker"],adapter,"b"*40,candidate)
+            unpack.assert_not_called();package.assert_not_called()
+
     def test_wait_for_ci_policy_message_remains_developer_readable_across_modules(self):
         with tempfile.TemporaryDirectory() as temporary:
             config={"environment":"test","deployment_mode":"merged-test","ci_candidates_required":True,
@@ -54,6 +84,11 @@ class BuilderTests(unittest.TestCase):
             self.assertEqual(record["ci_provenance"]["run_id"],"123")
             self.assertEqual(record["components"],{"worker":"sha256:"+"2"*64})
             self.assertTrue((root/"artifacts"/("a"*40+".json")).is_file())
+            with patch.object(b,"package_image") as package, patch.object(b,"safe_extract") as unpack, patch.object(b,"execute",return_value=json.dumps([{"Id":"sha256:"+"2"*64}]).encode()):
+                reused=b.build_ci({"private_directory":temporary,"ci_require_prepared_images":True},"a"*40,["worker"],adapter,"b"*40,candidate)
+            package.assert_not_called();unpack.assert_not_called()
+            self.assertTrue(reused["ci_provenance"]["reused_prepared_images"])
+
 
     def test_backend_source_excludes_generated_evidence_but_retains_runtime_knowledge(self):
         paths=['package.json','package-lock.json','apps/api/src/server.ts','apps/worker/src/runtime.ts',

@@ -218,7 +218,16 @@ def main():
         if os.name == "posix":
             signal.alarm(180)
         config = g.read_json(args.config)
-        print(json.dumps(ingest_staged(config) if args.action == "import-staged" else ingest(config, sys.stdin.buffer)))
+        result = ingest_staged(config) if args.action == "import-staged" else ingest(config, sys.stdin.buffer)
+        if config.get("ci_prepare_images"):
+            signal.alarm(600)
+            spec = importlib.util.spec_from_file_location("ci_image_builder", Path(__file__).with_name("build_candidate.py"))
+            builder = importlib.util.module_from_spec(spec); spec.loader.exec_module(builder)
+            try:
+                result["prepared_services"] = builder.warm_ci_images(config, result["commit"])
+            except builder.g.Rejected as error:
+                raise g.Rejected(str(error)) from error
+        print(json.dumps(result))
 
 
 if __name__ == "__main__":
