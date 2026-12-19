@@ -10,7 +10,7 @@ const items=Type.Array(id,{minItems:1,maxItems:200,uniqueItems:true});
 const state=Type.Union(['requested','approved','partially_approved','rejected'].map(v=>Type.Literal(v)));
 export const TaskRefundUnitSchema=obj({item_id:id,source_item_key:Type.String({maxLength:500}),label:Type.String({maxLength:500}),
   charged_points:points,refunded_points:points,available_points:points,pending:Type.Boolean(),
-  evidence_kind:Type.Union(['automatic_scope','priced_scope','legacy_scope','legacy_task'].map(v=>Type.Literal(v)))});
+  evidence_kind:Type.Union(['automatic_scope','priced_scope','legacy_scope','legacy_task','pdf_word_page'].map(v=>Type.Literal(v)))});
 export const TaskRefundRecordSchema=obj({refund_request_id:id,request_id:id,run_id:id,reason:text,state,created_at:Type.String(),
   decided_at:Type.Union([Type.String(),Type.Null()]),decision_reason:Type.Union([Type.String(),Type.Null()]),requested_points:points,refunded_points:points,
   items:Type.Array(obj({item_id:id,label:Type.String({maxLength:500}),points,approved:Type.Boolean()}),{maxItems:200})});

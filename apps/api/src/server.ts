@@ -1,4 +1,5 @@
 import {legacyUploadConverts} from '@bondbuddy/contracts';
+import {registerPdfWord,stageScannedPdf} from './pdf-word.js';
 import {installUserBehaviorRoutes} from './user-behavior.js';
 import { DIRECT_UPLOAD_TRANSPORT, UPLOAD_TRANSPORT_HEADER } from '@bondbuddy/contracts';
 import { refreshUploadTicket, uploadTicket } from './upload-session.js';
@@ -219,6 +220,7 @@ export function createServer(settings: Settings = {}) {
   }
   function db() { if (!process.env.DATABASE_URL && !settings.pool) throw unavailable(); return pool; }
   registerReviewRoutes(app, db, owner, paidReview, commercial);
+  registerPdfWord(app,db,blob,owner);
   registerM4Routes(app, db, owner, blob, queueEnabled, commercial);
   registerProjectAssistant(app, db, owner);
   registerProjectQa(app, db, owner, commercial);
@@ -1300,6 +1302,7 @@ export function createServer(settings: Settings = {}) {
       });
     }catch(error){
       if(error instanceof Problem&&error.uploadReason){
+        if(error.uploadReason==='scanned_pdf'&&spooled)await stageScannedPdf(db(),blob(),user,id,uploadId,spooled.path);
         const evidence={event:'material_upload_inspection_rejected',error_id:request.id,code:error.code,reason:error.uploadReason,...(error.uploadDetail?{detail:error.uploadDetail}:{}),project_id:id,upload_id:uploadId};
         process.stderr.write(`${JSON.stringify(evidence)}\n`);
         await rejectOperation(db(),{owner:user,projectId:id,requestId:request.id,traceId:request.id,kind:'material_upload',status:'rejected',errorCode:error.code,errorId:request.id,errorReason:error.uploadReason,errorDetail:error.uploadDetail});

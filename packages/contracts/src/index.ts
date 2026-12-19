@@ -1,3 +1,4 @@
+import {pdfWordSchemas,pdfWordOpenApiPaths} from './pdf-word.js'; export * from './pdf-word.js';
 import { LegacyOfficeSourceSchema } from './legacy-doc.js'; export * from './legacy-doc.js';
 export * from './legacy-office-upload.js';
 import {userBehaviorSchemas} from './user-behavior.js';
@@ -251,6 +252,7 @@ const InternalObservabilityEventSchema = obj({ event_id: id, schema_version: Typ
 
 const materialResponseSchema = obj({ source_document: Type.Optional(LegacyOfficeSourceSchema), material_id: id, material_version: revision, upload_id: id, role: materialRole, filename: Type.String(), media_type: uploadMediaType, byte_size: Type.Integer({ minimum: 1 }), sha256: hash, state: materialState, persisted_at: utc, error: nullable(Type.String()), signature_assessment: Type.Optional(nullable(SignatureAssessmentSchema)), parse_snapshot_id: Type.Optional(nullable(id)) });
 export const schemas = {
+  ...pdfWordSchemas,
   ...phoneVerificationSchemas,
   FirstDraftExclusionsResponse: FirstDraftExclusionsResponseSchema,
   ...commerceSchemas,
@@ -584,6 +586,7 @@ const parameters = (path: string) => [...path.matchAll(/\{([^}]+)\}/g)].map((mat
 export function openApiDocument() {
   const { InternalObservabilityEvent: _internalEvent, UsageObservation: _usageObservation, ModelCallAttempt: _modelCallAttempt, TraceContext: _traceContext, ...publicSchemas } = schemas;
   const paths: Record<string, Record<string, unknown>> = {
+    ...pdfWordOpenApiPaths,
     '/health': { get: { summary: 'Live process health only', 'x-implementation-status': 'live', responses: { '200': { description: 'Process is running; dependencies are not checked', content: { 'application/json': { schema: ref('HealthResponse') } } } } } }
   };
   for (const operation of operations) {

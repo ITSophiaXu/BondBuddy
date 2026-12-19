@@ -1,4 +1,5 @@
 import { materialUploadReceiptMatches, isUpdateProspectusWordFieldError, UPDATE_PROSPECTUS_WORD_MESSAGE } from '@bondbuddy/contracts';
+import {notifyScannedPdf} from './pdf-word-upload.js';
 import {runRecoverableBillingRequest,observeAutomaticQuotes} from './billing-task-recovery.js';
 import {readDownloadBytes,type DownloadProgress} from './download-progress.js';
 import {schemas as uploadSchemas,WorkpaperZipPreparationSchema,type WorkpaperZipPreparation} from '@bondbuddy/contracts';
@@ -237,7 +238,7 @@ export class ApiClient {
     if (!response.ok) {
       const problem: unknown = await response.json().catch(() => ({}));
       if (response.status === 401 && authenticated) this.sessionLost();
-      throw parseApiError(response.status, problem);
+      const error=parseApiError(response.status, problem);notifyScannedPdf(path,error);throw error;
     }
     return response;
   }
@@ -455,6 +456,12 @@ export class ApiClient {
     if (sha256 !== material.sha256) throw new ApiError(0, 'DATA_UNAVAILABLE');
     return new Blob([bytes], { type: material.media_type });
   }
+  async pdfWordBytes(id:string,source:boolean,signal:AbortSignal){
+    const response=await this.response('GET',`/document-conversions/${encodeURIComponent(id)}/${source?'source':'download'}`,undefined,{},signal);
+    const type=source?'application/pdf':'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if(response.headers.get('content-type')?.split(';')[0]!==type)throw new ApiError(0,'DATA_UNAVAILABLE');
+    const bytes=await readDownloadBytes(response,signal);if(!bytes.byteLength||bytes.byteLength>100*1024*1024)throw new ApiError(0,'DATA_UNAVAILABLE');return new Blob([bytes],{type});
+  }
   materialParseJob(id: string, materialId: string, signal?: AbortSignal) {
     return this.request<Dto<'MaterialParseJobResponse'>>('GET', `/projects/${encodeURIComponent(id)}/materials/${encodeURIComponent(materialId)}/parse-job`, undefined, {}, signal);
   }
@@ -568,7 +575,7 @@ export class ApiClient {
       if(direct)throw new ApiError(xhr.status,'DATA_UNAVAILABLE');
       let problem: unknown;
       try { problem = JSON.parse(xhr.responseText); } catch { /* response may be empty */ }
-      throw parseApiError(xhr.status, problem);
+      const error=parseApiError(xhr.status, problem);notifyScannedPdf(target.pathname,error);throw error;
       }
     })();
   }

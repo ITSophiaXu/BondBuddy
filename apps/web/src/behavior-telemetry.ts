@@ -105,6 +105,7 @@ export function behaviorPage(hash: string, path = "/"): BehaviorPage {
     recovery: "recovery",
     terms: "terms",
     "data-policy": "privacy",
+    "tools/pdf-word": "pdf_word",
     "admin/dashboard": "admin",
     "admin/behavior": "behavior",
     "billing/prices": "prices",

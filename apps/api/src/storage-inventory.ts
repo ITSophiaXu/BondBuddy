@@ -6,7 +6,7 @@ import { raiseAlert } from './evidence-gate.js';
 import { privateBlobsFromEnv, storageProviderFromEnv } from './storage-provider.js';
 
 export const INVENTORY_PREFIXES = ['users/', 'parse-cache/', 'log-archive/', 'owners/'] as const;
-export type InventoryKind = 'snapshot' | 'upload' | 'file_template' | 'provider_result' | 'ocr_result' | 'ocr_page' | 'ocr_v2_checkpoint' | 'ocr_v2_page' | 'artifact' | 'parse_cache' | 'log_archive' | 'file_authoring' | 'format_report' | 'unrecognized';
+export type InventoryKind = 'snapshot' | 'upload' | 'file_template' | 'provider_result' | 'ocr_result' | 'ocr_page' | 'ocr_v2_checkpoint' | 'ocr_v2_page' | 'artifact' | 'parse_cache' | 'log_archive' | 'file_authoring' | 'format_report' | 'pdf_word' | 'unrecognized';
 export type InventoryClass = 'referenced' | 'intent_pending' | 'orphan_candidate' | 'post_0042_unregistered' | 'snapshot_provenance_unknown' | 'unrecognized';
 type Item = { key: string; bytes: number; lastModified?: Date; etag: string };
 type Db = Pool | PoolClient;
@@ -17,6 +17,7 @@ const uuid = '[a-f0-9-]{36}';
 const authoringId = '[A-Za-z0-9_:@.-]{1,128}';
 const authoringRun = `owners/${authoringId}/projects/${authoringId}/runs/${authoringId}/`;
 const patterns: [InventoryKind, RegExp][] = [
+  ['pdf_word',new RegExp(`^users/${id}/pdf-word/${uuid}/(source\\.pdf|result(-${hex})?\\.docx|page-[1-9][0-9]{0,3}-(receipt|result)\\.json)$`)],
   ['snapshot', new RegExp(`^users/${id}/projects/${id}/snapshots/${id}$`)],
   ['upload', new RegExp(`^users/${id}/projects/${id}/uploads/${id}$`)],
   ['file_template', new RegExp(`^users/${id}/projects/${id}/file-templates/assets/${hex}\\.docx$`)],
@@ -64,6 +65,7 @@ async function classify(db: Db, kind: InventoryKind, key: string): Promise<Inven
     artifact: 'SELECT 1 FROM bb_artifact_versions WHERE object_key=$1',
     file_authoring: authoringReference,
     format_report: authoringReference,
+    pdf_word: 'SELECT 1 FROM bb_pdf_word_jobs WHERE owner_user_id=split_part($1,\'/\',2) AND id=split_part($1,\'/\',4)',
     parse_cache: 'SELECT 1 FROM bb_parse_cache WHERE object_key=$1',
     log_archive: `SELECT 1 FROM bb_log_archive_receipts r LEFT JOIN bb_log_archive_lifecycle l ON l.segment_id=r.segment_id
       WHERE r.object_key=$1 AND l.segment_id IS NULL

@@ -109,8 +109,14 @@ docs/acceptance/reporting-period-hints-20261105/*
 /.alipay-sandbox.json
 
 # Split-deployment documentation and synthetic configuration examples.
+!docs/product-decisions/2026-12-18-pdf-word-download-tool.md
+!docs/acceptance/pdf-word-tool-20261218.md
+!docs/prototypes/
+docs/prototypes/*
+!docs/prototypes/pdf-word-download.html
 !docs/runbooks/
 docs/runbooks/*
+!docs/runbooks/pdf-word-tool.md
 !docs/runbooks/cos-migration-plan.md
 !docs/runbooks/m1-split-deployment.md
 !docs/runbooks/model-gateway-measure.md
