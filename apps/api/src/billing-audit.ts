@@ -63,6 +63,12 @@ export async function auditCreditClient(c:PoolClient,owner?:string){
         OR r.state='released' AND r.usage_refunded_points<>COALESCE(r.charged_points,0)
         OR EXISTS(SELECT 1 FROM bb_usage_request_billing WHERE reservation_id=r.id AND state<>'prepared' AND held_points<>0)
       )`,[owner??null])).rows);
+    reservationDrift.push(...(await c.query(`SELECT r.id,r.owner_user_id,r.pdf_word_id AS run_id,r.state,r.points::text FROM bb_credit_reservations r
+      JOIN bb_pdf_word_quotes q ON q.owner_user_id=r.owner_user_id AND q.id=r.quote_id WHERE r.pdf_word_id IS NOT NULL AND ($1::text IS NULL OR r.owner_user_id=$1) AND (
+       r.pdf_word_id<>q.conversion_id OR r.points<>q.points OR r.points<>(SELECT COALESCE(sum(points),0) FROM bb_credit_allocations WHERE reservation_id=r.id)
+       OR NOT EXISTS(SELECT 1 FROM bb_credit_events WHERE reservation_id=r.id AND owner_user_id=r.owner_user_id AND kind='reserve' AND points=r.points)
+       OR r.state<>'held' AND (r.points<>(SELECT COALESCE(sum(points),0) FROM bb_credit_events WHERE reservation_id=r.id AND kind IN ('settle','release'))
+         OR r.charged_points<>(SELECT COALESCE(sum(points),0) FROM bb_credit_events WHERE reservation_id=r.id AND kind='settle')))` ,[owner??null])).rows);
     const paymentDrift=(await c.query(`SELECT o.id,o.owner_user_id,o.provider,o.merchant_id,o.state FROM bb_recharge_orders o LEFT JOIN bb_credit_lots l
       ON l.owner_user_id=o.owner_user_id AND l.source_key='recharge:'||o.id
       LEFT JOIN bb_subscription_periods sp ON sp.owner_user_id=o.owner_user_id AND sp.order_id=o.id

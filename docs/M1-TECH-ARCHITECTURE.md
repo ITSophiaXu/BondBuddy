@@ -4,6 +4,8 @@
 
 复用既有 API、网关、钱包批次流水、租约与文件恢复检查点；不新增独立计费服务。按量政策默认关闭，新报价冻结经批准的费率/系数/封顶，已确认逐请求用量累计取整；未知、重试超额和平台故障保守由平台承担。账务终结独立重试，保留原 Word 交付门禁与下载。募集书真实稳定交付和用户验收仍为启用前置；详见 [接入与验收边界](acceptance/usage-integration-2004.md)。
 
+> 2026-12-18：新增独立[PDF转Word下载工具](runbooks/pdf-word-tool.md)，按[用户决定](product-decisions/2026-12-18-pdf-word-download-tool.md)上传扫描件带入工具、异步转换、下载后本地核对，再从原材料入口上传；没有站内预览或OCR供应商同意步骤。新增0191及独立owner隔离任务/页表，官方OCR客户端与QA共用，逐页提交意图防止未知请求自动重发。部署开关默认关闭，不改变固定计价或每日累计使用政策；真实财报OCR验收和统一发布另行完成。
+
 > 2026-11-17：#994/#1324 续跑改用有界 `bb_continuation.status/checkpoint`，绑定实际输入、操作/双 Word 和 PDF 页内读取视图；CLI0.169 SessionStart 在首次、恢复和自动压缩后重新注入磁盘最新状态。游标仅为未核验执行记录，缺失/失效只触发定向核对；最终纯分页失败在业务完成后正常结束模型交宿主独立重建/渲染，全部质量门禁、预算与原 deadline 保持。无迁移或公共契约变化，详见[续跑与分页交接](verification/large-pdf-continuation-20261117.md)。
 
 > 2026-11-17：#994 候选选择性整合 #1339 / PR #1340 的预检交接：当前输入与操作快照经固定工具重新核对，且全部失败仅为 WORD_PAGE_COUNT_UNAVAILABLE 时，报告携带绑定 operations SHA 的 host_handoff；预检仍失败、退出码 1，模型先完成剩余业务再将真实分页交给宿主。完整初始指令、旧 pinned prompt 的运行时策略和压缩 handoff 同步约束。宿主独立重建双稿、真实渲染和70%篇幅门禁保持；交接不表示编制、质量或业务验收通过。
@@ -984,3 +986,10 @@ Source disagreements also distinguish explicitly comparable main/closing balance
 ### Legacy DOC upload normalization (#2059)
 
 New DOC uploads in update and QA projects use the existing persistent upload-confirmation outbox. Before material registration/adoption, a bounded LibreOffice Writer process converts a verified original to DOCX, followed by strict OOXML inspection and object-store readback. The immutable upload retains the raw identity; the material and downstream consumers use the canonical DOCX identity. Optional contract `source_document` binds the two without exposing object keys. Migration 0188 extends reuse/retention guards for both identities; copies retain provenance and pin their original. QA question lists, adopted prospectuses and supplements also accept DOC; only the validated DOCX becomes a source or material pin. Migration 0189 pins an immutable explicit `conversion_target=docx` on QA DOC uploads so QA attached to another project kind uses the same path without changing unrelated clients. XLS conversion is excluded. See [conversion runtime/rollback notes](runbooks/legacy-doc-conversion.md) and [local evidence](acceptance/legacy-doc-conversion-20261216/README.md). Code availability does not imply deployment or layout acceptance.
+
+
+### PDF转Word全文积分结算
+
+转换任务以独立`pdf_word_id`接入统一积分钱包，原有业务`run_id`与转换ID互斥绑定，不制造项目或募集书任务。每原PDF页10积分，免费检查原件页数/SHA后锁定不可变报价；预留与入队同事务，经过对象存储readback的Word交付与按页结算/释放同事务。处理中取消安全收尾在途页，未知供应商提交不自动重发，未交付页不扣用户积分。
+
+报价、原始批次分配、账务事件和按页质量退分证据独立保留；原件、布局和Word仍按转换内容期限清理，账务历史不依赖已清理的文件。使用既有账户锁、钱包隔离、审计和独立审批售后。新增迁移0192及共享契约，见[全文计费决定](product-decisions/2026-12-18-pdf-word-download-tool.md)。本次代码不包含部署或新增真实模型调用授权。

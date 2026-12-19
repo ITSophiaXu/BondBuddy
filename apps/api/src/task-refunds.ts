@@ -16,14 +16,14 @@ const exact=(v:unknown):bigint=>{
 };
 const sum=(rows:any[],field:string)=>rows.reduce((n,row)=>n+exact(row[field]),0n);
 const hash=(run:string,input:TaskRefundCreate|TaskRefundDecision)=>inputManifestHash({run,item_ids:[...input.item_ids].sort(),reason:input.reason.trim()});
-type Reservation={id:string;run_id:string;owner_user_id:string;state:string;run_state:string;points:string;charged_points:string|null};
+type Reservation={pdf_word_id?:string|null;id:string;run_id:string;owner_user_id:string;state:string;run_state:string;points:string;charged_points:string|null};
 
 async function reservation(c:PoolClient,owner:string,run:string):Promise<Reservation>{
-  const row=(await c.query(`SELECT r.*,b.state run_state FROM bb_credit_reservations r JOIN bb_runs b ON b.id=r.run_id AND b.owner_user_id=r.owner_user_id
-    WHERE r.owner_user_id=$1 AND r.run_id=$2`,[owner,run])).rows[0];if(!row)throw missing();
+  const row=(await c.query(`SELECT r.*,CASE WHEN r.pdf_word_id IS NOT NULL AND r.state='settled' THEN 'succeeded' ELSE b.state END run_state FROM bb_credit_reservations r LEFT JOIN bb_runs b ON b.id=r.run_id AND b.owner_user_id=r.owner_user_id
+    WHERE r.owner_user_id=$1 AND (r.run_id=$2 OR r.pdf_word_id=$2)`,[owner,run])).rows[0];if(!row)throw missing();
   await lockCreditAccount(c,owner);
   const locked=(await c.query('SELECT * FROM bb_credit_reservations WHERE owner_user_id=$1 AND id=$2 FOR UPDATE',[owner,row.id])).rows[0];
-  return{...row,...locked};
+  return{...row,...locked,run_id:locked.run_id??locked.pdf_word_id};
 }
 async function wholeCorrected(c:PoolClient,r:Reservation){
   return !!(await c.query(`SELECT 1 FROM bb_credit_events e WHERE e.owner_user_id=$1 AND e.reservation_id=$2 AND e.kind='correction'
@@ -32,6 +32,7 @@ async function wholeCorrected(c:PoolClient,r:Reservation){
 /** Before 0147 there was no per-item lot evidence. Do not manufacture it later. */
 async function legacyUnit(c:PoolClient,r:Reservation){
   if((await c.query('SELECT 1 FROM bb_task_refund_units WHERE reservation_id=$1',[r.id])).rowCount)return;
+ if(r.pdf_word_id)throw evidence();
   const charged=exact(r.charged_points??r.points);if(!charged)return;
   const allocations=(await c.query('SELECT lot_id,COALESCE(charged_points,points)::text points FROM bb_credit_allocations WHERE reservation_id=$1 AND COALESCE(charged_points,points)>0',[r.id])).rows;
   if(sum(allocations,'points')!==charged)throw evidence();
@@ -70,7 +71,7 @@ export async function readTaskRefundRecord(c:PoolClient,id:string,owner?:string)
     WHERE x.request_id=i.request_id AND x.item_id=i.item_id) approved FROM bb_task_refund_request_items i
     JOIN bb_task_refund_units u USING(reservation_id,item_id) WHERE i.request_id=$1 ORDER BY u.ordinal`,[id])).rows;
   const refunded=sum(items.filter(i=>i.approved),'points'),requested=sum(items,'points');
-  return{refund_request_id:r.id,request_id:r.request_id,run_id:r.run_id,reason:r.reason,created_at:date(r.created_at),decided_at:r.decided_at?date(r.decided_at):null,
+  return{refund_request_id:r.id,request_id:r.request_id,run_id:r.run_id??r.pdf_word_id,reason:r.reason,created_at:date(r.created_at),decided_at:r.decided_at?date(r.decided_at):null,
     decision_reason:r.decision_reason??null,state:!r.decided_at?'requested':refunded===0n?'rejected':refunded===requested?'approved':'partially_approved',
     requested_points:String(requested),refunded_points:String(refunded),items};
 }
@@ -79,7 +80,7 @@ async function eligibility(c:PoolClient,r:Reservation):Promise<TaskRefundEligibi
   if(settled)await legacyUnit(c,r);
   const rows=await rawUnits(c,r),old=await wholeCorrected(c,r);
   const returned=await c.query("SELECT COALESCE(sum(points),0)::text n FROM bb_credit_events WHERE owner_user_id=$1 AND reservation_id=$2 AND kind='correction'",[r.owner_user_id,r.id]);
-  const requests=await c.query('SELECT id FROM bb_task_refund_requests WHERE owner_user_id=$1 AND run_id=$2 ORDER BY created_at DESC,id DESC LIMIT 200',[r.owner_user_id,r.run_id]);
+  const requests=await c.query('SELECT id FROM bb_task_refund_requests WHERE owner_user_id=$1 AND (run_id=$2 OR pdf_word_id=$2) ORDER BY created_at DESC,id DESC LIMIT 200',[r.owner_user_id,r.run_id]);
   let reason='',keys:Set<string>|null=null;
   if(settled)try{keys=await deliveredKeys(c,r,rows);}catch{reason='独立条目的原交付证据需要核实，请联系售后并保留任务编号。';}
   const units=rows.map(u=>{const valid=settled&&!reason&&!old&&!u.returned&&(!keys||keys.has(u.source_item_key));return{
@@ -101,7 +102,7 @@ export async function createTaskRefund(pool:Pool,owner:string,run:string,input:T
     if(prior){if(prior.request_hash.trim()!==fingerprint)throw changed();return readTaskRefundRecord(c,prior.id,owner);}
     const e=await eligibility(c,r),selected=e.units.filter(u=>input.item_ids.includes(u.item_id));
     if(selected.length!==input.item_ids.length||selected.some(u=>exact(u.available_points)===0n))throw changed();
-    const id=uid();await c.query(`INSERT INTO bb_task_refund_requests(id,owner_user_id,run_id,reservation_id,request_id,request_hash,reason) VALUES($1,$2,$3,$4,$5,$6,$7)`,[id,owner,run,r.id,input.request_id,fingerprint,input.reason.trim()]);
+    const id=uid();await c.query(`INSERT INTO bb_task_refund_requests(id,owner_user_id,run_id,reservation_id,request_id,request_hash,reason,pdf_word_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[id,owner,r.pdf_word_id?null:run,r.id,input.request_id,fingerprint,input.reason.trim(),r.pdf_word_id??null]);
     for(const item of selected)await c.query('INSERT INTO bb_task_refund_request_items VALUES($1,$2,$3)',[id,r.id,item.item_id]);
     return readTaskRefundRecord(c,id,owner);
   });
@@ -113,7 +114,7 @@ export async function decideTaskRefund(pool:Pool,actor:string,id:string,input:Ta
   return transaction(pool,async c=>{
     const grant=await requireBillingPermission(c,actor,'task_refund_approve');
     const request=(await c.query('SELECT * FROM bb_task_refund_requests WHERE id=$1',[id])).rows[0];if(!request||request.owner_user_id===actor)throw missing();
-    const r=await reservation(c,request.owner_user_id,request.run_id),fingerprint=hash(id,input);
+    const r=await reservation(c,request.owner_user_id,request.run_id??request.pdf_word_id),fingerprint=hash(id,input);
     const prior=(await c.query('SELECT * FROM bb_task_refund_decisions WHERE request_id=$1 OR (actor=$2 AND decision_id=$3)',[id,actor,input.request_id])).rows[0];
     if(prior){if(prior.request_id!==id||prior.actor!==actor||prior.decision_id!==input.request_id||prior.request_hash.trim()!==fingerprint)throw changed();return readTaskRefundRecord(c,id);}
     const original=await readTaskRefundRecord(c,id),wanted=new Set(input.item_ids),units=await rawUnits(c,r),keys=wanted.size?await deliveredKeys(c,r,units):null;
