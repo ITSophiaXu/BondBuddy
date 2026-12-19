@@ -1,6 +1,8 @@
 import {nafmiiMaterialIssue} from '@bondbuddy/contracts';
 import {renderNafmiiMaterialGuidance,renderNafmiiMaterialConfirmation,syncNafmiiUpdate,type NafmiiConfirmationKind} from './nafmii-update-fields';
 import {legacyConversionStatus} from '@bondbuddy/contracts';
+import {PdfWordPage} from './pdf-word';
+import {offerPdfWord,pdfWordUploadHref,clearPdfWordOffers} from './pdf-word-upload';
 import { PASSWORD_POLICY, SIGNUP_TRIAL_POINTS, legacyOfficeUploadMessage } from '@bondbuddy/contracts';
 import {paymentLoginReturn} from './payment-return-route';
 import { comingSoonFeature, installComingSoon, showComingSoon, blockUpcomingBusiness } from './coming-soon';
@@ -118,6 +120,12 @@ let materialWorkspace: MaterialWorkspace | undefined;
 let fileWorkspace: FileWorkspace | undefined;
 let integrityWorkspace: IntegrityWorkspace | undefined;
 let qaWorkspace: ProjectQaWorkspace | undefined;
+let pdfWordPage:PdfWordPage|undefined;
+window.addEventListener('bondbuddy:scanned-pdf',event=>{
+ const owner=identity,detail=(event as CustomEvent<{projectId:string;uploadId:string}>).detail;
+ if(!owner||!detail?.projectId||!detail.uploadId)return;
+ void offerPdfWord(api,owner,detail.projectId,detail.uploadId,()=>identity===owner).then(()=>{if(identity===owner)updateMaterialWorkspace(detail.projectId);});
+});
 let fileConsistency: FileConsistency | undefined;
 const projectNames=new Map<string,string>();
 const projectNameRequests=new Map<string,Promise<void>>();
@@ -166,6 +174,7 @@ const accountPage: AccountContext = {
 };
 
 function clearPrivateState() {
+  pdfWordPage?.dispose();pdfWordPage=undefined;clearPdfWordOffers();
   projectNames.clear();projectNameRequests.clear();
   reviewEntry?.dispose();reviewEntry=undefined;updateEntry?.dispose();updateEntry=undefined;prospectusPanel?.dispose();prospectusPanel=undefined;
   globalAssistant?.dispose(); globalAssistant = undefined;
@@ -376,9 +385,9 @@ function shell(content: string, section: string) {
   const nav = (route: string, ico: string, label: string, active: boolean, pending = false) => `<a href="#${route}" class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''}>${prototypeIcon(ico)}<span>${label}</span>${pending ? '<small class="nav-pending">未开放</small>' : ''}</a>`;
   root.innerHTML = `<div class="prototype-app"><aside class="sidebar" id="sidebar"><button class="mobile-menu-close icon-btn" id="close-menu" aria-label="关闭菜单">${prototypeIcon('close')}</button><a class="brand" href="#tasks"><img src="/favicon.svg" alt=""/>bondbuddy<small>BETA</small></a>
     <div class="workspace"><div class="workspace-icon">${prototypeIcon('building')}</div><div><strong>我的工作空间</strong><small>PERSONAL WORKSPACE</small></div></div>
-    <nav aria-label="主导航">${nav('tasks','clock','任务进度与结果',section === 'projects')}<div class="nav-label">开始工作</div>${nav('update','update','更新募集书',section === 'new' || section === 'workspace')}${nav('review','review','复核募集书',section === 'review')}${nav('generate','spark','文件生成',section === 'generate')}${nav('integrity','shield','诚信核查',section === 'integrity')}${nav('qa','chat','项目问答',section === 'qa')}</nav>
+    <nav aria-label="主导航">${nav('tasks','clock','任务进度与结果',section === 'projects')}<div class="nav-label">开始工作</div>${nav('update','update','更新募集书',section === 'new' || section === 'workspace')}${nav('review','review','复核募集书',section === 'review')}${nav('generate','spark','文件生成',section === 'generate')}${nav('integrity','shield','诚信核查',section === 'integrity')}${nav('qa','chat','项目问答',section === 'qa')}<div class="nav-label">小工具</div><a data-telemetry-id="pdf-word-navigation" href="#/tools/pdf-word" class="nav-item ${section==='tools'?'active':''}" ${section==='tools'?'aria-current="page"':''}>${prototypeIcon('file')}<span>PDF 转 Word</span></a></nav>
     <div class="sidebar-bottom"><div class="user account"><a class="account-entry" href="${standaloneAccount ? '' : ACCOUNT_PAGE_PATH}${esc(rechargeHref())}" ${standaloneAccount ? '' : 'target="_blank" rel="noopener"'} aria-label="我的账号" title="${standaloneAccount ? '我的账号' : '我的账号（新标签页打开）'}" ${section === 'account' ? 'aria-current="page"' : ''}><span class="avatar" aria-hidden="true">我</span><strong data-account-name aria-label="当前登录账号">当前账号</strong></a><button id="logout" class="text-button" type="button">退出</button></div></div></aside>
-    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '协议与隐私' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
+    <div class="shell"><header class="topbar"><div class="breadcrumb"><button class="mobile-menu icon-btn" id="toggle-menu" aria-label="打开菜单" aria-expanded="false">${prototypeIcon('menu')}</button><span>工作空间</span>${prototypeIcon('chevron')}<span>${section === 'new' || section === 'workspace' ? '更新募集书' : section === 'review' ? '复核募集书' : section === 'generate' ? '文件生成' : section === 'integrity' ? '诚信核查' : section === 'qa' ? '项目问答' : section === 'account' ? '我的账号' : section === 'policy' ? '协议与隐私' : section === 'tools' ? 'PDF 转 Word' : section === 'billing' ? '账户与计费' : '任务进度与结果'}</span></div></header>
     <main id="main" tabindex="-1">${context?`<section class="project-context" aria-label="当前项目"><div><small>当前项目</small><strong data-project-context-name>${esc(projectNames.get(context.projectId)??'当前项目')}</strong></div><a href="${projectWorkHref('files',context.projectId)}">返回本项目文件</a></section>`:''}${content}</main></div></div>`;
   if(context&&!projectNames.has(context.projectId)&&!projectNameRequests.has(context.projectId)){
     const owner=identity,expectedProject=context.projectId;
@@ -464,6 +473,7 @@ async function logout() {
 
 async function renderRoute() {
   if (!identity) return;
+  if(pdfWordPage&&!await pdfWordPage.beforeLeave()){history.replaceState(null,'',location.pathname+location.search+'#'+currentRoute);return;}
   const raw = location.hash.slice(1);
   const unavailable = comingSoonFeature(raw);
   if (unavailable) {
@@ -504,6 +514,7 @@ async function renderRoute() {
     }
   }
   draft?.dispose(); draft = undefined;
+  pdfWordPage?.dispose();pdfWordPage=undefined;
   billingPage?.dispose(); billingPage = undefined;
   projectBrowser?.dispose(); projectBrowser = undefined;
   projectFiles?.dispose(); projectFiles = undefined;
@@ -527,6 +538,7 @@ async function renderRoute() {
   }
   if (!raw || legacyDashboard) history.replaceState(null,'',location.pathname+location.search+'#tasks'+(raw.includes('?')?'?'+raw.split('?')[1]:''));
   if (/^review(\?|$)/.test(requested)) { const query=new URLSearchParams(requested.split('?')[1]??''); if(query.has('new'))renderNewReview(api,shell,()=>token===epoch,query);else{reviewEntry=new ReviewEntry(api,shell,()=>token===epoch);await reviewEntry.render(query.get('project')??undefined);}return; }
+  if(/^\/tools\/pdf-word(?:\?|$)/.test(requested)){pdfWordPage=new PdfWordPage(api,shell,()=>token===epoch,new URLSearchParams(requested.split('?')[1]));await pdfWordPage.render();return;}
   if(requested==='/terms'||requested==='/data-policy'){await renderDataPolicyPage(api,shell,()=>token===epoch,requested==='/terms'?'terms':'privacy');return;}
   if(requested==='/billing/prices'){billingPriceAdmin=new BillingPriceAdminPage(api,shell,()=>token===epoch,identity);await billingPriceAdmin.render();return;}
   if(requested==='/billing/task-refunds'){taskRefundAdmin=new TaskRefundAdminPage(api,shell,()=>token===epoch,identity);await taskRefundAdmin.render();return;}
@@ -931,6 +943,7 @@ function convertedMaterialDownloads(projectId:string,m:Dto<'MaterialResponse'>){
 }
 
 function renderUploadRow(upload: LocalUpload) {
+  const conversionHref=pdfWordUploadHref(upload.owner,upload.uploadId);
   const active = ['queued', 'hashing', 'checking', 'uploading', 'saving'].includes(upload.phase);
   const showProgress = upload.phase !== 'persisted';
   const progress = Math.min(uploadSize(upload), upload.sentBytes);
@@ -946,12 +959,13 @@ function renderUploadRow(upload: LocalUpload) {
       : active
         ? `<button type="button" class="bb-upload-action text-button" data-upload-action="cancel" data-upload-key="${esc(upload.key)}">${upload.sentBytes >= uploadSize(upload) ? '停止等待' : '取消此文件'}</button>`
         : '';
+  const conversionLink=conversionHref?`<a data-telemetry-id="pdf-word-upload-entry" class="text-button" href="${conversionHref}">去转换并带入文件</a>`:'';
   const canRemove = upload.phase === 'persisted' && upload.material
     ? materialDeleteControl(upload.material.material_id)
     : ['failed', 'cancelled', 'uncertain'].includes(upload.phase)
     ? `<button type="button" class="text-button" data-upload-action="remove" data-upload-key="${esc(upload.key)}">移除此行</button>`
     : '';
-  const processing = upload.phase === 'persisted' && upload.material ? (materialProcessing?.render(upload.material) ?? '') : '';
+  const processing = conversionLink+(upload.phase === 'persisted' && upload.material ? (materialProcessing?.render(upload.material) ?? '') : '');
   return uploadFileRowHtml({tag:'li',attributes:`data-upload-phase="${upload.phase}" data-upload-id="${esc(upload.key)}"`,filename:upload.phase==='persisted'&&upload.material?upload.material.filename:uploadName(upload),metadata:roleLabel(upload.role)+' · '+formatBytes(uploadSize(upload)),progress:upload.phase==='uploading'?uploadTransfer(progress,uploadSize(upload)):uploadActivity(uploadStatus(upload)),showProgress,error:upload.phase==='failed'?uploadStatus(upload):undefined,paused:['cancelled','uncertain'].includes(upload.phase),status:uploadStatus(upload),actions:controls+(upload.phase==='persisted'&&upload.material?convertedMaterialDownloads(upload.projectId,upload.material):'')+canRemove,details:processing+(upload.material?sourceFields(upload.material,draft?.fields.update_details.source_prospectuses,draft?.fields.update_details.reporting_cutoff??null):'')+(upload.phase==='persisted'&&upload.material?materialPeriodHintSlot(upload.material,draft?.fields.update_details.reporting_cutoff??null):'')});
 }
 
@@ -1444,7 +1458,7 @@ document.querySelector('.skip-link')!.addEventListener('click', event => {
   event.preventDefault(); document.querySelector<HTMLElement>('#main')?.focus();
 });
 window.addEventListener('beforeunload', event => {
-  const activeUploads = [...localUploads.values()].some(uploads => uploads.some(upload => ['queued', 'hashing', 'checking', 'uploading', 'saving'].includes(upload.phase)));
+  const activeUploads = Boolean(pdfWordPage?.hasUnconfirmed)||[...localUploads.values()].some(uploads => uploads.some(upload => ['queued', 'hashing', 'checking', 'uploading', 'saving'].includes(upload.phase)));
   if (newDirty || creating || draft?.dirty || draft?.state === 'saving' || prospectusPanel?.hasUnconfirmed || projectFiles?.hasUnconfirmed || fileConsistency?.hasUnconfirmed || projectConversation?.hasUnsent || reviewWorkspace?.hasUnconfirmed || materialWorkspace?.hasUnconfirmed || fileWorkspace?.hasUnconfirmed || integrityWorkspace?.hasUnconfirmed || qaWorkspace?.hasUnconfirmed || activeUploads) { event.preventDefault(); event.returnValue = ''; }
 });
 document.addEventListener('visibilitychange', () => {

@@ -1,3 +1,4 @@
+import {purgePdfWord} from './pdf-word.js';
 import { purgeAccountRecovery } from './recovery-lifecycle.js';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
@@ -211,6 +212,7 @@ export async function runUserDeletionLifecycle(pool: Pool, blobs: PrivateBlobs, 
   const derived = await runDeletedContentPurge(pool, blobs, { deletedContentPurgeDays: storage.materialRetentionDays, now: storage.now, ownerScope: storage.ownerScope, batchSize: storage.batchSize });
   const logs = await purgeLogContent(pool, blobs, { contentRetentionDays: logContentRetentionDays, deletedProjectPurgeDays: storage.materialRetentionDays, now: storage.now, ownerScope: storage.ownerScope ? [storage.ownerScope] : undefined });
   const recovery = await purgeAccountRecovery(pool,storage.ownerScope);
+  await purgePdfWord(pool,blobs,storage.now?.()??new Date(),storage.ownerScope);
   return { storage: storageResult, derived, logs, recovery };
 }
 

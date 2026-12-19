@@ -5,6 +5,7 @@
 // forward #79 logs. SIGTERM/SIGINT stop claiming, drain in-flight work, then release leases so
 // another worker resumes from the durable checkpoint at once. Nothing here trusts a browser.
 import {runUploadConfirmationOnce} from '@bondbuddy/api/upload-confirmation';
+import {runPdfWordOnce} from './pdf-word.js';
 import {M1_UPLOAD_LIMITS} from '@bondbuddy/contracts';
 import { Pool } from 'pg';
 import { readFileSync } from 'node:fs';
@@ -149,6 +150,7 @@ export class WorkerRuntime {
   }
 
   start() {
+    if(process.env.BB_PDF_WORD_ENABLED==='1'&&this.o.kinds.includes('run')&&this.o.runKinds.includes('generation'))this.loops.push(this.pdfWordLoop());
     if(this.o.kinds.includes('run') && this.o.runKinds.some(kind=>kind==='update'||kind==='generation')) this.loops.push(this.formatDiagnosticLoop());
     const ordinaryRunKinds=this.o.runKinds.filter(kind=>kind!=='update_direct');
     for (let slot = 0; slot < this.o.concurrency; slot++) {
@@ -255,6 +257,16 @@ export class WorkerRuntime {
       if (outcome !== 'idle') this.emit({ kind: 'word_format_diagnostic', outcome });
       // This independent loop never holds a document execution slot or delays a download.
       await sleep(outcome === 'completed' ? this.o.pollMs : this.o.sweepMs, this.stopSignal.signal);
+    }
+  }
+
+  private async pdfWordLoop() {
+    while(!this.stopping){
+      let outcome='idle';
+      try{outcome=await runPdfWordOnce({pool:this.o.pool,blobs:this.o.blobs,signal:this.workAbort.signal});}
+      catch{outcome='error';}
+      if(outcome!=='idle')this.emit({kind:'pdf_word',outcome});
+      await sleep(outcome==='idle'||outcome==='error'?this.o.sweepMs:this.o.pollMs,this.stopSignal.signal);
     }
   }
 

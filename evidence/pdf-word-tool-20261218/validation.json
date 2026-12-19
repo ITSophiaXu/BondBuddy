@@ -1,0 +1,39 @@
+{
+  "kind": "synthetic development validation",
+  "code_commit": "04e2dc410fb51eaaec68cfc024318fe87f256f24",
+  "base_commit": "9ab739dd6ebefcb372ed07121c3e90f04fc8ef97",
+  "checked_at_utc": "2026-12-18T05:10:17.6582381Z",
+  "real_model_requests": 0,
+  "database": "dedicated local PostgreSQL; fresh final template and isolated clones",
+  "blob": "in-memory private-blob test double",
+  "full_build": "passed",
+  "contract_gate": "passed",
+  "node_targeted": {
+    "failed": 0,
+    "passed": 28,
+    "skipped": 0
+  },
+  "python": {
+    "failed": 0,
+    "passed": 7
+  },
+  "browser": {
+    "fixture": "mock API; Edge desktop and mobile",
+    "passed": 5
+  },
+  "word": {
+    "pdf_sha256": "6af3f6ea7e318c5af7a215eace66822d46c2d729830c6d7c8e3257d3a3162fd4",
+    "docx_sha256": "f4bedf21f6c521de2ca0ad8a6a5b2aaa1fe1683625ff9daae760f50e6c9ecf20",
+    "pages": 2,
+    "tables": 2,
+    "renderer": "Microsoft Word COM"
+  },
+  "source_sha256": {
+    "python/bondbuddy_pdf_word.py": "c0146ba24957af91e1f075d026fb3634a111b9f2c63d75c126fc0cd9d1b1c184",
+    "apps/worker/src/pdf-word.ts": "edf796f7df90b6b54f67821f18bc8af3d9386f9bb882585277ada516e1b22e7d",
+    "apps/worker/src/deepseek-ocr-client.ts": "d11460ae580adca780b82e453e7cc75563ccfd76ca2c85c43755dbfa67aa08e0",
+    "apps/api/src/pdf-word.ts": "9e7c20e62ca9a706062470568346a870f83d1acb989acc547f9d44d51ca778a0",
+    "apps/web/src/pdf-word.ts": "0d0c5766f5ceba837e92a2ba2a7663d679deb41550cb361e3300fb3a17904d26",
+    "db/migrations/0191_pdf_word_tools.sql": "894180667475d5c943f7ed3bceb7b694ac2c2ac56e6d11804e1f2d01c060e328"
+  }
+}
