@@ -60,7 +60,7 @@ jobs:
             ${{ runner.temp }}/toolchain.json
           retention-days: 3
           compression-level: 0
-      - run: npm run build -w @bondbuddy/contracts
+      - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Synthetic HTTP behavior in real Chromium; no model, worker or credit calls
         working-directory: apps/web
@@ -80,3 +80,53 @@ jobs:
               throw new Error(`Functional preservation is incomplete: ${file} ${JSON.stringify(stats)}`);
           }
           NODE
+      - name: Seal merged test runtime and browser evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
+        run: |
+          python3 deploy/shared/ci_candidate.py pack --output "$RUNNER_TEMP/test-candidate" \
+            --direct "$RUNNER_TEMP/shared-direct-start.json" --authoring "$RUNNER_TEMP/shared-authoring-start.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
+        with:
+          name: merged-test-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/test-candidate/
+          retention-days: 7
+          compression-level: 0
+
+  publish-test-candidate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
+    needs: [deployment-transactions, task-start-preservation]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: shared-test-candidate-upload
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: merged-test-runtime-${{ github.sha }}
+          path: candidate
+      - name: Upload data through the forced test CI receiver; no application deployment
+        env:
+          CI_UPLOAD_KEY: ${{ secrets.BB_TEST_CI_UPLOAD_KEY }}
+          CI_UPLOAD_HOST: ${{ vars.BB_TEST_CI_UPLOAD_HOST }}
+          CI_UPLOAD_KNOWN_HOSTS: ${{ vars.BB_TEST_CI_UPLOAD_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CI_UPLOAD_KEY"
+          test -n "$CI_UPLOAD_HOST"
+          test -n "$CI_UPLOAD_KNOWN_HOSTS"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ci-ssh"
+          printf '%s\n' "$CI_UPLOAD_KEY" > "$RUNNER_TEMP/ci-ssh/key"
+          printf '%s\n' "$CI_UPLOAD_KNOWN_HOSTS" > "$RUNNER_TEMP/ci-ssh/known_hosts"
+          trap 'rm -f "$RUNNER_TEMP/ci-ssh/key"' EXIT
+          tar -cf - -C candidate candidate.json runtime.tar.gz direct.json authoring.json |
+            ssh -T -i "$RUNNER_TEMP/ci-ssh/key" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/ci-ssh/known_hosts" -o ConnectTimeout=20 \
+              "bb-ci-upload@$CI_UPLOAD_HOST"
