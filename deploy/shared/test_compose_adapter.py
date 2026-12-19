@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import io
 import json
+import subprocess
 from pathlib import Path
 import tarfile
 import tempfile
@@ -43,6 +44,38 @@ class AdapterTests(unittest.TestCase):
         self.request = {"transaction_id": "synthetic", "manifest": {"integration_commit": B, "integration_tree": A,
                         "snapshot": after, "required_checks": ["gate-regressions", "preserved-behaviors", "source-and-artifacts", "release-quality-policy"]},
                         "before": {"snapshot": before}}
+
+    def test_controller_reader_and_existing_logs_redact_config_and_common_credentials(self):
+        self.compose["services"]["api"]["environment"]["DEEPSEEK_API_KEY"] = "synthetic-unlabelled-value"
+        self.file.write_text(json.dumps(self.compose))
+        payload = (b"network reset synthetic-unlabelled-value\\n"
+                   b"password='two private words' token=synthetic-token Bearer bearer-value\\n"
+                   b"https://user:password@example.invalid/path?secret=hidden\\n"
+                   b"-----BEGIN OPENSSH PRIVATE KEY-----\\nprivate-key-data\\n-----END OPENSSH PRIVATE KEY-----")
+        for service, relative in [("controller", "controller-diagnostics.log"), ("build", "build-logs/latest.log"), ("deploy", "last-error.json")]:
+            path = self.adapter.private/relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+            public = self.adapter.diagnostic_log(service)
+            self.assertIn(b"network reset", public)
+            for secret in [b"synthetic-unlabelled-value", b"two private words", b"synthetic-token", b"bearer-value", b"user:password", b"private-key-data"]:
+                self.assertNotIn(secret, public)
+        with self.assertRaises(a.g.Rejected):
+            self.adapter.diagnostic_log("private-build-errors.log")
+
+    def test_privileged_command_failure_keeps_stderr_but_never_prints_arguments(self):
+        from types import SimpleNamespace
+        args = ["docker", "exec", "container", "env", "PRIVATE_TOKEN=never-print"]
+        result = SimpleNamespace(returncode=3, stdout=b"private output", stderr=b"network reset")
+        with patch.object(a.subprocess, "run", return_value=result):
+            with self.assertRaises(a.CommandFailure) as caught:
+                a.execute(args)
+        self.assertEqual(caught.exception.stderr, b"network reset")
+        public = a.error_diagnostic(caught.exception)
+        self.assertIn(b"docker exec exited 3", public)
+        self.assertIn(b"network reset", public)
+        self.assertNotIn(b"never-print", public)
+        self.assertNotIn(b"private output", public)
 
     def test_environment_overrides_are_fixed_nonsecret_and_selected_service_only(self):
         self.cfg['environment_overrides']={'api':{'BB_PDF_WORD_ENABLED':'1'}}

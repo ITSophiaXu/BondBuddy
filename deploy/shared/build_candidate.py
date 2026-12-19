@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Controlled offline test builder. Never executes caller Dockerfiles or uses host credentials."""
 import argparse
+import time
+import traceback
 import gzip
 import hashlib
 import importlib.util
@@ -20,6 +22,77 @@ a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
 g = a.g
 
+_diagnostics = None
+
+
+def event(message):
+    if _diagnostics:
+        _diagnostics.event(message)
+
+
+def execute(args, data=None, timeout=180):
+    label = a.command_label(args)
+    if label == "git fetch" and data:
+        label += " source_objects=" + str(len(data.splitlines()))
+    event("START " + label + " timeout=" + str(timeout) + "s")
+    started = time.monotonic()
+    try:
+        result = a.execute(args, data, timeout)
+    except Exception:
+        event("FAILED " + label + " elapsed=" + format(time.monotonic() - started, ".1f") + "s")
+        raise
+    event("DONE " + label + " elapsed=" + format(time.monotonic() - started, ".1f") + "s")
+    return result
+
+
+class BuildDiagnostics:
+    def __init__(self, config, commit):
+        self.config, self.commit = config, commit
+        self.private = Path(config["private_directory"])
+        self.log_path = self.private / "build-logs/latest.log"
+
+    def event(self, message):
+        a.diagnostic_append(self.log_path, a.redact_diagnostic(message, self.config))
+
+    def failure(self, error):
+        detail = a.error_diagnostic(error, self.config)
+        self.event(b"BUILD FAILED: " + detail)
+        a.diagnostic_append(self.private / "controller-diagnostics.log",
+                            self.commit.encode() + b" BUILD FAILED: " + detail)
+        # Full privileged traceback/output stays root-only; the constrained reader
+        # gets the phase, timeout/exit code and redacted stderr above.
+        private_log = self.private / "private-build-errors.log"
+        record = traceback.format_exc().encode()
+        for field in ("stdout", "stderr"):
+            value = getattr(error, field, None)
+            if value:
+                value = value.encode() if isinstance(value, str) else value
+                record += b"\n" + field.encode() + b":\n" + value[-64000:]
+        a.diagnostic_append(private_log, record)
+
+
+def build(config, commit, services):
+    global _diagnostics
+    g.require(g.SHA.fullmatch(commit), "Use a full merged test/staging SHA")
+    diagnostics = BuildDiagnostics(config, commit)
+    previous = _diagnostics
+    _diagnostics = diagnostics
+    diagnostics.log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    a.atomic_bytes(diagnostics.log_path, ("Merged test build " + commit + "\n").encode())
+    diagnostics.event("START build services=" + ",".join(services))
+    try:
+        result = _build(config, commit, services)
+        diagnostics.event("BUILD PASSED")
+        return result
+    except Exception as error:
+        diagnostics.failure(error)
+        raise
+    finally:
+        try:
+            a.atomic_bytes(diagnostics.log_path.parent / (commit + ".log"), diagnostics.log_path.read_bytes())
+        finally:
+            _diagnostics = previous
+
 
 def source_paths(paths, web_only):
     # Historical screenshots, customer sample PDFs and reference originals are not
@@ -34,7 +107,7 @@ def source_paths(paths, web_only):
 
 
 def archive_command(repo, commit, web_only, view):
-    raw = a.execute(["git", "-C", repo, "ls-tree", "-r", "-z", commit])
+    raw = execute(["git", "-C", repo, "ls-tree", "-r", "-z", commit])
     objects = {}
     for row in raw.rstrip(b"\0").split(b"\0"):
         header, path = row.split(b"\t", 1)
@@ -48,10 +121,10 @@ def archive_command(repo, commit, web_only, view):
     # trusted source object store; queries/archive cannot issue network requests.
     view = Path(view)
     g.require(not view.exists(), "Archive object view must be new")
-    a.execute(["git", "init", "--bare", str(view)])
-    object_directory = a.execute(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"]).decode().strip()
+    execute(["git", "init", "--bare", str(view)])
+    object_directory = execute(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"]).decode().strip()
     (view / "objects" / "info" / "alternates").write_bytes((object_directory + "\n").encode())
-    statuses = a.execute(["git", "--git-dir", str(view), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    statuses = execute(["git", "--git-dir", str(view), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
                          ("\n".join(ids) + "\n").encode()).decode().splitlines()
     g.require(len(statuses) == len(ids), "Incomplete source-object inventory")
     missing = []
@@ -60,7 +133,7 @@ def archive_command(repo, commit, web_only, view):
         g.require(actual == oid and kind in ("blob", "missing"), "Unexpected source object")
         if kind == "missing": missing.append(oid)
     if missing:
-        a.execute(["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin", "--stdin"],
+        execute(["git", "-C", repo, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin", "--stdin"],
                   ("\n".join(missing) + "\n").encode(), timeout=300)
     return ["git", "--git-dir", str(view), "archive", "--format=tar", commit, "--",
             *[":(literal)" + path for path in paths]]
@@ -90,6 +163,7 @@ def browser_check(report, minimum):
 def pipe_to_container(command, container, compressed=None):
     # Never leave an unread stderr PIPE: a failed lazy Git fetch can fill it and
     # deadlock the archive/copy pair. Bound both processes, including fetch children.
+    event("START " + ("toolchain archive stream" if compressed else "source archive stream") + " timeout=180s")
     with tempfile.TemporaryFile() as errors:
         producer = subprocess.Popen(["gzip", "-dc", str(compressed)] if compressed else command,
                                     stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
@@ -101,6 +175,11 @@ def pipe_to_container(command, container, compressed=None):
             receiver.wait(timeout=180)
             producer.wait(timeout=10)
             g.require(receiver.returncode == producer.returncode == 0, "Cannot stage isolated build context")
+        except Exception as error:
+            errors.seek(0)
+            error.stderr = errors.read()[-64000:]
+            event(b"archive stream stderr: " + error.stderr[-16000:])
+            raise
         finally:
             if not producer.stdout.closed: producer.stdout.close()
             for process in [receiver, producer]:
@@ -110,7 +189,8 @@ def pipe_to_container(command, container, compressed=None):
                     process.wait(timeout=10)
 
 
-def build_step(args, log_path, timeout):
+def build_step(args, log_path, timeout, label="isolated build/check"):
+    event("START " + label + " timeout=" + str(timeout) + "s")
     try:
         result = subprocess.run(args, capture_output=True, timeout=timeout)
         output = result.stdout + result.stderr
@@ -121,29 +201,30 @@ def build_step(args, log_path, timeout):
     with log_path.open("ab") as stream:
         stream.write(output)
     g.require(passed, "Build or regression check failed; run bb-test-deploy logs build")
+    event("DONE " + label)
     return output
 
 
-def build(config, commit, services):
+def _build(config, commit, services):
     adapter = a.Adapter(config)
     g.require(g.SHA.fullmatch(commit) and services and set(services) <= set(config["allowed_services"]), "Invalid build scope")
     if not a.self_service(config):
         g.require(set(services) <= set(config.get("verified_source_services", [])), "Legacy source reconciliation is not complete for these components")
     repo = config["repository"]
-    tree = g.git(repo, "rev-parse", commit + "^{tree}")
+    tree = execute(["git", "-C", repo, "rev-parse", commit + "^{tree}"]).decode().strip()
     meta = g.read_json(config["toolchain_metadata"])
-    lock = a.execute(["git", "-C", repo, "show", commit + ":package-lock.json"])
+    lock = execute(["git", "-C", repo, "show", commit + ":package-lock.json"])
     g.require(meta.get("platform") == "linux" and meta.get("arch") == "x64" and
               meta.get("package_lock_sha256") == a.sha(lock), "Dependency changes require a validated Linux toolchain refresh")
     archive_path = Path(config["toolchain_archive"])
     g.require(a.sha(archive_path.read_bytes()) == config["toolchain_archive_sha256"], "Toolchain artifact digest mismatch")
     image = config["builder_image"]
     g.require(image.startswith("sha256:") and g.DIGEST.fullmatch(image[7:]), "Immutable approved builder required")
-    info = json.loads(a.execute(["docker", "image", "inspect", image]))[0]
+    info = json.loads(execute(["docker", "image", "inspect", image]))[0]
     forbidden = re.compile(r"SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|SESSION_SALT|ACCESS_KEY", re.I)
     g.require(not any(forbidden.search(v.split("=", 1)[0]) for v in info["Config"].get("Env", [])), "Builder image contains credential environment fields")
     name = "bb-gate-build-" + uuid.uuid4().hex[:12]
-    a.execute(["docker", "create", "--name", name, "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN",
+    execute(["docker", "create", "--name", name, "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN",
                "--security-opt", "no-new-privileges", "--memory", "3g", "--cpus", "2", "--pids-limit", "512", "--shm-size", "512m",
                "--user", "0", "-e", "NODE_ENV=development", "-e", "CI=1", "-e", "HOME=/tmp/bb-build-home",
                "--entrypoint", "/bin/sleep", image, "infinity"])
@@ -151,35 +232,31 @@ def build(config, commit, services):
     log_dir = private / "build-logs"
     log_dir.mkdir(mode=0o700, exist_ok=True)
     log_path = log_dir / "latest.log"
-    a.atomic_bytes(log_path, ("Merged test build " + commit + "\n").encode())
     with tempfile.TemporaryDirectory(prefix="build-", dir=private) as temporary:
         temporary = Path(temporary)
         try:
-            a.execute(["docker", "start", name])
-            a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
+            execute(["docker", "start", name])
+            execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "find /app -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"])
             pipe_to_container(archive_command(repo, commit, set(services) == {"web"}, temporary / 'archive.git'), name)
             pipe_to_container(None, name, compressed=archive_path)
-            a.execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
+            execute(["docker", "exec", "--user", "0", name, "/bin/sh", "-c",
                        "mkdir -p /tmp/bb-build-home /tmp/bb-reports && chown -Rh 65532:65532 /app /tmp/bb-build-home /tmp/bb-reports"])
             # Only the following fixed commands run candidate scripts, as an unprivileged user
             # inside a networkless, secret-free, resource-limited disposable container.
-            log = build_step(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", "cd /app && npm run build"], log_path, timeout=900)
+            log = build_step(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", "cd /app && npm run build"], log_path, timeout=900, label="npm build")
             command = ("cd /app/apps/web && PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/bb-reports/start.json "
                        "../../node_modules/.bin/playwright test integrity-direct-start.spec.ts project-qa-single-start.spec.ts --reporter=json && "
                        "PLAYWRIGHT_JSON_OUTPUT_FILE=/tmp/bb-reports/authoring.json ../../node_modules/.bin/playwright test project-execution.spec.ts "
                        "--grep 'commercial scope authoring|automatic authoring|double click and editing locks|M2 exact balance|M2 balance refresh|ready input saves' --reporter=json")
-            log += build_step(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", command], log_path, timeout=600)
+            log += build_step(["docker", "exec", "--user", "65532", name, "/bin/sh", "-c", command], log_path, timeout=600, label="browser regressions")
             reports = []
             for report, minimum in [("start", 12), ("authoring", 9)]:
-                value = json.loads(a.execute(["docker", "exec", name, "cat", "/tmp/bb-reports/" + report + ".json"]))
+                value = json.loads(execute(["docker", "exec", name, "cat", "/tmp/bb-reports/" + report + ".json"]))
                 reports.append(browser_check(value, minimum))
             total = sum(check["tests"] for check in reports)
             checks = [{"id": "preserved-behaviors", "status": "passed", "tests": total, "passed": total, "failed": 0,
                        "skipped": 0, "cancelled": 0, "todo": 0, "evidence_sha256": g.digest(reports)}]
-            log_dir = private / "build-logs"
-            log_dir.mkdir(mode=0o700, exist_ok=True)
-            a.atomic_bytes(log_dir / (commit + ".log"), log)
             current = adapter.images()
             components, runtime = {}, {}
             for service in services:
@@ -187,16 +264,16 @@ def build(config, commit, services):
                 context.mkdir()
                 web = service == "web"
                 selected = ["apps/web/dist"] if web else ["package.json", "package-lock.json", "apps/api", "apps/worker", "packages", "python", "knowledge", "db"]
-                a.execute(["docker", "exec", "--user", "65532", name, "tar", "-cf", "/tmp/bb-reports/runtime.tar", "-C", "/app", *selected])
+                execute(["docker", "exec", "--user", "65532", name, "tar", "-cf", "/tmp/bb-reports/runtime.tar", "-C", "/app", *selected])
                 archive = temporary / (service + ".tar")
-                a.execute(["docker", "cp", name + ":/tmp/bb-reports/runtime.tar", str(archive)])
+                execute(["docker", "cp", name + ":/tmp/bb-reports/runtime.tar", str(archive)])
                 overlay = context / "overlay"
                 overlay.mkdir()
                 safe_extract(archive, overlay, selected)
                 base = current[service]["image"]
                 base_tag = "bondbuddy-gate-base-" + service + ":" + base[7:19]
-                a.execute(["docker", "tag", base, base_tag])
-                existing = json.loads(a.execute(["docker", "image", "inspect", base]))[0]
+                execute(["docker", "tag", base, base_tag])
+                existing = json.loads(execute(["docker", "image", "inspect", base]))[0]
                 user = existing["Config"].get("User") or "0"
                 g.require(re.fullmatch(r"[A-Za-z0-9_:.-]+", user), "Invalid base runtime user")
                 if web:
@@ -208,26 +285,27 @@ def build(config, commit, services):
                           "\nENV BB_RELEASE_SHA=" + commit + "\nUSER " + user + "\n")
                 (context / "Dockerfile").write_text(recipe)
                 tag = "bondbuddy-gated-" + service + ":" + commit[:12]
-                a.execute(["docker", "build", "--network", "none", "--pull=false", "-q", "-t", tag, str(context)], timeout=300)
-                target = json.loads(a.execute(["docker", "image", "inspect", tag]))[0]["Id"]
+                execute(["docker", "build", "--network", "none", "--pull=false", "-q", "-t", tag, str(context)], timeout=300)
+                target = json.loads(execute(["docker", "image", "inspect", tag]))[0]["Id"]
                 probe = "bb-gate-probe-" + uuid.uuid4().hex[:12]
-                a.execute(["docker", "create", "--name", probe, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                execute(["docker", "create", "--name", probe, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                            "--entrypoint", "/bin/sleep", target, "infinity"])
                 try:
-                    a.execute(["docker", "start", probe])
+                    execute(["docker", "start", probe])
                     runtime[service] = adapter.runtime_hash(probe, config["runtime_paths"][service])
                     components[service] = target
                 finally:
-                    a.execute(["docker", "rm", "-f", probe])
+                    execute(["docker", "rm", "-f", probe])
             record = {"integration_commit": commit, "integration_tree": tree, "components": components,
                       "runtime_sha256": runtime, "checks": checks, "build_log_sha256": a.sha(log),
                       "builder_image": image, "network": "none", "build_uid": 65532, "model_calls": 0}
             g.atomic_json(private / "artifacts" / (commit + ".json"), record)
             return record
         finally:
-            if log_path.exists():
-                a.atomic_bytes(log_dir / (commit + ".log"), log_path.read_bytes())
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+            try:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+            except subprocess.TimeoutExpired:
+                event("Cleanup docker rm timed out after 30s")
 
 
 if __name__ == "__main__":
