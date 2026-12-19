@@ -236,6 +236,9 @@ def package_image(adapter, commit, service, context, current):
                "--entrypoint", "/bin/sleep", target, "infinity"])
     try:
         execute(["docker", "start", probe])
+        if not web:
+            execute(["docker", "exec", probe, "node", "--input-type=module", "-e",
+                     "import {accessSync,constants} from 'node:fs'; for (const p of ['/app/package.json','/app/package-lock.json']) accessSync(p,constants.R_OK)"])
         runtime_hash = adapter.runtime_hash(probe, adapter.cfg["runtime_paths"][service])
     finally:
         execute(["docker", "rm", "-f", probe])
@@ -253,7 +256,7 @@ def cached_image(config, commit, tree, service, base, data):
         return None
     g.trusted_path(path)
     value = g.read_json(path)
-    if not (value.get("commit") == commit and value.get("tree") == tree and value.get("service") == service and
+    if not (value.get("packaging_version") == 2 and value.get("commit") == commit and value.get("tree") == tree and value.get("service") == service and
             value.get("ci_runtime_sha256") == data["files"]["runtime.tar"] and
             base in (value.get("base_image"), value.get("image")) and
             re.fullmatch(r"sha256:[0-9a-f]{64}", value.get("image", "")) and
@@ -287,15 +290,16 @@ def build_ci(config, commit, services, adapter, tree, candidate, prepare=False):
                 if prepare:
                     print("Preparing immutable test image: " + service, flush=True)
                 context = temporary / service
-                overlay = context / "overlay"; overlay.mkdir(parents=True)
+                overlay = context / "overlay"; overlay.mkdir(mode=0o755, parents=True)
+                overlay.chmod(0o755)
                 selected = ["apps/web/dist"] if service == "web" else [p for p in ci.PREFIXES if p != "apps/web/dist"]
                 for name in selected:
                     source, target = payload / name, overlay / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if source.is_dir(): shutil.copytree(source, target, symlinks=True)
-                    else: shutil.copyfile(source, target)
+                    else: shutil.copy2(source, target)
                 image, runtime = package_image(adapter, commit, service, context, current[service])
-                value = {"commit": commit, "tree": tree, "service": service, "base_image": current[service]["image"],
+                value = {"packaging_version": 2, "commit": commit, "tree": tree, "service": service, "base_image": current[service]["image"],
                          "image": image, "runtime_sha256": runtime, "ci_runtime_sha256": data["files"]["runtime.tar"]}
                 g.atomic_json(image_cache_path(config, commit, service), value)
                 cached[service] = value

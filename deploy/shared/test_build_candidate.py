@@ -1,6 +1,7 @@
 """Exercise untrusted archive boundaries and non-empty behavior evidence offline."""
 import importlib.util
 import io
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -21,7 +22,7 @@ class BuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             config={"private_directory":temporary}
             data={"files":{"runtime.tar":"c"*64}}
-            value={"commit":"a"*40,"tree":"b"*40,"service":"worker","base_image":"sha256:"+"1"*64,
+            value={"packaging_version":2,"commit":"a"*40,"tree":"b"*40,"service":"worker","base_image":"sha256:"+"1"*64,
                    "image":"sha256:"+"2"*64,"runtime_sha256":"3"*64,"ci_runtime_sha256":"c"*64}
             b.g.atomic_json(b.image_cache_path(config,"a"*40,"worker"),value)
             with patch.object(b,"execute",return_value=json.dumps([{"Id":value["image"]}]).encode()):
@@ -31,6 +32,10 @@ class BuilderTests(unittest.TestCase):
                 self.assertIsNone(b.cached_image(config,"a"*40,"d"*40,"worker",value["base_image"],data))
                 self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"worker",value["base_image"],{"files":{"runtime.tar":"e"*64}}))
                 self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"api",value["base_image"],data))
+            legacy=dict(value);legacy.pop("packaging_version")
+            b.g.atomic_json(b.image_cache_path(config,"a"*40,"worker"),legacy)
+            self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"worker",value["base_image"],data))
+            b.g.atomic_json(b.image_cache_path(config,"a"*40,"worker"),value)
             missing=b.a.CommandFailure(["docker"],SimpleNamespace(returncode=1,stdout=b"",stderr=b"missing"))
             with patch.object(b,"execute",side_effect=missing):
                 self.assertIsNone(b.cached_image(config,"a"*40,"b"*40,"worker",value["base_image"],data))
@@ -72,13 +77,20 @@ class BuilderTests(unittest.TestCase):
                     path.mkdir(parents=True, exist_ok=True)
             for name in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
                 path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"compiled")
-            with tarfile.open(payload/"runtime.tar","w") as archive:
-                for name in b.ci.PREFIXES:archive.add(source/name,arcname=name)
+            b.ci.runtime_archive(payload/"runtime.tar",source)
             meta={"run_id":"123","package_lock_sha256":b.a.sha(b"{}"),"files":{"runtime.tar":b.ci.sha(payload/"runtime.tar")}}
             candidate={"directory":payload,"metadata":meta,"checks":[b.browser_check({"stats":{"expected":21,"unexpected":0,"flaky":0,"skipped":0}},21)]}
             adapter=SimpleNamespace(images=lambda:{"worker":{"image":"sha256:"+"1"*64}})
-            with patch.object(b,"package_image",return_value=("sha256:"+"2"*64,"3"*64)) as package, patch.object(b,"build_step") as compile_step, patch.object(b,"archive_command") as archive:
-                record=b.build_ci({"private_directory":temporary},"a"*40,["worker"],adapter,"b"*40,candidate)
+            def package_image(adapter,commit,service,context,current):
+                if os.name=="posix":
+                    self.assertEqual(((context/"overlay/package.json").stat().st_mode & 0o777),0o644)
+                    self.assertEqual(((context/"overlay").stat().st_mode & 0o777),0o755)
+                return "sha256:"+"2"*64,"3"*64
+            previous_mask=os.umask(0o077)
+            try:
+                with patch.object(b,"package_image",side_effect=package_image) as package, patch.object(b,"build_step") as compile_step, patch.object(b,"archive_command") as archive:
+                    record=b.build_ci({"private_directory":temporary},"a"*40,["worker"],adapter,"b"*40,candidate)
+            finally:os.umask(previous_mask)
             compile_step.assert_not_called();archive.assert_not_called()
             self.assertEqual(package.call_count,1)
             self.assertEqual(record["ci_provenance"]["run_id"],"123")
