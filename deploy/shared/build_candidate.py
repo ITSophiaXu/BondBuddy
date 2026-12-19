@@ -235,7 +235,7 @@ def package_image(adapter, commit, service, context, current):
         execute(["docker", "start", probe])
         if not web:
             execute(["docker", "exec", probe, "node", "--input-type=module", "-e",
-                     "import {accessSync,constants} from 'node:fs'; for (const p of ['/app/package.json','/app/package-lock.json']) accessSync(p,constants.R_OK)"])
+                     "import {accessSync,constants} from 'node:fs'; for (const p of ['/app/package.json','/app/package-lock.json','/app/apps/api/dist/server.js','/app/apps/worker/dist/runtime.js']) accessSync(p,constants.R_OK)"])
         runtime_hash = adapter.runtime_hash(probe, adapter.cfg["runtime_paths"][service])
     finally:
         execute(["docker", "rm", "-f", probe])
@@ -253,7 +253,7 @@ def cached_image(config, commit, tree, service, base, data):
         return None
     g.trusted_path(path)
     value = g.read_json(path)
-    if not (value.get("packaging_version") == 2 and value.get("commit") == commit and value.get("tree") == tree and value.get("service") == service and
+    if not (value.get("packaging_version") == 3 and value.get("commit") == commit and value.get("tree") == tree and value.get("service") == service and
             value.get("ci_runtime_sha256") == data["files"]["runtime.tar"] and
             base in (value.get("base_image"), value.get("image")) and
             re.fullmatch(r"sha256:[0-9a-f]{64}", value.get("image", "")) and
@@ -267,6 +267,16 @@ def cached_image(config, commit, tree, service, base, data):
 
 
 def build_ci(config, commit, services, adapter, tree, candidate, prepare=False):
+    # data_filter intentionally ignores archived directory modes; use the normal
+    # runtime-code mask for implicit parents as well, then restore the caller.
+    previous_mask = os.umask(0o022)
+    try:
+        return _build_ci(config, commit, services, adapter, tree, candidate, prepare)
+    finally:
+        os.umask(previous_mask)
+
+
+def _build_ci(config, commit, services, adapter, tree, candidate, prepare=False):
     data = candidate["metadata"]
     event("REUSE CI run_id=" + data["run_id"] + " commit=" + commit + "; local npm/browser rerun omitted")
     current = adapter.images()
@@ -296,7 +306,7 @@ def build_ci(config, commit, services, adapter, tree, candidate, prepare=False):
                     if source.is_dir(): shutil.copytree(source, target, symlinks=True)
                     else: shutil.copy2(source, target)
                 image, runtime = package_image(adapter, commit, service, context, current[service])
-                value = {"packaging_version": 2, "commit": commit, "tree": tree, "service": service, "base_image": current[service]["image"],
+                value = {"packaging_version": 3, "commit": commit, "tree": tree, "service": service, "base_image": current[service]["image"],
                          "image": image, "runtime_sha256": runtime, "ci_runtime_sha256": data["files"]["runtime.tar"]}
                 g.atomic_json(image_cache_path(config, commit, service), value)
                 cached[service] = value
