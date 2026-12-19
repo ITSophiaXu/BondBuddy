@@ -156,7 +156,8 @@ def browser_check(report, minimum):
 
 
 def pipe_to_container(command, container, compressed=None):
-    # Bound source/archive streams and retain their failure output.
+    # Never leave an unread stderr PIPE: a failed lazy Git fetch can fill it and
+    # deadlock the archive/copy pair. Bound both processes, including fetch children.
     event("START " + ("toolchain archive stream" if compressed else "source archive stream") + " timeout=180s")
     with tempfile.TemporaryFile() as errors:
         producer = subprocess.Popen(["gzip", "-dc", str(compressed)] if compressed else command,

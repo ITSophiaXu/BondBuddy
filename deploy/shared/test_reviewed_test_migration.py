@@ -44,6 +44,37 @@ class MigrationTests(unittest.TestCase):
         for value in [b'',b'other',reset+reset]:
             with self.assertRaises(m.g.Rejected):m.restored_sql(value)
 
+    def test_canonical_objects_preserve_sql_tokens_and_column_order(self):
+        a="--\n-- Name: a; Type: TABLE; Schema: public; Owner: -\n--\nCREATE TABLE a(x int,y text);\n"
+        b="--\n-- Name: b; Type: TABLE; Schema: public; Owner: -\n--\nCREATE TABLE b(z int CHECK ((z>0) AND (z<9)));\n"
+        self.assertEqual(m.canonical_objects('HEADER\n'+a+b),m.canonical_objects('HEADER\n'+b+a))
+        self.assertNotEqual(m.canonical_objects(a+b),m.canonical_objects(a+b.replace('z<9','z<10')))
+        self.assertNotEqual(m.canonical_objects(a+b),m.canonical_objects(a.replace('x int,y text','y text,x int')+b))
+        with self.assertRaises(m.g.Rejected):m.canonical_objects('no object boundaries')
+
+    def test_unsealed_trial_or_other_runtime_drift_cannot_be_adopted(self):
+        pending={'transaction_id':'synthetic','expected_schema_sha256':NEW}
+        target={**self.before['snapshot'],'schema_sha256':NEW}
+        changed={**target,'schema_sha256':'3'*64,'components':{'api':'changed'}}
+        with self.assertRaises(m.g.Rejected):m.equivalent_target(self.adapter,pending,changed,target)
+        path=self.root/'migration-trial-schemas'/'synthetic.json';m.g.atomic_json(path,{'dump':'forged','migrations':[]})
+        with patch.object(m,'normalized_equivalence') as check,self.assertRaises(m.g.Rejected):m.equivalent_target(self.adapter,pending,{**target,'schema_sha256':'3'*64},target)
+        check.assert_not_called()
+
+    def test_equivalent_schema_needs_exact_artifact_history_and_native_parser_proof(self):
+        trial='trial SQL';live='live SQL';migrations=['0001_before.sql','0191_test.sql']
+        expected=m.schema_fingerprint(trial,migrations);actual_hash=m.schema_fingerprint(live,migrations)
+        target={**self.before['snapshot'],'schema_sha256':expected};actual={**target,'schema_sha256':actual_hash}
+        pending={'transaction_id':'synthetic','expected_schema_sha256':expected}
+        m.g.atomic_json(self.root/'migration-trial-schemas'/'synthetic.json',{'dump':trial,'migrations':migrations})
+        self.adapter.snapshot.return_value=actual;self.adapter.sql.return_value='\n'.join(migrations)
+        with patch.object(m,'schema_dump',return_value=live),patch.object(m,'normalized_equivalence',return_value={'proof':'native'}) as check:
+            self.assertEqual(m.equivalent_target(self.adapter,pending,actual,target),{'proof':'native'})
+        check.assert_called_once_with(self.adapter,trial,live)
+        self.adapter.sql.return_value='unreviewed.sql'
+        with patch.object(m,'schema_dump',return_value=live),patch.object(m,'normalized_equivalence') as check,self.assertRaises(m.g.Rejected):m.equivalent_target(self.adapter,pending,actual,target)
+        check.assert_not_called()
+
     def test_exact_merged_sql_and_review_required(self):
         with patch.object(m.g,'git',side_effect=self.git),patch.object(m.a,'execute',return_value=b'CREATE TABLE test(id int);'):
             record,sql=m.approved(self.adapter,'sample')
