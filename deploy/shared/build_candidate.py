@@ -22,6 +22,10 @@ a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
 g = a.g
 
+spec = importlib.util.spec_from_file_location("ci_candidate", Path(__file__).with_name("ci_candidate.py"))
+ci = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci)
+
 _diagnostics = None
 
 
@@ -143,9 +147,11 @@ def archive_command(repo, commit, web_only, view):
 def safe_extract(archive, destination, prefixes):
     """A low-privilege build result is untrusted until bounded, data-filtered extraction."""
     with tarfile.open(archive) as tar:
-        members = tar.getmembers()
-        g.require(len(members) <= 30000 and sum(m.size for m in members) <= 1024 ** 3, "Build output exceeds limits")
-        for item in members:
+        members, size = [], 0
+        for item in tar:
+            members.append(item)
+            size += item.size
+            g.require(len(members) <= 30000 and size <= 1024 ** 3, "Build output exceeds limits")
             path = PurePosixPath(item.name)
             g.require(not path.is_absolute() and ".." not in path.parts and path.parts and
                       any(item.name == p or item.name.startswith(p + "/") for p in prefixes), "Unexpected build output path")
@@ -206,6 +212,73 @@ def build_step(args, log_path, timeout, label="isolated build/check"):
     return output
 
 
+def package_image(adapter, commit, service, context, current):
+    web = service == "web"
+    base = current["image"]
+    base_tag = "bondbuddy-gate-base-" + service + ":" + base[7:19]
+    execute(["docker", "tag", base, base_tag])
+    existing = json.loads(execute(["docker", "image", "inspect", base]))[0]
+    user = existing["Config"].get("User") or "0"
+    g.require(re.fullmatch(r"[A-Za-z0-9_:.-]+", user), "Invalid base runtime user")
+    if web:
+        # Preserve previous hashed assets for already open clients; replace current entries.
+        copy = "COPY --chown=101:101 overlay/apps/web/dist/ /usr/share/nginx/html/\n"
+    else:
+        copy = "RUN rm -rf /app/apps/api /app/apps/worker /app/packages /app/python /app/knowledge /app/db\nCOPY --chown=0:0 overlay/ /app/\n"
+    recipe = ("FROM " + base_tag + "\nUSER 0\n" + copy + "LABEL org.opencontainers.image.revision=" + commit +
+              "\nENV BB_RELEASE_SHA=" + commit + "\nUSER " + user + "\n")
+    (context / "Dockerfile").write_text(recipe)
+    tag = "bondbuddy-gated-" + service + ":" + commit[:12]
+    execute(["docker", "build", "--network", "none", "--pull=false", "-q", "-t", tag, str(context)], timeout=300)
+    target = json.loads(execute(["docker", "image", "inspect", tag]))[0]["Id"]
+    probe = "bb-gate-probe-" + uuid.uuid4().hex[:12]
+    execute(["docker", "create", "--name", probe, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "--entrypoint", "/bin/sleep", target, "infinity"])
+    try:
+        execute(["docker", "start", probe])
+        runtime_hash = adapter.runtime_hash(probe, adapter.cfg["runtime_paths"][service])
+    finally:
+        execute(["docker", "rm", "-f", probe])
+    return target, runtime_hash
+
+
+def build_ci(config, commit, services, adapter, tree, candidate):
+    data = candidate["metadata"]
+    event("REUSE CI run_id=" + data["run_id"] + " commit=" + commit + "; local npm/browser rerun omitted")
+    with tempfile.TemporaryDirectory(prefix="ci-build-", dir=config["private_directory"]) as temporary:
+        temporary = Path(temporary)
+        payload = temporary / "payload"
+        payload.mkdir()
+        safe_extract(candidate["directory"] / "runtime.tar.gz", payload, ci.PREFIXES)
+        for required in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
+            g.require((payload / required).is_file(), "Missing compiled CI runtime")
+        g.require(a.sha((payload / "package-lock.json").read_bytes()) == data["package_lock_sha256"],
+                  "CI runtime lock does not match CI metadata")
+        current = adapter.images()
+        components, runtime = {}, {}
+        for service in services:
+            context = temporary / service
+            overlay = context / "overlay"
+            overlay.mkdir(parents=True)
+            selected = ["apps/web/dist"] if service == "web" else [p for p in ci.PREFIXES if p != "apps/web/dist"]
+            for name in selected:
+                source, target = payload / name, overlay / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_dir():
+                    shutil.copytree(source, target, symlinks=True)
+                else:
+                    shutil.copyfile(source, target)
+            components[service], runtime[service] = package_image(adapter, commit, service, context, current[service])
+        record = {"integration_commit": commit, "integration_tree": tree, "components": components,
+                  "runtime_sha256": runtime, "checks": candidate["checks"],
+                  "build_log_sha256": a.sha(json.dumps(data, sort_keys=True).encode()),
+                  "ci_provenance": {"commit": commit, "tree": tree, "run_id": data["run_id"],
+                                    "runtime_sha256": data["files"]["runtime.tar.gz"]},
+                  "network": "none", "model_calls": 0}
+        g.atomic_json(Path(config["private_directory"]) / "artifacts" / (commit + ".json"), record)
+        return record
+
+
 def _build(config, commit, services):
     adapter = a.Adapter(config)
     g.require(g.SHA.fullmatch(commit) and services and set(services) <= set(config["allowed_services"]), "Invalid build scope")
@@ -214,6 +287,10 @@ def _build(config, commit, services):
     repo = config["repository"]
     tree = execute(["git", "-C", repo, "rev-parse", commit + "^{tree}"]).decode().strip()
     meta = g.read_json(config["toolchain_metadata"])
+    g.require(meta.get("platform") == "linux" and meta.get("arch") == "x64", "Linux runtime dependencies required")
+    candidate = ci.load(config, commit, tree, meta.get("package_lock_sha256"))
+    if candidate:
+        return build_ci(config, commit, services, adapter, tree, candidate)
     lock = execute(["git", "-C", repo, "show", commit + ":package-lock.json"])
     g.require(meta.get("platform") == "linux" and meta.get("arch") == "x64" and
               meta.get("package_lock_sha256") == a.sha(lock), "Dependency changes require a validated Linux toolchain refresh")
@@ -271,32 +348,7 @@ def _build(config, commit, services):
                 overlay = context / "overlay"
                 overlay.mkdir()
                 safe_extract(archive, overlay, selected)
-                base = current[service]["image"]
-                base_tag = "bondbuddy-gate-base-" + service + ":" + base[7:19]
-                execute(["docker", "tag", base, base_tag])
-                existing = json.loads(execute(["docker", "image", "inspect", base]))[0]
-                user = existing["Config"].get("User") or "0"
-                g.require(re.fullmatch(r"[A-Za-z0-9_:.-]+", user), "Invalid base runtime user")
-                if web:
-                    # Preserve previous hashed assets for already open clients; replace current entries.
-                    copy = "COPY --chown=101:101 overlay/apps/web/dist/ /usr/share/nginx/html/\n"
-                else:
-                    copy = "RUN rm -rf /app/apps/api /app/apps/worker /app/packages /app/python /app/knowledge /app/db\nCOPY --chown=0:0 overlay/ /app/\n"
-                recipe = ("FROM " + base_tag + "\nUSER 0\n" + copy + "LABEL org.opencontainers.image.revision=" + commit +
-                          "\nENV BB_RELEASE_SHA=" + commit + "\nUSER " + user + "\n")
-                (context / "Dockerfile").write_text(recipe)
-                tag = "bondbuddy-gated-" + service + ":" + commit[:12]
-                execute(["docker", "build", "--network", "none", "--pull=false", "-q", "-t", tag, str(context)], timeout=300)
-                target = json.loads(execute(["docker", "image", "inspect", tag]))[0]["Id"]
-                probe = "bb-gate-probe-" + uuid.uuid4().hex[:12]
-                execute(["docker", "create", "--name", probe, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                           "--entrypoint", "/bin/sleep", target, "infinity"])
-                try:
-                    execute(["docker", "start", probe])
-                    runtime[service] = adapter.runtime_hash(probe, config["runtime_paths"][service])
-                    components[service] = target
-                finally:
-                    execute(["docker", "rm", "-f", probe])
+                components[service], runtime[service] = package_image(adapter, commit, service, context, current[service])
             record = {"integration_commit": commit, "integration_tree": tree, "components": components,
                       "runtime_sha256": runtime, "checks": checks, "build_log_sha256": a.sha(log),
                       "builder_image": image, "network": "none", "build_uid": 65532, "model_calls": 0}
