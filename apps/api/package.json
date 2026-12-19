@@ -149,6 +149,10 @@
     "./workpapers": {
       "types": "./dist/workpapers.d.ts",
       "default": "./dist/workpapers.js"
+    },
+    "./integrity-captcha-vision": {
+      "types": "./dist/integrity-captcha-vision.d.ts",
+      "default": "./dist/integrity-captcha-vision.js"
     }
   },
   "scripts": {

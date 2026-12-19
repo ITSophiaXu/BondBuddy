@@ -91,6 +91,8 @@ const CATALOG_SITES: IntegritySite[] = [
 // User decision 2026-10-30 (#819): retire these query items from new checks.
 // Keep their exact metadata for immutable queued runs, evidence and free re-exports.
 const RETIRED_SITE_IDS = new Set(['credit-china', 'execution-dishonest', 'execution-debtor', 'execution-restriction', 'industry-credit']);
+/** Portals with static 4-char graphic CAPTCHAs; excludes sliders (e.g. csrc) and login walls (e.g. judgments). */
+export const STATIC_GRAPHIC_CAPTCHA_SITE_IDS = new Set(['credit-china', 'mofcom', 'customs-credit', 'industry-credit', 'execution']);
 export const isRetiredIntegritySite = (id: string): boolean => RETIRED_SITE_IDS.has(id);
 export const removeRetiredIntegritySites = (ids: readonly string[]): string[] => ids.filter(id => !isRetiredIntegritySite(id));
 export const INTEGRITY_SELECTABLE_SITES: IntegritySite[] = CATALOG_SITES.filter(s => !isRetiredIntegritySite(s.id));
