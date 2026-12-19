@@ -51,6 +51,14 @@ def apply_sql(adapter, container, sql):
                '-U', 'bondbuddy', '-d', 'bondbuddy', '-f', '-'], sql.encode(), timeout=180)
 
 
+def restored_sql(decoded):
+    # Match the already verified test backup restore: historical SQL functions
+    # resolve unqualified public tables while restoring generated/check values.
+    reset = b"SELECT pg_catalog.set_config('search_path', '', false);"
+    g.require(decoded.count(reset) == 1, 'Unexpected restore search_path preamble')
+    return decoded.replace(reset, b"SELECT pg_catalog.set_config('search_path', 'public', false);")
+
+
 def trial(adapter, sql):
     """Restore current test data in an isolated disposable database, then execute exact SQL."""
     source = adapter.prefix + 'postgres-1'
@@ -75,7 +83,8 @@ def trial(adapter, sql):
                     if i == 79: raise
                     time.sleep(.25)
             a.execute(['docker', 'cp', str(dump), name + ':/tmp/before.dump'])
-            a.execute(['docker', 'exec', name, 'pg_restore', '--exit-on-error', '--no-owner', '--no-privileges', '-U', 'bondbuddy', '-d', 'bondbuddy', '/tmp/before.dump'], timeout=180)
+            decoded = a.execute(['docker', 'exec', name, 'pg_restore', '--no-owner', '--no-privileges', '-f', '-', '/tmp/before.dump'], timeout=180)
+            a.execute(['docker', 'exec', '-i', name, 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'bondbuddy', '-d', 'bondbuddy'], restored_sql(decoded), timeout=180)
             apply_sql(adapter, name, sql)
             return adapter.schema_hash(container=name)
         finally:
