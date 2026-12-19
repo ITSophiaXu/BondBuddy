@@ -47,10 +47,19 @@ def atomic_bytes(path, data):
         if temp.exists(): temp.unlink()
 
 
+def self_service(config):
+    mode = config.get("deployment_mode", "verified-release")
+    g.require(mode in ("verified-release", "merged-test"), "Unknown deployment mode")
+    if mode == "merged-test":
+        g.require(config.get("environment") == "test", "Self-service mode is test-only")
+    return mode == "merged-test"
+
+
 class Adapter:
     def __init__(self, config):
         self.cfg = config
         g.require(config["environment"] == "test", "This adapter is never a production entry point")
+        self_service(config)
         self.compose_path = Path(config["compose_file"])
         self.private = Path(config["private_directory"])
         self.private.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -144,11 +153,14 @@ class Adapter:
             g.require(record["integration_tree"] == plan["integration_tree"] and all(
                 record["components"][name] == plan["snapshot"]["components"][name] for name in self.changed(request)), "Unverified build artifacts")
             checks.extend(record["checks"])
-            # Quality receipts are admitted by the original publisher, never by the uploaded manifest.
-            receipt = g.read_json(Path(self.cfg["quality_receipts"]) / (plan["integration_commit"] + ".json"))
-            body = {"receipt": receipt, "expected": {"commit": plan["integration_commit"], "tree": plan["integration_tree"]}}
-            execute(self.cfg["quality_verify_command"], json.dumps(body).encode())
-            quality_scope = "exact-commit-existing-quality-receipt"
+            if self_service(self.cfg):
+                # This is permission to test merged code, not a real-model quality attestation.
+                quality_scope = "merged-test-build-and-automatic-regressions; user-acceptance-pending"
+            else:
+                receipt = g.read_json(Path(self.cfg["quality_receipts"]) / (plan["integration_commit"] + ".json"))
+                body = {"receipt": receipt, "expected": {"commit": plan["integration_commit"], "tree": plan["integration_tree"]}}
+                execute(self.cfg["quality_verify_command"], json.dumps(body).encode())
+                quality_scope = "exact-commit-existing-quality-receipt"
         else:
             # This is an infrastructure/state transaction, NOT a new application release or a
             # substitute passing real-model receipt. Every runtime artifact/config/schema stays exact.
@@ -250,9 +262,10 @@ class Adapter:
                     "component_sources": dict(state["component_sources"]), "included_prs": included,
                     "required_checks": sorted(set(state["required_checks"]) | set(gate_policy["required_checks"]))}
             if selected:
-                g.require(set(selected) <= set(self.cfg.get("verified_source_services", [])), "These legacy component sources must be reconciled before release")
-                receipt = g.read_json(Path(self.cfg["quality_receipts"]) / (commit + ".json"))
-                execute(self.cfg["quality_verify_command"], json.dumps({"receipt": receipt, "expected": {"commit": commit, "tree": tree}}).encode())
+                if not self_service(self.cfg):
+                    g.require(set(selected) <= set(self.cfg.get("verified_source_services", [])), "These legacy component sources must be reconciled before release")
+                    receipt = g.read_json(Path(self.cfg["quality_receipts"]) / (commit + ".json"))
+                    execute(self.cfg["quality_verify_command"], json.dumps({"receipt": receipt, "expected": {"commit": commit, "tree": tree}}).encode())
                 execute(["/usr/bin/python3", str(Path(__file__).with_name("build_candidate.py")), "--config", self.cfg["config_path"],
                          "--commit", commit, "--services", services], timeout=1200)
                 record = g.read_json(self.private / "artifacts" / (commit + ".json"))
@@ -275,10 +288,31 @@ class Adapter:
             return {"status": "prepared", "manifest": str(path), "manifest_sha256": g.digest(plan),
                     "commit": commit, "generation": state["generation"], "services": selected}
 
+    def update(self, services="all"):
+        g.require(self_service(self.cfg), "Self-service update is not enabled for this environment")
+        policy = g.read_json(self.cfg["gate_policy"])
+        g.git(self.repo, "fetch", "--no-tags", "origin", policy["integration_ref"])
+        commit = g.git(self.repo, "rev-parse", "FETCH_HEAD^{commit}")
+        selected = ",".join(self.cfg["allowed_services"]) if services == "all" else services
+        prepared = self.prepare(commit, selected)
+        # prepare releases its lock; deploy takes the same lock and rechecks the tip/generation.
+        output = execute(["/usr/bin/python3", "-I", str(Path(__file__).with_name("gate.py")), "deploy",
+                          "--policy", self.cfg["gate_policy"], "--manifest", prepared["manifest"]], timeout=1800)
+        return {"commit": commit, "prepared": prepared, "deployment": json.loads(output)}
+
+    def diagnostic_log(self, service):
+        g.require(service in ("build", "deploy"), "Unknown deployment log")
+        path = self.private / ("build-logs/latest.log" if service == "build" else "last-error.json")
+        if not path.exists():
+            return b"No deployment diagnostic has been recorded.\n"
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - 128000))
+            return stream.read(128000)
+
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["hook", "prepare", "logs"])
+    parser.add_argument("action", choices=["hook", "prepare", "update", "logs"])
     parser.add_argument("--config", required=True)
     parser.add_argument("--commit")
     parser.add_argument("--services", default="none")
@@ -291,7 +325,12 @@ def main():
     adapter = Adapter(config)
     if args.action == "prepare":
         result = adapter.prepare(args.commit, args.services)
+    elif args.action == "update":
+        result = adapter.update(args.services)
     elif args.action == "logs":
+        if args.service in ("build", "deploy"):
+            sys.stdout.buffer.write(adapter.diagnostic_log(args.service))
+            return
         g.require(args.service in config["allowed_services"] and 1 <= args.lines <= 500, "Invalid log scope")
         out = execute([*adapter.compose, "logs", "--no-color", "--tail", str(args.lines), args.service])
         sys.stdout.buffer.write(out)
@@ -310,7 +349,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception as error:
         import traceback
         if os.name == 'posix' and os.geteuid() == 0:
             path = Path('/var/log/bondbuddy-deploy')
@@ -318,6 +357,15 @@ if __name__ == "__main__":
             with (path / 'test-adapter.log').open('a') as log:
                 os.chmod(log.name, 0o600)
                 traceback.print_exc(file=log)
+            # Only fixed policy messages are public. Private subprocess output remains private.
+            message = str(error) if isinstance(error, g.Rejected) else "Deployment step failed; inspect build diagnostics"
+            try:
+                if '--config' in sys.argv:
+                    cfg = g.read_json(sys.argv[sys.argv.index('--config') + 1])
+                    if cfg.get('environment') == 'test':
+                        g.atomic_json(Path(cfg['private_directory']) / 'last-error.json', {'error': message, 'type': type(error).__name__})
+            except Exception:
+                pass
         # Do not expose private command/config output to a deployment account.
-        print("Test adapter rejected the operation; administrator diagnostic required", file=sys.stderr)
+        print("Test deployment stopped; use bb-test-deploy logs deploy or logs build", file=sys.stderr)
         raise SystemExit(1)
