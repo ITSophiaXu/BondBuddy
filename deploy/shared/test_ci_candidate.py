@@ -75,6 +75,9 @@ class CandidateTests(unittest.TestCase):
             path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"compiled")
         output=self.root/"packed"
         previous=Path.cwd()
+        # A sudo/runuser caller can inherit an owner-only home directory.
+        if not os.access(previous, os.X_OK):
+            previous=Path(tempfile.gettempdir())
         try:
             os.chdir(source)
             with patch.object(c.sys,"platform","linux"), patch.dict(os.environ,{"GITHUB_REF":"refs/heads/test/staging","GITHUB_EVENT_NAME":"push","GITHUB_RUN_ID":"123"}), patch.object(c.subprocess,"check_output",return_value="v22.1.0"), patch.object(c.g,"git",side_effect=[A,B]):
