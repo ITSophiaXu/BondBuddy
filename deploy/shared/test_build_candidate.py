@@ -15,6 +15,55 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_source_fetch_timeout_is_visible_even_before_npm_and_archived(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = {"private_directory": temporary, "SYNTHETIC_TOKEN": "private-value"}
+            args = ["git", "-C", "/private/source", "fetch", "origin", "--stdin"]
+            error = subprocess.TimeoutExpired(args, 300, stderr=b"network interrupted private-value")
+            def source_fetch(*unused):
+                return b.execute(args, b"a" * 40 + b"\\n", timeout=300)
+            with patch.object(b, "_build", side_effect=source_fetch), patch.object(b.a, "execute", side_effect=error):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    b.build(config, "a" * 40, ["worker"])
+            root = Path(temporary)
+            public = (root/"build-logs/latest.log").read_bytes()
+            self.assertIn(b"START git fetch source_objects=1 timeout=300s", public)
+            self.assertIn(b"git fetch timed out after 300s", public)
+            self.assertIn(b"network interrupted", public)
+            self.assertNotIn(b"private-value", public)
+            self.assertEqual(public, (root/"build-logs"/("a"*40+".log")).read_bytes())
+            self.assertIn(b"timed out after 300s", (root/"controller-diagnostics.log").read_bytes())
+            self.assertIn(b"private-value", (root/"private-build-errors.log").read_bytes())
+            self.assertIsNone(b._diagnostics)
+            if sys.platform != "win32":
+                self.assertEqual((root/"private-build-errors.log").stat().st_mode & 0o777, 0o600)
+
+    def test_failure_during_initial_validation_replaces_stale_success_log(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/"build-logs").mkdir()
+            (root/"build-logs/latest.log").write_bytes(b"old successful build")
+            with patch.object(b, "_build", side_effect=ValueError("private configuration")):
+                with self.assertRaises(ValueError):
+                    b.build({"private_directory": temporary}, "b"*40, ["worker"])
+            public = (root/"build-logs/latest.log").read_bytes()
+            self.assertIn(b"ValueError", public)
+            self.assertNotIn(b"old successful", public)
+            self.assertNotIn(b"private configuration", public)
+
+    def test_docker_packaging_failure_preserves_exit_code_and_redacted_stderr(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temporary:
+            args = ["docker", "build", "--network", "none", "/private/context"]
+            result = SimpleNamespace(returncode=17, stdout=b"", stderr=b"synthetic COPY failed; API_KEY=example-private")
+            error = b.a.CommandFailure(args, result)
+            with patch.object(b, "_build", side_effect=error), self.assertRaises(b.a.CommandFailure):
+                b.build({"private_directory": temporary}, "c"*40, ["worker"])
+            public = (Path(temporary)/"build-logs/latest.log").read_bytes()
+            self.assertIn(b"docker build exited 17", public)
+            self.assertIn(b"synthetic COPY failed", public)
+            self.assertNotIn(b"example-private", public)
+
     def test_failed_build_output_is_available_to_developer_without_admin(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as temporary:

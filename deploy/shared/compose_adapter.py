@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Root-installed adapter for the isolated JSON-Compose test environment only."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -23,9 +24,86 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+class CommandFailure(g.Rejected):
+    def __init__(self, args, result):
+        super().__init__("Test adapter command failed: " + Path(args[0]).name)
+        self.cmd, self.returncode = args, result.returncode
+        self.stdout, self.stderr = result.stdout, result.stderr
+
+
+def command_label(args):
+    # Never print command arguments: they can contain SQL, credentials or URLs.
+    program = Path(args[0]).name
+    if program == "git":
+        verbs = {"fetch", "ls-tree", "init", "rev-parse", "cat-file", "archive", "show"}
+        return "git " + next((v for v in args[1:] if v in verbs), "command")
+    if program == "docker":
+        return "docker " + (args[1] if len(args) > 1 and args[1] in
+                            {"create", "start", "exec", "cp", "tag", "image", "build", "rm", "compose"} else "command")
+    return program if program in {"python3", "gzip", "tar"} else "command"
+
+
+def redact_diagnostic(value, config=None):
+    text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+    # Exact environment/config secrets also cover unlabelled values in a traceback.
+    secret_key = re.compile(r"SECRET|TOKEN|PASSWORD|API.?KEY|PRIVATE.?KEY|SESSION.?SALT|ACCESS.?KEY|DATABASE.?URL|CONNECTION", re.I)
+    def secrets(obj):
+        if isinstance(obj, dict):
+            for key, item in obj.items():
+                if secret_key.search(key) and isinstance(item, str) and len(item) >= 4:
+                    yield item
+                yield from secrets(item)
+        elif isinstance(obj, list):
+            for item in obj:
+                if isinstance(item, str) and "=" in item:
+                    key, value = item.split("=", 1)
+                    if secret_key.search(key) and len(value) >= 4:
+                        yield value
+                yield from secrets(item)
+    settings = [config or {}]
+    if config and config.get("compose_file"):
+        settings.append(g.read_json(config["compose_file"]))
+    for item in sorted(set(secrets(settings)), key=len, reverse=True):
+        text = text.replace(item, "[REDACTED]")
+    text = re.sub(r"-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----", "[REDACTED KEY]", text)
+    text = re.sub(r"(?i)\b(?:https?|postgres(?:ql)?|redis)://[^\s'\"<>]+", "[REDACTED URL]", text)
+    text = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", text)
+    text = re.sub(r"""(?ix)(\b (?:[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*) ["']? \s*[:=]\s*) (["'])(.*?)\2""",
+                  lambda m: m[1] + m[2] + "[REDACTED]" + m[2], text)
+    text = re.sub(r"(?i)(\b[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|ACCESS_KEY)[A-Z0-9_]*\s*[:=]\s*)[^\s,;]+", r"\1[REDACTED]", text)
+    text = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+)\b", "[REDACTED]", text)
+    return text.encode("utf-8")
+
+
+def diagnostic_append(path, value):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "ab") as stream:
+        os.chmod(path, 0o600)
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        stream.write(("[" + stamp + "] ").encode() + value.rstrip(b"\n") + b"\n")
+
+
+def error_diagnostic(error, config=None):
+    if isinstance(error, (CommandFailure, subprocess.TimeoutExpired)):
+        label = command_label(error.cmd)
+        message = (label + " timed out after " + str(error.timeout) + "s" if isinstance(error, subprocess.TimeoutExpired)
+                   else label + " exited " + str(error.returncode))
+        stderr = error.stderr or b""
+        stderr = stderr.encode() if isinstance(stderr, str) else stderr
+        stderr = stderr[-16000:]
+        return redact_diagnostic(message.encode() + (b"\nstderr:\n" + stderr if stderr else b""), config)
+    if isinstance(error, g.Rejected):
+        return redact_diagnostic(str(error), config)
+    # Unknown exception strings can contain an entire private configuration object.
+    return (type(error).__name__ + "; see administrator traceback").encode()
+
+
 def execute(args, data=None, timeout=180):
     result = subprocess.run(args, input=data, capture_output=True, timeout=timeout)
-    g.require(result.returncode == 0, "Test adapter command failed: " + Path(args[0]).name)
+    if result.returncode != 0:
+        raise CommandFailure(args, result)
     return result.stdout
 
 
@@ -279,8 +357,11 @@ class Adapter:
                     g.require(set(selected) <= set(self.cfg.get("verified_source_services", [])), "These legacy component sources must be reconciled before release")
                     receipt = g.read_json(Path(self.cfg["quality_receipts"]) / (commit + ".json"))
                     execute(self.cfg["quality_verify_command"], json.dumps({"receipt": receipt, "expected": {"commit": commit, "tree": tree}}).encode())
-                execute(["/usr/bin/python3", str(Path(__file__).with_name("build_candidate.py")), "--config", self.cfg["config_path"],
-                         "--commit", commit, "--services", services], timeout=1200)
+                try:
+                    execute(["/usr/bin/python3", str(Path(__file__).with_name("build_candidate.py")), "--config", self.cfg["config_path"],
+                             "--commit", commit, "--services", services], timeout=1200)
+                except (CommandFailure, subprocess.TimeoutExpired) as error:
+                    raise g.Rejected("Candidate build failed; run bb-test-deploy logs build or logs controller") from error
                 record = g.read_json(self.private / "artifacts" / (commit + ".json"))
                 target = self.compose_config()
                 for name in selected:
@@ -315,13 +396,14 @@ class Adapter:
         return {"commit": commit, "prepared": prepared, "deployment": json.loads(output)}
 
     def diagnostic_log(self, service):
-        g.require(service in ("build", "deploy"), "Unknown deployment log")
-        path = self.private / ("build-logs/latest.log" if service == "build" else "last-error.json")
+        g.require(service in ("build", "deploy", "controller"), "Unknown deployment log")
+        path = self.private / {"build": "build-logs/latest.log", "deploy": "last-error.json",
+                               "controller": "controller-diagnostics.log"}[service]
         if not path.exists():
             return b"No deployment diagnostic has been recorded.\n"
         with path.open("rb") as stream:
             stream.seek(max(0, path.stat().st_size - 128000))
-            return stream.read(128000)
+            return redact_diagnostic(stream.read(128000), self.cfg)[-128000:]
 
 
 def main():
@@ -342,12 +424,12 @@ def main():
     elif args.action == "update":
         result = adapter.update(args.services)
     elif args.action == "logs":
-        if args.service in ("build", "deploy"):
+        if args.service in ("build", "deploy", "controller"):
             sys.stdout.buffer.write(adapter.diagnostic_log(args.service))
             return
         g.require(args.service in config["allowed_services"] and 1 <= args.lines <= 500, "Invalid log scope")
         out = execute([*adapter.compose, "logs", "--no-color", "--tail", str(args.lines), args.service])
-        sys.stdout.buffer.write(out)
+        sys.stdout.buffer.write(redact_diagnostic(out, config))
         return
     else:
         request = json.load(sys.stdin)
@@ -371,13 +453,19 @@ if __name__ == "__main__":
             with (path / 'test-adapter.log').open('a') as log:
                 os.chmod(log.name, 0o600)
                 traceback.print_exc(file=log)
+                for field in ("stdout", "stderr"):
+                    value = getattr(error, field, None)
+                    if value:
+                        value = value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+                        log.write("\n" + field + ":\n" + value[-64000:] + "\n")
             # Only fixed policy messages are public. Private subprocess output remains private.
-            message = str(error) if isinstance(error, g.Rejected) else "Deployment step failed; inspect build diagnostics"
             try:
                 if '--config' in sys.argv:
                     cfg = g.read_json(sys.argv[sys.argv.index('--config') + 1])
                     if cfg.get('environment') == 'test':
-                        g.atomic_json(Path(cfg['private_directory']) / 'last-error.json', {'error': message, 'type': type(error).__name__})
+                        public = error_diagnostic(error, cfg).decode("utf-8", "replace")
+                        g.atomic_json(Path(cfg['private_directory']) / 'last-error.json', {'error': public, 'type': type(error).__name__})
+                        diagnostic_append(Path(cfg['private_directory']) / 'controller-diagnostics.log', b"adapter failed: " + public.encode())
             except Exception:
                 pass
         # Do not expose private command/config output to a deployment account.
