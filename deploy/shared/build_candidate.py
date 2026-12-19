@@ -236,6 +236,9 @@ def package_image(adapter, commit, service, context, current):
                "--entrypoint", "/bin/sleep", target, "infinity"])
     try:
         execute(["docker", "start", probe])
+        if not web:
+            execute(["docker", "exec", probe, "node", "--input-type=module", "-e",
+                     "import {accessSync,constants} from 'node:fs'; for (const p of ['/app/package.json','/app/package-lock.json']) accessSync(p,constants.R_OK)"])
         runtime_hash = adapter.runtime_hash(probe, adapter.cfg["runtime_paths"][service])
     finally:
         execute(["docker", "rm", "-f", probe])
