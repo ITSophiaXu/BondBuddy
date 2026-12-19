@@ -152,7 +152,7 @@ class BuilderTests(unittest.TestCase):
                     'apps/web/test-evidence/old.png', 'apps/web/ux-evidence/old.webm',
                     'knowledge/nafmii/originals/reference.pdf']
         self.assertEqual(b.source_paths(code + archives, True), code)
-        self.assertEqual(b.source_paths(code + archives, False), code + archives)
+        self.assertEqual(b.source_paths(code + archives, False), code + archives[-1:])
 
     def test_incomplete_source_context_is_rejected(self):
         for paths in [[], ['apps/web/src/main.ts'], ['package.json']]:
