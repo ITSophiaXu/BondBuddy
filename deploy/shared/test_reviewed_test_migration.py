@@ -38,6 +38,12 @@ class MigrationTests(unittest.TestCase):
         if args[:2]==('remote','get-url'): return 'https://github.com/ITSophiaXu/BondBuddy.git'
         return A
 
+    def test_restore_changes_only_the_single_verified_search_path_preamble(self):
+        reset=b"SELECT pg_catalog.set_config('search_path', '', false);"
+        self.assertEqual(m.restored_sql(b'BEFORE\n'+reset+b'\nAFTER'),b"BEFORE\nSELECT pg_catalog.set_config('search_path', 'public', false);\nAFTER")
+        for value in [b'',b'other',reset+reset]:
+            with self.assertRaises(m.g.Rejected):m.restored_sql(value)
+
     def test_exact_merged_sql_and_review_required(self):
         with patch.object(m.g,'git',side_effect=self.git),patch.object(m.a,'execute',return_value=b'CREATE TABLE test(id int);'):
             record,sql=m.approved(self.adapter,'sample')
