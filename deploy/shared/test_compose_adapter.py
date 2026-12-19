@@ -44,6 +44,17 @@ class AdapterTests(unittest.TestCase):
                         "snapshot": after, "required_checks": ["gate-regressions", "preserved-behaviors", "source-and-artifacts", "release-quality-policy"]},
                         "before": {"snapshot": before}}
 
+    def test_environment_overrides_are_fixed_nonsecret_and_selected_service_only(self):
+        self.cfg['environment_overrides']={'api':{'BB_PDF_WORD_ENABLED':'1'}}
+        target=self.adapter.override_environment(copy.deepcopy(self.compose),['web'])
+        self.assertNotIn('BB_PDF_WORD_ENABLED',target['services']['api']['environment'])
+        target=self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
+        self.assertEqual(target['services']['api']['environment']['BB_PDF_WORD_ENABLED'],'1')
+        self.assertEqual(target['services']['api']['environment']['KEEP_PRIVATE_SETTING'],'synthetic')
+        for overrides in [{'api':{'DEEPSEEK_API_KEY':'x'}},{'api':{'BB_PDF_WORD_OCR_ENABLED':'1'}},{'api':{'BB_PDF_WORD_ENABLED':'arbitrary'}},{'unknown':{}}]:
+            self.cfg['environment_overrides']=overrides
+            with self.assertRaises(a.g.Rejected):self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
+
     def test_adapter_refuses_production_even_if_called_with_a_valid_compose(self):
         with self.assertRaises(a.g.Rejected):
             a.Adapter({**self.cfg, "environment": "production"})
