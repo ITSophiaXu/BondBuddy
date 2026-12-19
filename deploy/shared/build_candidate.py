@@ -95,10 +95,13 @@ def build(config, commit, services):
 
 
 def source_paths(paths, web_only):
-    excluded = ("docs/", "evidence/", "tests/samples/", "apps/web/test-evidence/",
-                "apps/web/ux-evidence/", "knowledge/nafmii/originals/",
-                "knowledge/nafmii/official/", "knowledge/exchange-bonds/verification/")
-    result = [p for p in paths if not web_only or not p.startswith(excluded)]
+    # Historical screenshots, customer sample PDFs and reference originals are not
+    # web build inputs. Keep all application code, styles, fixtures and metadata.
+    # Full backend builds do not consume documentation, screenshots or generated
+    # evidence either. Keep runtime knowledge assets for backend packaging.
+    excluded = ("docs/", "evidence/", "tests/samples/", "apps/web/test-evidence/", "apps/web/ux-evidence/")
+    web_excluded = ("knowledge/nafmii/originals/", "knowledge/nafmii/official/", "knowledge/exchange-bonds/verification/")
+    result = [p for p in paths if not p.startswith(excluded) and not (web_only and p.startswith(web_excluded))]
     g.require(result and len(result) <= 15000 and "package.json" in result and "package-lock.json" in result,
               "Incomplete or oversized source context")
     return result
