@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,7 +18,7 @@ import tempfile
 spec = importlib.util.spec_from_file_location("gate", Path(__file__).with_name("gate.py"))
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
-FILES = {"candidate.json", "runtime.tar.gz", "direct.json", "authoring.json"}
+FILES = {"candidate.json", "runtime.tar", "direct.json", "authoring.json"}
 PREFIXES = ["package.json", "package-lock.json", "apps/api", "apps/worker", "apps/web/dist",
             "packages", "python", "knowledge", "db"]
 MAX_BUNDLE = 256 * 1024 ** 2
@@ -50,7 +51,7 @@ def validate(directory):
     directory = Path(directory)
     g.require((directory / "candidate.json").stat().st_size <= 64000, "CI manifest exceeds limit")
     data = g.read_json(directory / "candidate.json")
-    g.require(data.get("schema_version") == "bondbuddy-test-ci-v1" and data.get("environment") == "test" and
+    g.require(data.get("schema_version") == "bondbuddy-test-ci-v2" and data.get("environment") == "test" and
               data.get("ref") == "refs/heads/test/staging" and
               g.SHA.fullmatch(data.get("commit", "")) and g.SHA.fullmatch(data.get("tree", "")) and
               data.get("platform") == "linux" and data.get("arch") == "x64" and
@@ -66,6 +67,51 @@ def validate(directory):
     return data, browser_checks(directory)
 
 
+def runtime_archive(output, root=Path(".")):
+    # Stable raw tar enables block deltas even when input timestamps differ.
+    def keep(item):
+        if any(part in {"node_modules", "__pycache__", ".git"} for part in Path(item.name).parts):
+            return None
+        item.uid = item.gid = item.mtime = 0
+        item.uname = item.gname = ""
+        item.mode = 0o755 if item.isdir() or item.mode & 0o111 else 0o644
+        item.pax_headers = {}
+        return item
+    with tarfile.open(output, "w") as archive:
+        for name in PREFIXES:
+            archive.add(Path(root) / name, arcname=name, filter=keep)
+
+
+STAGING = Path("/var/lib/bondbuddy-ci-upload/incoming")
+
+
+def ingest_staged(config):
+    g.require(os.name == "posix" and config.get("environment") == "test" and
+              config.get("deployment_mode") == "merged-test" and config.get("ci_candidates_required") is True,
+              "Staged CI import is restricted to the Linux test receiver")
+    # Snapshot fixed regular files before validation; the upload user cannot race
+    # a symlink into a privileged read or mutate the sealed private candidate.
+    directory = os.open(STAGING, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with tempfile.TemporaryFile() as bundle:
+            total = 0
+            with tarfile.open(fileobj=bundle, mode="w") as archive:
+                for name in sorted(FILES):
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+                    with os.fdopen(fd, "rb") as source:
+                        info = os.fstat(source.fileno())
+                        total += info.st_size
+                        g.require(stat.S_ISREG(info.st_mode) and info.st_size >= 0 and total <= MAX_BUNDLE,
+                                  "Invalid staged CI file")
+                        item = tarfile.TarInfo(name)
+                        item.size = info.st_size
+                        archive.addfile(item, source)
+            bundle.seek(0)
+            return ingest(config, bundle)
+    finally:
+        os.close(directory)
+
+
 def pack(output, direct, authoring):
     g.require(sys.platform == "linux" and os.environ.get("GITHUB_REF") == "refs/heads/test/staging" and
               os.environ.get("GITHUB_EVENT_NAME") == "push", "Only merged Linux test CI produces candidates")
@@ -78,12 +124,8 @@ def pack(output, direct, authoring):
     shutil.copyfile(direct, output / "direct.json")
     shutil.copyfile(authoring, output / "authoring.json")
     browser_checks(output)
-    def keep(item):
-        return None if any(part in {"node_modules", "__pycache__", ".git"} for part in Path(item.name).parts) else item
-    with tarfile.open(output / "runtime.tar.gz", "w:gz") as archive:
-        for name in PREFIXES:
-            archive.add(name, filter=keep)
-    data = {"schema_version": "bondbuddy-test-ci-v1", "environment": "test", "ref": "refs/heads/test/staging",
+    runtime_archive(output / "runtime.tar")
+    data = {"schema_version": "bondbuddy-test-ci-v2", "environment": "test", "ref": "refs/heads/test/staging",
             "commit": g.git(".", "rev-parse", "HEAD"), "tree": g.git(".", "rev-parse", "HEAD^{tree}"),
             "package_lock_sha256": sha("package-lock.json"), "platform": "linux", "arch": "x64",
             "node_major": 22, "node_version": node_version, "run_id": os.environ["GITHUB_RUN_ID"],
@@ -163,7 +205,7 @@ def load(config, commit, tree, package_lock_sha256):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["pack", "import"])
+    parser.add_argument("action", choices=["pack", "import", "import-staged"])
     parser.add_argument("--output")
     parser.add_argument("--direct")
     parser.add_argument("--authoring")
@@ -175,7 +217,8 @@ def main():
         g.trusted_path(args.config)
         if os.name == "posix":
             signal.alarm(180)
-        print(json.dumps(ingest(g.read_json(args.config), sys.stdin.buffer)))
+        config = g.read_json(args.config)
+        print(json.dumps(ingest_staged(config) if args.action == "import-staged" else ingest(config, sys.stdin.buffer)))
 
 
 if __name__ == "__main__":

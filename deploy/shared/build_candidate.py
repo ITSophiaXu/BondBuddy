@@ -249,7 +249,7 @@ def build_ci(config, commit, services, adapter, tree, candidate):
         temporary = Path(temporary)
         payload = temporary / "payload"
         payload.mkdir()
-        safe_extract(candidate["directory"] / "runtime.tar.gz", payload, ci.PREFIXES)
+        safe_extract(candidate["directory"] / "runtime.tar", payload, ci.PREFIXES)
         for required in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
             g.require((payload / required).is_file(), "Missing compiled CI runtime")
         g.require(a.sha((payload / "package-lock.json").read_bytes()) == data["package_lock_sha256"],
@@ -273,7 +273,7 @@ def build_ci(config, commit, services, adapter, tree, candidate):
                   "runtime_sha256": runtime, "checks": candidate["checks"],
                   "build_log_sha256": a.sha(json.dumps(data, sort_keys=True).encode()),
                   "ci_provenance": {"commit": commit, "tree": tree, "run_id": data["run_id"],
-                                    "runtime_sha256": data["files"]["runtime.tar.gz"]},
+                                    "runtime_sha256": data["files"]["runtime.tar"]},
                   "network": "none", "model_calls": 0}
         g.atomic_json(Path(config["private_directory"]) / "artifacts" / (commit + ".json"), record)
         return record
@@ -288,7 +288,12 @@ def _build(config, commit, services):
     tree = execute(["git", "-C", repo, "rev-parse", commit + "^{tree}"]).decode().strip()
     meta = g.read_json(config["toolchain_metadata"])
     g.require(meta.get("platform") == "linux" and meta.get("arch") == "x64", "Linux runtime dependencies required")
-    candidate = ci.load(config, commit, tree, meta.get("package_lock_sha256"))
+    try:
+        candidate = ci.load(config, commit, tree, meta.get("package_lock_sha256"))
+    except ci.g.Rejected as error:
+        # Dynamic modules have distinct Rejected classes; preserve the fixed,
+        # developer-actionable policy message in the adapter's public diagnostics.
+        raise g.Rejected(str(error)) from error
     if candidate:
         return build_ci(config, commit, services, adapter, tree, candidate)
     lock = execute(["git", "-C", repo, "show", commit + ":package-lock.json"])

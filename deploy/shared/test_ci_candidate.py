@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import tarfile
 import tempfile
@@ -23,10 +24,10 @@ class CandidateTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.payload = self.root / "payload"
         self.payload.mkdir()
-        (self.payload / "runtime.tar.gz").write_bytes(b"synthetic immutable runtime")
+        (self.payload / "runtime.tar").write_bytes(b"synthetic immutable runtime")
         for name, count in [("direct.json", 12), ("authoring.json", 9)]:
             (self.payload / name).write_text(json.dumps({"stats": {"expected": count, "unexpected": 0, "flaky": 0, "skipped": 0}}))
-        self.meta = {"schema_version": "bondbuddy-test-ci-v1", "environment": "test", "ref": "refs/heads/test/staging",
+        self.meta = {"schema_version": "bondbuddy-test-ci-v2", "environment": "test", "ref": "refs/heads/test/staging",
                      "commit": A, "tree": B, "package_lock_sha256": "c" * 64, "platform": "linux", "arch": "x64",
                      "node_major": 22, "run_id": "123", "files": {name: c.sha(self.payload / name) for name in c.FILES - {"candidate.json"}}}
         self.save()
@@ -86,9 +87,30 @@ class CandidateTests(unittest.TestCase):
         meta,checks=c.validate(output)
         self.assertEqual(meta["commit"],A)
         self.assertEqual(checks[0]["tests"],21)
-        with tarfile.open(output/"runtime.tar.gz") as archive:
+        with tarfile.open(output/"runtime.tar") as archive:
             self.assertIn("apps/worker/dist/runtime.js",archive.getnames())
             self.assertIn("knowledge",archive.getnames())
+
+    @unittest.skipUnless(os.name == "posix", "Linux-only forced receiver")
+    def test_staged_copy_is_sealed_then_validated_and_symlinks_never_followed(self):
+        stage=self.root/"stage";stage.mkdir()
+        for name in c.FILES:shutil.copyfile(self.payload/name,stage/name)
+        with patch.object(c,"STAGING",stage), patch.object(c.g,"git",side_effect=self.git), patch.object(c.g,"ancestor",return_value=True):
+            result=c.ingest_staged(self.config)
+        self.assertEqual(result["browser_tests"],21)
+        (stage/"runtime.tar").unlink();(stage/"runtime.tar").symlink_to(self.payload/"runtime.tar")
+        with patch.object(c,"STAGING",stage), self.assertRaises(OSError):c.ingest_staged(self.config)
+
+    def test_runtime_tar_is_stable_when_only_input_mtimes_change(self):
+        source=self.root/"stable";source.mkdir()
+        for name in c.PREFIXES:
+            path=source/name
+            if name.endswith(".json"):path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"{}")
+            else:path.mkdir(parents=True,exist_ok=True)
+        a,b=self.root/"a.tar",self.root/"b.tar";c.runtime_archive(a,source)
+        for path in source.rglob("*"):os.utime(path,(12345,12345))
+        c.runtime_archive(b,source)
+        self.assertEqual(c.sha(a),c.sha(b))
 
     def test_exact_commit_candidate_is_loaded_and_retries_are_idempotent(self):
         for unused in range(2):
@@ -106,7 +128,7 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(c.g.Rejected):
                 c.load(self.config, A, tree, lock)
         loaded = c.load(self.config, A, B, "c" * 64)
-        (loaded["directory"] / "runtime.tar.gz").write_bytes(b"tampered")
+        (loaded["directory"] / "runtime.tar").write_bytes(b"tampered")
         with self.assertRaises(c.g.Rejected):
             c.load(self.config, A, B, "c" * 64)
 
