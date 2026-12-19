@@ -76,3 +76,11 @@ test('adverse records, ambiguous identities, ordinary notices and unrelated hits
  assert.equal(present({...r,findings:[]}).label,'搜索返回结果（关联待确认）');
  assert.notEqual(present({...r,findings:[]}).group,'no_results');
 });
+test('manual-assisted local-browser sites keep their Chinese explanation in shared presentation',()=>{
+ const manualRecord:IntegrityRecord={...record,site_id:'baidu-negative',site_name:'百度负面舆情查询（前 2 页）',status:'needs_manual',reason:'该网站对云服务器存在反爬与人机校验限制，已跳过服务端无头浏览器采集；请使用本机浏览器插件（自动抓取前 2 页）或直接打开官网检索并补充截图。'};
+ const view=present(manualRecord);
+ assert.equal(view.label,'需本机浏览器核查');
+ assert.equal(view.group,'incomplete');
+ assert.equal(view.tone,'warning');
+ assert.equal(view.description,manualRecord.reason);
+});
