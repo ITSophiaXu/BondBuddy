@@ -15,6 +15,23 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_failed_build_output_is_available_to_developer_without_admin(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temporary:
+            log=Path(temporary)/'build.log'
+            result=SimpleNamespace(returncode=1,stdout=b'compiling\n',stderr=b'synthetic type error\n')
+            with patch.object(b.subprocess,'run',return_value=result), self.assertRaisesRegex(b.g.Rejected,'logs build'):
+                b.build_step(['fixed-build'],log,10)
+            self.assertIn(b'synthetic type error',log.read_bytes())
+
+    def test_build_timeout_preserves_diagnostics(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            log=Path(temporary)/'build.log'
+            with patch.object(b.subprocess,'run',side_effect=subprocess.TimeoutExpired(['fixed'],10,output=b'partial output')), self.assertRaises(b.g.Rejected):
+                b.build_step(['fixed'],log,10)
+            self.assertIn(b'partial output',log.read_bytes())
+            self.assertIn(b'timed out',log.read_bytes())
+
     def test_partial_clone_archive_does_not_fetch_excluded_missing_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

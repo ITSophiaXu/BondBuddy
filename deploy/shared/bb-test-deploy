@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 case "${1:-}" in
+  update)
+    [ "$#" -le 2 ] || { echo 'usage: bb-test-deploy update [web,api,...|all]' >&2; exit 2; }
+    exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 /usr/bin/python3 -I /opt/bondbuddy-deploy/compose_adapter.py update --config /etc/bondbuddy-deploy/test-adapter.json --services "${2:-all}"
+    ;;
   prepare)
     [ "$#" = 3 ] || { echo 'usage: bb-test-deploy prepare <test/staging-sha40> <web,api,...|none>' >&2; exit 2; }
     exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 /usr/bin/python3 -I /opt/bondbuddy-deploy/compose_adapter.py prepare --config /etc/bondbuddy-deploy/test-adapter.json --commit "$2" --services "$3"
@@ -17,5 +21,5 @@ case "${1:-}" in
     [ "$#" = 2 ] || { echo 'usage: bb-test-deploy deploy <manifest.json>' >&2; exit 2; }
     exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 /usr/bin/python3 -I /opt/bondbuddy-deploy/gate.py deploy --policy /etc/bondbuddy-deploy/test.json --manifest "$2"
     ;;
-  *) echo 'usage: bb-test-deploy status | prepare <sha40> <services|none> | deploy <manifest.json> | recover | logs <service>' >&2; exit 2;;
+  *) echo 'usage: bb-test-deploy update [services|all] | status | prepare <sha40> <services|none> | deploy <manifest.json> | recover | logs <service|build|deploy>' >&2; exit 2;;
 esac
