@@ -242,41 +242,121 @@ def package_image(adapter, commit, service, context, current):
     return target, runtime_hash
 
 
-def build_ci(config, commit, services, adapter, tree, candidate):
+def image_cache_path(config, commit, service):
+    g.require(g.SHA.fullmatch(commit) and re.fullmatch(r"[a-z][a-z0-9-]*", service), "Invalid CI image identity")
+    return Path(config["private_directory"]) / "ci-images" / commit / (service + ".json")
+
+
+def cached_image(config, commit, tree, service, base, data):
+    path = image_cache_path(config, commit, service)
+    if not path.exists():
+        return None
+    g.trusted_path(path)
+    value = g.read_json(path)
+    if not (value.get("commit") == commit and value.get("tree") == tree and value.get("service") == service and
+            value.get("ci_runtime_sha256") == data["files"]["runtime.tar"] and
+            base in (value.get("base_image"), value.get("image")) and
+            re.fullmatch(r"sha256:[0-9a-f]{64}", value.get("image", "")) and
+            g.DIGEST.fullmatch(value.get("runtime_sha256", ""))):
+        return None
+    try:
+        actual = json.loads(execute(["docker", "image", "inspect", value["image"]]))[0]["Id"]
+    except (a.CommandFailure, subprocess.TimeoutExpired):
+        return None
+    return value if actual == value["image"] else None
+
+
+def build_ci(config, commit, services, adapter, tree, candidate, prepare=False):
     data = candidate["metadata"]
     event("REUSE CI run_id=" + data["run_id"] + " commit=" + commit + "; local npm/browser rerun omitted")
-    with tempfile.TemporaryDirectory(prefix="ci-build-", dir=config["private_directory"]) as temporary:
-        temporary = Path(temporary)
-        payload = temporary / "payload"
-        payload.mkdir()
-        safe_extract(candidate["directory"] / "runtime.tar", payload, ci.PREFIXES)
-        for required in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
-            g.require((payload / required).is_file(), "Missing compiled CI runtime")
-        g.require(a.sha((payload / "package-lock.json").read_bytes()) == data["package_lock_sha256"],
-                  "CI runtime lock does not match CI metadata")
-        current = adapter.images()
-        components, runtime = {}, {}
-        for service in services:
-            context = temporary / service
-            overlay = context / "overlay"
-            overlay.mkdir(parents=True)
-            selected = ["apps/web/dist"] if service == "web" else [p for p in ci.PREFIXES if p != "apps/web/dist"]
-            for name in selected:
-                source, target = payload / name, overlay / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if source.is_dir():
-                    shutil.copytree(source, target, symlinks=True)
-                else:
-                    shutil.copyfile(source, target)
-            components[service], runtime[service] = package_image(adapter, commit, service, context, current[service])
-        record = {"integration_commit": commit, "integration_tree": tree, "components": components,
-                  "runtime_sha256": runtime, "checks": candidate["checks"],
-                  "build_log_sha256": a.sha(json.dumps(data, sort_keys=True).encode()),
-                  "ci_provenance": {"commit": commit, "tree": tree, "run_id": data["run_id"],
-                                    "runtime_sha256": data["files"]["runtime.tar"]},
-                  "network": "none", "model_calls": 0}
-        g.atomic_json(Path(config["private_directory"]) / "artifacts" / (commit + ".json"), record)
-        return record
+    current = adapter.images()
+    cached = {name: cached_image(config, commit, tree, name, current[name]["image"], data) for name in services}
+    missing = [name for name in services if not cached[name]]
+    g.require(not missing or prepare or not config.get("ci_require_prepared_images"),
+              "CI images are not ready for the current base; wait for or rerun publish-test-candidate in Actions")
+    if missing:
+        with tempfile.TemporaryDirectory(prefix="ci-build-", dir=config["private_directory"]) as temporary:
+            temporary = Path(temporary)
+            payload = temporary / "payload"; payload.mkdir()
+            safe_extract(candidate["directory"] / "runtime.tar", payload, ci.PREFIXES)
+            for required in ["apps/api/dist/server.js", "apps/worker/dist/runtime.js", "apps/web/dist/index.html"]:
+                g.require((payload / required).is_file(), "Missing compiled CI runtime")
+            g.require(a.sha((payload / "package-lock.json").read_bytes()) == data["package_lock_sha256"],
+                      "CI runtime lock does not match CI metadata")
+            for service in missing:
+                if prepare:
+                    print("Preparing immutable test image: " + service, flush=True)
+                context = temporary / service
+                overlay = context / "overlay"; overlay.mkdir(parents=True)
+                selected = ["apps/web/dist"] if service == "web" else [p for p in ci.PREFIXES if p != "apps/web/dist"]
+                for name in selected:
+                    source, target = payload / name, overlay / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if source.is_dir(): shutil.copytree(source, target, symlinks=True)
+                    else: shutil.copyfile(source, target)
+                image, runtime = package_image(adapter, commit, service, context, current[service])
+                value = {"commit": commit, "tree": tree, "service": service, "base_image": current[service]["image"],
+                         "image": image, "runtime_sha256": runtime, "ci_runtime_sha256": data["files"]["runtime.tar"]}
+                g.atomic_json(image_cache_path(config, commit, service), value)
+                cached[service] = value
+    for name in services:
+        event("REUSE prepared CI image " + name)
+    record = {"integration_commit": commit, "integration_tree": tree,
+              "components": {name: cached[name]["image"] for name in services},
+              "runtime_sha256": {name: cached[name]["runtime_sha256"] for name in services},
+              "checks": candidate["checks"], "build_log_sha256": a.sha(json.dumps(data, sort_keys=True).encode()),
+              "ci_provenance": {"commit": commit, "tree": tree, "run_id": data["run_id"],
+                                "runtime_sha256": data["files"]["runtime.tar"], "reused_prepared_images": not missing},
+              "packaging_network": "none", "model_calls": 0}
+    g.atomic_json(Path(config["private_directory"]) / "artifacts" / (commit + ".json"), record)
+    return record
+
+
+def load_ci(config, commit, tree, lock):
+    try:
+        return ci.load(config, commit, tree, lock)
+    except ci.g.Rejected as error:
+        raise g.Rejected(str(error)) from error
+
+
+def warm_ci_images(config, commit):
+    global _diagnostics
+    g.require(a.self_service(config) and config.get("ci_candidates_required") is True,
+              "Image preparation is restricted to merged test CI")
+    policy = g.read_json(config["gate_policy"])
+    with g.locked(policy["lock_file"]):
+        state = g.read_json(policy["state_file"])
+        g.require(not Path(policy["state_file"]).with_name("pending-deployment.json").exists(), "Unfinished deployment exists")
+        adapter = a.Adapter(config)
+        before = adapter.snapshot()
+        g.require(before == state["snapshot"], "Runtime drift before CI image preparation")
+        remote = g.git(config["repository"], "ls-remote", "--heads", "origin", policy["integration_ref"]).split()
+        if not remote or remote[0] != commit:
+            return []
+        tree = g.git(config["repository"], "rev-parse", commit + "^{tree}")
+        # Prime the small release registry while CI is running, rather than lazily
+        # fetching it in the interactive update path.
+        g.git(config["repository"], "show", commit + ":deploy/shared/staging-prs.json")
+        meta = g.read_json(config["toolchain_metadata"])
+        candidate = load_ci(config, commit, tree, meta["package_lock_sha256"])
+        services = list(config["allowed_services"])
+        diagnostics = BuildDiagnostics(config, commit)
+        diagnostics.log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        a.atomic_bytes(diagnostics.log_path, ("CI image preparation " + commit + "\n").encode())
+        previous = _diagnostics
+        _diagnostics = diagnostics
+        try:
+            build_ci(config, commit, services, adapter, tree, candidate, prepare=True)
+        except Exception as error:
+            diagnostics.failure(error)
+            print(a.error_diagnostic(error, config).decode("utf-8", "replace"), flush=True)
+            raise
+        finally:
+            a.atomic_bytes(diagnostics.log_path.parent / (commit + ".prepare.log"), diagnostics.log_path.read_bytes())
+            _diagnostics = previous
+        g.require(adapter.snapshot() == before and g.read_json(policy["state_file"]) == state,
+                  "Application state changed during CI image preparation")
+        return services
 
 
 def _build(config, commit, services):
@@ -288,12 +368,7 @@ def _build(config, commit, services):
     tree = execute(["git", "-C", repo, "rev-parse", commit + "^{tree}"]).decode().strip()
     meta = g.read_json(config["toolchain_metadata"])
     g.require(meta.get("platform") == "linux" and meta.get("arch") == "x64", "Linux runtime dependencies required")
-    try:
-        candidate = ci.load(config, commit, tree, meta.get("package_lock_sha256"))
-    except ci.g.Rejected as error:
-        # Dynamic modules have distinct Rejected classes; preserve the fixed,
-        # developer-actionable policy message in the adapter's public diagnostics.
-        raise g.Rejected(str(error)) from error
+    candidate = load_ci(config, commit, tree, meta.get("package_lock_sha256"))
     if candidate:
         return build_ci(config, commit, services, adapter, tree, candidate)
     lock = execute(["git", "-C", repo, "show", commit + ":package-lock.json"])
