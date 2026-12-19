@@ -88,6 +88,26 @@ class AdapterTests(unittest.TestCase):
             self.cfg['environment_overrides']=overrides
             with self.assertRaises(a.g.Rejected):self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
 
+    def test_ready_waits_for_transient_503_then_requires_real_ready_response(self):
+        response=unittest.mock.MagicMock();response.__enter__.return_value=response;response.status=200
+        response.read.return_value=b'{"status":"ready"}'
+        error=a.urllib.error.HTTPError('https://test.invalid/api/v1/ready',503,'starting',{},None)
+        with patch.object(a.urllib.request,'urlopen',side_effect=[error,response]) as open_url,patch.object(a.time,'sleep') as sleep:
+            self.adapter.ready()
+        self.assertEqual(open_url.call_count,2);sleep.assert_called_once()
+
+    def test_persistent_unready_fails_at_deadline_without_passing(self):
+        error=a.urllib.error.HTTPError('https://test.invalid/api/v1/ready',503,'starting',{},None)
+        with patch.object(a.urllib.request,'urlopen',side_effect=error),patch.object(a.time,'monotonic',side_effect=[0,0,91]),patch.object(a.time,'sleep') as sleep:
+            with self.assertRaises(a.g.Rejected):self.adapter.ready()
+        sleep.assert_not_called()
+
+    def test_readiness_auth_failure_is_not_retried(self):
+        error=a.urllib.error.HTTPError('https://test.invalid/api/v1/ready',403,'forbidden',{},None)
+        with patch.object(a.urllib.request,'urlopen',side_effect=error) as open_url,patch.object(a.time,'sleep') as sleep:
+            with self.assertRaises(a.urllib.error.HTTPError):self.adapter.ready()
+        self.assertEqual(open_url.call_count,1);sleep.assert_not_called()
+
     def test_adapter_refuses_production_even_if_called_with_a_valid_compose(self):
         with self.assertRaises(a.g.Rejected):
             a.Adapter({**self.cfg, "environment": "production"})

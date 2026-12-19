@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import urllib.error
+import time
 import uuid
 
 spec = importlib.util.spec_from_file_location("gate", Path(__file__).with_name("gate.py"))
@@ -220,8 +222,24 @@ class Adapter:
         return target
 
     def ready(self):
-        with urllib.request.urlopen(self.cfg["origin"] + "/api/v1/ready", timeout=20) as response:
-            g.require(response.status == 200 and json.load(response).get("status") == "ready", "Test readiness did not pass")
+        # A healthy container may register its worker heartbeat just after startup.
+        # Keep admission closed while waiting; an unready service never passes.
+        deadline = time.monotonic() + 90
+        while True:
+            remaining = deadline - time.monotonic()
+            g.require(remaining > 0, 'Test readiness did not become ready within 90 seconds')
+            try:
+                with urllib.request.urlopen(self.cfg["origin"] + "/api/v1/ready", timeout=min(20, remaining)) as response:
+                    if response.status == 200 and json.load(response).get("status") == "ready":
+                        return
+            except urllib.error.HTTPError as error:
+                if error.code not in (502, 503, 504):
+                    raise
+            except (urllib.error.URLError, TimeoutError):
+                pass
+            remaining = deadline - time.monotonic()
+            g.require(remaining > 0, 'Test readiness did not become ready within 90 seconds')
+            time.sleep(min(2, remaining))
 
     def preflight(self, request):
         plan = request["manifest"]
