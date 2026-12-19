@@ -15,7 +15,7 @@ type Batch=Omit<BrowserCollection,'captures'>&{captures:StoredCapture[]};
 export function integrityPromptCaptureMaterial(capture:{url:string;captured_at:string},siteName:string,subjectName:string,text:string):string{
  return JSON.stringify({site_name:siteName,captured_at:capture.captured_at,subject:subjectName,text});
 }
-export type IntegrityBrowserOptions={collector?:IntegrityCollector;model?:typeof codexModelStage;config?:typeof loadCodexAdapterConfig};
+export type IntegrityBrowserOptions={collector?:IntegrityCollector;model?:typeof codexModelStage;config?:typeof loadCodexAdapterConfig;concurrency?:number};
 /** Browser startup/cleanup is site-local. Storage, ownership and lease failures remain fatal. */
 export async function collectIntegritySite(collector:IntegrityCollector,site:IntegritySite,subject:Parameters<IntegrityCollector>[1],signal:AbortSignal):Promise<BrowserCollection>{
  try{return await collector(site,subject,signal);}catch(error){
