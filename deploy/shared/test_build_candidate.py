@@ -15,6 +15,15 @@ spec.loader.exec_module(b)
 
 
 class BuilderTests(unittest.TestCase):
+    def test_backend_source_excludes_generated_evidence_but_retains_runtime_knowledge(self):
+        paths=['package.json','package-lock.json','apps/api/src/server.ts','apps/worker/src/runtime.ts',
+               'apps/web/src/main.ts','apps/web/scripts/pack-integrity-extension.mjs','extensions/integrity/content.js',
+               'knowledge/nafmii/originals/regulation.pdf','knowledge/exchange-bonds/verification/source.pdf',
+               'docs/large.png','evidence/large.png','tests/samples/large.docx','apps/web/test-evidence/large.png','apps/web/ux-evidence/large.png']
+        selected=b.source_paths(paths,False)
+        self.assertEqual(selected,paths[:9])
+        self.assertEqual(b.source_paths(paths,True),paths[:7])
+
     def test_source_fetch_timeout_is_visible_even_before_npm_and_archived(self):
         with tempfile.TemporaryDirectory() as temporary:
             config = {"private_directory": temporary, "SYNTHETIC_TOKEN": "private-value"}
