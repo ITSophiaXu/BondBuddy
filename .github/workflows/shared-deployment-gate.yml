@@ -97,7 +97,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
     needs: [deployment-transactions, task-start-preservation]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Includes artifact download, delta transfer, import and image preparation.
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -126,9 +127,12 @@ jobs:
           printf '%s\n' "$CI_UPLOAD_KNOWN_HOSTS" > "$RUNNER_TEMP/ci-ssh/known_hosts"
           trap 'rm -f "$RUNNER_TEMP/ci-ssh/key"' EXIT
           export RSYNC_RSH="ssh -T -i $RUNNER_TEMP/ci-ssh/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/ci-ssh/known_hosts -o ConnectTimeout=20"
-          rsync -tz --checksum --inplace --stats --timeout=120 \
+          # Keep the old tar intact as a delta source when earlier entries grow.
+          echo "Starting candidate transfer"
+          rsync -tz --checksum --stats --timeout=120 --outbuf=L --info=name1 \
             candidate/candidate.json candidate/runtime.tar candidate/direct.json candidate/authoring.json \
             "bb-ci-upload@$CI_UPLOAD_HOST:."
+          echo "Transfer complete after ${SECONDS}s. Starting import and image preparation"
           ssh -T -i "$RUNNER_TEMP/ci-ssh/key" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/ci-ssh/known_hosts" -o ConnectTimeout=20 \
