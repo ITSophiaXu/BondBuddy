@@ -1,6 +1,6 @@
 {
   "environment": "production",
-  "integration_ref": "refs/heads/master",
+  "integration_ref": "refs/heads/main",
   "repository": "/opt/bondbuddy-deploy/source",
   "state_file": "/var/lib/bondbuddy-deploy/production/current.json",
   "lock_file": "/var/lib/bondbuddy-deploy/production/deployment.lock",
