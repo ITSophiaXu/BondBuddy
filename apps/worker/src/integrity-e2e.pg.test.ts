@@ -68,7 +68,7 @@ test('integrity E2E: saved scope, paid round, evidence, free exports, archive, r
   return {kind:'done',value};
  }});
  const browser=await chromium.launch({headless:true});let browserCalls=0;
- const stage=integrityModelStage({model,config:()=>loadCodexAdapterConfig({}),collector:async(site,subject,signal)=>{
+ const stage=integrityModelStage({concurrency:1,model,config:()=>loadCodexAdapterConfig({}),collector:async(site,subject,signal)=>{
   assert.ok(!('identifier' in subject),'private identifier excluded from browser');browserCalls++;
   if(!searchEnabled)return {query:'',search_performed:false,outcome:'failed',scope:'Synthetic unavailable',limitation:'Synthetic only',reason:'未取得查询记录',captures:[]};
   if(subject.kind==='company'&&site.id==='execution')throw Error('INTEGRITY_NATIVE_PANEL_UNAVAILABLE');
