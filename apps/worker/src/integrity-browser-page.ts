@@ -1,5 +1,5 @@
 import type {Page, Frame, Locator} from 'playwright';
-import {inferIntegrityRegion, type IntegrityDiagnostic,type IntegritySubject} from '@bondbuddy/contracts';
+import {STATIC_GRAPHIC_CAPTCHA_SITE_IDS, inferIntegrityRegion, type IntegrityDiagnostic,type IntegritySubject} from '@bondbuddy/contracts';
 
 // Do not assume a DOMContentLoaded event means a portal's JavaScript form is ready.
 const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="企业"],input[placeholder*="姓名"],input[placeholder*="关键"],input[aria-label*="搜索"],input[aria-label*="查询"],input[aria-label*="检索"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i],[role=searchbox]';
@@ -41,9 +41,10 @@ export async function firstVisible(locator:Locator){
  for(let i=0;i<Math.min(await locator.count(),40);i++){const item=locator.nth(i);if(await item.isVisible()&&await item.isEnabled())return item;}
  return undefined;
 }
+export type StaticCaptchaControls={frame:Frame;popup:Locator;input:Locator;image:Locator;submit?:Locator;refresh:Locator;error:Locator};
 /** Observed official modal: strong enough to identify before unrelated resources finish.
  * A bare/unstyled verification field (for example a feedback form) is not sufficient. */
-export async function creditChinaVerificationControls(page:Page){
+export async function creditChinaVerificationControls(page:Page):Promise<StaticCaptchaControls|undefined>{
  for(const frame of await visibleFrames(page)){
   let host='';try{host=new URL(frame.url()).hostname;}catch{continue;}
   if(!['www.creditchina.gov.cn','creditchina.gov.cn'].includes(host))continue;
@@ -56,6 +57,46 @@ export async function creditChinaVerificationControls(page:Page){
  return undefined;
 }
 export async function creditChinaVerification(page:Page){return !!await creditChinaVerificationControls(page);}
+const STATIC_CAPTCHA_INPUT=':is(input#captchaValue,input#yzm,input[name*="captcha" i],input[id*="captcha" i],input[id*="yzm" i],input[name*="yzm" i],input[id*="vcode" i],input[name*="vcode" i],input[name="code" i],input[id="code" i],input[placeholder*="验证码"]):not([type="hidden"]):not([type="password"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="checkbox"]):not([type="radio"])';
+const STATIC_CAPTCHA_IMAGE='img#captchaImg,img[id*="captcha" i],img[src*="captcha" i],img[id*="yzm" i],img[src*="yzm" i],img[src*="code" i],img[src*="verify" i],img[alt*="验证码"]';
+const STATIC_CAPTCHA_SUBMIT=/^(确\s*定|提\s*交|验\s*证|搜\s*索|查\s*询|Search|Submit)$/i;
+/** Generic static 4-char graphic CAPTCHA form matcher for MOFCOM, Customs Credit,
+ * Industry Credit, and Court Execution portals. Excludes login/password walls and sliders. */
+export async function staticGraphicCaptchaControls(page:Page):Promise<StaticCaptchaControls|undefined>{
+ for(const frame of await visibleFrames(page)){
+  if(await frame.locator('input[type="password"]:visible').count())continue;
+  const frameText=await frame.locator('body').innerText({timeout:500}).catch(()=>'');
+  if(/向右滑动|拖动.{0,12}(滑块|验证)/.test(frameText))continue;
+  const input=await firstVisible(frame.locator(STATIC_CAPTCHA_INPUT));
+  if(!input)continue;
+  const form=input.locator('xpath=ancestor::form[1]');
+  const container=(await form.count())?form:input.locator('xpath=ancestor::*[.//img][1]');
+  const hasContainer=await container.count()>0;
+  let image=hasContainer?await firstVisible(container.locator(STATIC_CAPTCHA_IMAGE)):undefined;
+  if(!image&&hasContainer){
+   const nearby=container.locator('img:visible');
+   for(let i=0;i<Math.min(await nearby.count(),10);i++){
+    const candidate=nearby.nth(i);
+    const fits=await candidate.evaluate(el=>{const img=el as HTMLImageElement;return !img.complete||(img.naturalWidth>0&&img.naturalWidth<=500&&img.naturalHeight>0&&img.naturalHeight<=200);}).catch(()=>false);
+    if(fits){image=candidate;break;}
+   }
+  }
+  if(!image)image=await firstVisible(frame.locator(STATIC_CAPTCHA_IMAGE));
+  if(!image)continue;
+  const scope=hasContainer?container:frame;
+  const submit=await firstVisible(scope.locator('button[type="submit"],input[type="submit"],input[type="image"]'))
+   ??await firstVisible(scope.locator('button,a[role="button"],[class*="submit" i],[class*="confirm" i],[class*="btn" i],[id*="submit" i],[id*="search" i]').filter({hasText:STATIC_CAPTCHA_SUBMIT}))
+   ??await firstVisible(scope.locator('input[type="button"][value*="查"],input[type="button"][value*="搜"],input[type="button"][value*="确"],input[type="button"][value*="提"],input[type="button"][value*="验"],#searchButton'));
+  const refreshLink=await firstVisible(scope.locator('a,button,span').filter({hasText:/换一张|刷新|看不清/}));
+  const error=scope.locator('.errortip:visible,.error:visible,.tip:visible,[class*="error" i]:visible,[class*="msg" i]:visible,[id*="error" i]:visible,[id*="tip" i]:visible');
+  return {frame,popup:input,input,image,submit,refresh:refreshLink??image,error};
+ }
+ return undefined;
+}
+export async function staticGraphicCaptchaVerification(page:Page,siteId:string){
+ if(!STATIC_GRAPHIC_CAPTCHA_SITE_IDS.has(siteId))return false;
+ return !!await (siteId==='credit-china'?creditChinaVerificationControls(page):staticGraphicCaptchaControls(page));
+}
 /** Poll readiness so a visible verification gate can interrupt a stalled deferred script. */
 export async function domReady(frame:Page|Frame){
  try{await frame.waitForLoadState('domcontentloaded',{timeout:50});return true;}

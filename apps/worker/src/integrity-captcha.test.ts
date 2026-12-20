@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {INTEGRITY_SITES} from '@bondbuddy/contracts';
 import {collectInContext} from './integrity-browser.js';
-import {IntegrityCaptchaInterruption} from './integrity-captcha.js';
+import {IntegrityCaptchaInterruption,resolveStaticGraphicCaptcha} from './integrity-captcha.js';
+import {observeCaptchaImages} from './integrity-captcha-image.js';
 
 const site=INTEGRITY_SITES.find(s=>s.id==='credit-china')!;
 const subject={name:'河南验证码合成企业',kind:'company' as const,province:'河南',city:''};
@@ -12,7 +13,7 @@ const image=(code:string)=>'data:image/svg+xml,'+encodeURIComponent('<svg xmlns=
 const modal='<div class="vcodepop" style="position:fixed;z-index:99999;background:white;top:80px;padding:20px;display:none"><input id="vcode" placeholder="请输入验证码"><p class="errortip" style="display:none"></p><div class="vcodeimgbox"><img id="vcodeimg" src="'+image('A1b2')+'"><span>看不清? 换一张</span></div><div class="buttongroup"><a class="confirm">验证</a></div></div>';
 
 test('automatic image verification continues only to confirmed website outcomes',{skip:!process.env.BB_TEST_INTEGRITY_BROWSER,timeout:120000},async t=>{
- const browser=await chromium.launch({headless:true});
+ const browser=await chromium.launch({headless:true,...(process.env.BB_TEST_CHROMIUM_EXECUTABLE?{executablePath:process.env.BB_TEST_CHROMIUM_EXECUTABLE}:{})});
  try{
   for(const mode of ['results','single_page','zero','open','wrong_then_valid','always_wrong','unreadable','changed','expired','slow','slow_model','pending_validation','no_result_after_accept','interrupted','aborted','slider','login'] as const)await t.test(mode,async()=>{
    const context=await browser.newContext();
@@ -69,5 +70,164 @@ test('automatic image verification continues only to confirmed website outcomes'
     }
    }finally{await context.close();}
   });
+ }finally{await browser.close();}
+});
+
+type PortalFixture={id:string;url:string;redirectUrl?:string;formHtml:(imgSrc:string)=>string;inputSel:string;imgSel:string;errSel:string;submitSel:string};
+const PORTAL_FIXTURES:PortalFixture[]=[
+ {
+  id:'credit-china',
+  url:'https://www.creditchina.gov.cn/xinyongxinxi/index.html',
+  formHtml:imgSrc=>`<div class="vcodepop" style="position:fixed;z-index:99999;background:white;top:80px;padding:20px"><input id="vcode" placeholder="请输入验证码"><p class="errortip" style="display:none"></p><div class="vcodeimgbox"><img id="vcodeimg" width="120" height="40" src="${imgSrc}"><span>看不清? 换一张</span></div><div class="buttongroup"><a class="confirm">验证</a></div></div>`,
+  inputSel:'#vcode',imgSel:'#vcodeimg',errSel:'.errortip',submitSel:'.confirm',
+ },
+ {
+  id:'mofcom',
+  url:'https://www.mofcom.gov.cn/',
+  redirectUrl:'https://search.mofcom.gov.cn/allSearch/',
+  formHtml:imgSrc=>`<form id="captchaForm"><label>验证码</label><input id="captchaValue" name="captchaValue" placeholder="请输入验证码"><img id="captchaImg" width="120" height="40" src="${imgSrc}"><p class="errortip" style="display:none"></p><button type="submit" id="captchaSubmit">搜索</button></form>`,
+  inputSel:'#captchaValue',imgSel:'#captchaImg',errSel:'.errortip',submitSel:'#captchaSubmit',
+ },
+ {
+  id:'customs-credit',
+  url:'http://credit.customs.gov.cn/',
+  formHtml:imgSrc=>`<form id="customsForm"><input type="text" placeholder="请输入验证码"><img src="${imgSrc}" alt="验证码" width="120" height="40"><span class="error" style="display:none"></span><button type="submit">查询</button></form>`,
+  inputSel:'input[placeholder*="请输入验证码"]',imgSel:'img[alt="验证码"]',errSel:'.error',submitSel:'button[type="submit"]',
+ },
+ {
+  id:'industry-credit',
+  url:'https://www.bcp12312.org.cn/yzm_so.jsp',
+  formHtml:imgSrc=>`<form id="yzmForm"><input name="yzm" maxlength="4"><img src="${imgSrc}" id="yzm_img" width="120" height="40"><div id="errorMsg" style="display:none"></div><input type="image" id="imgSubmit" src="${imgSrc}" alt="提交" width="40" height="20"></form>`,
+  inputSel:'input[name="yzm"]',imgSel:'#yzm_img',errSel:'#errorMsg',submitSel:'#imgSubmit',
+ },
+ {
+  id:'execution',
+  url:'https://zxgk.court.gov.cn/zhzxgk/',
+  formHtml:imgSrc=>`<form id="execForm"><input id="yzm" placeholder="验证码"><img id="captchaImg" src="${imgSrc}" width="120" height="40"><span class="tip" style="display:none"></span><input type="button" id="searchButton" value="查询"></form>`,
+  inputSel:'#yzm',imgSel:'#captchaImg',errSel:'.tip',submitSel:'#searchButton',
+ },
+];
+
+test('exhaustive static graphic CAPTCHA coverage across all 5 portals + slider/login exclusion',{skip:!process.env.BB_TEST_INTEGRITY_BROWSER,timeout:120000},async t=>{
+ const browser=await chromium.launch({headless:true,...(process.env.BB_TEST_CHROMIUM_EXECUTABLE?{executablePath:process.env.BB_TEST_CHROMIUM_EXECUTABLE}:{})});
+ try{
+  for(const fixture of PORTAL_FIXTURES){
+   for(const mode of ['solve','wrong_then_solve','two_failures_blocked'] as const){
+    await t.test(`${fixture.id}:${mode}`,async()=>{
+     const context=await browser.newContext();
+     const images=observeCaptchaImages(context);
+     const submissions:string[]=[];
+     let recognitions=0;
+     const targetUrl=fixture.redirectUrl??fixture.url;
+     await context.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if(url.pathname==='/verify'){
+       const code=url.searchParams.get('code')??'';
+       submissions.push(code);
+       const expected=mode==='wrong_then_solve'?'C3d4':'4R3X';
+       const ok=mode!=='two_failures_blocked'&&code===expected;
+       return route.fulfill({contentType:'text/plain',body:ok?'accepted':'rejected'});
+      }
+      const script=[
+       `const input=document.querySelector(${JSON.stringify(fixture.inputSel)});`,
+       `const img=document.querySelector(${JSON.stringify(fixture.imgSel)});`,
+       `const err=document.querySelector(${JSON.stringify(fixture.errSel)});`,
+       `const btn=document.querySelector(${JSON.stringify(fixture.submitSel)});`,
+       `const form=document.querySelector('form,.vcodepop');`,
+       `img.onclick=()=>{img.src=${JSON.stringify(image('C3d4'))};err.style.display='none';};`,
+       `const span=document.querySelector('.vcodeimgbox span');if(span)span.onclick=img.onclick;`,
+       `const handle=async(e)=>{if(e)e.preventDefault();const ans=await (await fetch('/verify?code='+encodeURIComponent(input.value))).text();if(ans==='accepted'){form.remove();document.querySelector('main').textContent='查询结果 共1条 ${subject.name}';}else{err.textContent='验证码错误';err.style.display='block';img.src=${JSON.stringify(image('C3d4'))};}};`,
+       `btn.addEventListener('click',handle);`,
+       `if(form&&form.tagName==='FORM')form.addEventListener('submit',handle);`,
+      ].join('\n');
+      await route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body>${fixture.formHtml(image('4R3X'))}<main>待验证</main><script>${script}</script></body>`});
+     });
+     try{
+      const page=await context.newPage();
+      await page.goto(targetUrl,{waitUntil:'domcontentloaded'});
+      const session={
+       attempts:0,
+       imageRefreshes:0,
+       recognize:async(input:{png:Buffer;sha256:string})=>{
+        recognitions++;
+        assert.ok(input.png.length>33);
+        assert.equal(input.sha256.length,64);
+        if(mode==='two_failures_blocked')return 'BAD0';
+        if(mode==='wrong_then_solve')return recognitions===1?'BAD0':'C3d4';
+        return '4R3X';
+       },
+      };
+      const outcome=await resolveStaticGraphicCaptcha(page,fixture.id,session,new AbortController().signal,6000,images);
+      if(mode==='two_failures_blocked'){
+       assert.equal(outcome.status,'blocked');
+       assert.equal(recognitions,2);
+       assert.deepEqual(submissions,['BAD0','BAD0']);
+      }else{
+       assert.equal(outcome.status,'passed');
+       assert.deepEqual(submissions,mode==='wrong_then_solve'?['BAD0','C3d4']:['4R3X']);
+      }
+     }finally{
+      images.close();
+      await context.close();
+     }
+    });
+   }
+  }
+
+  // Phase === 'results' redirect test for MOFCOM (www.mofcom.gov.cn -> search.mofcom.gov.cn/#captchaValue).
+  await t.test('mofcom:redirect_to_captcha_on_results_phase',async()=>{
+   const mofcomSite=INTEGRITY_SITES.find(s=>s.id==='mofcom')!;
+   const context=await browser.newContext();
+   let recognitions=0;
+   const submissions:string[]=[];
+   await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname==='www.mofcom.gov.cn'){
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body><input id="search_input" placeholder="搜索"><button id="search_btn">搜索</button><script>document.querySelector('#search_btn').onclick=()=>{location.href='https://search.mofcom.gov.cn/allSearch/?q='+encodeURIComponent(document.querySelector('#search_input').value);};</script></body>`});
+    }
+    if(url.pathname==='/verify'){
+     const code=url.searchParams.get('code')??'';
+     submissions.push(code);
+     return route.fulfill({contentType:'text/plain',body:code==='4R3X'?'accepted':'rejected'});
+    }
+    const q=url.searchParams.get('q')??'';
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body><form id="mofcomCaptcha"><input id="captchaValue" placeholder="请输入验证码"><img id="captchaImg" width="120" height="40" src="${image('4R3X')}"><button type="submit" id="captchaSubmit">搜索</button></form><main>请先完成验证码</main><script>document.querySelector('#mofcomCaptcha').addEventListener('submit',async e=>{e.preventDefault();const ans=await (await fetch('/verify?code='+encodeURIComponent(document.querySelector('#captchaValue').value))).text();if(ans==='accepted'){document.querySelector('#mofcomCaptcha').remove();document.querySelector('main').textContent=${JSON.stringify(q)}+' 共1条 商务部公告';}});</script></body>`});
+   });
+   try{
+    const result=await collectInContext(context,mofcomSite,subject,new AbortController().signal,{
+     resultStableMs:150,zeroConfirmMs:300,waitMs:9000,maxPages:1,attempts:1,
+     screenCapture:async()=>Buffer.from('synthetic screenshot'),
+     captchaRecognizer:async()=>{recognitions++;return '4R3X';},
+    });
+    assert.equal(result.outcome,'results');
+    assert.equal(recognitions,1);
+    assert.deepEqual(submissions,['4R3X']);
+   }finally{
+    await context.close();
+   }
+  });
+
+  // Strictly reject slider (csrc) and login wall (judgments) with 0 recognize() calls.
+  for(const [blockedId,blockedUrl,bodyHtml] of [
+   ['csrc','https://neris.csrc.gov.cn/shixinchaxun/',`<p>请完成滑块验证，向右滑动</p><input id="captchaValue"><img id="captchaImg" src="${image('4R3X')}">`],
+   ['judgments','https://wenshu.court.gov.cn/',`<form><input type="password"><input id="captchaValue"><img id="captchaImg" src="${image('4R3X')}"></form>`],
+  ] as const){
+   await t.test(`exclude:${blockedId}`,async()=>{
+    const context=await browser.newContext();
+    const images=observeCaptchaImages(context);
+    let recognitions=0;
+    await context.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body>${bodyHtml}</body>`}));
+    try{
+     const page=await context.newPage();
+     await page.goto(blockedUrl,{waitUntil:'domcontentloaded'});
+     const outcome=await resolveStaticGraphicCaptcha(page,blockedId,{attempts:0,imageRefreshes:0,recognize:async()=>{recognitions++;return '4R3X';}},new AbortController().signal,4000,images);
+     assert.equal(outcome.status,'absent');
+     assert.equal(recognitions,0);
+    }finally{
+     images.close();
+     await context.close();
+    }
+   });
+  }
  }finally{await browser.close();}
 });

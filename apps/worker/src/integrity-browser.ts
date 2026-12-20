@@ -1,4 +1,4 @@
-import {resolveCreditChinaCaptcha,IntegrityCaptchaInterruption,type IntegrityCaptchaRecognizer,type IntegrityCaptchaSession} from './integrity-captcha.js';
+import {resolveStaticGraphicCaptcha,IntegrityCaptchaInterruption,type IntegrityCaptchaRecognizer,type IntegrityCaptchaSession} from './integrity-captcha.js';
 import {observeCaptchaImages} from './integrity-captcha-image.js';
 import {chromium,type BrowserContext,type Page,type Frame,type Response,type Request} from 'playwright';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {integrityDiagnosticLabel,type IntegrityDiagnostic,type IntegrityBrowser,type IntegritySite,type IntegritySubject} from '@bondbuddy/contracts';
 import {integrityProxy,integrityBrowserUrlAllowed} from './integrity-browser-network.js';
 import {startIntegrityDesktop,type IntegrityDesktop} from './integrity-desktop.js';
-import {visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,creditChinaVerification,domReady} from './integrity-browser-page.js';
+import {visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,staticGraphicCaptchaVerification,domReady} from './integrity-browser-page.js';
 import {observeIntegrityQuery,integrityRequestCarriesQuery,INTEGRITY_RESULT_STABLE_MS,INTEGRITY_ZERO_CONFIRM_MS} from './integrity-query-readiness.js';
 
 export type BrowserCapture={kind:'result'|'detail'|'blocker';url:string;title:string;captured_at:string;page:number;text:string;screenshot:Buffer};
@@ -177,7 +177,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
  let captchaWaitMs=0;
  const stopForVerification=async()=>{
   const started=Date.now();
-  const verification=await resolveCreditChinaCaptcha(page,captchaSession,signal,limits.waitMs,captchaImages);
+  const verification=await resolveStaticGraphicCaptcha(page,site.id,captchaSession,signal,limits.waitMs,captchaImages);
   if(verification.status==='passed')captchaWaitMs+=Date.now()-started;
   if(verification.status==='image_failed'){
    mark({code:'captcha_required',phase,detail:verification.detail,...(verification.http_status?{http_status:verification.http_status}:{})},verification.retryable?'failed':'blocked','验证码图片未能正常显示，本项未完成查询。');
@@ -425,7 +425,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
  }catch(error){signal.throwIfAborted();if(error instanceof IntegrityCaptchaInterruption)throw error;const network=error instanceof Error?error.message.match(/net::[A-Z_]+/)?.[0]:undefined;
   if(result.captures.some(c=>c.kind==='result')&&['results','no_results'].includes(result.outcome)){result.limitation+=' 后续页面采集未完成，已取得的查询结果仍保留。';if(result.diagnostic&&network)result.diagnostic.detail=network;return result;}
   const text=await visibleText(page).catch(()=>''),status=navigationStatuses.get(page)??0;
-  if(await creditChinaVerification(page)){mark({code:'captcha_required',phase},'blocked','官网要求验证后才能继续，本项未完成查询。');await diagnostic();return result;}
+  if(await staticGraphicCaptchaVerification(page,site.id)){mark({code:'captcha_required',phase},'blocked','官网要求验证后才能继续，本项未完成查询。');await diagnostic();return result;}
   if(status>=400||errors.test(text))mark(pageFailure(text,status,phase));
   else mark({code:network?'network_error':error instanceof Error&&error.name==='TimeoutError'?(!text.trim()?'blank_page_timeout':phase==='open'?'page_load_timeout':phase==='results'?'result_load_timeout':'operation_failed'):'operation_failed',phase,...(network?{detail:network}:{})});
   await diagnostic();return result;}
