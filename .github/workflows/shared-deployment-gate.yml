@@ -2,9 +2,9 @@ name: Shared deployment safeguards
 
 on:
   pull_request:
-    branches: [development/v1.0.3, test/staging, master]
+    branches: [main, test/staging, development/v1.0.3]
   push:
-    branches: [test/staging, master]
+    branches: [test/staging, main]
 
 permissions:
   contents: read

@@ -1,4 +1,10 @@
-<!-- base 分支必须是 develop -->
+## 分支与验收
+
+- [ ] 联测 PR → `test/staging`，列出原功能分支与完整提交，三方合并保留历史
+- [ ] 主干 PR → `main`，附联测 PR、相同功能提交、实测组件、部署序号、验收人和结论
+- [ ] 正式审核 → `production`，仅指定发布负责人，附批次授权、前后版本、固定提交、回滚方案
+
+勾选本次对应阶段。禁止将整个内测分支合回主干，正式审核不提前移动 production。参见[开发与发版规范](https://github.com/ITSophiaXu/BondBuddy/blob/main/docs/runbooks/release-versioning.md)。
 
 ## Issue
 

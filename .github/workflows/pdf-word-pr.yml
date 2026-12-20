@@ -1,7 +1,7 @@
 name: PDF Word tool regression
 on:
   pull_request:
-    branches: [development/v1.0.3]
+    branches: [main, test/staging, development/v1.0.3]
     paths:
       - 'apps/api/**'
       - 'apps/worker/**'

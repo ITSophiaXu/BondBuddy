@@ -6,7 +6,7 @@
 
 | 用途 | 链接 |
 | --- | --- |
-| 仓库 / 开发分支 | [ITSophiaXu/BondBuddy](https://github.com/ITSophiaXu/BondBuddy) · [develop](https://github.com/ITSophiaXu/BondBuddy/tree/develop) |
+| 仓库 / 开发分支 | [ITSophiaXu/BondBuddy](https://github.com/ITSophiaXu/BondBuddy) · [main](https://github.com/ITSophiaXu/BondBuddy/tree/main) |
 | 提交问题 | [选择 Issue 模板](https://github.com/ITSophiaXu/BondBuddy/issues/new/choose) |
 | 功能故障 | [上传、下载、执行、权限、计费等](https://github.com/ITSophiaXu/BondBuddy/issues/new?template=01-functional-bug.yml) |
 | 页面UX | [页面布局、交互、提示文案](https://github.com/ITSophiaXu/BondBuddy/issues/new?template=02-page-ux.yml) |
@@ -48,7 +48,7 @@ Bug 分类只选一个，`area:*` 可以有多个：
 | `fix:待排查` | 已登记，尚未认领或尚待明确处理方案 | Open |
 | `fix:修复中` | 已认领排查、开发或验证，或 PR 尚未合并 | Open |
 | `fix:部分修复` | 只覆盖了部分验收项，仍有明确剩余工作 | Open |
-| `fix:已合并` | 本 Issue 负责范围已修完，必要自动化测试与主链路验证通过，相关修复全部合入 develop | Closed，附验证证据与“最终统一验收待办” |
+| `fix:已合并` | 本 Issue 负责范围已修完，必要自动化测试与主链路验证通过，相关修复全部合入 main | Closed，附验证证据与“最终统一验收待办” |
 
 更新状态时移除旧 `fix:*`，不叠加。例如从待排查转修复中：
 
@@ -62,7 +62,7 @@ gh issue edit 123 --repo ITSophiaXu/BondBuddy --remove-label "fix:待排查" --a
 
 ## Fix PR 和关闭回执
 
-1. 独立分支及工作区开发，PR 的 base 明确为 `develop`，按仓库要求验证并对齐最新 develop。
+1. 从 main 创建独立分支和工作区，先提 PR 到 test/staging，内测通过后用同一功能提交提 PR 到 main，附内测 PR、版本及验收证据。
 2. **部分修复**在 PR 正文用 `Refs #123`，在 Issue 中列出 Fix PR、已覆盖及剩余项，保持 Open。**完整修复**才用 `Fixes #123` / `Closes #123`；提交消息也不要对部分修复使用关闭关键词。
 3. PR 合并后，负责人核对其实际合并状态，更新 Issue 的修复跟踪与标签。不能仅凭 PR 已创建、测试通过或某一阶段已合并关闭整个问题。
 4. 完整解决时写明测试命令、pass/fail/skip 计数、环境、PR、合并 commit 和时间，以及“最终统一验收待办”。模型模拟、合成数据和真实链路分别说明。自动关闭后也要补齐这些记录；默认分支变化导致未自动关闭时，核实后手动关闭。
@@ -73,7 +73,7 @@ gh issue edit 123 --repo ITSophiaXu/BondBuddy --remove-label "fix:待排查" --a
 ```text
 修复范围：完整 / 部分（列出剩余项）
 Fix PR：#编号（填写实际 URL）
-develop 合并：commit，YYYY-MM-DD HH:mm（北京时间）
+main 合并：commit，YYYY-MM-DD HH:mm（北京时间）
 验证：命令；pass/fail/skip；环境、版本；synthetic/真实链路边界
 发布状态：代码完成，尚未部署，待统一发布 / 实际发布记录
 最终统一验收待办：待验证项目；未完成的用户验收或真实样本检查
@@ -99,7 +99,7 @@ develop 合并：commit，YYYY-MM-DD HH:mm（北京时间）
 
 - [全部有效 Bug](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid)
 - [未全部修复](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid%20-label%3A%22fix%3A%E5%B7%B2%E5%90%88%E5%B9%B6%22)
-- [已完整修复并合入 develop](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid%20label%3A%22fix%3A%E5%B7%B2%E5%90%88%E5%B9%B6%22)
+- [已完整修复并合入 main](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid%20label%3A%22fix%3A%E5%B7%B2%E5%90%88%E5%B9%B6%22)
 - [生成结果UX](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid%20label%3A%22type%3A%E7%94%9F%E6%88%90%E7%BB%93%E6%9E%9CUX%22)
 
 例如统计 **2026-11-10（北京时间）**，UTC 时间范围是 `2026-11-09T16:00:00Z..2026-11-10T15:59:59Z`；不要仅写 `created:2026-11-10` 后称其为北京时间结果。在 Issue 搜索栏使用：
