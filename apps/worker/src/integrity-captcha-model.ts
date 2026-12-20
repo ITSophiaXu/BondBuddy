@@ -1,16 +1,20 @@
+import {STATIC_GRAPHIC_CAPTCHA_SITE_IDS} from '@bondbuddy/contracts';
+import {CAPTCHA_VISION_MAX_ATTEMPTS,detectCaptchaImageMime,loadCaptchaVisionConfig,recognizeStaticCaptchaWithVision} from '@bondbuddy/api/integrity-captcha-vision';
 import {inputManifestHash} from '@bondbuddy/api/production-rule-pin';
 import {codexModelStage,type StageContext} from './run-pipeline.js';
 import {composeContainedPrompt,loadCodexAdapterConfig} from './codex-adapter.js';
 import {IntegrityCaptchaInterruption,type IntegrityCaptchaRecognizer} from './integrity-captcha.js';
 import type {ModelImageInput} from './model-image-input.js';
 
-type Options={model?:typeof codexModelStage;config?:typeof loadCodexAdapterConfig};
+export {STATIC_GRAPHIC_CAPTCHA_SITE_IDS};
+
+type Options={model?:typeof codexModelStage;config?:typeof loadCodexAdapterConfig;env?:NodeJS.ProcessEnv;fetch?:typeof globalThis.fetch;visionTimeoutMs?:number};
 const schema={type:'object',additionalProperties:false,required:['code'],properties:{code:{type:'string',maxLength:4}}};
 const valid=(value:unknown):value is {code:string}=>!!value&&typeof value==='object'&&Object.keys(value).length===1&&typeof (value as {code:unknown}).code==='string'&&/^(?:[a-zA-Z0-9]{4})?$/.test((value as {code:string}).code);
 export function integrityCaptchaCallName(subjectId:string,siteId:string,slot:number){return 'integrity_captcha_'+inputManifestHash({subject:subjectId,site:siteId}).slice(0,24)+'_'+slot;}
 /** Two durable slots for the entire subject/site/run, including worker restarts. */
 export async function integrityCaptchaRecognizer(ctx:StageContext,subjectId:string,siteId:string,options:Options):Promise<IntegrityCaptchaRecognizer|undefined>{
- if(siteId!=='credit-china')return;
+ if(!STATIC_GRAPHIC_CAPTCHA_SITE_IDS.has(siteId))return;
  let used=0;
  const run=async(slot:number,imageInput?:ModelImageInput)=>{
   const name=integrityCaptchaCallName(subjectId,siteId,slot);
@@ -28,9 +32,21 @@ export async function integrityCaptchaRecognizer(ctx:StageContext,subjectId:stri
  // Settle every prior slot before any fresh website visit. Its old code is discarded:
  // a restarted browser has a different verification session even if pixels repeat.
  for(let slot=1;slot<=2;slot++)if(ctx.checkpoint[integrityCaptchaCallName(subjectId,siteId,slot)+'_prompt']){await run(slot);used=slot;}
- // The deployed image-capable model is reused exactly. Text-only configurations
- // retain the explicit verification-required outcome, without a doomed paid call.
+ // Backend (a): reuse the deployed image-capable Copilot Enterprise model directly.
  const config=(options.config??loadCodexAdapterConfig)();
- if(config.model_provider!=='copilot_enterprise'||config.model_id!=='gpt-6-sol')return;
- return async image=>used>=2?null:run(++used,image);
+ if(config.model_provider==='copilot_enterprise'&&config.model_id==='gpt-6-sol'){
+  return async image=>used>=CAPTCHA_VISION_MAX_ATTEMPTS?null:run(++used,image);
+ }
+ // Backend (b): optional dedicated OpenAI-compatible vision endpoint. Strictly fail-closed
+ // when unconfigured so text-only DeepSeek never receives doomed image calls.
+ const vision=loadCaptchaVisionConfig(options.env??process.env);
+ if(!vision)return;
+ return async image=>{
+  if(used>=CAPTCHA_VISION_MAX_ATTEMPTS)return null;
+  ctx.signal.throwIfAborted();
+  const mime=detectCaptchaImageMime(image.png);
+  if(!mime)return null;
+  used++;
+  return recognizeStaticCaptchaWithVision({bytes:image.png,mime},vision,{fetch:options.fetch,timeoutMs:options.visionTimeoutMs,signal:ctx.signal});
+ };
 }

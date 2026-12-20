@@ -53,6 +53,10 @@ export const IntegrityRoundSchema=obj({run_id:id,round_id:id,operation:Type.Unio
 export type IntegrityRound=Static<typeof IntegrityRoundSchema>;
 export const IntegrityWorkspaceSchema=obj({draft:IntegrityDraftSchema,revision:Type.Integer({minimum:0}),rounds:Type.Array(IntegrityRoundSchema),price:obj({...CommerceMetadataFields,points:Type.Integer({minimum:0}),version:integrityPriceVersion})});
 export type IntegrityWorkspace=Static<typeof IntegrityWorkspaceSchema>;
+export const IntegrityCaptchaRecognizeRequestSchema=obj({site_id:id,image_base64:Type.String({minLength:1,maxLength:280000})});
+export type IntegrityCaptchaRecognizeRequest=Static<typeof IntegrityCaptchaRecognizeRequestSchema>;
+export const IntegrityCaptchaRecognizeResponseSchema=obj({configured:Type.Boolean(),code:Type.Union([Type.String({pattern:'^[a-zA-Z0-9]{4}$'}),Type.Null()])});
+export type IntegrityCaptchaRecognizeResponse=Static<typeof IntegrityCaptchaRecognizeResponseSchema>;
 export const integritySchemas={
  IntegrityWorkspaceResponse:IntegrityWorkspaceSchema,IntegrityRunResponse:obj({run_id:id}),
  IntegrityQuery:obj({run_id:Type.Optional(id)}),
@@ -63,6 +67,8 @@ export const integritySchemas={
  IntegrityExportRequest:obj({request_id:id,expected_evidence_ids:Type.Array(id,{uniqueItems:true,maxItems:2000})}),
  IntegrityManualRequest:IntegrityManualSchema,
  IntegrityCaptureParams:obj({project_id:id,run_id:id,capture_id:id}),
+ IntegrityCaptchaRecognizeRequest:IntegrityCaptchaRecognizeRequestSchema,
+ IntegrityCaptchaRecognizeResponse:IntegrityCaptchaRecognizeResponseSchema,
 };
 export function integrityOpenApiPaths(){
  const content=(name:string)=>({content:{'application/json':{schema:{$ref:'#/components/schemas/'+name}}}});
@@ -74,5 +80,6 @@ export function integrityOpenApiPaths(){
  '/projects/{project_id}/integrity/runs':{post:post('IntegrityRunRequest','IntegrityRunResponse')},
  '/projects/{project_id}/integrity/runs/{run_id}/evidence':{post:post('IntegrityManualRequest','IntegrityWorkspaceResponse',true)},
  '/projects/{project_id}/integrity/runs/{run_id}/exports':{post:post('IntegrityExportRequest','IntegrityRunResponse',true)},
- '/projects/{project_id}/integrity/runs/{run_id}/captures/{capture_id}':{get:{parameters:[...parameters,...['run_id','capture_id'].map(name=>({name,in:'path',required:true,schema:{type:'string'}}))],responses:{200:{description:'Owned hash-verified official screenshot',content:{'image/png':{schema:{type:'string',format:'binary'}}}}}}}};
+ '/projects/{project_id}/integrity/runs/{run_id}/captures/{capture_id}':{get:{parameters:[...parameters,...['run_id','capture_id'].map(name=>({name,in:'path',required:true,schema:{type:'string'}}))],responses:{200:{description:'Owned hash-verified official screenshot',content:{'image/png':{schema:{type:'string',format:'binary'}}}}}}},
+ '/integrity/captcha/recognize':{post:{requestBody:{required:true,...content('IntegrityCaptchaRecognizeRequest')},responses:{200:{description:'Static 4-char graphic CAPTCHA recognition result',...content('IntegrityCaptchaRecognizeResponse')}}}}};
 }
