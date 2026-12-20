@@ -6,6 +6,13 @@
 
 勾选本次对应阶段。禁止将整个内测分支合回主干，正式审核不提前移动 production。参见[开发与发版规范](https://github.com/ITSophiaXu/BondBuddy/blob/main/docs/runbooks/release-versioning.md)。
 
+## AI 初审与负责人
+
+- AI 初审工具、完整 head SHA、检查范围与结论（通过或需修复）
+- 发现的问题、修复证据、剩余风险
+- 是否影响诚信核查（含共享文件），对应 CODEOWNERS 负责人
+- 主干需在初审后由一名其他人员批准，涉及诚信核查时由 wemmaling 审阅其他人的变更
+
 ## Issue
 
 <!-- 完整解决本 Issue 的负责范围才写 Fixes #编号；部分修复、阶段性交付或关联问题写 Refs #编号。 -->
