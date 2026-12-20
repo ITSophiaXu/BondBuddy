@@ -17,7 +17,7 @@ import uuid
 
 VERSION = "bondbuddy-shared-deploy-v1"
 ORIGINS = {"https://github.com/ITSophiaXu/BondBuddy.git", "git@github.com:ITSophiaXu/BondBuddy.git"}
-REFS = {"test": "refs/heads/test/staging", "production": "refs/heads/master"}
+REFS = {"test": "refs/heads/test/staging", "production": "refs/heads/main"}
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -168,7 +168,7 @@ def validate_manifest(plan, state, policy):
     require(plan.get("expected_state_sha256") == digest(state), "Stale or changed live-state record")
     require(SHA.fullmatch(plan.get("integration_commit", "")) and SHA.fullmatch(plan.get("integration_tree", "")),
             "Exact integration commit/tree required")
-    require(plan.get("integration_ref") == REFS[env] == policy.get("integration_ref"), "Wrong protected integration branch")
+    require(plan.get("integration_ref") == policy.get("integration_ref") and allowed_ref(env, policy["integration_ref"]), "Wrong protected integration branch")
     validate_snapshot(state["snapshot"])
     validate_snapshot(plan["snapshot"])
     require(set(plan["snapshot"]["components"]) == set(state["snapshot"]["components"]),
@@ -195,6 +195,12 @@ def validate_manifest(plan, state, policy):
             require(sources[name] == plan["integration_commit"], "Changed components must be built from the merged candidate")
 
 
+def allowed_ref(env, ref):
+    # Only a separately installed administrator policy may pin an emergency branch.
+    return ref == REFS[env] or (env == "production" and isinstance(ref, str) and
+           bool(re.fullmatch(r"refs/heads/hotfix/[A-Za-z0-9][A-Za-z0-9_-]{0,99}", ref)))
+
+
 def verify_source(plan, state, policy):
     repo = policy["repository"]
     require(git(repo, "remote", "get-url", "origin") in ORIGINS, "Origin is not the trusted BondBuddy repository")
@@ -205,6 +211,16 @@ def verify_source(plan, state, policy):
     require(target == tip, "Candidate is not the fetched integration tip; merge before deploying")
     require(git(repo, "rev-parse", target + "^{tree}") == plan["integration_tree"], "Candidate tree mismatch")
     require(ancestor(repo, state["integration_commit"], target), "Candidate does not contain the current live integration")
+    if policy.get("environment") == "production":
+        git(repo, "fetch", "--no-tags", "origin", "refs/heads/production")
+        live = git(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+        require(live == state["integration_commit"], "Reconcile production with the verified live state first")
+        if policy["integration_ref"].startswith("refs/heads/hotfix/"):
+            require(not git(repo, "rev-list", "--merges", live + ".." + target),
+                    "Emergency fix must be isolated from other branches")
+            git(repo, "fetch", "--no-tags", "origin", REFS["test"])
+            staged = git(repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+            require(ancestor(repo, target, staged), "Emergency fix must be integrated in staging")
     # Check old heads too: rebasing a PR must not erase the integrated version silently.
     for head in [*state.get("included_prs", {}).values(), *plan["included_prs"].values()]:
         require(ancestor(repo, head, target), "A declared/current PR has not been merged into the candidate")
@@ -270,7 +286,7 @@ class Gate:
     def __init__(self, policy, run_hook=hook, source_check=verify_source):
         self.policy, self.run_hook, self.source_check = policy, run_hook, source_check
         require(policy.get("environment") in REFS, "Unknown deployment environment")
-        require(policy.get("integration_ref") == REFS[policy["environment"]], "Integration ref is fixed by environment")
+        require(allowed_ref(policy["environment"], policy.get("integration_ref")), "Integration ref is fixed by environment")
         require(policy.get("required_checks"), "Functional regression policy cannot be empty")
         self.state_path = Path(policy["state_file"])
         self.pending_path = self.state_path.with_name("pending-deployment.json")
