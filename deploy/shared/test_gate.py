@@ -261,6 +261,45 @@ class TransactionTests(unittest.TestCase):
             self.f.engine().deploy(self.f.plan)
         self.assertEqual(self.f.calls, [])
 
+    def test_production_uses_main_or_explicit_isolated_hotfix_policy(self):
+        self.assertEqual(gate.REFS, {"production": "refs/heads/main", "test": "refs/heads/test/staging"})
+        for ref in ["refs/heads/master", "refs/heads/production", "refs/heads/test/staging",
+                    "refs/heads/hotfix/../main", "refs/heads/hotfix/x:refs/heads/main"]:
+            self.assertFalse(gate.allowed_ref("production", ref))
+        self.assertTrue(gate.allowed_ref("production", "refs/heads/hotfix/urgent-12"))
+        self.assertFalse(gate.allowed_ref("test", "refs/heads/hotfix/urgent-12"))
+        f = self.dir_fixture("production")
+        f.plan["integration_ref"] = "refs/heads/hotfix/urgent-12"
+        with self.assertRaisesRegex(gate.Rejected, "Wrong protected"):
+            f.engine().deploy(f.plan)
+
+    def test_frozen_production_and_staged_hotfix(self):
+        plan = {"integration_commit": B, "integration_tree": TREE, "included_prs": {}}
+        state = {"integration_commit": A}
+        policy = {"environment": "production", "integration_ref": "refs/heads/main", "repository": "fixture"}
+
+        def check(tips, merges=""):
+            def answer(repo, *args):
+                if args[0] == "remote":
+                    return "https://github.com/ITSophiaXu/BondBuddy.git"
+                if args[0] == "rev-parse":
+                    return TREE if args[-1].endswith("^{tree}") else tips.pop(0)
+                if args[0] == "rev-list":
+                    return merges
+                self.assertEqual(args[0], "fetch")
+            with patch.object(gate, "git", answer), patch.object(gate, "ancestor", side_effect=lambda _, x, y: y == B):
+                gate.verify_source(plan, state, policy)
+
+        check([B, A])
+        with self.assertRaisesRegex(gate.Rejected, "Reconcile"):
+            check([B, B])
+        policy["integration_ref"] = "refs/heads/hotfix/urgent"
+        check([B, A, B])
+        with self.assertRaisesRegex(gate.Rejected, "isolated"):
+            check([B, A], merges=B)
+        with self.assertRaisesRegex(gate.Rejected, "staging"):
+            check([B, A, A])
+
     def test_environment_cannot_cross_from_test_to_production(self):
         self.f.plan["environment"] = "production"
         self.rejected("Environment mismatch")

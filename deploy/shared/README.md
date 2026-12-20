@@ -39,10 +39,10 @@ CI 完成后仍使用 bb-test-deploy update worker 等入口。CI发布阶段预
 
 ## 开发者和 AI 每次发布前
 
-1. 从最新 `development/v1.0.3` 建独立开发分支，完成开发 PR。内测固定集成分支是 `test/staging`；正式候选必须先按既定发布 PR 流程合入 `master`。`test/staging` 是可重现的累积候选，不是生产分支。
+1. 从最新 `development/v1.0.3` 建独立开发分支，先 PR 到 `test/staging`，内测验收后原分支再 PR 到 `main`。常规正式候选从 main 固定，核验后同步 production 和标签。见[发版规范](../../docs/runbooks/release-versioning.md)。`test/staging` 是可重现的累积候选，不是生产分支。
 2. 在干净的独立集成工作区 fetch 最新共享分支和 PR 的完整 head，通过三方 `git merge --no-ff` 集成。冲突逐段处理；不使用整份旧同名文件覆盖，不用 `checkout --theirs` 批量解决。再次合并最新共享 tip，经过检查后普通 push，**不允许 force-push**。受保护分支要求 PR 时，推独立集成分支并建面向该共享分支的 PR，检查通过后由合并队列/人员合并。
 3. 读取服务器 `bb-test-deploy status` 或 `bb-prod-deploy status`，保留其完整版本和 `state_sha256`，按固定集成 commit/tree 构建并验证实际组件产物。候选 manifest 包含全部组件镜像 ID、各组件 source commit、全部仍在测/已发布 PR 和功能回归 ID；不以 PR 最新 head、可变镜像 tag 或遗留 `current-version.json` 代替实际版本。
-4. 只通过 `sudo /usr/local/bin/bb-test-deploy deploy /path/to/manifest.json` 发起内测发布。正式仅已获该批授权的发布执行人可调用 `bb-prod-deploy`；新增入口不扩展正式权限。
+4. 日常内测使用 `sudo /usr/local/bin/bb-test-deploy update`，手动清单入口保留兼容。正式仅已获该批授权的发布执行人可调用 `bb-prod-deploy`；新增入口不扩展正式权限。
 5. 已有他人先部署时，旧候选会被 generation/state/runtime 校验拒绝。重新读取状态、合并、构建验证，不能改数字冒充新候选。部署成功、自测通过、用户验收、允许生产发布分别登记。
 
 首次尚未有 `test/staging` 时，不直接从开发主线建空白测试站覆盖现有环境。先固定实际混合组件、重建累积源码、修复已知丢失功能、验证字节与行为，然后登记初始共享基线。2026-12-18 #2077 的历史仍在但功能退步，尤其不能作为“祖先关系已验证”的健康基线直接采纳。
@@ -52,7 +52,7 @@ CI 完成后仍使用 bb-test-deploy update worker 等入口。CI发布阶段预
 `gate.py deploy --policy <管理员配置> --manifest <候选>` 在服务器**同一把部署锁**内执行：
 
 - 验证环境、完整当前状态摘要和发布序号；实时 snapshot 必须与登记的全部组件/config/schema 指纹一致。
-- 从固定 BondBuddy origin 拉取环境指定分支；目标必须等于本次 fetched tip，tree 匹配，包含当前集成提交及新旧 PR 提交。生产分支是 `master`，不能直接把整个内测分支晋升到正式。
+- 从固定 BondBuddy origin 拉取环境指定分支；目标必须等于本次 fetched tip，tree 匹配，包含当前集成提交及新旧 PR 提交。常规正式候选分支是 `main`，已发布分支是 `production`，不能直接把整个内测分支晋升到正式。
 - 管理员安装的 `preflight` 重新核对精确 commit/tree/manifest 的测试和产物证据，所有必需回归非空、全通过、无跳过/取消/TODO。已登记的 PR 和检查不能静默删除；更改/退休需要单独审核和管理员基线变更。
 - 验证备份 SHA、异地读回及隔离恢复凭据；关闭相关接单并检查全部受影响任务/解析/队列租约及外部进程。超时或无法确认安全时拒绝切换。
 - 持久化 pending 记录，复核运行版本未变化，调用受信 apply、health，再核对实际镜像/config/schema 与目标 manifest 完全一致，恢复接单，写 journal 和新版本。
@@ -116,7 +116,7 @@ preflight receipt 包含 `status: passed`、相同的 `integration_commit/integr
   "status": "approved",
   "environment": "production",
   "manifest_sha256": "本批完整manifest摘要",
-  "integration_commit": "本批已合master的固定SHA",
+  "integration_commit": "本批已合main的固定SHA",
   "user_authorization_reference": "用户验收与本批上线明确授权的私有记录引用",
   "expires_at": "带时区的实际有效截止时间"
 }
@@ -129,7 +129,7 @@ preflight receipt 包含 `status: passed`、相同的 `integration_commit/integr
 1. 先测试再正式，均先只读盘点：实际组件/镜像、源码、迁移、私有配置摘要、运行任务和现用发布/回退路径。生产的多角色/多主机适配器须在**一个协调器和同一部署锁**下统筹；不能两台各有一份独立“当前版本”。跨机受信调用需安装对应事务核验，不用传一个可自填环境变量当授权。
 2. 完成并测试当前环境全部真实适配器，复用既有备份、质量和角色发布安全机制。验证普通成功、候选过期、漏 PR、同文件行为回退、任务未排空、健康失败及 DB 不兼容恢复。没有这些适配器/证据，不启用正式入口。
 3. 管理员安装 gate.py 到 `/opt/bondbuddy-deploy/`、固定 launcher 到 `/usr/local/bin/`，从 example 单独制作私有 policy；所有配置/状态/审批及父目录 root 管理、不可被部署账号替换。状态/日志600，私有目录700，程序755。`entry-policy.json` 是本机 policy 的独立 root 文件，不能是用户可改链接。
-4. 在独立集成 PR 审核并初始化正确的 `test/staging`，为它和 `master` 开启禁止 force-push/删除、要求更新到最新 base 和必需 CI 检查。门禁文件采用 CODEOWNERS 审核时，先确认至少两位授权维护者及作者不能自审的安排，避免 owner 自己的 PR 无人能批。保留现有保护，不盲目替换。GitHub 设置必须回读确认；本 PR 不宣称规则已启用。
+4. 在独立集成 PR 审核并初始化正确的 `test/staging`，为它和 `main` 开启禁止 force-push/删除、要求更新到最新 base 和必需 CI 检查。门禁文件采用 CODEOWNERS 审核时，先确认至少两位授权维护者及作者不能自审的安排，避免 owner 自己的 PR 无人能批。保留现有保护，不盲目替换。GitHub 设置必须回读确认；本 PR 不宣称规则已启用。
 5. 先验证新入口及 SSH/只读状态日志可用，再按本次具体授权收紧日常部署账号 sudo；只保留固定 launcher，检查 docker/lxd/可写发布脚本等旁路。保留 owner 应急管理。当前无限 sudo 未收回时，不能声称技术上不可绕过。
 6. 已接入服务器的旧 deploy.sh/deploy-role.sh/rollback.sh 看到固定 `/etc/bondbuddy-deploy/entry-policy.json` 后，只接受 gate 密封的对应 apply/rollback 事务；该检查没有环境变量开关。未接入的本地/历史环境保持兼容，但 AGENTS 要求停止手工共享发布、先接入，不能把兼容模式称为已受控。
 7. 接入公共规则需要发布 PR 合入并让各工作区 fetch 最新 AGENTS；不会即时更新其他已运行 AI。没有明确授权，不自动给其他人或其他 chat 发消息。
