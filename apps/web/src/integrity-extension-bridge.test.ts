@@ -431,3 +431,112 @@ test('Solution 1 fallback handles Ctrl+V clipboard PNG paste and copy+open', asy
   assert.equal(baiduJob.url, `https://www.baidu.com/s?wd=${encodeURIComponent('东营市城市建设发展集团有限公司 负面')}`);
   assert.equal(baiduJob.minPages, 2);
 });
+
+test('RECOGNIZE_CAPTCHA relay enforces static-site allowlist, bounds, and fail-closed fallback', async () => {
+  const win = new MockWindow();
+  const bridge = new IntegrityExtensionBridge(win);
+
+  // Reject slider/login sites and oversized payloads at the message parser boundary.
+  assert.equal(
+    parseIntegrityExtensionMessage(
+      {
+        source: win,
+        origin: win.location.origin,
+        data: {
+          protocol: INTEGRITY_EXTENSION_PROTOCOL,
+          direction: 'ext-to-page',
+          type: 'RECOGNIZE_CAPTCHA',
+          requestId: 'req-bad-site',
+          siteId: 'csrc',
+          imageBase64: 'iVBORw0KGgo=',
+        },
+      },
+      win,
+      win.location.origin,
+    ),
+    null,
+  );
+  assert.equal(
+    parseIntegrityExtensionMessage(
+      {
+        source: win,
+        origin: win.location.origin,
+        data: {
+          protocol: INTEGRITY_EXTENSION_PROTOCOL,
+          direction: 'ext-to-page',
+          type: 'RECOGNIZE_CAPTCHA',
+          requestId: 'req-too-big',
+          siteId: 'mofcom',
+          imageBase64: 'A'.repeat(280001),
+        },
+      },
+      win,
+      win.location.origin,
+    ),
+    null,
+  );
+
+  // Valid static CAPTCHA request relays to authenticated handler and posts validated 4-char code back.
+  const calls: { siteId: string; imageBase64: string }[] = [];
+  const detach = bridge.attachCaptchaRecognizer(async (req) => {
+    calls.push(req);
+    if (req.siteId === 'customs-credit') return { configured: true, code: '4R3X' };
+    if (req.siteId === 'mofcom') return { configured: true, code: 'invalid-too-long' };
+    throw new Error('backend unavailable');
+  });
+
+  win.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'RECOGNIZE_CAPTCHA',
+    requestId: 'req-1',
+    siteId: 'customs-credit',
+    imageBase64: 'iVBORw0KGgo=',
+  });
+  win.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'RECOGNIZE_CAPTCHA',
+    requestId: 'req-2',
+    siteId: 'mofcom',
+    imageBase64: 'iVBORw0KGgo=',
+  });
+  win.dispatchIncoming({
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'ext-to-page',
+    type: 'RECOGNIZE_CAPTCHA',
+    requestId: 'req-3',
+    siteId: 'execution',
+    imageBase64: 'iVBORw0KGgo=',
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  detach();
+
+  assert.equal(calls.length, 3);
+  const replies = win.posted.map((p) => p.message as Record<string, unknown>);
+  assert.deepEqual(replies[0], {
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'page-to-ext',
+    type: 'CAPTCHA_RECOGNIZE_RESULT',
+    requestId: 'req-1',
+    configured: true,
+    code: '4R3X',
+  });
+  assert.deepEqual(replies[1], {
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'page-to-ext',
+    type: 'CAPTCHA_RECOGNIZE_RESULT',
+    requestId: 'req-2',
+    configured: true,
+    code: null,
+  });
+  assert.deepEqual(replies[2], {
+    protocol: INTEGRITY_EXTENSION_PROTOCOL,
+    direction: 'page-to-ext',
+    type: 'CAPTCHA_RECOGNIZE_RESULT',
+    requestId: 'req-3',
+    configured: false,
+    code: null,
+  });
+});
