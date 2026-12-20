@@ -59,8 +59,19 @@ export class IntegrityWorkspace {
  private cache?:IntegrityRecoveryCache;private journal?:IntegrityRecoveryJournal;private cached:IntegrityRecoveryValue|null=null;private pending?:IntegrityRecoveryPending;private evidenceDraft?:IntegrityEvidenceDraft;private sourceRun?:string;private problem='';private message='';private conflict=false;private detached=false;private journalChoices:IntegrityRecoveryValue[]=[];private filter='all';private expanded=new Set<string>();private openedRound?:string;private focusPair?:string;
  private confirmed?:{previous:IntegrityRecoveryValue;next:IntegrityRecoveryValue;runId?:string;draft?:Workspace};private foreignCompleted=false;private selectedFile?:{key:string;file:File};private pendingDraftMismatch=false;
  private evidenceUploads?:UploadRecovery;
- private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;private extensionModalAutoShown=false;private autoStartedBatchRuns=new Set<string>();private batchRunning=false;
- constructor(private api:ApiClient,private shell:(html:string,section:string)=>void,private current:()=>boolean,private id?:string,private owner?:string){window.addEventListener('storage',this.storageChanged);}
+ private extensionBridge=new IntegrityExtensionBridge();private extensionState:IntegrityExtensionState={available:false};private extensionChecked=false;private extensionCaptures=new Map<string,IntegrityExtensionCapture[]>();private extensionPromptDismissed=false;private extensionModalAutoShown=false;private autoStartedBatchRuns=new Set<string>();private batchRunning=false;private detachCaptchaRecognizer?:()=>void;
+ constructor(private api:ApiClient,private shell:(html:string,section:string)=>void,private current:()=>boolean,private id?:string,private owner?:string){
+  window.addEventListener('storage',this.storageChanged);
+  this.detachCaptchaRecognizer=this.extensionBridge.attachCaptchaRecognizer(async ({siteId,imageBase64})=>{
+   try{
+    const res=await this.api.request<{configured?:boolean;code?:string|null}>('POST','/integrity/captcha/recognize',{site_id:siteId,image_base64:imageBase64},{},this.controller.signal);
+    const code=typeof res?.code==='string'&&/^[A-Za-z0-9]{4}$/.test(res.code.trim())?res.code.trim():null;
+    return {configured:Boolean(res?.configured),code};
+   }catch{
+    return {configured:false,code:null};
+   }
+  });
+ }
  private storageChanged=()=>{if(!this.state||!this.live()||this.cacheMatches())return;this.problem='另一页面已更改本机准备。原请求仍保存在独立记录中，请重新读取并核对。';this.dialog?.close();this.paint();};
  private live(){return this.current()&&!this.controller.signal.aborted;}
  private uploads(){if(!this.owner||!this.id)throw new UserFacingError('当前账号或项目尚未确认，请返回原项目继续。');return this.evidenceUploads??=new UploadRecovery(this.api,this.owner,this.id,integrityUploadPurpose,()=>this.live()&&this.cacheMatches()&&!this.problem&&!this.foreignCompleted);}
@@ -68,7 +79,7 @@ export class IntegrityWorkspace {
  private filesHref(){return projectWorkHref('files',navigationProjectContext(location.hash)?.projectId??this.id!);}
  get hasUnconfirmed(){return this.busy||!!this.problem||!!this.confirmed||!!this.selectedFile||!!this.state&&(this.dirty||!!this.pending||!!this.evidenceDraft)&&!this.cacheMatches();}
  async beforeLeave(){if(this.busy)return false;if(this.selectedFile){this.status('所选文件尚未完成上传，请先保存补证；文件字节不能跨刷新保留。');return false;}if(this.foreignCompleted)return true;if(this.confirmed)return false;return !this.state||this.persist();}
- dispose(){window.removeEventListener('storage',this.storageChanged);this.entry?.dispose();this.controller.abort();this.dialog?.remove();clearTimeout(this.timer);this.downloads.dispose();}
+ dispose(){window.removeEventListener('storage',this.storageChanged);this.detachCaptchaRecognizer?.();this.entry?.dispose();this.controller.abort();this.dialog?.remove();clearTimeout(this.timer);this.downloads.dispose();}
  private request<T>(method:'GET'|'POST',suffix:string,body?:unknown,headers:Record<string,string>={}){const run=new URLSearchParams(location.hash.split('?')[1]).get('run');if(method==='GET'&&!suffix&&run)suffix='?run_id='+encodeURIComponent(run);return this.api.request<T>(method,`/projects/${encodeURIComponent(this.id!)}/integrity${suffix}`,body,headers,this.controller.signal);}
  private error(e:unknown,operation:'read'|'save'|'download'|'submit'|'action'='action'){return e instanceof UploadRecoveryNeedsFileError?'需要重新上传，请选择相同内容的文件后继续。':friendlyError(e,operation);}
  private async read(suffix=''){const fresh=await this.request<Workspace>('GET',suffix);if(!Value.Check(IntegrityWorkspaceSchema,fresh))throw new ApiError(0,'DATA_UNAVAILABLE');return fresh;}

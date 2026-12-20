@@ -217,6 +217,25 @@
       chrome.runtime.sendMessage({ type: 'CANCEL_BATCH_CAPTURE', batchId: msg.batchId.trim() }, () => {
         void chrome.runtime.lastError;
       });
+      return;
+    }
+
+    if (msg.type === 'CAPTCHA_RECOGNIZE_RESULT' && typeof msg.requestId === 'string' && msg.requestId.trim()) {
+      const code =
+        typeof msg.code === 'string' && /^[A-Za-z0-9]{4}$/.test(msg.code.trim())
+          ? msg.code.trim()
+          : null;
+      chrome.runtime.sendMessage(
+        {
+          type: 'CAPTCHA_RECOGNIZE_RESULT',
+          requestId: msg.requestId.trim(),
+          configured: Boolean(msg.configured),
+          code,
+        },
+        () => {
+          void chrome.runtime.lastError;
+        },
+      );
     }
   });
 

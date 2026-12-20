@@ -3,6 +3,8 @@
 
   const PROTOCOL = 'bb-integrity-ext-v1';
   const STORAGE_KEY = 'bb_active_integrity_session';
+  const STATIC_CAPTCHA_SITE_IDS = new Set(['mofcom', 'customs-credit', 'industry-credit', 'execution']);
+  const pendingCaptchaResolvers = new Map();
   const BONDBUDDY_TAB_MATCHES = [
     'https://bondbuddy.gululai.com/*',
     'https://82.157.56.228/*',
@@ -674,6 +676,62 @@
         }
       });
       return true;
+    }
+
+    if (message.type === 'ASSIST_RECOGNIZE_CAPTCHA') {
+      void withSessionLock(async () => {
+        const session = await getSession();
+        if (
+          !session ||
+          !sender.tab ||
+          !isManagedPortalTab(session, sender.tab.id) ||
+          typeof session.bondBuddyTabId !== 'number' ||
+          !STATIC_CAPTCHA_SITE_IDS.has(message.siteId) ||
+          typeof message.imageBase64 !== 'string' ||
+          message.imageBase64.length === 0 ||
+          message.imageBase64.length > 280000
+        ) {
+          sendResponse({ ok: false, configured: false, code: null });
+          return;
+        }
+        const requestId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `cap-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        const timer = setTimeout(() => {
+          const entry = pendingCaptchaResolvers.get(requestId);
+          if (!entry) return;
+          pendingCaptchaResolvers.delete(requestId);
+          entry.resolve({ ok: false, configured: false, code: null });
+        }, 12000);
+        pendingCaptchaResolvers.set(requestId, {
+          resolve: sendResponse,
+          timer,
+        });
+        notifyBondBuddy(session.bondBuddyTabId, {
+          type: 'RECOGNIZE_CAPTCHA',
+          requestId,
+          siteId: message.siteId,
+          imageBase64: message.imageBase64,
+        });
+      });
+      return true;
+    }
+
+    if (message.type === 'CAPTCHA_RECOGNIZE_RESULT') {
+      const requestId = typeof message.requestId === 'string' ? message.requestId : '';
+      const entry = pendingCaptchaResolvers.get(requestId);
+      if (entry) {
+        clearTimeout(entry.timer);
+        pendingCaptchaResolvers.delete(requestId);
+        const code =
+          typeof message.code === 'string' && /^[A-Za-z0-9]{4}$/.test(message.code.trim())
+            ? message.code.trim()
+            : null;
+        entry.resolve({ ok: true, configured: Boolean(message.configured), code });
+      }
+      sendResponse({ ok: true });
+      return false;
     }
 
     if (message.type === 'ASSIST_FINISH') {

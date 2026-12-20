@@ -33,6 +33,23 @@ export const WAF_ONLY_EXTENSION_SITE_IDS: ReadonlySet<string> = new Set([
   'baidu-negative',
 ]);
 
+export const STATIC_CAPTCHA_SITE_IDS: ReadonlySet<string> = new Set([
+  'mofcom',
+  'customs-credit',
+  'industry-credit',
+  'execution',
+]);
+
+export type IntegrityCaptchaRecognizeRequest = {
+  siteId: string;
+  imageBase64: string;
+};
+
+export type IntegrityCaptchaRecognizeResponse = {
+  configured: boolean;
+  code: string | null;
+};
+
 /**
  * Union of all extension-assisted restricted sites.
  * Selecting only sites outside this set must NEVER trigger any extension or cooperation notice.
@@ -156,7 +173,8 @@ export type IntegrityExtensionIncomingMessage =
   | { type: 'BATCH_ITEM_SKIPPED'; batchId: string; jobId: string; reason: string }
   | { type: 'BATCH_DONE'; batchId: string; completedCount: number; skippedCount: number; completedAt: string }
   | { type: 'BATCH_CANCELLED'; batchId: string; reason: string }
-  | { type: 'BATCH_ERROR'; batchId: string; message: string };
+  | { type: 'BATCH_ERROR'; batchId: string; message: string }
+  | { type: 'RECOGNIZE_CAPTCHA'; requestId: string; siteId: string; imageBase64: string };
 
 export type IntegrityExtensionCaptureResult =
   | { status: 'completed'; captures: IntegrityExtensionCapture[]; lastUrl: string; completedAt: string }
@@ -530,6 +548,24 @@ export function parseIntegrityExtensionMessage(
         batchId: event.data.batchId,
         message: event.data.message,
       };
+    case 'RECOGNIZE_CAPTCHA':
+      if (
+        typeof event.data.requestId !== 'string' ||
+        !event.data.requestId.trim() ||
+        typeof event.data.siteId !== 'string' ||
+        !STATIC_CAPTCHA_SITE_IDS.has(event.data.siteId) ||
+        typeof event.data.imageBase64 !== 'string' ||
+        event.data.imageBase64.length === 0 ||
+        event.data.imageBase64.length > 280000
+      ) {
+        return null;
+      }
+      return {
+        type: 'RECOGNIZE_CAPTCHA',
+        requestId: event.data.requestId.trim(),
+        siteId: event.data.siteId,
+        imageBase64: event.data.imageBase64,
+      };
     default:
       return null;
   }
@@ -803,6 +839,47 @@ export class IntegrityExtensionBridge {
         win.location.origin,
       );
     });
+  }
+
+  attachCaptchaRecognizer(
+    handler: (req: IntegrityCaptchaRecognizeRequest) => Promise<IntegrityCaptchaRecognizeResponse>,
+  ): () => void {
+    const win = this.target;
+    if (!win || !win.location?.origin || win.location.origin === 'null') {
+      return () => {};
+    }
+    const onMessage = (event: MessageEvent) => {
+      const msg = parseIntegrityExtensionMessage(event, win, win.location.origin);
+      if (!msg || msg.type !== 'RECOGNIZE_CAPTCHA') return;
+      void Promise.resolve()
+        .then(() => handler({ siteId: msg.siteId, imageBase64: msg.imageBase64 }))
+        .catch(() => ({ configured: false, code: null }))
+        .then((res) => {
+          const code =
+            typeof res?.code === 'string' && /^[A-Za-z0-9]{4}$/.test(res.code.trim())
+              ? res.code.trim()
+              : null;
+          try {
+            win.postMessage(
+              {
+                protocol: INTEGRITY_EXTENSION_PROTOCOL,
+                direction: 'page-to-ext',
+                type: 'CAPTCHA_RECOGNIZE_RESULT',
+                requestId: msg.requestId,
+                configured: Boolean(res?.configured),
+                code,
+              },
+              win.location.origin,
+            );
+          } catch {
+            // Ignore postMessage failure if page navigated away.
+          }
+        });
+    };
+    win.addEventListener('message', onMessage);
+    return () => {
+      win.removeEventListener('message', onMessage);
+    };
   }
 
   cancelCapture(jobId: string): void {

@@ -24,7 +24,12 @@
   let autoCountdownSeconds = 0;
   let autoCountdownCancelled = false;
   let navigatedAfterCaptcha = false;
+  let staticCaptchaAttempts = 0;
+  let staticCaptchaBusy = false;
 
+  const STATIC_CAPTCHA_SITE_IDS = new Set(['mofcom', 'customs-credit', 'industry-credit', 'execution']);
+  const MAX_STATIC_CAPTCHA_ATTEMPTS = 2;
+  const SLIDER_OR_LOGIN_RE = /拖动滑块|滑动拼图|向右滑动|请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const CAPTCHA_RE = /captcha|验证码|滑块验证|滑动验证|拼图验证|geetest|nc_1|yidun|tcaptcha|安全验证|人机验证|图形验证/i;
   const LOGIN_WALL_TEXT_RE = /请先登录|扫码登录|账号密码登录|手机号登录|登录后查看|登录后继续/;
   const CAPTCHA_ERROR_RE = /验证码错误|验证码不正确|验证失败|请重新输入验证码|校验失败/;
@@ -222,17 +227,131 @@
     return false;
   }
 
-  function focusCaptchaInputIfPresent() {
+  function findCaptchaInput() {
     const candidates = document.querySelectorAll(
       '#captchaValue, input[id*="captcha" i], input[name*="captcha" i], input[id*="yzm" i], input[name*="yzm" i], input[placeholder*="验证码"]',
     );
     for (const el of candidates) {
       if (el instanceof HTMLInputElement && isVisible(el) && !el.disabled && !el.readOnly && !el.closest(`#${HOST_ID}`)) {
-        el.focus();
-        return true;
+        return el;
       }
     }
+    return null;
+  }
+
+  function focusCaptchaInputIfPresent() {
+    const el = findCaptchaInput();
+    if (el) {
+      el.focus();
+      return true;
+    }
     return false;
+  }
+
+  function hasSliderOrLoginWall() {
+    const pwdInputs = document.querySelectorAll('input[type="password"]');
+    for (const pwd of pwdInputs) {
+      if (isVisible(pwd) && !pwd.closest(`#${HOST_ID}`)) return true;
+    }
+    const sliderEls = document.querySelectorAll(
+      '[id*="geetest" i], [class*="geetest" i], [id*="yidun" i], [class*="yidun" i], [id*="nc_1" i], [class*="nc_1" i], [id*="tcaptcha" i], [class*="tcaptcha" i], [id*="slider-captcha" i], [class*="slider-captcha" i]',
+    );
+    for (const el of sliderEls) {
+      if (isVisible(el) && !el.closest(`#${HOST_ID}`)) return true;
+    }
+    const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 3000);
+    return SLIDER_OR_LOGIN_RE.test(bodyText);
+  }
+
+  function findCaptchaImage() {
+    const candidates = document.querySelectorAll(
+      'img[src*="captcha" i], img[src*="yzm" i], img[src*="verify" i], img[src*="code" i], img[id*="captcha" i], img[id*="yzm" i], img[class*="captcha" i], img[class*="yzm" i], img[alt*="验证码"]',
+    );
+    for (const img of candidates) {
+      if (!(img instanceof HTMLImageElement)) continue;
+      if (!isVisible(img) || img.closest(`#${HOST_ID}`)) continue;
+      if (img.complete && img.naturalWidth >= 20 && img.naturalHeight >= 12) {
+        return img;
+      }
+    }
+    return null;
+  }
+
+  function captureCaptchaImageBase64(img) {
+    try {
+      const width = Math.min(Math.max(img.naturalWidth || img.width || 0, 20), 400);
+      const height = Math.min(Math.max(img.naturalHeight || img.height || 0, 12), 200);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/png');
+      const prefix = 'data:image/png;base64,';
+      if (!dataUrl.startsWith(prefix)) return null;
+      const raw = dataUrl.slice(prefix.length);
+      return raw.length > 0 && raw.length <= 270000 ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function tryAutoSolveStaticCaptcha(job, searchInput) {
+    if (!job || !STATIC_CAPTCHA_SITE_IDS.has(job.siteId)) return false;
+    if (staticCaptchaBusy || staticCaptchaAttempts >= MAX_STATIC_CAPTCHA_ATTEMPTS) return false;
+    if (hasSliderOrLoginWall()) return false;
+    const captchaInput = findCaptchaInput();
+    const captchaImg = findCaptchaImage();
+    if (!captchaInput || !captchaImg) return false;
+    const imageBase64 = captureCaptchaImageBase64(captchaImg);
+    if (!imageBase64) return false;
+
+    staticCaptchaAttempts += 1;
+    staticCaptchaBusy = true;
+    userControlMode = true;
+    statusText = `正在自动识别 4 位图形验证码（第 ${staticCaptchaAttempts}/${MAX_STATIC_CAPTCHA_ATTEMPTS} 次）…`;
+    renderBar();
+
+    chrome.runtime.sendMessage(
+      { type: 'ASSIST_RECOGNIZE_CAPTCHA', siteId: job.siteId, imageBase64 },
+      (res) => {
+        staticCaptchaBusy = false;
+        if (chrome.runtime.lastError || !currentJob || currentJob.jobId !== job.jobId) return;
+        const code = res && res.ok && typeof res.code === 'string' && /^[A-Za-z0-9]{4}$/.test(res.code.trim()) ? res.code.trim() : null;
+        if (!code) {
+          focusCaptchaInputIfPresent();
+          enterActiveUserControl('自动识别未命中，已定位到验证码框。请输入 4 位验证码并查询，检测到结果后将自动截屏。');
+          return;
+        }
+        setNativeValue(captchaInput, code);
+        statusText = `已自动识别验证码（${code}）并提交查询，正在等待结果页…`;
+        renderBar();
+        startPostCaptchaWatch({ navigated: false });
+        submitSearchInput(searchInput || captchaInput);
+
+        setTimeout(() => {
+          if (!currentJob || currentJob.jobId !== job.jobId || autoCapturedThisPage || autoCountdownSeconds > 0) return;
+          if (!hasBlockerOnPage() && !CAPTCHA_ERROR_RE.test(extractPageExcerpt())) return;
+          if (staticCaptchaAttempts < MAX_STATIC_CAPTCHA_ATTEMPTS) {
+            const freshImg = findCaptchaImage();
+            if (freshImg) {
+              freshImg.click();
+              setTimeout(() => {
+                if (currentJob && currentJob.jobId === job.jobId && !autoCapturedThisPage && !tryAutoSolveStaticCaptcha(job, findBestSearchInput())) {
+                  focusCaptchaInputIfPresent();
+                  enterActiveUserControl('验证码自动重试未通过，已定位到验证码框。请输入 4 位验证码并查询。');
+                }
+              }, 700);
+              return;
+            }
+          }
+          focusCaptchaInputIfPresent();
+          enterActiveUserControl('验证码自动识别未通过，已定位到验证码框。请输入 4 位验证码并查询，检测到结果后将自动截屏。');
+        }, 1800);
+      },
+    );
+    return true;
   }
 
   function findNextPageControl() {
@@ -298,6 +417,8 @@
     beforeCaptchaSnapshot = null;
     autoCountdownCancelled = false;
     navigatedAfterCaptcha = false;
+    staticCaptchaAttempts = 0;
+    staticCaptchaBusy = false;
   }
 
   function isPostCaptchaAutoCaptureEligible(job) {
@@ -589,6 +710,9 @@
         chrome.runtime.sendMessage({ type: 'ASSIST_STATUS', stage: 'autofilled', message: '已自动填入查询词并触发查询。' });
         submitSearchInput(input);
       } else if (blocker) {
+        if (tryAutoSolveStaticCaptcha(job, input)) {
+          return;
+        }
         focusCaptchaInputIfPresent();
       }
       enterActiveUserControl(
@@ -836,6 +960,8 @@
       userControlMode = Boolean(message.userIntervened || message.job.requiresCooperation);
       autoCapturedThisPage = false;
       autoCountdownCancelled = false;
+      staticCaptchaAttempts = 0;
+      staticCaptchaBusy = false;
       clearAutoCountdown();
       stopPostCaptchaWatch();
 
@@ -853,6 +979,9 @@
           setNativeValue(input, currentJob.query);
         }
         const blockerNow = hasBlockerOnPage();
+        if (captureCount === 0 && blockerNow && tryAutoSolveStaticCaptcha(currentJob, input)) {
+          return;
+        }
         const focusedCaptcha = blockerNow && focusCaptchaInputIfPresent();
         statusText =
           captureCount > 0
