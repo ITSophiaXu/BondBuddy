@@ -61,7 +61,18 @@ jobs:
           retention-days: 3
           compression-level: 0
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - name: Install Playwright Chromium with OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
       - name: Synthetic HTTP behavior in real Chromium; no model, worker or credit calls
         working-directory: apps/web
         run: |
@@ -126,14 +137,28 @@ jobs:
           printf '%s\n' "$CI_UPLOAD_KEY" > "$RUNNER_TEMP/ci-ssh/key"
           printf '%s\n' "$CI_UPLOAD_KNOWN_HOSTS" > "$RUNNER_TEMP/ci-ssh/known_hosts"
           trap 'rm -f "$RUNNER_TEMP/ci-ssh/key"' EXIT
-          export RSYNC_RSH="ssh -T -i $RUNNER_TEMP/ci-ssh/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/ci-ssh/known_hosts -o ConnectTimeout=20"
+          export RSYNC_RSH="ssh -T -i $RUNNER_TEMP/ci-ssh/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/ci-ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
           # Keep the old tar intact as a delta source when earlier entries grow.
           echo "Starting candidate transfer"
-          rsync -tz --checksum --stats --timeout=120 --outbuf=L --info=name1 \
-            candidate/candidate.json candidate/runtime.tar candidate/direct.json candidate/authoring.json \
-            "bb-ci-upload@$CI_UPLOAD_HOST:."
+          for attempt in 1 2 3; do
+            rc=0
+            rsync -tz --partial --checksum --stats --timeout=120 --outbuf=L --info=name1 \
+              candidate/candidate.json candidate/runtime.tar candidate/direct.json candidate/authoring.json \
+              "bb-ci-upload@$CI_UPLOAD_HOST:." || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Candidate transfer attempt ${attempt}/3 failed (exit ${rc}); retrying in 10s" >&2
+              sleep 10
+            else
+              echo "Candidate transfer failed after 3 attempts (exit ${rc})" >&2
+              exit "$rc"
+            fi
+          done
           echo "Transfer complete after ${SECONDS}s. Starting import and image preparation"
           ssh -T -i "$RUNNER_TEMP/ci-ssh/key" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/ci-ssh/known_hosts" -o ConnectTimeout=20 \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
             "bb-ci-upload@$CI_UPLOAD_HOST" import-candidate
