@@ -31,6 +31,12 @@ CI 完成后仍使用 bb-test-deploy update worker 等入口。CI发布阶段预
 
 这一步只自动构建和传送产物，应用部署继续由开发者发起；监听 test/staging 的串行自动应用部署是后续独立步骤。耗时以实际回执为准，冷启动和任务排空不承诺固定一分钟。
 
+## 测试站验证码视觉配置
+
+管理员可在测试专用适配器 root 配置中登记 `captcha_vision`，只包含 `api_url=https://api.deepseek.com/v1/chat/completions` 与 `model=deepseek-flash`。该精确 ID 的图片输入能力须由既有账户的 `/v1/models` 查询确认；列表查询不证明识别效果或授权真实调用测试。
+
+原公共 `update api,worker` 流程给选中的 API/worker 注入 `BB_CAPTCHA_VISION_API_URL`、`BB_CAPTCHA_VISION_MODEL`，并从当前固定 Compose 的 worker `DEEPSEEK_API_KEY` 复用 `BB_CAPTCHA_VISION_API_KEY`。不从 manifest 接受密钥或供应商地址，不修改出口、其他模型配置或正式环境。仍须有对应提交的 CI 产物，并走版本校验、锁、备份、排空、切换与健康检查；不能直接修改运行 Compose 或登记摘要绕过事务。
+
 ## 开发者和 AI 每次发布前
 
 1. 从最新 `development/v1.0.3` 建独立开发分支，完成开发 PR。内测固定集成分支是 `test/staging`；正式候选必须先按既定发布 PR 流程合入 `master`。`test/staging` 是可重现的累积候选，不是生产分支。
