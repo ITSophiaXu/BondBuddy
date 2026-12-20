@@ -88,6 +88,34 @@ class AdapterTests(unittest.TestCase):
             self.cfg['environment_overrides']=overrides
             with self.assertRaises(a.g.Rejected):self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
 
+    def test_captcha_vision_reuses_worker_key_for_selected_consumers_and_redacts_it(self):
+        self.compose['services']['worker']={'image':OLD,'environment':{'DEEPSEEK_API_KEY':'synthetic-existing-key'}}
+        self.cfg['allowed_services'].append('worker')
+        self.cfg['captcha_vision']={'api_url':'https://api.deepseek.com/v1/chat/completions','model':'deepseek-flash'}
+        target=self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
+        env=target['services']['api']['environment']
+        self.assertEqual(env['BB_CAPTCHA_VISION_API_KEY'],'synthetic-existing-key')
+        self.assertEqual(env['BB_CAPTCHA_VISION_MODEL'],'deepseek-flash')
+        self.assertEqual(env['KEEP_PRIVATE_SETTING'],'synthetic')
+        self.assertNotIn('BB_CAPTCHA_VISION_MODEL',target['services']['worker']['environment'])
+        self.assertNotIn('BB_CAPTCHA_VISION_MODEL',target['services']['web']['environment'])
+        target=self.adapter.override_environment(copy.deepcopy(self.compose),['worker'])
+        self.assertEqual(target['services']['worker']['environment']['BB_CAPTCHA_VISION_API_KEY'],'synthetic-existing-key')
+        self.file.write_bytes(a.config_bytes(target))
+        self.assertNotIn(b'synthetic-existing-key',a.redact_diagnostic(b'unlabelled synthetic-existing-key',self.cfg))
+
+    def test_captcha_vision_rejects_unverified_provider_model_and_credential(self):
+        good={'api_url':'https://api.deepseek.com/v1/chat/completions','model':'deepseek-flash'}
+        self.compose['services']['worker']={'image':OLD,'environment':{'DEEPSEEK_API_KEY':'synthetic-existing-key'}}
+        for setting in [{**good,'api_url':'https://other.invalid/v1/chat/completions'},
+                        {**good,'model':'deepseek-v4-pro'},{**good,'api_key':'synthetic'}, {}]:
+            self.cfg['captcha_vision']=setting
+            with self.assertRaises(a.g.Rejected):self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
+        self.cfg['captcha_vision']=good
+        for key in ['',None,'unsafe\nheader']:
+            self.compose['services']['worker']['environment']['DEEPSEEK_API_KEY']=key
+            with self.assertRaises(a.g.Rejected):self.adapter.override_environment(copy.deepcopy(self.compose),['api'])
+
     def test_ready_waits_for_transient_503_then_requires_real_ready_response(self):
         response=unittest.mock.MagicMock();response.__enter__.return_value=response;response.status=200
         response.read.return_value=b'{"status":"ready"}'

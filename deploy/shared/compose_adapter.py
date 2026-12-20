@@ -219,6 +219,22 @@ class Adapter:
             g.require(isinstance(values, dict) and set(values) <= {'BB_PDF_WORD_ENABLED'} and all(v in ('0','1') for v in values.values()), 'Unapproved environment override')
             if name in selected:
                 target['services'][name].setdefault('environment', {}).update(values)
+        vision = self.cfg.get('captcha_vision')
+        if vision is not None:
+            # Root-owned test configuration; reuse the existing worker credential.
+            # No secret or provider URL is accepted from a deployment manifest.
+            g.require(isinstance(vision, dict) and set(vision) == {'api_url', 'model'} and
+                      vision['api_url'] == 'https://api.deepseek.com/v1/chat/completions' and
+                      vision['model'] == 'deepseek-flash', 'Unapproved CAPTCHA vision configuration')
+            source = target['services'].get('worker', {}).get('environment', {})
+            key = source.get('DEEPSEEK_API_KEY') if isinstance(source, dict) else None
+            g.require(isinstance(key, str) and bool(key.strip()) and
+                      not any(c in key for c in '\r\n'), 'Existing test worker credential is unavailable')
+            for name in set(selected) & {'api', 'worker'}:
+                target['services'][name].setdefault('environment', {}).update({
+                    'BB_CAPTCHA_VISION_API_URL': vision['api_url'],
+                    'BB_CAPTCHA_VISION_API_KEY': key,
+                    'BB_CAPTCHA_VISION_MODEL': vision['model']})
         return target
 
     def ready(self):
