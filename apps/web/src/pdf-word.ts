@@ -1,3 +1,4 @@
+import { PDF_WORD_ELECTRONIC_ONLY } from '@bondbuddy/contracts';
 import {PdfWordJobSchema,PdfWordCapabilitySchema,PdfWordListSchema,PdfWordQuoteSchema,type PdfWordQuote,type PdfWordJob} from '@bondbuddy/contracts';
 import {Value} from '@sinclair/typebox/value';
 import {ApiClient,ApiError,friendlyError} from './api.js';
@@ -24,7 +25,7 @@ export class PdfWordPage{
  private poll(){clearTimeout(this.timer);if(!this.current()||this.controller.signal.aborted||!this.jobs.some(active))return;this.timer=setTimeout(()=>{void this.load().then(()=>{if(this.current()){this.error='';this.paint();}}).catch(e=>{if(this.current()){this.error=friendlyError(e,'action');this.paint();}}).finally(()=>this.poll());},3000);}
  private paint(){
   if(!this.current())return;const job=this.jobs.find(j=>j.conversion_id===this.selected);
-  this.shell(`<section class="pdf-word-page"><div class="page-heading"><h1>PDF 转 Word</h1><p>将扫描 PDF 转为可编辑 Word，下载后在本地核对和修改。</p></div>${this.error?`<p class="error" role="alert">${esc(this.error)}</p>`:''}${!this.enabled?'<p>PDF 转换工具暂未开放，请稍后再试。</p>':`
+  this.shell(`<section class="pdf-word-page"><div class="page-heading"><h1>PDF 转 Word</h1><p>${PDF_WORD_ELECTRONIC_ONLY?'仅支持可选择文字的电子版 PDF。扫描页和无法提取的页面不转换，按实际交付页数扣费。':'将扫描 PDF 转为可编辑 Word，下载后在本地核对和修改。'}</p></div>${this.error?`<p class="error" role="alert">${esc(this.error)}</p>`:''}${!this.enabled?'<p>PDF 转换工具暂未开放，请稍后再试。</p>':`
    ${job?this.result(job):''}<section class="card"><h2>${job?'转换其他 PDF':'选择 PDF'}</h2><p>每份不超过 ${Math.floor(this.maxBytes/1024/1024)} MB、${this.maxPages} 页。转换在后台进行，开始后可稍后回来下载。</p><label class="pdf-word-file">PDF 文件<input data-telemetry-id="pdf-word-file" type="file" accept=".pdf,application/pdf" ${this.busy?'disabled':''} /></label>${this.file?`<p>${esc(this.file.name)}</p>`:''}${this.progress?`<p role="status" data-upload-progress>${esc(this.progress)}</p>`:''}<div class="pdf-word-actions"><button data-telemetry-id="pdf-word-upload" type="button" class="btn secondary" data-upload ${!this.file||this.busy?'disabled':''}>上传文件</button></div></section>
    <section class="card"><div class="pdf-word-heading"><h2>转换记录</h2><button data-telemetry-id="pdf-word-refresh" class="text-button" type="button" data-refresh ${this.busy?'disabled':''}>刷新</button></div>${!this.jobs.length?'<p>暂无转换记录。</p>':`<ul class="pdf-word-records">${this.jobs.map(j=>`<li><button data-telemetry-id="pdf-word-record" type="button" class="text-button" data-job="${esc(j.conversion_id)}">${esc(j.filename)}</button><span>${labels[j.state]}</span></li>`).join('')}</ul>`}</section>`}</section>`,'tools');
   const host=document.querySelector<HTMLElement>('.pdf-word-page');if(!host)return;
