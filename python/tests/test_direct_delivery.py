@@ -1,3 +1,4 @@
+from copy import deepcopy
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,6 +7,8 @@ import os
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from docx import Document
+from lxml import etree
+from bondbuddy_file_authoring.direct_table_audit import audit
 from bondbuddy_file_authoring.check import package, parse_xml, stories
 from bondbuddy_file_authoring.direct_delivery import deliver, financial_writeback_enabled
 from bondbuddy_file_authoring.word_patch import Patcher, paragraph_text, q, serialized
@@ -64,6 +67,81 @@ class DirectDeliveryTests(unittest.TestCase):
         self.assertFalse(self.clean.exists())
         self.assertEqual(self.tracked.read_bytes(),original)
         self.assertFalse(rendered[1].exists())
+
+    def historical_rows(self):
+        doc = Document(self.baseline)
+        table = doc.add_table(rows=4, cols=1)
+        for index, row in enumerate(table.rows):
+            row.cells[0].text = f'原始行{index}'
+            if index:
+                marker = etree.SubElement(row._tr.get_or_add_trPr(), q('ins'))
+                marker.set(q('author'), 'Original editor')
+                marker.set(q('id'), str(index))
+        doc.save(self.baseline)
+        self.parts = package(self.baseline)
+        self.revise()
+
+    def test_historical_row_insertions_survive_delivery_and_table_audit(self):
+        self.historical_rows()
+        original = self.baseline.read_bytes()
+        tracked = self.tracked.read_bytes()
+        self.assertEqual(self.checked(10)['status'], 'passed')
+        self.assertEqual(self.baseline.read_bytes(), original)
+        self.assertEqual(self.tracked.read_bytes(), tracked)
+        self.assertEqual(audit(self.baseline, self.tracked, self.author)['retained_source_tables'], 1)
+        clean = Document(self.clean)
+        self.assertEqual([row.cells[0].text for row in clean.tables[0].rows],
+                         [f'原始行{i}' for i in range(4)])
+        self.assertFalse(clean.element.findall('.//' + q('trPr') + '/' + q('ins')))
+
+    def test_current_row_insertion_is_rejected_before_comparing_historical_rows(self):
+        self.historical_rows()
+        root = parse_xml(self.parts['word/document.xml'])
+        table = root.find('.//' + q('tbl'))
+        new_row = deepcopy(table.findall(q('tr'))[-1])
+        marker = new_row.find(q('trPr') + '/' + q('ins'))
+        marker.set(q('author'), self.author)
+        marker.set(q('id'), '500')
+        new_row.find('.//' + q('t')).text = '本轮新增行'
+        table.append(new_row)
+        self.parts['word/document.xml'] = serialized(root)
+        self.save_tracked()
+        self.assertEqual(self.checked(10)['status'], 'passed')
+        self.assertEqual(len(Document(self.clean).tables[0].rows), 5)
+        self.assertEqual(stories(package(self.tracked), False, self.author),
+                         stories(package(self.baseline), True))
+
+    def test_historical_row_insertion_does_not_hide_untracked_edit(self):
+        self.historical_rows()
+        root = parse_xml(self.parts['word/document.xml'])
+        root.findall('.//' + q('tr'))[1].find('.//' + q('t')).text = '未标记的修改'
+        self.parts['word/document.xml'] = serialized(root)
+        self.save_tracked()
+        with self.assertRaisesRegex(ValueError, 'WORD_REJECT_MISMATCH'):
+            self.checked(10)
+
+    def test_historical_row_conflicts_and_invalid_markers_remain_unsupported(self):
+        self.historical_rows()
+        for case in ('duplicate', 'nonempty', 'deletion', 'bad_id', 'no_author', 'conflict'):
+            with self.subTest(case=case):
+                root = parse_xml(self.parts['word/document.xml'])
+                props = root.find('.//' + q('trPr'))
+                marker = props.find(q('ins'))
+                if case == 'duplicate':
+                    props.append(deepcopy(marker))
+                elif case == 'nonempty':
+                    etree.SubElement(marker, q('r'))
+                elif case == 'bad_id':
+                    marker.set(q('id'), 'invalid')
+                elif case == 'no_author':
+                    del marker.attrib[q('author')]
+                elif case == 'deletion':
+                    marker.tag = q('del')
+                else:
+                    etree.SubElement(props, q('del'))
+                parts = {**self.parts, 'word/document.xml': serialized(root)}
+                with self.assertRaisesRegex(ValueError, 'WORD_BASELINE_REVISION_UNSUPPORTED'):
+                    stories(parts, False, self.author)
 
     def test_accepts_revision_and_generates_clean_copy(self):
         self.revise()
