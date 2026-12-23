@@ -1,3 +1,4 @@
+import { PDF_WORD_ELECTRONIC_ONLY } from '@bondbuddy/contracts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,readFile,writeFile,rm,stat} from 'node:fs/promises';
@@ -66,6 +67,7 @@ export async function runPdfWordOnce(o:Options):Promise<'idle'|'completed'|'part
      await python(['page',source,String(page),path]);const local=await json(path);
      if(local.version!==PDF_WORD_VERSION||local.page!==page||!Array.isArray(local.blocks)||typeof local.needs_ocr!=='boolean')throw Error('PDF_WORD_LAYOUT_INVALID');
      if(local.needs_ocr){
+      if(PDF_WORD_ELECTRONIC_ONLY)throw Error('PDF_WORD_OCR_UNAVAILABLE');
       const key=env[env.BB_CODEX_CREDENTIAL_ENV||'DEEPSEEK_API_KEY'];let official=false;
       try{official=(env.BB_CODEX_PROVIDER??'deepseek')==='deepseek'&&new URL(env.BB_CODEX_BASE_URL??'https://api.deepseek.com').origin==='https://api.deepseek.com';}catch{}
       if(env.BB_PDF_WORD_OCR_ENABLED!=='1'||!key||!official)throw Error('PDF_WORD_OCR_UNAVAILABLE');
