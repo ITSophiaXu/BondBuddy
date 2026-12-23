@@ -7,16 +7,61 @@
   "journal_directory": "/var/lib/bondbuddy-deploy/production/journal",
   "approvals_directory": "/var/lib/bondbuddy-deploy/production/approvals",
   "home_directory": "/root",
-  "required_checks": ["task-start-and-reservations", "retained-production-features", "prospectus-quality"],
-  "hook_timeout_seconds": 900,
+  "required_checks": [
+    "task-start-and-reservations",
+    "retained-production-features",
+    "prospectus-quality"
+  ],
+  "hook_timeout_seconds": 1500,
   "hooks": {
-    "snapshot": ["/opt/bondbuddy-deploy/adapters/production", "snapshot"],
-    "preflight": ["/opt/bondbuddy-deploy/adapters/production", "preflight"],
-    "backup": ["/opt/bondbuddy-deploy/adapters/production", "backup"],
-    "drain": ["/opt/bondbuddy-deploy/adapters/production", "drain"],
-    "apply": ["/opt/bondbuddy-deploy/adapters/production", "apply"],
-    "health": ["/opt/bondbuddy-deploy/adapters/production", "health"],
-    "rollback": ["/opt/bondbuddy-deploy/adapters/production", "rollback"],
-    "resume": ["/opt/bondbuddy-deploy/adapters/production", "resume"]
-  }
+    "snapshot": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "snapshot"
+    ],
+    "preflight": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "preflight"
+    ],
+    "backup": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "backup"
+    ],
+    "drain": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "drain"
+    ],
+    "apply": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "apply"
+    ],
+    "health": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "health"
+    ],
+    "rollback": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "rollback"
+    ],
+    "resume": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "resume"
+    ]
+  },
+  "reviewed_additive_recovery": true
 }
