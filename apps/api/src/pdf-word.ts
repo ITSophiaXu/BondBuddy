@@ -1,3 +1,4 @@
+import { PDF_WORD_ELECTRONIC_ONLY } from '@bondbuddy/contracts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import type {Readable} from 'node:stream';
@@ -42,7 +43,7 @@ async function store(pool:Pool,blobs:PrivateBlobs,j:any,path:string){
 }
 /** Called only after the trusted scanner rejects a hash-verified PDF. No OCR is started. */
 export async function stageScannedPdf(pool:Pool,blobs:PrivateBlobs,owner:string,projectId:string,uploadId:string,path:string){
- if(!pdfWordEnabled())return;
+ if(PDF_WORD_ELECTRONIC_ONLY || !pdfWordEnabled())return;
  const j=await transaction(pool,async c=>{
   await project(c,owner,projectId);
   const u=(await c.query("SELECT * FROM bb_uploads WHERE owner_user_id=$1 AND project_id=$2 AND id=$3 AND state IN ('uploading','received') AND declared_media_type='application/pdf'",[owner,projectId,uploadId])).rows[0];

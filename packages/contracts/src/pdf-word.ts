@@ -1,3 +1,4 @@
+export { PDF_WORD_ELECTRONIC_ONLY } from './pdf-word-profile.js';
 import {Type,type Static} from '@sinclair/typebox';
 
 export const PDF_WORD_VERSION='pdf-word-v1';

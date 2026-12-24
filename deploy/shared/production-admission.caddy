@@ -1,0 +1,22 @@
+# Import within the production site's existing route, before the application proxy.
+@bb_closed_probe {
+    path /__bb_admission
+    file {
+        root /var/lib/bondbuddy-admission
+        try_files /closed.json
+    }
+}
+@bb_closed_write {
+    not method GET HEAD OPTIONS
+    file {
+        root /var/lib/bondbuddy-admission
+        try_files /closed.json
+    }
+}
+route {
+    header @bb_closed_probe X-BB-Admission closed
+    respond @bb_closed_probe 503
+    header /__bb_admission X-BB-Admission open
+    respond /__bb_admission 204
+    respond @bb_closed_write 503
+}
