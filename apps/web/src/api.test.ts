@@ -1,4 +1,4 @@
-import {legacyOfficeUploadFieldError,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
+import {PDF_WORD_ELECTRONIC_ONLY,legacyOfficeUploadFieldError,legacyOfficeUploadMessage} from '@bondbuddy/contracts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
@@ -129,8 +129,18 @@ test('scanned PDF upload asks for an electronic replacement', () => {
     code: 'MATERIAL_UNREADABLE', retryable: false, correlation_id: 'synthetic-scan',
     field_errors: [{ field: 'material_upload', code: 'scanned_pdf', message: 'opaque' }],
   });
-  assert.match(uploadErrorMessage(error), /图片扫描件/);
-  assert.match(uploadErrorMessage(error), /电子版 PDF 或 Word/);
+  const message = uploadErrorMessage(error);
+  assert.match(message, /错误编号：synthetic-scan/);
+  if (PDF_WORD_ELECTRONIC_ONLY) {
+    assert.match(message, /未加入项目材料/);
+    assert.match(message, /其他软件.*文字识别（OCR）.*可选中文字的 PDF 或 Word/);
+    assert.match(message, /核对.*重新上传.*再提交任务/);
+    assert.match(message, /站内「PDF 转 Word」无法识别扫描件/);
+    assert.doesNotMatch(message, /小工具 →|去转换并带入文件|Excel/);
+  } else {
+    assert.match(message, /小工具 → PDF 转 Word/);
+    assert.doesNotMatch(message, /无法识别扫描件|文字识别（OCR）/);
+  }
   assert.equal(uploadNeedsReplacement(error), true);
 });
 
