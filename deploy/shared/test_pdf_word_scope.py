@@ -32,3 +32,37 @@ class PdfWordScope(unittest.TestCase):
         text = (root / "apps/worker/src/pdf-word.ts").read_text(encoding="utf-8")
         self.assertLess(text.index("if(PDF_WORD_ELECTRONIC_ONLY)"), text.index("await recognizePdfPage("))
         self.assertEqual(len(set([*scope.CHECKED.values(), *scope.EXPECTED.values()])), 4)
+
+    def test_previous_profile_must_match_before_overlay(self):
+        with patch.object(scope, "git") as git:
+            for role in scope.EXPECTED:
+                with self.assertRaisesRegex(ValueError, "Previous electronic"):
+                    scope.reviewed_delta(role, "a" * 40, None, scope.EXPECTED[role])
+            git.assert_not_called()
+
+    def test_reject_unreviewed_file_in_either_role(self):
+        for role, (_, _, blob) in scope.UPDATES.items():
+            with patch.object(scope, "git"), patch.object(scope, "put") as put, \
+                    patch.object(scope, "oid", side_effect=[blob, "0" * 40]):
+                with self.assertRaisesRegex(ValueError, "Unreviewed release file"):
+                    scope.reviewed_delta(role, "a" * 40, None, scope.PREVIOUS[role])
+                put.assert_not_called()
+
+    def test_each_role_only_adds_its_reviewed_file(self):
+        for role, (path, feature, blob) in scope.UPDATES.items():
+            for tree, delta, failure in (
+                (scope.EXPECTED[role], path, None),
+                (scope.PREVIOUS[role], path, "Unexpected release tree"),
+                (scope.EXPECTED[role], path + "\nother", "Unexpected release delta"),
+            ):
+                outputs = [b"", b"reviewed bytes", tree.encode(), delta.encode()]
+                with patch.object(scope, "git", side_effect=outputs) as git, \
+                        patch.object(scope, "put") as put, patch.object(scope, "oid", return_value=blob):
+                    args = role, "a" * 40, "index", scope.PREVIOUS[role]
+                    if failure:
+                        with self.assertRaisesRegex(ValueError, failure):
+                            scope.reviewed_delta(*args)
+                    else:
+                        self.assertEqual(scope.reviewed_delta(*args), tree)
+                        git.assert_any_call("merge-base", "--is-ancestor", feature, "a" * 40)
+                        put.assert_called_once_with("index", path, b"reviewed bytes")
