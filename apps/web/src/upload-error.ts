@@ -19,7 +19,7 @@ export function uploadErrorMessage(error: unknown): string {
   if (error.code === 'MATERIAL_UNREADABLE') {
     switch (error.details.uploadReason) {
       case 'scanned_pdf':
-        if(PDF_WORD_ELECTRONIC_ONLY)return `此 PDF 含扫描页，未加入项目材料。请先在站外用文字识别（OCR）将扫描件转为可选择文字的电子版 PDF 或 Word，核对内容后重新上传，再提交任务。站内小工具“PDF 转 Word”仅支持电子版 PDF。财务表格请上传电子版 Excel。${reference}`;
+        if(PDF_WORD_ELECTRONIC_ONLY)return `这份 PDF 含有扫描页，未加入项目材料。站内「PDF 转 Word」无法识别扫描件。请先用其他软件进行文字识别（OCR），保存为可选中文字的 PDF 或 Word 文档。核对内容后，请重新上传文件，再提交任务。${reference}`;
         return `此 PDF 含有扫描页，尚未加入项目材料。可使用“小工具 → PDF 转 Word”，下载核对后再上传 Word；财务表格也可上传电子版 Excel。${reference}`;
       case 'external_link_invalid':
         return `文件含系统目前无法核验的外部工作簿引用，尚未保存。请保留原文件并联系支持。${reference}`;
