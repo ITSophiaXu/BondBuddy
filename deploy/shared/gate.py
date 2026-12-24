@@ -364,11 +364,23 @@ class Gate:
     def _recover(self, request, reason):
         try:
             request = {**request, "operation": "rollback"}
-            self.passed("rollback", request)
+            result = self.passed("rollback", request)
+            expected = dict(request["before"]["snapshot"])
+            if "retained_schema_sha256" in result:
+                # The only permitted drift is the exact reviewed additive migration.
+                # Never mark an unchanged application image as a new release.
+                retained = result["retained_schema_sha256"]
+                require(self.policy["environment"] == "production" and
+                        self.policy.get("reviewed_additive_recovery") is True and
+                        result.get("manifest_sha256") == digest(request["manifest"]) and
+                        retained == request["manifest"]["snapshot"]["schema_sha256"] and
+                        DIGEST.fullmatch(retained), "Unapproved retained schema")
+                expected["schema_sha256"] = retained
             self.passed("health", request)
-            require(self.call("snapshot", request) == request["before"]["snapshot"], "Rollback runtime/config/schema mismatch")
+            require(self.call("snapshot", request) == expected, "Rollback runtime/config/schema mismatch")
             self.passed("resume", request)
-            state = {**request["before"], "generation": request["before"]["generation"] + 1,
+            state = {**request["before"], "snapshot": expected,
+                     "generation": request["before"]["generation"] + 1,
                      "transaction_id": request["transaction_id"]}
             atomic_json(self.journal / (request["transaction_id"] + ".json"),
                         {"status": "rolled_back", "failure": reason, "before": request["before"], "after": state})
