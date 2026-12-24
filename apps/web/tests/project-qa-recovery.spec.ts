@@ -1,9 +1,9 @@
 import {fixtureBody,fixtureRequest} from './billing-fixture-wire';
 import {expect,test,type Page} from '@playwright/test';
-import {PROJECT_QA_PRICE,BILLING_WIRE_HEADER,LEGACY_BILLING_WIRE_VERSION,encodeBillingDto} from '@bondbuddy/contracts';
+import {PROJECT_QA_LIST_PRICE,PROJECT_QA_PRICE,BILLING_WIRE_HEADER,LEGACY_BILLING_WIRE_VERSION,encodeBillingDto} from '@bondbuddy/contracts';
 import type {Dto} from './billing-fixture-wire';
 import {QaRecoveryCache,type QaRecoveryValue} from '../src/qa-recovery-cache';
-import {answerId,assertFixture,checked,fixture,historicalRecords,install,newMaterial,oldArtifact,oldMaterial,originalDraft,ownerId,projectId,
+import {answerId,assertFixture,checked,fixture,historicalRecords,install,newMaterial,oldArtifact,oldMaterial,originalDraft,ownerId,projectId,source,
   qaWrites,workspaceReads,writes,type State} from './project-qa-continuation-fixtures';
 
 // Adversarial browser-only recovery over the frozen public HTTP fixture. No real
@@ -269,4 +269,45 @@ test('an acknowledged answer stays confirmed when journal removal succeeds but i
   await page.reload();await expect(page.locator('#qa-history')).toBeVisible();await expect.poll(()=>page.evaluate(()=>new URLSearchParams(location.hash.split('?')[1]).get('run'))).toBe(runId);
   await expect(page.locator('#qa-retry-pending')).toHaveCount(0);await expect(page.locator('#qa-retry-original-conflict')).toHaveCount(0);await expect(page.locator('#qa-restore-journal')).toHaveCount(0);
   expect(state.answers).toEqual([body]);expect(state.accepted.size).toBe(1);expect(state.drafts).toHaveLength(1);expect(state.prepares).toEqual([]);expect(state.uploads).toEqual([]);
+});
+
+for(const retry of [false,true])test('format rejection unlocks the preserved answer draft '+(retry?'after recovery':'on first submit'),async({page})=>{
+ const state=await open(page);await adopt(page);
+ await page.locator('#qa-requirements').fill('保留这条回答要求');
+ if(retry)state.dropAnswer='before';else state.rejectAnswer='MATERIAL_FORMAT_UNSUPPORTED';
+ await start(page);
+ if(retry){
+  await expect(page.locator('#qa-retry-pending')).toBeEnabled();
+  await page.reload();await expect(page.locator('#qa-retry-pending')).toBeEnabled();
+  expect(state.answers).toHaveLength(1);state.rejectAnswer='MATERIAL_FORMAT_UNSUPPORTED';
+  await page.locator('#qa-retry-pending').click();
+ }
+ await expect(page.getByText(/本次回答请求未受理/).first()).toBeVisible();
+ await expect(page.locator('#qa-retry-pending')).toHaveCount(0);
+ await expect(page.locator('#qa-requirements')).toBeEditable();
+ await expect(page.locator('#qa-requirements')).toHaveValue('保留这条回答要求');
+ expect(state.accepted.size).toBe(0);
+ const stored=await readRecovery(page);expect(stored.pending).toBeUndefined();
+ expect(stored.draft.materials).toEqual(state.workspace.draft.materials);
+ await page.reload();await expect(page.locator('#qa-start')).toBeEnabled();
+ await expect(page.locator('#qa-retry-pending')).toHaveCount(0);
+ expect(state.answers).toHaveLength(retry?2:1);
+ await start(page);await expect.poll(()=>state.accepted.size).toBe(1);
+});
+
+test('whole-list recovery with a generated prospectus reuses the original request after reload',async({page})=>{
+ const state=fixture();
+ state.workspace.draft={source,preparation_id:null,questions:[],materials:[oldArtifact,oldMaterial],requirements:'逐项核对',use_knowledge:false};
+ state.workspace.runs=[];state.workspace.price=PROJECT_QA_LIST_PRICE;
+ await install(page,state);await page.goto(url(null));
+ state.dropAnswer='before';await start(page);
+ await expect(page.locator('#qa-retry-pending')).toBeEnabled();
+ const original=await readRecovery(page);
+ expect(original.draft.materials).toEqual([oldArtifact,oldMaterial]);
+ await page.reload();await expect(page.locator('#qa-retry-pending')).toBeEnabled();
+ expect(state.answers).toHaveLength(1);expect(state.accepted.size).toBe(0);
+ await page.locator('#qa-retry-pending').click();
+ await expect.poll(()=>state.accepted.size).toBe(1);
+ expect(state.answers).toEqual([state.answers[0],state.answers[0]]);
+ await expect(page.locator('#qa-retry-pending')).toHaveCount(0);
 });

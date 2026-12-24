@@ -5,6 +5,9 @@
 source "$(dirname "$0")/lib.sh"
 target="${1:?usage: rollback.sh <previous-sha>}"
 sha="$(git -C "$BB_REPO" rev-parse --verify "$target^{commit}")"
+if [ -e /etc/bondbuddy-deploy/entry-policy.json ]; then
+  /usr/bin/python3 /opt/bondbuddy-deploy/gate.py verify-entry --policy /etc/bondbuddy-deploy/entry-policy.json --commit "$sha"
+fi
 node "$BB_REPO/scripts/prospectus-quality-gate.mjs" verify-rollback "$sha" "${BB_RELEASE_QUALITY_RECEIPT:?set BB_RELEASE_QUALITY_RECEIPT to the original passing receipt for this deployed commit}" "$BB_STATE/releases.log"
 # Old images ignore the new filters and would run three shared queues. Their own Compose is required.
 if ! git -C "$BB_REPO" show "$target:apps/worker/src/runtime.ts" | grep BB_WORKER_RUN_KINDS >/dev/null; then

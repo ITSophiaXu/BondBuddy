@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ApiError } from './api.js';
+import { PHONE_CODE_DAILY_LIMIT } from '@bondbuddy/contracts';
 import { agreementHref, registerErrorMessage, validateRegister, validatePhoneChallenge, phoneChallengeErrorMessage } from './register.js';
 
 const valid = { username: 'Synthetic_user1', phone:'13800000001', password: 'Synthetic-password-1', confirm: 'Synthetic-password-1', agreed: true };
@@ -59,4 +60,12 @@ test('SMS request errors describe sending and contact fields rather than registr
  assert.doesNotMatch(phoneChallengeErrorMessage(new ApiError(422,'VALIDATION_FAILED')),/密码/);
  assert.match(phoneChallengeErrorMessage(new ApiError(422,'AGREEMENT_REQUIRED')),/协议已更新/);
  assert.match(phoneChallengeErrorMessage(new ApiError(503,'DATA_UNAVAILABLE')),/发送失败/);
+});
+
+test('daily SMS quota exhaustion tells users to retry tomorrow instead of reporting an outage',()=>{
+ const error=new ApiError(429,PHONE_CODE_DAILY_LIMIT);
+ assert.match(phoneChallengeErrorMessage(error),/今日.*上限.*明天/);
+ assert.equal(registerErrorMessage(error),phoneChallengeErrorMessage(error));
+ assert.doesNotMatch(phoneChallengeErrorMessage(error),/发送失败|暂时不可用/);
+ assert.doesNotMatch(phoneChallengeErrorMessage(new ApiError(429,'RATE_LIMITED')),/明天/);
 });

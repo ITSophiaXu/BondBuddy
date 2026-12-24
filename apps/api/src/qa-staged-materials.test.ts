@@ -1,7 +1,9 @@
 // Real isolated PostgreSQL/API, synthetic metadata; no worker/model/storage or settlement calls.
 import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';import {Pool} from 'pg';
 import {PROJECT_QA_LIST_PRICE,type QaDraft,type ProjectFileAsset} from '@bondbuddy/contracts';
-import {createServer} from './server.js';import {isolatedTestDatabase} from './test-database.js';import {digest} from './data.js';
+import {createServer} from './server.js';import {isolatedTestDatabase} from './test-database.js';import {grantCredits} from './billing.js';
+import {registerGeneratedProspectus} from './prospectus-versions.js';
+import {digest,transaction} from './data.js';
 const connection=await isolatedTestDatabase(undefined,'qa-staged-materials');
 test('QA accepts materials-only drafts, keeps exact pins and rejects starting or foreign/stale inputs',{skip:!connection},async()=>{
  const pool=new Pool({connectionString:connection}),origin='http://bondbuddy.test',owner='qa-staged-'+randomUUID();
@@ -51,5 +53,38 @@ test('QA accepts materials-only drafts, keeps exact pins and rejects starting or
   assert.equal(Number((await pool.query('SELECT count(*) n FROM bb_runs WHERE project_id=$1',[id])).rows[0].n),0);
   assert.equal(Number((await pool.query('SELECT count(*) n FROM bb_credit_reservations WHERE owner_user_id=$1',[owner])).rows[0].n),0);
 
+  // Exercise the production version-registration path with a synthetic successful update.
+  const update=randomUUID(),artifact=randomUUID(),evidence=randomUUID(),hash=digest(artifact);
+  const filename='募集说明书修订版.docx',media='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  await transaction(pool,async c=>{
+   await grantCredits(c,{owner,source:'existing_grant',key:randomUUID(),points:PROJECT_QA_LIST_PRICE.points,expiresAt:null,actor:owner,reason:'synthetic regression'});
+   await c.query(`INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids)
+    VALUES($1,1,$2,1,$3,$4,'[]','[]')`,[id,owner,hash,{prospectus_selection:{revision:2}}]);
+   await c.query(`INSERT INTO bb_runs(id,owner_user_id,project_id,input_revision,input_hash,execution_request_id,task_kind,request_hash,state)
+    VALUES($1,$2,$3,1,$4,$5,'update',$4,'running')`,[update,owner,id,hash,randomUUID()]);
+   await c.query(`INSERT INTO bb_word_delivery_evidence(id,owner_user_id,run_id,artifact_id,artifact_version,candidate_sha256,byte_size,validator_version,
+    quality_status,delivery_status,delivery_code,readback_sha256,readback_byte_size,quality_evidence)
+    VALUES($1,$2,$3,$4,1,$5,32,'synthetic','passed','available','readback_verified',$5,32,$6)`,
+    [evidence,owner,update,artifact,hash,{sha256:hash,byte_size:32,validator_version:'synthetic',quality_status:'passed'}]);
+   await c.query(`INSERT INTO bb_artifact_versions(id,version,owner_user_id,run_id,media_type,sha256,object_key,quality_status,delivery_status,word_delivery_evidence_id)
+    VALUES($1,1,$2,$3,$4,$5,$6,'passed','available',$7)`,[artifact,owner,update,media,hash,'synthetic/'+artifact,evidence]);
+   const run=(await c.query("UPDATE bb_runs SET state='succeeded',artifact_id=$2,artifact_version=1 WHERE id=$1 RETURNING *",[update,artifact])).rows[0];
+   await registerGeneratedProspectus(c,run,{delivery_policy:'generated_revision_v1',revision_artifact_id:artifact});
+  });
+  const current=(await send('GET',base)).json().prospectus;
+  assert.equal(current.filename,filename);assert.equal(current.asset.pin.artifact_id,artifact);
+  const staged=await send('POST',base+'/draft',{expected_revision:3,draft:{...ready,materials:[current.asset,word]}});
+  assert.equal(staged.statusCode,200,staged.body);
+  const quote=await send('POST',base+'/quote',{expected_revision:4});assert.equal(quote.statusCode,200,quote.body);
+  const request={request_id:randomUUID(),expected_revision:4,expected_points:String(PROJECT_QA_LIST_PRICE.points),price_version:PROJECT_QA_LIST_PRICE.version};
+  const answer=await send('POST',base+'/runs',request);assert.equal(answer.statusCode,200,answer.body);
+  const replay=await send('POST',base+'/runs',request);assert.equal(replay.statusCode,200,replay.body);
+  assert.equal(replay.json().run_id,answer.json().run_id);
+  const runs=await pool.query('SELECT run_id,manifest FROM bb_project_qa_runs WHERE project_id=$1',[id]);
+  assert.equal(runs.rowCount,1);assert.equal(runs.rows[0].run_id,answer.json().run_id);
+  assert.deepEqual(runs.rows[0].manifest.prospectus,current);
+  const holds=await pool.query('SELECT run_id,points FROM bb_credit_reservations WHERE owner_user_id=$1',[owner]);
+  assert.equal(holds.rowCount,1);assert.equal(holds.rows[0].run_id,answer.json().run_id);
+  assert.equal(Number(holds.rows[0].points),PROJECT_QA_LIST_PRICE.points);
  }finally{await app.close();await pool.end();}
 });

@@ -1,0 +1,67 @@
+{
+  "environment": "production",
+  "integration_ref": "refs/heads/main",
+  "repository": "/opt/bondbuddy-deploy/source",
+  "state_file": "/var/lib/bondbuddy-deploy/production/current.json",
+  "lock_file": "/var/lib/bondbuddy-deploy/production/deployment.lock",
+  "journal_directory": "/var/lib/bondbuddy-deploy/production/journal",
+  "approvals_directory": "/var/lib/bondbuddy-deploy/production/approvals",
+  "home_directory": "/root",
+  "required_checks": [
+    "task-start-and-reservations",
+    "retained-production-features",
+    "prospectus-quality"
+  ],
+  "hook_timeout_seconds": 1500,
+  "hooks": {
+    "snapshot": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "snapshot"
+    ],
+    "preflight": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "preflight"
+    ],
+    "backup": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "backup"
+    ],
+    "drain": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "drain"
+    ],
+    "apply": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "apply"
+    ],
+    "health": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "health"
+    ],
+    "rollback": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "rollback"
+    ],
+    "resume": [
+      "/usr/bin/python3",
+      "-I",
+      "/opt/bondbuddy-deploy/production_adapter.py",
+      "resume"
+    ]
+  },
+  "reviewed_additive_recovery": true
+}

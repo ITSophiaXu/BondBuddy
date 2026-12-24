@@ -12,9 +12,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 try:
-    from .financial_occurrences import layout_document, write_plan, label_header, q as financial_q
+    from .financial_occurrences import REPORT_RELATIVE, clause_span, layout_document, write_plan, label_header, q as financial_q
 except ImportError:
-    from financial_occurrences import layout_document, write_plan, label_header, q as financial_q
+    from financial_occurrences import REPORT_RELATIVE, clause_span, layout_document, write_plan, label_header, q as financial_q
 
 try:  # workspace copy and package test both use this module
     from .word_patch import PatchError, Patcher, paragraph_text, paragraphs, q, serialized, xml
@@ -25,6 +25,22 @@ except ImportError:
 MAX_INDEX_BYTES = 64 * 1024 * 1024
 MAX_OPERATIONS = 5000
 MAX_SEARCH_OUTPUT = 48_000
+
+# A parenthetical made only of reporting-period labels, e.g. （2024年末、2025年末、2026年6月末）
+# or （2024年度、2025年度、2026年1—6月）. Prospectus sentences already carry the period in
+# 报告期各期末／报告期内; models must not append such lists after line items.
+_PERIOD = r'\d{4}年(?:度|末|上半年|前三季度|1?\d(?:月末|月\d{1,2}日|月)|1\s*[—–\-~～至]\s*1?\d月)?'
+_PERIOD_PARENTHETICAL = re.compile(
+    rf'[（(]\s*{_PERIOD}(?:\s*(?:、|，|,|及|和|与)\s*{_PERIOD})*\s*[）)]')
+
+
+def _period_parentheticals(text: str) -> int:
+    return len(_PERIOD_PARENTHETICAL.findall(text))
+
+
+def _repeated_periods(text: str) -> int:
+    return sum(bool(REPORT_RELATIVE.search(text, clause_span(text, m.start())[0], m.start()))
+               for m in _PERIOD_PARENTHETICAL.finditer(text))
 
 
 def _workspace_path(root: Path, relative: str) -> Path:
@@ -241,6 +257,10 @@ def _apply_operations(body, patcher, operations, plan_path):
             if not all(isinstance(s, str) and len(s) <= 100_000 for s in (old, new)) or old == new:
                 raise PatchError('BAD_OPERATION', '修改文字无效或过长。')
             target = _edit_target(body, location, used)
+            if _period_parentheticals(new) > _period_parentheticals(old) and _repeated_periods(new) > _repeated_periods(old):
+                raise PatchError('ADDED_PERIOD_PARENTHETICAL',
+                                 '不要新增期间列举括号（如“（2024年末、2025年末、2026年6月末）”）；'
+                                 '句中已有“报告期各期末”“报告期内”等期间表述，请删去该括号。原稿已有的括号可更新其内容。')
             patcher.patch(target, old, new)
         except ValueError as exc:
             code = exc.code if isinstance(exc, PatchError) else 'UNSUPPORTED_CONTENT'

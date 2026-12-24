@@ -1,6 +1,6 @@
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { PHONE_CODE_RULES, type PhoneCodePurpose } from '@bondbuddy/contracts';
+import { PHONE_CODE_RULES, PHONE_CODE_DAILY_LIMIT, type PhoneCodePurpose } from '@bondbuddy/contracts';
 import { digest, Problem, transaction, uid } from './data.js';
 import type { PhoneVerification } from './tencent-sms.js';
 
@@ -32,7 +32,11 @@ export async function issuePhoneChallenge(pool:Pool,config:PhoneVerification,sco
    await pool.query("UPDATE bb_phone_verification_challenges SET state='failed',provider_error_code=$2 WHERE id=$1 AND state='sending'",[id,error instanceof Error&&'providerCode' in error&&typeof error.providerCode==='string'?error.providerCode.slice(0,128):'TRANSPORT_ERROR']);
    // Public recovery keeps its generic response even if the provider is down;
    // a different error for existing accounts would disclose account/phone matches.
-   if(scope.purpose!=='password_reset')throw new Problem(503,'DATA_UNAVAILABLE','Verification SMS could not be sent; try again later');
+   if(scope.purpose!=='password_reset'){
+    if(error instanceof Error&&'providerCode' in error&&error.providerCode==='LimitExceeded.PhoneNumberDailyLimit')
+     throw new Problem(429,PHONE_CODE_DAILY_LIMIT,'Daily verification SMS limit reached; try again tomorrow');
+    throw new Problem(503,'DATA_UNAVAILABLE','Verification SMS could not be sent; try again later');
+   }
   }
  }
  return {challenge_id:id,expires_at:expires.toISOString(),retry_after_seconds:60 as const};

@@ -8,6 +8,11 @@ if [ "$(env_value BB_NON_PRODUCTION_TEST_CHANNEL)" = enabled ] && [ "$(env_value
   exit 2
 fi
 sha="$(git -C "$BB_REPO" rev-parse --verify "${1:?usage: deploy.sh <git-sha>}^{commit}")"
+# On an adopted server this fixed, root-owned policy disables direct legacy mutation.
+# No environment variable may choose another policy or turn this check off.
+if [ -e /etc/bondbuddy-deploy/entry-policy.json ]; then
+  /usr/bin/python3 /opt/bondbuddy-deploy/gate.py verify-entry --policy /etc/bondbuddy-deploy/entry-policy.json --commit "$sha"
+fi
 node "$BB_REPO/scripts/prospectus-quality-gate.mjs" verify "$sha" "${BB_RELEASE_QUALITY_RECEIPT:?set BB_RELEASE_QUALITY_RECEIPT to passing evidence for this exact commit}"
 tag="${sha:0:12}"
 build_required_bytes=$(( 4 * 1024 * 1024 * 1024 ))

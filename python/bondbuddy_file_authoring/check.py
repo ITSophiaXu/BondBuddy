@@ -115,6 +115,20 @@ def signature(root):
             structure.append(ET.tostring(n,method='c14n'))
     return paragraphs,tables,structure
 
+def accept_historical_row_insertions(root):
+    # After rejecting this author's edits, an older trPr/ins means the
+    # entire row is part of the effective baseline. Keep its cells intact.
+    for marker in root.findall(f".//{Q('trPr')}/{Q('ins')}"):
+        props = marker.getparent()
+        row = props.getparent()
+        if (row is None or row.tag != Q('tr') or len(row.findall(Q('trPr'))) != 1
+                or len(props.findall(Q('ins'))) != 1 or props.find(Q('del')) is not None
+                or marker.get(Q('author')) is None or not re.fullmatch(r'[+-]?[0-9]+', marker.get(Q('id'), ''))
+                or len(marker) or (marker.text or '').strip()):
+            fail('WORD_BASELINE_REVISION_UNSUPPORTED')
+        props.remove(marker)
+
+
 def stories(parts,accept=None,only_new=False):
     result={}
     for name,raw in parts.items():
@@ -122,7 +136,9 @@ def stories(parts,accept=None,only_new=False):
             root=parse_xml(raw)
             if accept is not None:resolve_revisions(root,accept,only_new)
             # Old revisions remain historic evidence; compare their displayed accepted text.
-            if only_new:normalize_old_revisions(root)
+            if only_new:
+                accept_historical_row_insertions(root)
+                normalize_old_revisions(root)
             result[name]=signature(root)
     return result
 

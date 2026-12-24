@@ -109,8 +109,14 @@ docs/acceptance/reporting-period-hints-20261105/*
 /.alipay-sandbox.json
 
 # Split-deployment documentation and synthetic configuration examples.
+!docs/product-decisions/2026-12-18-pdf-word-download-tool.md
+!docs/acceptance/pdf-word-tool-20261218.md
+!docs/prototypes/
+docs/prototypes/*
+!docs/prototypes/pdf-word-download.html
 !docs/runbooks/
 docs/runbooks/*
+!docs/runbooks/pdf-word-tool.md
 !docs/runbooks/cos-migration-plan.md
 !docs/runbooks/m1-split-deployment.md
 !docs/runbooks/model-gateway-measure.md
@@ -129,3 +135,22 @@ docs/runbooks/*
 !docs/acceptance/legacy-doc-conversion-20261216/README.md
 !docs/acceptance/legacy-doc-conversion-20261216/*.png
 !docs/runbooks/legacy-doc-conversion.md
+
+# Synthetic QA DOC conversion evidence (no customer documents or runtime settings).
+!docs/acceptance/qa-legacy-doc-20261217/
+!docs/acceptance/qa-legacy-doc-20261217/README.md
+!docs/acceptance/qa-legacy-doc-20261217/*.png
+!docs/acceptance/qa-legacy-doc-20261217/*.json
+!docs/acceptance/qa-legacy-doc-20261217/*.log
+# Synthetic-only legacy XLS PR validation evidence.
+!docs/acceptance/legacy-xls-conversion-20261217/
+docs/acceptance/legacy-xls-conversion-20261217/*
+!docs/acceptance/legacy-xls-conversion-20261217/README.md
+!docs/acceptance/legacy-xls-conversion-20261217/verification.json
+!docs/acceptance/legacy-xls-conversion-20261217/*.jpg
+
+# User-confirmed direct task start decision and synthetic UX evidence.
+!docs/product-decisions/2026-12-17-direct-task-start.md
+!docs/acceptance/direct-task-start-20261217/
+!docs/acceptance/direct-task-start-20261217/*.png
+!docs/acceptance/direct-task-start-20261217/README.md

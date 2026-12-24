@@ -1,9 +1,13 @@
 # BondBuddy
 
+## [开发与发版规范](docs/runbooks/release-versioning.md)
+
+从 `main` 切功能分支 → PR 进 `test/staging` 联测 → 验收后原功能分支 PR 回 `main` → 指定负责人按批次发布 → 核验后同步 `production` 和版本标签。[正式版本与变更记录](https://github.com/ITSophiaXu/BondBuddy/releases)
+
 ## Bug 提交与修复统计
 
 - [仓库](https://github.com/ITSophiaXu/BondBuddy) · [提交问题](https://github.com/ITSophiaXu/BondBuddy/issues/new/choose) · [全部 Bug](https://github.com/ITSophiaXu/BondBuddy/issues?q=is%3Aissue%20label%3Abug%20-label%3Aduplicate%20-label%3Ainvalid)
-- [开发者提交规范与每日统计入口](docs/BUG-REPORTING.md)：使用功能故障、页面UX或生成结果UX模板，记录发现日期、复现步骤、修复 PR 和验证结果；区分部分修复、合入 develop 与实际部署。
+- [开发者提交规范与每日统计入口](docs/BUG-REPORTING.md)：使用功能故障、页面UX或生成结果UX模板，记录发现日期、复现步骤、修复 PR 和验证结果；区分部分修复、合入 main 与实际部署。
 
 ## Release 前在本机跑基础测试（Mac / Windows）
 

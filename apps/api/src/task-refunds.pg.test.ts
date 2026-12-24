@@ -41,7 +41,7 @@ test('task quality returns preserve frozen item/lot evidence, original cash righ
     const f=await transaction(pool,async c=>{
       await lockCreditAccount(c,owner);const project=uid(),run=uid(),quote=uid(),reservation=uid(),scope=uid(),total=options.unmapped?120:25000;
       const questions=[{id:'q0',question:'Synthetic quality item 1'},{id:'q1',question:'Synthetic quality item 2'}],manifest={questions,requirements:'Synthetic fixed scope'};
-      const hash=inputManifestHash(manifest),result={answers:(options.incomplete?questions.slice(0,1):questions).map(q=>({question_id:q.id,answer:'Synthetic delivered answer'}))};
+      const hash=inputManifestHash(manifest),result={questions,answers:(options.incomplete?questions.slice(0,1):questions).map(q=>({question_id:q.id,answer:'Synthetic delivered answer'}))};
       const lines=questions.map(q=>({key:q.id,label:q.question,quantity:1,unit:'题',unit_price_fen:12500,amount_fen:12500,evidence:['Synthetic exact reviewed task scope']}));
       await c.query("INSERT INTO bb_projects(id,owner_user_id,name,kind) VALUES($1,$2,'Synthetic task refund fixture','generation')",[project,owner]);
       await c.query("INSERT INTO bb_input_revisions(project_id,revision,owner_user_id,draft_revision,input_hash,manifest,material_versions,requirement_message_ids) VALUES($1,1,$2,1,$3,$4,'[]','[]')",[project,owner,hash,manifest]);

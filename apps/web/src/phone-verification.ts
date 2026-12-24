@@ -1,11 +1,12 @@
-import { PHONE_NUMBER_PATTERN, PASSWORD_POLICY, passwordValid } from '@bondbuddy/contracts';
+import { PHONE_NUMBER_PATTERN, PHONE_CODE_DAILY_LIMIT, PASSWORD_POLICY, passwordValid } from '@bondbuddy/contracts';
 import { ApiError, type ApiClient, type Dto } from './api';
-import { PASSWORD_HELP, USERNAME_PATTERN } from './register';
+import { PASSWORD_HELP, USERNAME_PATTERN, PHONE_DAILY_LIMIT_MESSAGE } from './register';
 import './phone-verification.css';
 
 const phoneValid=(phone:string)=>new RegExp(PHONE_NUMBER_PATTERN).test(phone);
 const failure=(error:unknown)=>{
  if(!(error instanceof ApiError)||error.status===0)return '网络连接中断，请刷新核对结果后重试。';
+ if(error.code===PHONE_CODE_DAILY_LIMIT)return PHONE_DAILY_LIMIT_MESSAGE;
  if(error.code==='CHALLENGE_INVALID')return '验证码错误、过期或已使用，请核对账号和绑定手机号，必要时重新获取。';
  if(error.code==='PASSWORD_INVALID')return '当前密码不正确，请重新输入。';
  if(error.status===409)return '手机号或当前账号已经绑定，不能重复绑定；如需帮助请联系客服。';

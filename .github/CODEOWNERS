@@ -1,0 +1,33 @@
+# main requires review by the affected code owner. Staging remains self-service.
+# Normal product changes retain the repository's existing review process.
+/AGENTS.md @ITSophiaXu
+/.github/CODEOWNERS @ITSophiaXu
+/.github/workflows/shared-deployment-gate.yml @ITSophiaXu
+/deploy/shared/ @ITSophiaXu
+/deploy/m1/scripts/deploy.sh @ITSophiaXu
+/deploy/m1/scripts/deploy-role.sh @ITSophiaXu
+/deploy/m1/scripts/rollback.sh @ITSophiaXu
+
+# 诚信核查业务。上传完整性校验 upload-integrity 属于文件基础设施。
+/apps/api/src/integrity* @wemmaling
+/apps/worker/src/integrity* @wemmaling
+/apps/worker/test-fixtures/**/fake-integrity* @wemmaling
+/apps/web/src/integrity* @wemmaling
+/apps/web/tests/integrity* @wemmaling
+/apps/web/scripts/pack-integrity* @wemmaling
+/apps/web/test-evidence/integrity*/ @wemmaling
+/apps/browser-extension/ @wemmaling
+/packages/contracts/src/integrity* @wemmaling
+/db/migrations/????_integrity_*.sql @wemmaling
+/deploy/beijing/bondbuddy-integrity* @wemmaling
+/deploy/m1/compose.integrity* @wemmaling
+/deploy/m1/security/integrity* @wemmaling
+/python/bondbuddy_file_authoring/integrity* @wemmaling
+/python/bondbuddy_file_authoring/templates/integrity* @wemmaling
+/python/tests/test_integrity* @wemmaling
+/scripts/local-integration/test-integrity* @wemmaling
+/product-prototype/public/integrity* @wemmaling
+/tests/samples/**/cases/integrity*/ @wemmaling
+/docs/acceptance/integrity* @wemmaling
+/docs/architecture/integrity* @wemmaling
+/docs/product-decisions/*-integrity-* @wemmaling

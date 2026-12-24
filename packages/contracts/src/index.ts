@@ -1,3 +1,4 @@
+import {pdfWordSchemas,pdfWordOpenApiPaths} from './pdf-word.js'; export * from './pdf-word.js';
 import { LegacyOfficeSourceSchema } from './legacy-doc.js'; export * from './legacy-doc.js';
 export * from './legacy-office-upload.js';
 import {userBehaviorSchemas} from './user-behavior.js';
@@ -62,7 +63,7 @@ export * from './platform-processing-cost.js';
 export * from './ocr.js';
 export * from './ocr-v2.js';
 import { Type, type Static, type TSchema } from '@sinclair/typebox';
-import { PHONE_NUMBER_PATTERN, phoneVerificationSchemas } from './phone-verification.js';
+import { PHONE_NUMBER_PATTERN, PHONE_CODE_DAILY_LIMIT, phoneVerificationSchemas } from './phone-verification.js';
 export * from './phone-verification.js';
 import { ReviewActionSchema } from './review-action.js';
 export * from './review-action.js';
@@ -133,7 +134,7 @@ export const PROJECT_STATES = ['draft', ...RUN_STATES] as const;
 export const PROJECT_ARCHIVE_VIEWS = ['active', 'archived', 'all'] as const;
 export const MATERIAL_STATES = ['uploading', 'persisted', 'prechecking', 'ready', 'parsing', 'needs_confirmation', 'parsed', 'failed'] as const;
 export const PROFILE_STATES = ['queued', 'analyzing', 'ready', 'needs_confirmation', 'failed'] as const;
-export const ERROR_CODES = ['MATERIAL_XLS_CONVERSION_FAILED', 'MATERIAL_CONVERSION_FAILED', 'WORD_PAGE_COUNT_MISMATCH', 'DIRECT_FINANCIAL_MISMATCH', 'TASK_EXECUTION_TIME_LIMIT', 'SUBSCRIPTION_CHECKOUT_REJECTED', 'SUBSCRIPTION_CHANGE_QUOTE_STALE', 'SUBSCRIPTION_CHANGE_MANDATE_PENDING', 'BROWSER_ERROR_REPORTED', 'TEST_CHANNEL_DISABLED', 'TEST_GRANT_INVALID', 'TEST_GRANT_EXPIRED', 'TEST_GRANT_REVOKED', 'TEST_GRANT_MISMATCH', 'INPUT_REQUIRED', 'INPUT_REVISION_CONFLICT', 'HISTORICAL_BASELINE_REQUIRED', 'FIRST_DRAFT_CONFIRMATION_REQUIRED', 'FIRST_DRAFT_EXCLUSION_STALE', 'PROJECT_FILE_BATCH_INPUT_EXPIRED', 'PROJECT_RUN_ACTIVE', 'ISSUER_IDENTITY_VERIFICATION_INVALID', 'ISSUER_IDENTITY_SNAPSHOT_CONFLICT', 'MATERIAL_UNREADABLE', 'MATERIAL_PARSE_TIMEOUT', 'MATERIAL_TOO_LARGE', 'MATERIAL_FORMAT_UNSUPPORTED', 'MATERIAL_ENCRYPTED', 'MATERIAL_CONTENT_MISMATCH', 'FACT_CONFLICT', 'CAPABILITY_NOT_READY', 'DATA_NOT_ENTITLED', 'DATA_UNAVAILABLE', 'CREDITS_INSUFFICIENT', 'QUOTE_REQUIRED', 'QUOTE_CHANGED', 'BILLING_NOT_READY', 'PAYMENT_UNAVAILABLE', 'PAYMENT_INVALID', 'METERING_PENDING', 'DELIVERY_FAILED', 'WORD_FORMAT_OPERATIONS_MISSING', 'IDEMPOTENCY_CONFLICT', 'RATE_LIMITED', 'ALREADY_TERMINAL', 'NOT_FOUND', 'UNAUTHENTICATED', 'VALIDATION_FAILED', 'CHALLENGE_INVALID', 'AGREEMENT_REQUIRED', 'CSRF_DENIED', 'PASSWORD_INVALID', 'ACCOUNT_CLOSURE_BLOCKED', 'PROJECT_DELETE_BLOCKED', ...TRIAL_GUARD_ERROR_CODES] as const;
+export const ERROR_CODES = ['MATERIAL_XLS_CONVERSION_FAILED', 'MATERIAL_CONVERSION_FAILED', 'WORD_PAGE_COUNT_MISMATCH', 'DIRECT_FINANCIAL_MISMATCH', 'TASK_EXECUTION_TIME_LIMIT', 'SUBSCRIPTION_CHECKOUT_REJECTED', 'SUBSCRIPTION_CHANGE_QUOTE_STALE', 'SUBSCRIPTION_CHANGE_MANDATE_PENDING', 'BROWSER_ERROR_REPORTED', 'TEST_CHANNEL_DISABLED', 'TEST_GRANT_INVALID', 'TEST_GRANT_EXPIRED', 'TEST_GRANT_REVOKED', 'TEST_GRANT_MISMATCH', 'INPUT_REQUIRED', 'INPUT_REVISION_CONFLICT', 'HISTORICAL_BASELINE_REQUIRED', 'FIRST_DRAFT_CONFIRMATION_REQUIRED', 'FIRST_DRAFT_EXCLUSION_STALE', 'PROJECT_FILE_BATCH_INPUT_EXPIRED', 'PROJECT_RUN_ACTIVE', 'ISSUER_IDENTITY_VERIFICATION_INVALID', 'ISSUER_IDENTITY_SNAPSHOT_CONFLICT', 'MATERIAL_UNREADABLE', 'MATERIAL_PARSE_TIMEOUT', 'MATERIAL_TOO_LARGE', 'MATERIAL_FORMAT_UNSUPPORTED', 'MATERIAL_ENCRYPTED', 'MATERIAL_CONTENT_MISMATCH', 'FACT_CONFLICT', 'CAPABILITY_NOT_READY', 'DATA_NOT_ENTITLED', 'DATA_UNAVAILABLE', 'CREDITS_INSUFFICIENT', 'QUOTE_REQUIRED', 'QUOTE_CHANGED', 'BILLING_NOT_READY', 'PAYMENT_UNAVAILABLE', 'PAYMENT_INVALID', 'METERING_PENDING', 'DELIVERY_FAILED', 'WORD_FORMAT_OPERATIONS_MISSING', 'IDEMPOTENCY_CONFLICT', 'RATE_LIMITED', PHONE_CODE_DAILY_LIMIT, 'ALREADY_TERMINAL', 'NOT_FOUND', 'UNAUTHENTICATED', 'VALIDATION_FAILED', 'CHALLENGE_INVALID', 'AGREEMENT_REQUIRED', 'CSRF_DENIED', 'PASSWORD_INVALID', 'ACCOUNT_CLOSURE_BLOCKED', 'PROJECT_DELETE_BLOCKED', ...TRIAL_GUARD_ERROR_CODES] as const;
 export const PROJECT_EVENT_TYPES = ['material.upload_progress', 'material.parse_progress', 'historical_profile.updated'] as const;
 export const RUN_EVENT_TYPES = ['run.state_changed', 'run.progress', 'conversation.clarification', 'artifact.ready'] as const;
 export const EVENT_TYPES = [...PROJECT_EVENT_TYPES, ...RUN_EVENT_TYPES] as const;
@@ -251,6 +252,7 @@ const InternalObservabilityEventSchema = obj({ event_id: id, schema_version: Typ
 
 const materialResponseSchema = obj({ source_document: Type.Optional(LegacyOfficeSourceSchema), material_id: id, material_version: revision, upload_id: id, role: materialRole, filename: Type.String(), media_type: uploadMediaType, byte_size: Type.Integer({ minimum: 1 }), sha256: hash, state: materialState, persisted_at: utc, error: nullable(Type.String()), signature_assessment: Type.Optional(nullable(SignatureAssessmentSchema)), parse_snapshot_id: Type.Optional(nullable(id)) });
 export const schemas = {
+  ...pdfWordSchemas,
   ...phoneVerificationSchemas,
   FirstDraftExclusionsResponse: FirstDraftExclusionsResponseSchema,
   ...commerceSchemas,
@@ -584,6 +586,7 @@ const parameters = (path: string) => [...path.matchAll(/\{([^}]+)\}/g)].map((mat
 export function openApiDocument() {
   const { InternalObservabilityEvent: _internalEvent, UsageObservation: _usageObservation, ModelCallAttempt: _modelCallAttempt, TraceContext: _traceContext, ...publicSchemas } = schemas;
   const paths: Record<string, Record<string, unknown>> = {
+    ...pdfWordOpenApiPaths,
     '/health': { get: { summary: 'Live process health only', 'x-implementation-status': 'live', responses: { '200': { description: 'Process is running; dependencies are not checked', content: { 'application/json': { schema: ref('HealthResponse') } } } } } }
   };
   for (const operation of operations) {

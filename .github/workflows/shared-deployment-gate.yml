@@ -1,0 +1,164 @@
+name: Shared deployment safeguards
+
+on:
+  pull_request:
+    branches: [main, test/staging, development/v1.0.3]
+  push:
+    branches: [test/staging, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-deployment-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deployment-transactions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Real Git, competing deployers, functional failures and crash recovery
+        run: python3 -m unittest discover -s deploy/shared -p 'test_*.py' -v
+      - name: Shell entry syntax
+        run: |
+          for script in deploy/shared/bb-test-deploy deploy/shared/bb-prod-deploy deploy/m1/scripts/deploy.sh deploy/m1/scripts/deploy-role.sh deploy/m1/scripts/rollback.sh; do
+            bash -n "$script"
+          done
+  task-start-preservation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BB_TEST_LIVE_AUTHORING: '0'
+      BB_PLATFORM_PROBE_ENABLED: '0'
+      BB_REVIEW_WEB_SEARCH_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.x'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Export a credential-free Linux build dependency cache
+        run: |
+          node --input-type=module <<'NODE'
+          import {createHash} from 'node:crypto';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          writeFileSync(join(process.env.RUNNER_TEMP,'toolchain.json'),JSON.stringify({platform:process.platform,arch:process.arch,node:process.version,package_lock_sha256:createHash('sha256').update(readFileSync('package-lock.json')).digest('hex')}));
+          NODE
+          tar -czf "$RUNNER_TEMP/node-toolchain.tar.gz" node_modules
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shared-deploy-node-toolchain-linux
+          path: |
+            ${{ runner.temp }}/node-toolchain.tar.gz
+            ${{ runner.temp }}/toolchain.json
+          retention-days: 3
+          compression-level: 0
+      - run: npm run build
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - name: Install Playwright Chromium with OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - name: Synthetic HTTP behavior in real Chromium; no model, worker or credit calls
+        working-directory: apps/web
+        run: |
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/shared-direct-start.json" \
+            npx playwright test integrity-direct-start.spec.ts project-qa-single-start.spec.ts --reporter=line,json
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/shared-authoring-start.json" \
+            npx playwright test project-execution.spec.ts \
+            --grep 'commercial scope authoring|automatic authoring|double click and editing locks|M2 exact balance|M2 balance refresh|ready input saves' \
+            --reporter=line,json
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          for (const [file, minimum] of [['shared-direct-start.json', 12], ['shared-authoring-start.json', 9]]) {
+            const {stats} = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, file), 'utf8'));
+            if (!stats || stats.expected < minimum || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0)
+              throw new Error(`Functional preservation is incomplete: ${file} ${JSON.stringify(stats)}`);
+          }
+          NODE
+      - name: Seal merged test runtime and browser evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
+        run: |
+          python3 deploy/shared/ci_candidate.py pack --output "$RUNNER_TEMP/test-candidate" \
+            --direct "$RUNNER_TEMP/shared-direct-start.json" --authoring "$RUNNER_TEMP/shared-authoring-start.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
+        with:
+          name: merged-test-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/test-candidate/
+          retention-days: 7
+          compression-level: 6
+
+  publish-test-candidate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test/staging'
+    needs: [deployment-transactions, task-start-preservation]
+    runs-on: ubuntu-24.04
+    # Includes artifact download, delta transfer, import and image preparation.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: shared-test-candidate-upload
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: merged-test-runtime-${{ github.sha }}
+          path: candidate
+      - name: Upload data through the forced test CI receiver; no application deployment
+        env:
+          CI_UPLOAD_KEY: ${{ secrets.BB_TEST_CI_UPLOAD_KEY }}
+          CI_UPLOAD_HOST: ${{ vars.BB_TEST_CI_UPLOAD_HOST }}
+          CI_UPLOAD_KNOWN_HOSTS: ${{ vars.BB_TEST_CI_UPLOAD_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CI_UPLOAD_KEY"
+          test -n "$CI_UPLOAD_HOST"
+          test -n "$CI_UPLOAD_KNOWN_HOSTS"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ci-ssh"
+          printf '%s\n' "$CI_UPLOAD_KEY" > "$RUNNER_TEMP/ci-ssh/key"
+          printf '%s\n' "$CI_UPLOAD_KNOWN_HOSTS" > "$RUNNER_TEMP/ci-ssh/known_hosts"
+          trap 'rm -f "$RUNNER_TEMP/ci-ssh/key"' EXIT
+          export RSYNC_RSH="ssh -T -i $RUNNER_TEMP/ci-ssh/key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/ci-ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
+          # Keep the old tar intact as a delta source when earlier entries grow.
+          echo "Starting candidate transfer"
+          for attempt in 1 2 3; do
+            rc=0
+            rsync -tz --partial --checksum --stats --timeout=120 --outbuf=L --info=name1 \
+              candidate/candidate.json candidate/runtime.tar candidate/direct.json candidate/authoring.json \
+              "bb-ci-upload@$CI_UPLOAD_HOST:." || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Candidate transfer attempt ${attempt}/3 failed (exit ${rc}); retrying in 10s" >&2
+              sleep 10
+            else
+              echo "Candidate transfer failed after 3 attempts (exit ${rc})" >&2
+              exit "$rc"
+            fi
+          done
+          echo "Transfer complete after ${SECONDS}s. Starting import and image preparation"
+          ssh -T -i "$RUNNER_TEMP/ci-ssh/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/ci-ssh/known_hosts" -o ConnectTimeout=20 \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+            "bb-ci-upload@$CI_UPLOAD_HOST" import-candidate

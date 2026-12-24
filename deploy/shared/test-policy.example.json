@@ -1,0 +1,21 @@
+{
+  "environment": "test",
+  "integration_ref": "refs/heads/test/staging",
+  "repository": "/opt/bondbuddy-deploy/source",
+  "state_file": "/var/lib/bondbuddy-deploy/test/current.json",
+  "lock_file": "/etc/bondbuddy-test/deployment.lock",
+  "journal_directory": "/var/lib/bondbuddy-deploy/test/journal",
+  "home_directory": "/root",
+  "required_checks": ["task-start-and-reservations", "retained-staging-features", "prospectus-quality"],
+  "hook_timeout_seconds": 900,
+  "hooks": {
+    "snapshot": ["/opt/bondbuddy-deploy/adapters/test", "snapshot"],
+    "preflight": ["/opt/bondbuddy-deploy/adapters/test", "preflight"],
+    "backup": ["/opt/bondbuddy-deploy/adapters/test", "backup"],
+    "drain": ["/opt/bondbuddy-deploy/adapters/test", "drain"],
+    "apply": ["/opt/bondbuddy-deploy/adapters/test", "apply"],
+    "health": ["/opt/bondbuddy-deploy/adapters/test", "health"],
+    "rollback": ["/opt/bondbuddy-deploy/adapters/test", "rollback"],
+    "resume": ["/opt/bondbuddy-deploy/adapters/test", "resume"]
+  }
+}

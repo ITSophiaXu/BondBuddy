@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+umask 077
+ulimit -f 524288
+case "${SSH_ORIGINAL_COMMAND:-}" in
+  import-candidate) exec sudo -n /usr/local/bin/bb-test-ci-import;;
+  rsync\ --server\ *) exec /usr/bin/rrsync -wo -no-del -munge /var/lib/bondbuddy-ci-upload/incoming;;
+  *) echo 'Only restricted candidate upload/import is allowed' >&2; exit 2;;
+esac

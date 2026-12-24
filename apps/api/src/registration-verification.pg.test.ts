@@ -4,13 +4,14 @@ import { Pool } from 'pg';
 import { createServer } from './server.js';
 import { isolatedTestDatabase } from './test-database.js';
 import type { VerificationSms } from './tencent-sms.js';
-import { SIGNUP_TRIAL_POINTS } from '@bondbuddy/contracts';
+import { SIGNUP_TRIAL_POINTS, schemas } from '@bondbuddy/contracts';
+import { Value } from '@sinclair/typebox/value';
 import { creditBalance } from './billing.js';
 const connection=await isolatedTestDatabase(undefined,'registration-verification');
 const origin='http://registration-otp.test',password='Synthetic123',terms='synthetic-v1';
 test('PostgreSQL: registration verifies username and unique phone before atomically creating the account and reward',{skip:!connection,timeout:120_000},async t=>{
- const pool=new Pool({connectionString:connection}),inbox=new Map<string,VerificationSms>();let fail=false;
- const auth={termsVersion:terms,phoneVerification:{codeSecret:'synthetic-registration-secret-at-least-32-bytes',transport:{async send(m:VerificationSms){inbox.set(m.challengeId,m);if(fail)throw Object.assign(new Error('synthetic'),{providerCode:'FailedOperation.InsufficientBalance'});}}}};
+ const pool=new Pool({connectionString:connection}),inbox=new Map<string,VerificationSms>();let failCode:string|undefined;
+ const auth={termsVersion:terms,phoneVerification:{codeSecret:'synthetic-registration-secret-at-least-32-bytes',transport:{async send(m:VerificationSms){inbox.set(m.challengeId,m);if(failCode)throw Object.assign(new Error('synthetic'),{providerCode:failCode});}}}};
  const app=createServer({pool,allowedOrigin:origin,auth}),restart=createServer({pool,allowedOrigin:origin,auth});
  const post=(path:string,payload:unknown,server=app,headers:any={origin})=>server.inject({method:'POST',url:'/api/v1'+path,headers,payload:payload as any});
  const data=(username:string,phone:string)=>({username,phone,password,accepted_terms_version:terms});
@@ -67,10 +68,19 @@ test('PostgreSQL: registration verifies username and unique phone before atomica
    assert.equal((await post('/auth/register',payload('Expired_User',expired))).statusCode,422);await age();
    const old=await issue('Resend_User','13800000105');await age();const latest=await issue('Resend_User','13800000105');
    assert.equal((await post('/auth/register',payload('Resend_User',old))).statusCode,422);assert.equal((await post('/auth/register',payload('Resend_User',latest))).statusCode,201);
-   fail=true;const bad=await post('/auth/phone/registration/challenges',{username:'Failed_User',phone:'13800000106',accepted_terms_version:terms});fail=false;assert.equal(bad.statusCode,503);
+   failCode='FailedOperation.InsufficientBalance';const bad=await post('/auth/phone/registration/challenges',{username:'Failed_User',phone:'13800000106',accepted_terms_version:terms});failCode=undefined;assert.equal(bad.statusCode,503);
    const m=[...inbox.values()].at(-1)!;assert.equal((await post('/auth/register',payload('Failed_User',m))).statusCode,422);
    assert.equal((await pool.query('SELECT provider_error_code FROM bb_phone_verification_challenges WHERE id=$1',[m.challengeId])).rows[0].provider_error_code,'FailedOperation.InsufficientBalance');
    assert.equal(await count('expired_user'),0);assert.equal(await count('failed_user'),0);
+  });
+  await t.test('provider daily quota returns a declared 429 without creating an account or a usable code',async()=>{
+   failCode='LimitExceeded.PhoneNumberDailyLimit';
+   let result;try{result=await post('/auth/phone/registration/challenges',{username:'Daily_Limited_User',phone:'13800000110',accepted_terms_version:terms});}finally{failCode=undefined;}
+   assert.equal(result!.statusCode,429,result!.body);assert.equal(result!.json().code,'PHONE_CODE_DAILY_LIMIT');
+   assert.equal(result!.body.includes('LimitExceeded.PhoneNumberDailyLimit'),false);
+   assert.equal(Value.Check(schemas.Error,result!.json()),true,'public quota response matches the declared error contract');
+   const m=[...inbox.values()].at(-1)!;assert.equal((await post('/auth/register',payload('Daily_Limited_User',m))).statusCode,422);
+   assert.equal(await count('daily_limited_user'),0);assert.equal((await pool.query('SELECT state FROM bb_phone_verification_challenges WHERE id=$1',[m.challengeId])).rows[0].state,'failed');
   });
   await t.test('outbox failures roll back account, credits and successful code consumption together',async()=>{
    const m=await issue('Atomic_Signup','13800000107');
