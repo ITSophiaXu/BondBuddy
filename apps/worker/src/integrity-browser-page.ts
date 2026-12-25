@@ -5,6 +5,9 @@ import {STATIC_GRAPHIC_CAPTCHA_SITE_IDS, inferIntegrityRegion, type IntegrityDia
 const SEARCH_INPUT='input[type=search],input[name=q],input[name=qt],input[placeholder*="搜索"],input[placeholder*="查询"],input[placeholder*="检索"],input[placeholder*="名称"],input[placeholder*="企业"],input[placeholder*="姓名"],input[placeholder*="关键"],input[aria-label*="搜索"],input[aria-label*="查询"],input[aria-label*="检索"],input[id*=search i],input[name*=search i],input[id*=keyword i],input[name*=keyword i],input[id*=pName],input[name*=name i],input[id*=qname i],input[id*=iname i],input[id*=kw i],[role=searchbox]';
 const SEARCH_ACTION=/^(搜\s*索|搜\s*一\s*搜|查\s*询|查\s*询\s*信\s*息|Search|检\s*索)$/i;
 export const pageErrors=/\b50[234]\s+(bad gateway|service unavailable|gateway timeout)\b|网页无法访问|系统维护|服务不可用|访问过于频繁|访问受限|拒绝访问|已被拦截|请求已被阻断|access denied|403\s*Forbidden|^\s*Forbidden\b|GeoBL|^\s*50[234]\s*$/im;
+export const ZERO_RESULTS_PATTERN=/未(?:检索|查询|搜索)到.{0,30}(结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
+export const POSITIVE_RESULTS_PATTERN=/(?:共|找到|检索到|查询到|搜索到|相关结果|符合条件的有)[\s\S]{0,12}?[1-9][\d,]*\s*(?:条|个|项|篇)|[1-9][\d,]*\s*条结果|(?:搜索|全部)结果\s*[（(]\s*[1-9][\d,]*\s*[）)]/;
+export const CAPTCHA_REJECTION_PATTERN=/验证码(?:错误|不正确|无效|已失效|已过期|不能为空|输入错误)|请输入正确的验证码|图形验证码(?:错误|不正确|已失效|已过期)/;
 export function pageFailure(text:string,status:number,phase:IntegrityDiagnostic['phase']):IntegrityDiagnostic{
  const denied=status===403||/Forbidden|access denied|GeoBL|访问受限|拒绝访问|已被拦截|请求已被阻断/i.test(text);
  const detail=text.split('\n').find(line=>pageErrors.test(line))?.trim().slice(0,500);
@@ -120,14 +123,36 @@ export async function domReady(frame:Page|Frame){
  try{await frame.waitForLoadState('domcontentloaded',{timeout:50});return true;}
  catch(error){if(error instanceof Error&&error.name==='TimeoutError')return false;throw error;}
 }
+/** True when the page already renders search results or an explicit empty-result statement
+ * without a captcha rejection error or blocking modal/slider/login overlay. */
+export async function hasRenderedSearchOutcome(page:Page,text?:string):Promise<boolean>{
+ const body=text??await visibleText(page);
+ if(!body.trim()||CAPTCHA_REJECTION_PATTERN.test(body))return false;
+ if(/请完成.{0,8}验证|向右滑动|拖动.{0,12}(滑块|验证)|verify you are human/i.test(body))return false;
+ if(await creditChinaVerificationControls(page))return false;
+ for(const frame of await visibleFrames(page)){
+  if(await frame.locator('input[type="password"]:visible,iframe[src*="captcha"]:visible,iframe[src*="verify"]:visible').count())return false;
+ }
+ if(ZERO_RESULTS_PATTERN.test(body)||POSITIVE_RESULTS_PATTERN.test(body)||/共\s*(?:[2-9]|[1-9]\d+)\s*页/.test(body))return true;
+ for(const frame of await visibleFrames(page)){
+  if(await frame.locator('.search-result-header .result-header-title a[href]:visible,#companylists > li.company-item:visible').count())return true;
+ }
+ return false;
+}
 export async function challenge(page:Page,text:string){
  // A footer login link, a help article mentioning captcha, or a WAF error is not an authentication gate.
- let captcha=/请完成.{0,8}验证|向右滑动|拖动.{0,12}(滑块|验证)|请(?:输入|填写).{0,8}验证码|verify you are human/i.test(text);
+ const hardCaptcha=/请完成.{0,8}验证|向右滑动|拖动.{0,12}(滑块|验证)|verify you are human/i.test(text);
+ let captcha=hardCaptcha||/请(?:输入|填写).{0,8}验证码/i.test(text);
+ let hardIframe=false;
  let login=/请完成.{0,8}登录|请先登录|登录后.{0,10}(查询|查看)|sign in to continue/i.test(text);
  for(const frame of await visibleFrames(page)){
-  captcha ||= !!await frame.locator('iframe[src*="captcha"]:visible,iframe[src*="verify"]:visible,input[placeholder*="验证码"]:visible,input[id*=captcha i]:visible,input[name*=captcha i]:visible,input[id=yzm]:visible,input[id=yzmInput]:visible,input[id=j_captcha]:visible').count();
+  hardIframe ||= !!await frame.locator('iframe[src*="captcha"]:visible,iframe[src*="verify"]:visible').count();
+  captcha ||= hardIframe||!!await frame.locator('input[placeholder*="验证码"]:visible,input[id*=captcha i]:visible,input[name*=captcha i]:visible,input[id=yzm]:visible,input[id=yzmInput]:visible,input[id=j_captcha]:visible').count();
   login ||= !!await frame.locator('input[type=password]:visible').count();
  }
+ // A persistent top-bar CAPTCHA input on a page that already renders completed search results
+ // or an explicit empty-result statement (with no captcha rejection error) is not a blocker.
+ if(captcha&&!login&&!hardCaptcha&&!hardIframe&&await hasRenderedSearchOutcome(page,text))captcha=false;
  return captcha&&login?'authentication_required':captcha?'captcha_required':login?'login_required':undefined;
 }
 export async function searchInputs(page:Page){

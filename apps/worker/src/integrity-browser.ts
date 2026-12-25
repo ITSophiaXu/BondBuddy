@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {integrityDiagnosticLabel,type IntegrityDiagnostic,type IntegrityBrowser,type IntegritySite,type IntegritySubject} from '@bondbuddy/contracts';
 import {integrityProxy,integrityBrowserUrlAllowed} from './integrity-browser-network.js';
 import {startIntegrityDesktop,type IntegrityDesktop} from './integrity-desktop.js';
-import {visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,staticGraphicCaptchaVerification,domReady} from './integrity-browser-page.js';
+import {ZERO_RESULTS_PATTERN as zero,POSITIVE_RESULTS_PATTERN as count,visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,staticGraphicCaptchaVerification,domReady} from './integrity-browser-page.js';
 import {observeIntegrityQuery,integrityRequestCarriesQuery,INTEGRITY_RESULT_STABLE_MS,INTEGRITY_ZERO_CONFIRM_MS} from './integrity-query-readiness.js';
 
 export type BrowserCapture={kind:'result'|'detail'|'blocker';url:string;title:string;captured_at:string;page:number;text:string;screenshot:Buffer};
@@ -21,8 +21,6 @@ export function integrityBrowserEnvironment(cacheDirectory:string){
  for(const key of ['PATH','SystemRoot','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL'])if(process.env[key])env[key]=process.env[key]!;
  return env;
 }
-const zero=/未(?:检索|查询|搜索)到.{0,30}(结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
-const count=/(?:共|找到|检索到|查询到|搜索到|相关结果|符合条件的有)[\s\S]{0,12}?[1-9][\d,]*\s*(?:条|个|项|篇)|[1-9][\d,]*\s*条结果|(?:搜索|全部)结果\s*[（(]\s*[1-9][\d,]*\s*[）)]/;
 const clean=(s:string)=>s.replace(/\s+/g,' ').trim();
 // Official search pages load their form, configuration and results sequentially.
 // The Beijing runtime observed a valid tax response after the former 18s limit.
