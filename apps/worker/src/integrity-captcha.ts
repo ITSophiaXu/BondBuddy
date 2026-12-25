@@ -1,6 +1,6 @@
 import type {Page} from 'playwright';
 import {STATIC_GRAPHIC_CAPTCHA_SITE_IDS} from '@bondbuddy/contracts';
-import {creditChinaVerificationControls,staticGraphicCaptchaControls,type StaticCaptchaControls} from './integrity-browser-page.js';
+import {creditChinaVerificationControls,hasRenderedSearchOutcome,staticGraphicCaptchaControls,type StaticCaptchaControls} from './integrity-browser-page.js';
 import {readCaptchaImage,type CaptchaImageObserver,type CaptchaImageVersion,type CaptchaImageFailure} from './integrity-captcha-image.js';
 import type {ModelImageInput} from './model-image-input.js';
 import type {StageOutcome} from './run-pipeline.js';
@@ -19,6 +19,8 @@ const logCaptchaAttempt=(siteId:string,attempt:number,codeLen:number,hasSubmitBt
 };
 export async function resolveStaticGraphicCaptcha(page:Page,siteId:string,session:IntegrityCaptchaSession,signal:AbortSignal,waitMs:number,images:CaptchaImageObserver):Promise<Resolution>{
  if(!STATIC_GRAPHIC_CAPTCHA_SITE_IDS.has(siteId))return {status:'absent'};
+ // A persistent top-bar CAPTCHA input on a page that already shows completed results is not a gate.
+ if(siteId!=='credit-china'&&await hasRenderedSearchOutcome(page))return {status:'absent'};
  const findControls=()=>siteId==='credit-china'?creditChinaVerificationControls(page):staticGraphicCaptchaControls(page);
  let controls=await findControls();
  if(!controls)return {status:'absent'};
@@ -83,6 +85,12 @@ export async function resolveStaticGraphicCaptcha(page:Page,siteId:string,sessio
    signal.throwIfAborted();await page.waitForTimeout(100);
    controls=await findControls();
    if(!controls){logCaptchaAttempt(siteId,session.attempts,codeLen,hasSubmitBtn,true,'passed');return {status:'passed'};}
+   // Check rendered search outcome BEFORE image src/sequence change: portals with a persistent
+   // header search bar issue a fresh CAPTCHA image on the completed results page.
+   if(siteId!=='credit-china'&&await hasRenderedSearchOutcome(page)){
+    logCaptchaAttempt(siteId,session.attempts,codeLen,hasSubmitBtn,true,'passed');
+    return {status:'passed'};
+   }
    const latestSrc=await readImageSrc(controls);
    const latestSeq=images.get(controls.frame,latestSrc)?.sequence??0;
    if(latestSrc&&latestSrc!==value.version.src||latestSeq!==value.version.sequence){rejected=true;break;}
