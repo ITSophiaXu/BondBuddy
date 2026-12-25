@@ -60,10 +60,12 @@ export async function creditChinaVerification(page:Page){return !!await creditCh
 const STATIC_CAPTCHA_INPUT=':is(input#captchaValue,input#yzm,input[name*="captcha" i],input[id*="captcha" i],input[id*="yzm" i],input[name*="yzm" i],input[id*="vcode" i],input[name*="vcode" i],input[name="code" i],input[id="code" i],input[placeholder*="验证码"]):not([type="hidden"]):not([type="password"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="checkbox"]):not([type="radio"])';
 const STATIC_CAPTCHA_IMAGE='img#captchaImg,img[id*="captcha" i],img[src*="captcha" i],img[id*="yzm" i],img[src*="yzm" i],img[src*="code" i],img[src*="verify" i],img[alt*="验证码"]';
 const STATIC_CAPTCHA_SUBMIT=/^(确\s*定|确\s*认|提\s*交|验\s*证|搜\s*索|查\s*询|继\s*续|Search|Submit|OK)$/i;
-async function findCaptchaSubmit(scope:Locator|Frame):Promise<Locator|undefined>{
- return await firstVisible(scope.locator('button[type="submit"],input[type="submit"],input[type="image"]'))
-  ??await firstVisible(scope.locator('button,a,[class*="submit" i],[class*="confirm" i],[class*="btn" i],[id*="submit" i],[id*="search" i]').filter({hasText:STATIC_CAPTCHA_SUBMIT}))
-  ??await firstVisible(scope.locator('input[type="button"][value*="查"],input[type="button"][value*="搜"],input[type="button"][value*="确"],input[type="button"][value*="提"],input[type="button"][value*="验"],#searchButton'));
+const STATIC_CAPTCHA_NON_SUBMIT=/高级搜索|高级查询|重置|取消|关闭/;
+async function findCaptchaSubmit(scope:Locator|Frame,insideForm=false):Promise<Locator|undefined>{
+ return await firstVisible(scope.locator('button[type="submit"],input[type="submit"],input[type="image"]').filter({hasNotText:STATIC_CAPTCHA_NON_SUBMIT}))
+  ??await firstVisible(scope.locator('button,a,[class*="submit" i],[class*="confirm" i],[class*="btn" i],[id*="submit" i],[id*="search" i]').filter({hasText:STATIC_CAPTCHA_SUBMIT,hasNotText:STATIC_CAPTCHA_NON_SUBMIT}))
+  ??await firstVisible(scope.locator('input[type="button"][value*="查"],input[type="button"][value*="搜"],input[type="button"][value*="确"],input[type="button"][value*="提"],input[type="button"][value*="验"],#searchButton'))
+  ??(insideForm?await firstVisible(scope.locator('#search,[id="searchBtn" i],[class*="search-btn" i],button').filter({hasNotText:STATIC_CAPTCHA_NON_SUBMIT})):undefined);
 }
 /** Generic static 4-char graphic CAPTCHA form matcher for MOFCOM, Customs Credit,
  * Industry Credit, and Court Execution portals. Excludes login/password walls and sliders. */
@@ -75,7 +77,8 @@ export async function staticGraphicCaptchaControls(page:Page):Promise<StaticCapt
   const input=await firstVisible(frame.locator(STATIC_CAPTCHA_INPUT));
   if(!input)continue;
   const form=input.locator('xpath=ancestor::form[1]');
-  const container=(await form.count())?form:input.locator('xpath=ancestor::*[.//img][1]');
+  const inForm=await form.count()>0;
+  const container=inForm?form:input.locator('xpath=ancestor::*[.//img][1]');
   const hasContainer=await container.count()>0;
   let image=hasContainer?await firstVisible(container.locator(STATIC_CAPTCHA_IMAGE)):undefined;
   if(!image&&hasContainer){
@@ -89,16 +92,20 @@ export async function staticGraphicCaptchaControls(page:Page):Promise<StaticCapt
   if(!image)image=await firstVisible(frame.locator(STATIC_CAPTCHA_IMAGE));
   if(!image)continue;
   const scope=hasContainer?container:frame;
-  let submit=await findCaptchaSubmit(scope);
+  let submit=await findCaptchaSubmit(scope,inForm);
   if(!submit&&hasContainer){
    const modal=input.locator('xpath=ancestor::*[contains(@class,"modal") or contains(@class,"dialog") or contains(@class,"pop") or contains(@class,"layer") or contains(@class,"captcha") or contains(@id,"captcha")][1]');
    if(await modal.count())submit=await findCaptchaSubmit(modal);
+  }
+  if(!submit&&hasContainer&&!inForm){
+   const formHost=input.locator('xpath=ancestor::*[.//form][1]');
+   if(await formHost.count())submit=await findCaptchaSubmit(formHost.locator('form').first(),true);
   }
   if(!submit&&hasContainer){
    const actionHost=input.locator('xpath=ancestor::*[.//button or .//a or .//input[@type="submit" or @type="button" or @type="image"]][1]');
    if(await actionHost.count())submit=await findCaptchaSubmit(actionHost);
   }
-  const refreshLink=await firstVisible(scope.locator('a,button,span').filter({hasText:/换一张|刷新|看不清/}));
+  const refreshLink=await firstVisible(scope.locator('a,button,span').filter({hasText:/换一张|更换|刷新|看不清/}));
   const error=scope.locator('.errortip:visible,.error:visible,.tip:visible,[class*="error" i]:visible,[class*="msg" i]:visible,[id*="error" i]:visible,[id*="tip" i]:visible');
   return {frame,popup:input,input,image,submit,refresh:refreshLink??image,error};
  }

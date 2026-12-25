@@ -242,6 +242,67 @@ test('exhaustive static graphic CAPTCHA coverage across all 5 portals + slider/l
    }
   });
 
+  // External #captchaValue outside <form id="searchForm"> with onblur -> #captchaHidden and sibling <span id="search"> submit (excluding 高级搜索 button).
+  await t.test('mofcom:external_captcha_onblur_hidden_sync_and_sibling_form_search_span',async()=>{
+   const context=await browser.newContext();
+   const images=observeCaptchaImages(context);
+   const submissions:string[]=[];
+   let advancedClicked=false;
+   await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname==='/verify'){
+     const code=url.searchParams.get('captcha')??'';
+     submissions.push(code);
+     return route.fulfill({contentType:'text/plain',body:code==='M7pQ'?'accepted':'rejected'});
+    }
+    if(url.pathname==='/advanced'){
+     advancedClicked=true;
+     return route.fulfill({contentType:'text/plain',body:'wrong-button'});
+    }
+    const html=`<!doctype html><meta charset="utf-8"><body>
+     <div class="search-row s-pd-0 f-mt50">
+      <div class="tso-search f-cb">
+       <div class="st-input">
+        <form action="/allSearch/" id="searchForm">
+         <input type="hidden" name="keyWordType" id="keyWordType" value="title">
+         <input type="hidden" name="siteId" id="siteId" value="0">
+         <input type="hidden" name="captcha" id="captchaHidden" value="">
+         <input type="text" name="acSuggest" id="lib-search" placeholder="请输入关键字" value="合成测试企业">
+         <span id="search" style="display:inline-block;width:28px;height:28px;background:#333;cursor:pointer"></span>
+        </form>
+       </div>
+       <button class="new-btn-search m-hide" onclick="fetch('/advanced')">高级搜索</button>
+      </div>
+      <p class="yzm-row-01">
+       <label>验证码</label>
+       <input class="ipt-yzm" type="text" id="captchaValue" onblur="document.getElementById('captchaHidden').value = this.value;">
+       <img class="img-yzm" id="captchaImg" width="120" height="40" src="${image('M7pQ')}">
+       <a class="a-yzm" href="javascript:void(0);">更换验证码</a>
+      </p>
+     </div>
+     <script>
+      document.querySelector('#search').onclick=async()=>{
+       const hidden=document.querySelector('#captchaHidden').value;
+       const ans=await (await fetch('/verify?captcha='+encodeURIComponent(hidden))).text();
+       if(ans==='accepted')document.querySelector('.yzm-row-01').remove();
+      };
+     </script>
+    </body>`;
+    await route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+   });
+   try{
+    const page=await context.newPage();
+    await page.goto('https://search.mofcom.gov.cn/allSearch/',{waitUntil:'domcontentloaded'});
+    const outcome=await resolveStaticGraphicCaptcha(page,'mofcom',{attempts:0,imageRefreshes:0,recognize:async()=>'M7pQ'},new AbortController().signal,6000,images);
+    assert.equal(outcome.status,'passed');
+    assert.equal(advancedClicked,false,'must never click 高级搜索');
+    assert.deepEqual(submissions,['M7pQ']);
+   }finally{
+    images.close();
+    await context.close();
+   }
+  });
+
   // Strictly reject slider (csrc) and login wall (judgments) with 0 recognize() calls.
   for(const [blockedId,blockedUrl,bodyHtml] of [
    ['csrc','https://neris.csrc.gov.cn/shixinchaxun/',`<p>请完成滑块验证，向右滑动</p><input id="captchaValue"><img id="captchaImg" src="${image('4R3X')}">`],
