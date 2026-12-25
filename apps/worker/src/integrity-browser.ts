@@ -1,4 +1,4 @@
-import {resolveCreditChinaCaptcha,IntegrityCaptchaInterruption,type IntegrityCaptchaRecognizer,type IntegrityCaptchaSession} from './integrity-captcha.js';
+import {resolveStaticGraphicCaptcha,IntegrityCaptchaInterruption,type IntegrityCaptchaRecognizer,type IntegrityCaptchaSession} from './integrity-captcha.js';
 import {observeCaptchaImages} from './integrity-captcha-image.js';
 import {chromium,type BrowserContext,type Page,type Frame,type Response,type Request} from 'playwright';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {integrityDiagnosticLabel,type IntegrityDiagnostic,type IntegrityBrowser,type IntegritySite,type IntegritySubject} from '@bondbuddy/contracts';
 import {integrityProxy,integrityBrowserUrlAllowed} from './integrity-browser-network.js';
 import {startIntegrityDesktop,type IntegrityDesktop} from './integrity-desktop.js';
-import {visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,creditChinaVerification,domReady} from './integrity-browser-page.js';
+import {ZERO_RESULTS_PATTERN as zero,POSITIVE_RESULTS_PATTERN as count,visibleFrames,visibleText,activeStylesheet,firstVisible,challenge as blocker,pageErrors as errors,pageFailure,loadingOnly,searchInput,searchInputs,fillSearchInput,searchSubmitTargets,queryReflected,courtRegion,resultsLoading,resultAreaText,companyNameCondition,staticGraphicCaptchaVerification,domReady} from './integrity-browser-page.js';
 import {observeIntegrityQuery,integrityRequestCarriesQuery,INTEGRITY_RESULT_STABLE_MS,INTEGRITY_ZERO_CONFIRM_MS} from './integrity-query-readiness.js';
 
 export type BrowserCapture={kind:'result'|'detail'|'blocker';url:string;title:string;captured_at:string;page:number;text:string;screenshot:Buffer};
@@ -21,8 +21,6 @@ export function integrityBrowserEnvironment(cacheDirectory:string){
  for(const key of ['PATH','SystemRoot','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL'])if(process.env[key])env[key]=process.env[key]!;
  return env;
 }
-const zero=/未(?:检索|查询|搜索)到.{0,30}(结果|信息|记录|内容)|未能搜到您想要的内容|(?:没有|均?未)找到.{0,30}(结果|信息|记录|内容)|您搜索的内容不存在|无(?:搜索|查询|检索|相关)结果|无(?:匹配|相关|符合条件)的?(?:搜索|查询|检索)?结果|没有(?:相关)?数据|暂无(?:相关)?(?:数据|记录|信息|内容)|(?:共\s*(?:有|约|找到|检索到|查询到|搜索到)?|符合条件的有)\s*0\s*(?:条|个|项|篇)|(?:找到(?:相关[\u4e00-\u9fa5]{0,4})?约?|相关结果|结果数)[：:\s]*0\s*(?:条|个|项|篇)|(?:搜索|全部)结果\s*[（(]\s*0\s*[）)]|no results found/i;
-const count=/(?:共|找到|检索到|查询到|搜索到|相关结果|符合条件的有)[\s\S]{0,12}?[1-9][\d,]*\s*(?:条|个|项|篇)|[1-9][\d,]*\s*条结果|(?:搜索|全部)结果\s*[（(]\s*[1-9][\d,]*\s*[）)]/;
 const clean=(s:string)=>s.replace(/\s+/g,' ').trim();
 // Official search pages load their form, configuration and results sequentially.
 // The Beijing runtime observed a valid tax response after the former 18s limit.
@@ -177,7 +175,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
  let captchaWaitMs=0;
  const stopForVerification=async()=>{
   const started=Date.now();
-  const verification=await resolveCreditChinaCaptcha(page,captchaSession,signal,limits.waitMs,captchaImages);
+  const verification=await resolveStaticGraphicCaptcha(page,site.id,captchaSession,signal,limits.waitMs,captchaImages);
   if(verification.status==='passed')captchaWaitMs+=Date.now()-started;
   if(verification.status==='image_failed'){
    mark({code:'captcha_required',phase,detail:verification.detail,...(verification.http_status?{http_status:verification.http_status}:{})},verification.retryable?'failed':'blocked','验证码图片未能正常显示，本项未完成查询。');
@@ -425,7 +423,7 @@ async function collectAttempt(context:BrowserContext,site:IntegritySite,subject:
  }catch(error){signal.throwIfAborted();if(error instanceof IntegrityCaptchaInterruption)throw error;const network=error instanceof Error?error.message.match(/net::[A-Z_]+/)?.[0]:undefined;
   if(result.captures.some(c=>c.kind==='result')&&['results','no_results'].includes(result.outcome)){result.limitation+=' 后续页面采集未完成，已取得的查询结果仍保留。';if(result.diagnostic&&network)result.diagnostic.detail=network;return result;}
   const text=await visibleText(page).catch(()=>''),status=navigationStatuses.get(page)??0;
-  if(await creditChinaVerification(page)){mark({code:'captcha_required',phase},'blocked','官网要求验证后才能继续，本项未完成查询。');await diagnostic();return result;}
+  if(await staticGraphicCaptchaVerification(page,site.id)){mark({code:'captcha_required',phase},'blocked','官网要求验证后才能继续，本项未完成查询。');await diagnostic();return result;}
   if(status>=400||errors.test(text))mark(pageFailure(text,status,phase));
   else mark({code:network?'network_error':error instanceof Error&&error.name==='TimeoutError'?(!text.trim()?'blank_page_timeout':phase==='open'?'page_load_timeout':phase==='results'?'result_load_timeout':'operation_failed'):'operation_failed',phase,...(network?{detail:network}:{})});
   await diagnostic();return result;}

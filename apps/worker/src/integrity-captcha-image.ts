@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 import type {BrowserContext,Frame,Request,Response} from 'playwright';
-import type {creditChinaVerificationControls} from './integrity-browser-page.js';
+import type {StaticCaptchaControls} from './integrity-browser-page.js';
 
-type Controls=NonNullable<Awaited<ReturnType<typeof creditChinaVerificationControls>>>;
+type Controls=StaticCaptchaControls;
 type ImageRequest={sequence:number;pending:boolean;http_status?:number};
 /** Observe existing browser requests; never fetch a challenge outside its browser session. */
 export function observeCaptchaImages(context:BrowserContext){

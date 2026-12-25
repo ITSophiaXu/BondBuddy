@@ -2,7 +2,8 @@ import {isAutomaticPriceVersion} from '@bondbuddy/contracts';
 import type {Pool,PoolClient} from 'pg';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Static} from '@sinclair/typebox';
-import {OUTCOME_PRICE_VERSION,commerceMetadata,INTEGRITY_PRICE,INTEGRITY_SITES,isRetiredIntegritySite,integritySchemas,resolveIntegritySite,integritySourceAllowed,type IntegrityDraft,type IntegrityInput,type IntegrityWorkspace,type IntegrityRound,type IntegrityManual} from '@bondbuddy/contracts';
+import {OUTCOME_PRICE_VERSION,commerceMetadata,INTEGRITY_PRICE,INTEGRITY_SITES,STATIC_GRAPHIC_CAPTCHA_SITE_IDS,isRetiredIntegritySite,integritySchemas,resolveIntegritySite,integritySourceAllowed,type IntegrityDraft,type IntegrityInput,type IntegrityWorkspace,type IntegrityRound,type IntegrityManual} from '@bondbuddy/contracts';
+import {decodeCaptchaImageBase64,loadCaptchaVisionConfig,recognizeStaticCaptchaWithVision} from './integrity-captcha-vision.js';
 import {project,transaction,uid,conflict,Problem,date,assertCanonicalBusinessRunIdle,digest,type PrivateBlobs} from './data.js';
 import {inputManifestHash} from './production-rule-pin.js';
 import {enqueue} from './queue.js';
@@ -158,6 +159,16 @@ export function registerIntegrity(app:FastifyInstance,db:()=>Pool,owner:(r:Fasti
    if(JSON.stringify(evidence)!==JSON.stringify([...b.expected_evidence_ids].sort()))throw conflict('INPUT_REVISION_CONFLICT','证据已变化，请刷新后导出。');
    return createRun(c,user,p,key,hash,{...round.manifest,operation:'export',round_id:run_id,points:0,...(round.manifest.pricing_mode?commerceMetadata(0):{}),records:round.result.records,evidence_ids:evidence});
   });return {run_id:runId};
+ });
+ app.post('/api/v1/integrity/captcha/recognize',{schema:{body:integritySchemas.IntegrityCaptchaRecognizeRequest,response:{200:integritySchemas.IntegrityCaptchaRecognizeResponse}}},async r=>{
+  await owner(r);
+  const b=r.body as Static<typeof integritySchemas.IntegrityCaptchaRecognizeRequest>;
+  if(!STATIC_GRAPHIC_CAPTCHA_SITE_IDS.has(b.site_id))throw new Problem(422,'VALIDATION_FAILED','该网站不支持静态图形验证码识别。');
+  const image=decodeCaptchaImageBase64(b.image_base64);
+  if(!image)throw new Problem(422,'VALIDATION_FAILED','验证码图片须为不超过 200KB 的 PNG 或 JPEG。');
+  const vision=loadCaptchaVisionConfig();
+  if(!vision)return {configured:false,code:null};
+  return {configured:true,code:await recognizeStaticCaptchaWithVision(image,vision)};
  });
 }
 
