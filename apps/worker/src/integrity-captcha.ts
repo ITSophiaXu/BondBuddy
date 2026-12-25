@@ -71,6 +71,7 @@ export async function resolveStaticGraphicCaptcha(page:Page,siteId:string,sessio
    if(session.attempts<2)await refresh(current.version);continue;
   }
   await controls.input.fill(code,{timeout:2000});
+  await controls.input.blur({timeout:1000}).catch(()=>{});
   if(hasSubmitBtn){
    await controls.submit!.click({timeout:2000,noWaitAfter:true});
   }else{
