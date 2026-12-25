@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {INTEGRITY_SITES} from '@bondbuddy/contracts';
 import {collectInContext} from './integrity-browser.js';
+import {challenge,visibleText} from './integrity-browser-page.js';
 import {IntegrityCaptchaInterruption,resolveStaticGraphicCaptcha} from './integrity-captcha.js';
 import {observeCaptchaImages} from './integrity-captcha-image.js';
 
@@ -299,6 +300,81 @@ test('exhaustive static graphic CAPTCHA coverage across all 5 portals + slider/l
     assert.deepEqual(submissions,['M7pQ']);
    }finally{
     images.close();
+    await context.close();
+   }
+  });
+
+  // Persistent top-bar CAPTCHA stays visible with a fresh #captchaImg on the completed empty-result page.
+  await t.test('mofcom:persistent_header_captcha_passes_on_attempt_1_and_not_blocked',async()=>{
+   const mofcomSite=INTEGRITY_SITES.find(s=>s.id==='mofcom')!;
+   const context=await browser.newContext();
+   let recognitions=0;
+   const submissions:string[]=[];
+   await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname==='www.mofcom.gov.cn'){
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body><input id="search_input" placeholder="搜索"><button id="search_btn">搜索</button><script>document.querySelector('#search_btn').onclick=()=>{location.href='https://search.mofcom.gov.cn/allSearch/?acSuggest='+encodeURIComponent(document.querySelector('#search_input').value);};</script></body>`});
+    }
+    const q=url.searchParams.get('acSuggest')??'';
+    const captcha=url.searchParams.get('captcha')??'';
+    if(captcha)submissions.push(captcha);
+    const solved=captcha==='GCRP';
+    const imgSrc=solved?image('NEXT'):image('GCRP');
+    const resultHtml=solved
+     ?`<main>很抱歉，没有找到相关结果。请您检查是否已输入有效的搜索词。</main>`
+     :`<main>请先输入验证码进行查询</main>`;
+    const html=`<!doctype html><meta charset="utf-8"><body>
+     <div class="search-row">
+      <div class="tso-search">
+       <form action="/allSearch/" id="searchForm">
+        <input type="hidden" name="captcha" id="captchaHidden" value="">
+        <input type="text" name="acSuggest" id="lib-search" value=${JSON.stringify(q)}>
+        <span id="search" style="display:inline-block;width:28px;height:28px;background:#333;cursor:pointer"></span>
+       </form>
+       <button class="new-btn-search">高级搜索</button>
+      </div>
+      <p class="yzm-row-01">
+       <label>验证码</label>
+       <input class="ipt-yzm" type="text" id="captchaValue" onblur="document.getElementById('captchaHidden').value = this.value;">
+       <img class="img-yzm" id="captchaImg" width="120" height="40" src="${imgSrc}">
+       <a class="a-yzm" href="javascript:void(0);">更换验证码</a>
+      </p>
+     </div>
+     ${resultHtml}
+     <script>
+      document.querySelector('#search').onclick=()=>{
+       const hidden=document.querySelector('#captchaHidden').value;
+       const kw=document.querySelector('#lib-search').value;
+       location.href='https://search.mofcom.gov.cn/allSearch/?keyWordType=title&siteId=0&captcha='+encodeURIComponent(hidden)+'&acSuggest='+encodeURIComponent(kw);
+      };
+     </script>
+    </body>`;
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+   });
+   try{
+    // Direct resolver + blocker check: passes in 1 call and challenge() is undefined on the completed page.
+    const images=observeCaptchaImages(context);
+    const page=await context.newPage();
+    await page.goto('https://search.mofcom.gov.cn/allSearch/?acSuggest='+encodeURIComponent(subject.name),{waitUntil:'domcontentloaded'});
+    const direct=await resolveStaticGraphicCaptcha(page,'mofcom',{attempts:0,imageRefreshes:0,recognize:async()=>{recognitions++;return 'GCRP';}},new AbortController().signal,6000,images);
+    assert.equal(direct.status,'passed');
+    assert.equal(recognitions,1,'must pass on attempt 1 without wasting attempt 2');
+    assert.equal(await challenge(page,await visibleText(page)),undefined,'completed results page with persistent top-bar CAPTCHA must not be classified as captcha_required');
+    images.close();
+    await page.close();
+
+    // End-to-end collectInContext check: full homepage -> search redirect -> 1 solve -> no_results capture.
+    recognitions=0;submissions.length=0;
+    const result=await collectInContext(context,mofcomSite,subject,new AbortController().signal,{
+     resultStableMs:150,zeroConfirmMs:300,waitMs:9000,maxPages:1,attempts:1,
+     screenCapture:async()=>Buffer.from('synthetic screenshot'),
+     captchaRecognizer:async()=>{recognitions++;return 'GCRP';},
+    });
+    assert.equal(result.outcome,'no_results');
+    assert.equal(recognitions,1);
+    assert.deepEqual(submissions,['GCRP']);
+    assert.equal(result.captures[0]?.kind,'result');
+   }finally{
     await context.close();
    }
   });
