@@ -62,11 +62,15 @@ export function loadCaptchaVisionConfig(env: NodeJS.ProcessEnv = process.env): C
   return { apiUrl, apiKey, model, wireApi };
 }
 
-function resolveVisionEndpointUrl(apiUrl: string, wireApi: CaptchaVisionWireApi): string {
+export function resolveVisionEndpointUrl(apiUrl: string, wireApi: CaptchaVisionWireApi): string {
   const url = new URL(apiUrl);
-  const path = url.pathname.replace(/\/+$/, '');
+  let path = url.pathname.replace(/\/+$/, '');
+  path = path.replace(/(?:\/chat\/completions|\/responses)$/, '');
+  if (wireApi === 'responses' && url.hostname === 'api.deepseek.com' && path === '/v1') {
+    path = '';
+  }
   const suffix = wireApi === 'responses' ? '/responses' : '/chat/completions';
-  if (!path.endsWith(suffix)) url.pathname = `${path}${suffix}`;
+  url.pathname = `${path}${suffix}`;
   return url.toString();
 }
 

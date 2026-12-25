@@ -207,6 +207,41 @@ test('exhaustive static graphic CAPTCHA coverage across all 5 portals + slider/l
    }
   });
 
+  // Modal-div dialog without <form>: .captcha-row holds input+img, sibling .modal-footer holds <a href="javascript:;">确定</a>.
+  // Also verifies sanitized integrity_captcha_attempt log never leaks the recognized code.
+  await t.test('mofcom:modal_div_submit_and_sanitized_attempt_log',async()=>{
+   const context=await browser.newContext();
+   const images=observeCaptchaImages(context);
+   const submissions:string[]=[];
+   const warnings:string[]=[];
+   const origWarn=console.warn;
+   console.warn=(...args:unknown[])=>{warnings.push(args.map(String).join(' '));};
+   await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname==='/verify'){
+     const code=url.searchParams.get('code')??'';
+     submissions.push(code);
+     return route.fulfill({contentType:'text/plain',body:code==='9K2Q'?'accepted':'rejected'});
+    }
+    const html=`<!doctype html><meta charset="utf-8"><body><div class="captcha-modal"><div class="modal-body"><div class="captcha-row"><input id="captchaValue" placeholder="请输入验证码"><img id="captchaImg" width="120" height="40" src="${image('9K2Q')}"></div></div><div class="modal-footer"><a href="javascript:;" id="modalOk">确定</a></div></div><script>document.querySelector('#modalOk').onclick=async()=>{const ans=await (await fetch('/verify?code='+encodeURIComponent(document.querySelector('#captchaValue').value))).text();if(ans==='accepted')document.querySelector('.captcha-modal').remove();};</script></body>`;
+    await route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+   });
+   try{
+    const page=await context.newPage();
+    await page.goto('https://search.mofcom.gov.cn/allSearch/',{waitUntil:'domcontentloaded'});
+    const outcome=await resolveStaticGraphicCaptcha(page,'mofcom',{attempts:0,imageRefreshes:0,recognize:async()=>'9K2Q'},new AbortController().signal,6000,images);
+    assert.equal(outcome.status,'passed');
+    assert.deepEqual(submissions,['9K2Q']);
+    const parsed=warnings.map(line=>JSON.parse(line) as {event:string;siteId:string;attempt:number;codeLen:number;hasSubmitBtn:boolean;submitted:boolean;outcome:string}).find(e=>e.event==='integrity_captcha_attempt');
+    assert.deepEqual(parsed,{event:'integrity_captcha_attempt',siteId:'mofcom',attempt:1,codeLen:4,hasSubmitBtn:true,submitted:true,outcome:'passed'});
+    assert.ok(warnings.every(line=>!line.includes('9K2Q')),'attempt log must never leak captcha code');
+   }finally{
+    console.warn=origWarn;
+    images.close();
+    await context.close();
+   }
+  });
+
   // Strictly reject slider (csrc) and login wall (judgments) with 0 recognize() calls.
   for(const [blockedId,blockedUrl,bodyHtml] of [
    ['csrc','https://neris.csrc.gov.cn/shixinchaxun/',`<p>请完成滑块验证，向右滑动</p><input id="captchaValue"><img id="captchaImg" src="${image('4R3X')}">`],

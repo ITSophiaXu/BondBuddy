@@ -7,6 +7,7 @@ import {INTEGRITY_SELECTABLE_SITES, INTEGRITY_SITES, IntegrityDraftSchema, remov
 import {Value} from '@sinclair/typebox/value';
 import {Problem} from './data.js';
 import {registerIntegrity, validateIntegrityDraft} from './integrity.js';
+import {resolveVisionEndpointUrl} from './integrity-captcha-vision.js';
 
 const retired = ['credit-china', 'execution-dishonest', 'execution-debtor', 'execution-restriction', 'industry-credit'];
 const draft = (site_ids: string[]): IntegrityDraft => ({subjects: [{id: 'company', kind: 'company', name: '合成测试企业', identifier: '', role: '发行人', province: '北京', city: '北京市'}], site_ids, notes: ''});
@@ -35,6 +36,25 @@ test('retirement filters new preparation without mutating historical scope or me
     assert.ok(!INTEGRITY_SELECTABLE_SITES.some(site => site.id === id));
   }
   assert.doesNotThrow(() => validateIntegrityDraft(draft(['gsxt', 'execution', 'judgments', 'food-drug']), true));
+});
+
+test('resolveVisionEndpointUrl normalizes DeepSeek /v1 and /chat/completions suffixes while preserving custom host paths', () => {
+  for (const input of [
+    'https://api.deepseek.com',
+    'https://api.deepseek.com/',
+    'https://api.deepseek.com/v1',
+    'https://api.deepseek.com/v1/',
+    'https://api.deepseek.com/chat/completions',
+    'https://api.deepseek.com/v1/chat/completions',
+    'https://api.deepseek.com/responses',
+  ]) {
+    assert.equal(resolveVisionEndpointUrl(input, 'responses'), 'https://api.deepseek.com/responses', input);
+  }
+  assert.equal(resolveVisionEndpointUrl('https://api.deepseek.com/v1', 'chat_completions'), 'https://api.deepseek.com/v1/chat/completions');
+  assert.equal(resolveVisionEndpointUrl('https://api.deepseek.com/v1/responses', 'chat_completions'), 'https://api.deepseek.com/v1/chat/completions');
+  assert.equal(resolveVisionEndpointUrl('http://127.0.0.1:12345/v1', 'responses'), 'http://127.0.0.1:12345/v1/responses');
+  assert.equal(resolveVisionEndpointUrl('http://127.0.0.1:12345/v1/chat/completions', 'responses'), 'http://127.0.0.1:12345/v1/responses');
+  assert.equal(resolveVisionEndpointUrl('https://vision.example.com/compatible-mode/v1/', 'responses'), 'https://vision.example.com/compatible-mode/v1/responses');
 });
 
 const PNG_1X1_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII=';
