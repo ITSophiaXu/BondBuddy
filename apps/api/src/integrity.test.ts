@@ -101,35 +101,81 @@ test('POST /api/v1/integrity/captcha/recognize enforces auth, allowlist, image b
   }
 });
 
-test('POST /api/v1/integrity/captcha/recognize invokes configured vision endpoint and validates 4-char output', async () => {
-  const replies = ['4R3X', 'too-long-999'];
-  const server = createServer((_req, res) => {
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({choices: [{message: {content: replies.shift() ?? ''}}]}));
+test('POST /api/v1/integrity/captcha/recognize uses canonical Responses API with strict JSON schema and explicit wire selector', async () => {
+  const requests: Array<{url: string; body: Record<string, unknown>}> = [];
+  const replies: unknown[] = [
+    {output_text: JSON.stringify({code: '4R3X'})},
+    {output: [{type: 'message', content: [{type: 'output_text', text: JSON.stringify({code: ''})}]}]},
+    {output_text: 'malformed-not-json'},
+    {choices: [{message: {content: JSON.stringify({code: 'Ab7K'})}}]},
+  ];
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      requests.push({url: req.url ?? '', body: JSON.parse(raw) as Record<string, unknown>});
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(replies.shift() ?? {}));
+    });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const prevUrl = process.env.BB_CAPTCHA_VISION_API_URL;
   const prevKey = process.env.BB_CAPTCHA_VISION_API_KEY;
   const prevModel = process.env.BB_CAPTCHA_VISION_MODEL;
+  const prevWire = process.env.BB_CAPTCHA_VISION_WIRE_API;
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
   const app = buildCaptchaApi(true);
   try {
     const port = (server.address() as AddressInfo).port;
-    process.env.BB_CAPTCHA_VISION_API_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
-    process.env.BB_CAPTCHA_VISION_API_KEY = 'synthetic-key';
-    process.env.BB_CAPTCHA_VISION_MODEL = 'gpt-4o-mini';
+    process.env.BB_CAPTCHA_VISION_API_URL = `http://127.0.0.1:${port}/v1`;
+    process.env.BB_CAPTCHA_VISION_API_KEY = 'synthetic-api-secret';
+    process.env.BB_CAPTCHA_VISION_MODEL = 'deepseek-flash';
+    delete process.env.BB_CAPTCHA_VISION_WIRE_API;
 
+    // Default wire_api='responses': valid {"code":"4R3X"} via output_text.
     const ok = await app.inject({method: 'POST', url: '/api/v1/integrity/captcha/recognize', payload: {site_id: 'execution', image_base64: PNG_1X1_BASE64}});
     assert.equal(ok.statusCode, 200);
     assert.deepEqual(ok.json(), {configured: true, code: '4R3X'});
+    assert.equal(requests[0]?.url, '/v1/responses');
+    assert.equal((requests[0]?.body.text as {format?: {type?: string}})?.format?.type, 'json_schema');
 
-    const malformed = await app.inject({method: 'POST', url: '/api/v1/integrity/captcha/recognize', payload: {site_id: 'industry-credit', image_base64: JPEG_MIN_BASE64}});
+    // Unreadable {"code":""} via output[].content[].text returns null cleanly with no miss warning.
+    const unreadable = await app.inject({method: 'POST', url: '/api/v1/integrity/captcha/recognize', payload: {site_id: 'mofcom', image_base64: JPEG_MIN_BASE64}});
+    assert.equal(unreadable.statusCode, 200);
+    assert.deepEqual(unreadable.json(), {configured: true, code: null});
+    assert.equal(warnings.length, 0);
+
+    // Malformed non-JSON returns null and logs one sanitized warning without secrets or image bytes.
+    const malformed = await app.inject({method: 'POST', url: '/api/v1/integrity/captcha/recognize', payload: {site_id: 'industry-credit', image_base64: PNG_1X1_BASE64}});
     assert.equal(malformed.statusCode, 200);
     assert.deepEqual(malformed.json(), {configured: true, code: null});
+    assert.equal(warnings.length, 1);
+    assert.ok(!warnings[0].includes('synthetic-api-secret'));
+    assert.ok(!warnings[0].includes(PNG_1X1_BASE64));
+
+    // Explicit wire_api='chat_completions' sends structured JSON schema to /chat/completions.
+    process.env.BB_CAPTCHA_VISION_WIRE_API = 'chat_completions';
+    const chatRes = await app.inject({method: 'POST', url: '/api/v1/integrity/captcha/recognize', payload: {site_id: 'customs-credit', image_base64: PNG_1X1_BASE64}});
+    assert.equal(chatRes.statusCode, 200);
+    assert.deepEqual(chatRes.json(), {configured: true, code: 'Ab7K'});
+    assert.equal(requests[3]?.url, '/v1/chat/completions');
+    assert.equal((requests[3]?.body.response_format as {type?: string})?.type, 'json_schema');
+
+    // Invalid wire_api fails closed without network calls.
+    process.env.BB_CAPTCHA_VISION_WIRE_API = 'invalid_protocol';
+    const badWire = await app.inject({method: 'POST', url: '/api/v1/integrity/captcha/recognize', payload: {site_id: 'mofcom', image_base64: PNG_1X1_BASE64}});
+    assert.equal(badWire.statusCode, 200);
+    assert.deepEqual(badWire.json(), {configured: false, code: null});
+    assert.equal(requests.length, 4);
   } finally {
+    console.warn = origWarn;
     await app.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (prevUrl === undefined) delete process.env.BB_CAPTCHA_VISION_API_URL; else process.env.BB_CAPTCHA_VISION_API_URL = prevUrl;
     if (prevKey === undefined) delete process.env.BB_CAPTCHA_VISION_API_KEY; else process.env.BB_CAPTCHA_VISION_API_KEY = prevKey;
     if (prevModel === undefined) delete process.env.BB_CAPTCHA_VISION_MODEL; else process.env.BB_CAPTCHA_VISION_MODEL = prevModel;
+    if (prevWire === undefined) delete process.env.BB_CAPTCHA_VISION_WIRE_API; else process.env.BB_CAPTCHA_VISION_WIRE_API = prevWire;
   }
 });
